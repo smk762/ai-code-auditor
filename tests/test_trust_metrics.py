@@ -6,6 +6,7 @@ import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -452,6 +453,7 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
+    _one_scan(memdb)
 
     r1 = tm.refresh(tmp_path, mirrors_path=mirrors)
     r2 = tm.refresh(tmp_path, mirrors_path=mirrors)
@@ -617,6 +619,56 @@ def test_gc_precision_counts_only_gcs_own_closures() -> None:
     assert g["not_gc"] == {"closed": 3, "reopened": 2}
 
 
+def _one_scan(memdb) -> None:
+    now = datetime.now(UTC) - timedelta(hours=1)  # before anything the test resolves
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+
+
+@pytest.mark.parametrize("trace", ["pack", "history"])
+@pytest.mark.parametrize("last", [None, "{half a rep", '{"inputs": {"scans": 0}}'])
+def test_a_refresh_without_scans_writes_nothing_on_an_install_that_has_scanned(
+        tmp_path: Path, memdb, monkeypatch, trace: str, last: str | None) -> None:
+    """With no last report (moved aside, lost or unreadable) nothing compared the count, and a findings DB that read
+    empty became the new report. What earlier scans left behind says that it isn't a new install."""
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors, report, history = (tmp_path / n for n in ("mirrors.yaml", tm.REPORT_NAME, tm.HISTORY_NAME))
+    mirrors.write_text("mirrors: []\n")
+    if trace == "pack":
+        emit_packs_from_findings([Finding(id="llm:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/a.py",
+                                          line=1, title="Bug", description="d", evidence="e", recommendation="r",
+                                          source="llm")], output_dir=tmp_path, kind="nightly", run_id="run-1")
+    else:
+        history.write_text(json.dumps({"at": at(0), "scan_persistence": 0.9}) + "\n")
+    if last is not None:
+        report.write_text(last)
+    rows = history.read_bytes() if history.exists() else None
+    with pytest.raises(tm.LostInputs, match="returned no scans, and .* not a new install"):
+        tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert (report.read_text() if report.exists() else None) == last
+    assert (history.read_bytes() if history.exists() else None) == rows
+    _one_scan(memdb)
+    tm.refresh(tmp_path, mirrors_path=mirrors)  # works by itself once the DB is read again
+    assert tm.load_report(tmp_path)["inputs"]["scans"] == 1
+
+
+def test_a_new_install_gets_its_report_before_and_after_a_first_scan_that_found_nothing(tmp_path: Path, memdb) -> None:
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=datetime.now(UTC),
+                       metadata_json={"scanned_repos": ["x"]}))
+    for _ in range(2):
+        assert tm.refresh(tmp_path, mirrors_path=mirrors)["inputs"]["scans"] == 0
+    (tmp_path / tm.REPORT_NAME).unlink()  # its history rows measured no scans: still no sign of one
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert len(tm.load_history(tmp_path)) == 4
+
+
 def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"
@@ -693,7 +745,8 @@ def test_a_refused_scan_drop_names_the_way_out_and_the_way_out_works(tmp_path: P
     rows = history.read_bytes()
     error = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
     assert "at least 17 scans" in error and "a person has confirmed" in error
-    assert error.endswith("move the file back")  # the caller's copy isn't cut short of the step
+    assert error.endswith("run the command again")  # the caller's copy isn't cut short of the step
+    assert "If its trust_metrics step fails, move the file back. If only another step fails, don't" in error
     report.rename(tmp_path / "trust.json.aside")
     assert history.read_bytes() == rows
     assert server_tag.harm_events("x", tmp_path, None, lambda sha: "") is None  # no report: a tag is refused
@@ -703,7 +756,7 @@ def test_a_refused_scan_drop_names_the_way_out_and_the_way_out_works(tmp_path: P
     tm.refresh(tmp_path, mirrors_path=mirrors)  # no longer refused
 
 
-def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm() -> None:
+def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm(monkeypatch) -> None:
     last = {"inputs": {"scans": 32}, "pack_commits": {"commits": 5}}
     mirrors_read = {"pack_commits": {"commits": 5}}
     assert "a person has confirmed" in tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
@@ -711,6 +764,9 @@ def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm() -> None
     for lost in ({"inputs": {"scans": 0}} | mirrors_read, {"inputs": {"scans": 15}}):
         way = tm.scan_drop_way_out(last, lost)
         assert "at least 16 scans" in way and "person" not in way
+    monkeypatch.setattr("auditor.profile.active", lambda: SimpleNamespace(name="p", dir=Path("/a b/p")))
+    way = tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
+    assert "`ai-audit --profile '/a b/p' trust recompute`" in way  # else it recomputes the suite's reports
     assert tm.scan_drop_way_out(last, {"inputs": {"scans": 32}}) == ""  # only the mirrors were lost
 
 

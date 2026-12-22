@@ -72,7 +72,8 @@ Everything is computed from local state: pack YAMLs, the findings DB and the git
 GitHub API is only needed to list agent PRs. That list is cached in ``trust_prs.json`` and
 refreshed with ``refresh_prs=True``. ``refresh()`` writes ``trust.json`` and appends the
 headline to ``trust_history.jsonl``, which is never overwritten. It refuses, writing neither, when the build
-lost inputs the last report had (``lost_inputs``).
+lost inputs the last report had (``lost_inputs``), or read no scans on an install that has scanned
+(``scanned_before``).
 """
 from __future__ import annotations
 
@@ -80,7 +81,9 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -2087,7 +2090,8 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
 
 
 class LostInputs(RuntimeError):
-    """A build whose scans fell under half the last report's, or that read no mirror history the last one had."""
+    """A build whose scans fell under half the last report's, that read none on an install that has scanned, or that
+    read no mirror history the last one had."""
 
 
 def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str]:
@@ -2118,26 +2122,44 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
     return out
 
 
+def _scan_count(report: dict[str, Any] | None) -> int:
+    try:
+        return int(((report or {}).get("inputs") or {}).get("scans") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def scanned_before(output_dir: str | Path, packs: Iterable[PackView]) -> str:
+    """What shows that this install has scanned, or "" for a new one. With no last report to compare with, it is what
+    tells a findings DB that can't be read from one that is still empty. A nightly run stores its findings before it
+    makes packs of them, so a nightly pack came from a stored scan; a history row has a scan persistence only when its
+    build read scans. A first scan that found nothing leaves neither."""
+    if n := sum(p.kind == "nightly" and bool(p.run_id) for p in packs):
+        return f"{n} pack{'' if n == 1 else 's'} came from a nightly scan"
+    if any(r.get("scan_persistence") is not None for r in load_history(output_dir, limit=sys.maxsize)):
+        return f"{HISTORY_NAME} has a row measured on scans"
+    return ""
+
+
 def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
     """How a refresh refused for its scan count alone works again. The person's step is named only when the build
     read some scans and passed every other check: with no scans, or no mirror history, there is nothing to accept,
-    and a refresh with no last report skips both checks."""
-    def scans(rep: dict[str, Any]) -> int:
-        try:
-            return int((rep.get("inputs") or {}).get("scans") or 0)
-        except (TypeError, ValueError):
-            return 0
-
-    had, has = scans(last or {}), scans(report)
+    and a refresh with no last report compares the new one with nothing."""
+    had, has = _scan_count(last), _scan_count(report)
     if not has * 2 < had:
         return ""
     way = f". It works again by itself once a refresh reads at least {(had + 1) // 2} scans"
     if not has or len(lost_inputs(last, report)) > 1:
         return way
+    from auditor import profile
+
+    prof = profile.active()  # without the flag the command recomputes the suite's reports
+    flag = f" --profile {shlex.quote(str(prof.dir))}" if prof else ""
     return (f"{way}. Only if a person has confirmed the drop is real: move {REPORT_NAME} out of the reports folder, "
-            "keep it, and run `ai-audit trust recompute`. Until that succeeds there is no trust report, so tags are "
-            "refused and the trust pages are empty; ranks and the history stay as they are. If it fails, move the "
-            "file back")
+            f"keep it, and run `ai-audit{flag} trust recompute`. Until that succeeds there is no trust report, so tags "
+            "are refused and the trust pages are empty; ranks and the history stay as they are. If its trust_metrics "
+            "step fails, move the file back. If only another step fails, don't: the new report is written, so run the "
+            "command again")
 
 
 def measured_without_scans(row: dict[str, Any]) -> bool:
@@ -2193,7 +2215,8 @@ def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``. Raises
-    :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had."""
+    :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had, or read no
+    scans on an install that has scanned (:func:`scanned_before`), whether or not there is a last report."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     items: list[dict[str, Any]] = []
     fidelity: list[dict[str, Any]] = []
@@ -2205,6 +2228,9 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     if lost := lost_inputs(last, report):
         raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}"
                          f"{scan_drop_way_out(last, report)}")
+    if not _scan_count(report) and (seen := scanned_before(out, packs)):
+        raise LostInputs(f"trust refresh refused, nothing is written: the findings DB returned no scans, and {seen}, so "
+                         "this is not a new install. It works again by itself once a refresh reads a scan")
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 

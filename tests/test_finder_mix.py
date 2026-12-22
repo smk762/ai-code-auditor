@@ -594,6 +594,13 @@ def test_a_reply_without_its_usage_is_kept_and_charged_at_its_estimate(world, ca
     assert any(r.levelname == "ERROR" and "are missing" in r.getMessage() for r in caplog.records)
 
 
+def test_a_free_tier_reply_without_its_usage_can_be_read(world, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    world.w.replies = _unmetered
+    stats = world.night()
+    assert stats.cached_new == 120 and get_ledger().spent_by_provider().get("gemini", 0) == 0
+
+
 @pytest.mark.parametrize("one_model", [False, True])
 def test_all_the_batches_share_one_deadline(world, monkeypatch, one_model: bool) -> None:
     """M4: six hours each, one after another, is longer than the run's service may take."""
@@ -886,7 +893,9 @@ def test_a_grok_reply_without_findings_is_asked_for_once_more(world) -> None:
 
 @pytest.mark.parametrize(("reply", "answered"), [
     ("I'll open items[0] first", False), ("I'd return [] unless the helper checks it.", False),
-    ("[]", True), ("```json\n[]\n```", True), (f"Here is what I found: {REPLY}", True)])
+    ("[]", True), ("```json\n[]\n```", True),
+    ("`load()` checks it, so this is clean.\n```json\n[]\n```", True), ("I'd give ```[]``` once I've read a.py.", False),
+    ("```py\nx[0]\n```\nis next. ```json\n[]\n```", False), (f"Here is what I found: {REPLY}", True)])
 def test_brackets_in_a_sentence_are_no_answer_from_grok(world, reply: str, answered: bool) -> None:
     """The parser reads them as an array with no findings, and the unit would pass for clean."""
     world.w.grok = lambda req: (reply, "stop")
@@ -936,11 +945,68 @@ def test_a_second_ask_that_fails_leaves_the_unit_failed_and_hands_nothing_over(w
         assert a["delegated"] == n - 1
     else:
         assert a["reviewed"] == n - 1 and a["delegated"] == 0
+    why = next(w for s, w in ends if s == "failed")  # not only in the log
+    assert "no second answer: " in why and a["why"]
+    assert ("the provider refused its API key (HTTP 401)" in why) == (second == 401)
     assert a["asked_again"] == (second in (500,) or isinstance(second, requests.ReadTimeout))
     _adds_up(stats)
     tried = next(d for d in _rows("deals") for r in _rows("deal_nights")
                  if r["key"] == d["key"] and d["model"] == GROK and r["state"] == "failed")
     assert [d["model"] for d in _rows("deals") if d["unit"] == tried["unit"]] == [GROK]
+
+
+@pytest.mark.parametrize("workers", [1, 8])
+def test_no_unit_is_asked_again_once_the_nights_share_is_spent(world, monkeypatch, workers: int) -> None:
+    """Only a unit's first call was held back by the share. Calls that cost several times their estimate spend it here."""
+    share, post = 0.3, world.w.post
+    monkeypatch.setattr(br, "XAI_WORKERS", workers)
+    world.limits({"spend.finder_night_usd.xai": share})
+    spent_at_second: list[float] = []
+
+    def dear(url: str, **kw: Any) -> Any:
+        if "x.ai" in url and len(kw["json"]["messages"]) > 1:
+            spent_at_second.append(get_ledger().spent_by_provider().get("xai", 0.0))
+        resp = post(url, **kw)
+        if "x.ai" in url:
+            resp.body["usage"] = {"prompt_tokens": 1000, "completion_tokens": 20_000, "total_tokens": 21_000}
+        return resp
+
+    monkeypatch.setattr(requests, "post", dear)
+    world.w.grok = lambda req: (EARLY, "stop")
+    stats = world.night()
+    a = stats.arms[GROK]
+    assert all(s < share for s in spent_at_second) and a["asked_again"] == len(spent_at_second)
+    assert a["failed"] == a["sent"] > a["asked_again"] and "share of the night" in a["why"]
+    assert workers > 1 or (a["asked_again"], a["sent"], a["delegated"] > 0) == (1, 2, True)
+    assert any(s == "failed" and "no second answer: xai's share of the night" in w for s, w in _grok_ends(world))
+    _adds_up(stats)
+
+
+def test_an_empty_reply_is_not_sent_back(world) -> None:
+    world.w.grok = lambda req: (("\n", "stop") if len(req["messages"]) == 1 else (REPLY, "stop"))
+    a = world.night().arms[GROK]
+    second = [req["messages"] for m, _, req in world.w.sent if m == GROK and len(req["messages"]) > 1]
+    assert a["reviewed"] == a["asked_again"] == len(second) == a["dealt"] > 0
+    assert all([m["role"] for m in ms] == ["user", "user"] and ms[1]["content"] == outside_models.ASK_AGAIN for ms in second)
+
+
+def test_one_review_that_cannot_be_stored_does_not_end_the_night(world, monkeypatch) -> None:
+    from auditor.llm_cache import ReviewCache
+
+    put, broken = ReviewCache.put, [1]
+
+    def once(self: Any, key: str, model: str, text: str) -> None:
+        if model == GROK and broken:
+            broken.pop()
+            raise OSError("disk full")
+        put(self, key, model, text)
+
+    monkeypatch.setattr(ReviewCache, "put", once)
+    stats = world.night()
+    a = stats.arms[GROK]
+    assert (stats.cached_new, a["failed"], a["reviewed"], stats.errored) == (119, 1, a["dealt"] - 1, 1)
+    assert [w for s, w in _grok_ends(world) if s == "failed"] == ["its answer couldn't be stored: OSError: disk full"]
+    _adds_up(stats)
 
 
 def test_what_grok_said_is_screened_before_it_is_sent_back(world) -> None:

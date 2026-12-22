@@ -112,7 +112,8 @@ def test_a_failed_trust_build_fails_the_run_skips_the_ranks_and_the_tag_refuses(
     monkeypatch.setattr(cli, "_enforce_cli_role", lambda *a, **k: None)
     with pytest.raises(SystemExit, match="failed: trust_metrics"):
         cli.main()
-    assert "trust_metrics    FAILED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "trust_metrics    FAILED" in out and "x WAY OUT\n" in out  # printed whole too, not cut at 300 characters
     # and whatever the timers do, the tag route won't judge harm on the report the failed run left
     o = server_tag.Outcome(repo="demo", level="nightly")
     assert server_tag._fresh(o, kept, datetime.now(UTC)) is False and o.codes == ["harm_record_stale"]

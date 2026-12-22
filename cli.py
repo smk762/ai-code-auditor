@@ -4261,14 +4261,17 @@ def main() -> None:
         fixes = fix_records.load(cfg.output_dir)
         print(json.dumps(fixes, indent=2) if args.json else fix_records.render(fixes))
     elif args.command == "trust" and args.view == "recompute":
-        from auditor import trust_recompute
+        from auditor import trust_metrics, trust_recompute
 
         rep = trust_recompute.run(cfg.output_dir)
         if args.json:
             print(json.dumps(rep, indent=2, default=str))
         else:
             for name, got in rep["steps"].items():
-                print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
+                if name in rep["failed"] and got.get("error"):  # whole: a refusal ends with the way out of it
+                    print(f"{name:16} FAILED {str(got['error'])[:trust_metrics.ERROR_CHARS]}")
+                else:
+                    print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
         other = [s for s in rep["failed"] if s not in rep["blocking"]]
         if other:  # read by no tag and no rank: said, and the tags go on
             print(f"ai-audit trust recompute: failed, not blocking the tags: {', '.join(other)}", file=sys.stderr)

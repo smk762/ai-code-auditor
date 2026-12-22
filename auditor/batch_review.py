@@ -22,7 +22,7 @@ cache miss in the cache-only pass that follows, so its file counts as unreviewed
 The review may be shared between the models of a mix (``jobs.batch_review`` in ``config/models.yaml``, #1636). Each
 uncached unit is dealt to one of them (``auditor/job_models.py``) and the deal is recorded with its review key
 (``ReviewCache.add_deals``, sent or not; ``add_deal_nights`` says how each night ended for it). Claude models get a Message Batch each, Google's a Gemini batch each, xAI's one call per
-unit (``auditor/outside_models.py``).
+unit, or two (``auditor/outside_models.py``).
 
 A model that is out for the night (budget or credit spent, no key, offline: ``auditor/model_outage.py``) hands the units
 it has not sent to the others (``job_models.delegate``), which review them the same night after their own. Which units
@@ -198,7 +198,8 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
     def charge_estimate(key: str) -> None:
         usd = held.get(_hold_key(batch_id, key), 0.0)
         out = int(output_tokens(model))  # as many as a review has, so the lane's measured mean stays what it was
-        rest = max(0.0, usd - cost_usd(model, 0, out, batch=True)) / cost_usd(model, 1_000_000, 0, batch=True) * 1e6
+        price = cost_usd(model, 1_000_000, 0, batch=True)  # 0 on a free tier
+        rest = max(0.0, usd - cost_usd(model, 0, out, batch=True)) / price * 1e6 if price else 0
         stats.cost_usd += ledger.record(lane, model, int(rest), out, batch=True, key=f"batch:{batch_id}:{key}",
                                         note=f"{notes.get(key, '')} (no usage in the reply, estimate)")
 
@@ -910,18 +911,18 @@ def _gemini_parts(mine: list[_Candidate]) -> list[list[dict[str, Any]]]:
     return [p for p in parts if p]
 
 
-_FENCED = re.compile(r"\A```\w*\s(.*)```\Z", re.DOTALL)
+_FENCED_NOTHING = re.compile(r"```\w*\s*\[\s*\]\s*```\Z")
 
 
 def _grok_answered(text: str, unit: CodeUnit) -> bool:
-    """Whether a Grok reply is a review: it holds a finding, or it is an empty array and nothing else. The parser also
-    takes the brackets in "I'll open items[0] first" for an array, and an early stop would pass for a clean unit."""
-    if _parse_findings_json(text, unit):
+    """Whether a Grok reply is a review: it holds a finding, or it is an empty array: nothing else, or in the one
+    code block, which ends the reply. The parser also takes the brackets in "I'll open items[0] first" for an array, and
+    an early stop would pass for a clean unit."""
+    if found := _parse_findings_json(text, unit):
         return True
     whole = text.strip()
-    if fenced := _FENCED.match(whole):
-        whole = fenced[1]
-    return "".join(whole.split()) == "[]"
+    return found is not None and ("".join(whole.split()) == "[]" or (
+        whole.count("```") == 2 and bool(_FENCED_NOTHING.search(whole))))
 
 
 def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
@@ -944,19 +945,35 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
         logger.warning("batch prefetch: %s is %s, others take over its units: %s", arm.model, reason, why)
         lock.notify_all()
 
+    def share_left(arm: Reviewer) -> bool:
+        """With the lock held: whether the model may make a call now, once what the calls under way cost is known. The
+        share is compared with what calls cost, not with their estimates."""
+        while not stop and review_arms.night_left("xai", LANE) <= 0:
+            if active:
+                lock.wait()
+            else:
+                out(arm, model_outage.EXHAUSTED, "xai's share of the night (spend.finder_night_usd.xai) is used up")
+        return not stop
+
+    def refuse_second(arm: Reviewer) -> str:
+        """Why a unit isn't asked again, or "". Its first call is over, so while it waits it isn't one under way."""
+        nonlocal active, ended
+        with lock:
+            active -= 1
+            ended += 1
+            lock.notify_all()
+            try:
+                return "" if share_left(arm) else night.purse.out[arm.provider][1]
+            finally:
+                active += 1
+
     def call(c: _Candidate) -> outside_models.XaiReview | None:
         """The answer, or None when the model is out before *c* was sent. Each call holds a high estimate while it runs, many
         times what most cost, so a budget is spent only once it refuses a call with no other under way."""
         nonlocal active, ended
         while True:
             with lock:
-                while not stop and review_arms.night_left("xai", LANE) <= 0:  # what the calls cost, not their estimates
-                    if active:
-                        lock.wait()
-                    else:
-                        out(c.arm, model_outage.EXHAUSTED,
-                            "xai's share of the night (spend.finder_night_usd.xai) is used up")
-                if stop:
+                if not share_left(c.arm):
                     return None
                 active += 1
                 before = ended
@@ -965,7 +982,8 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             try:
                 return outside_models.xai_review(c.arm.model, c.arm.effort, c.unit.repo, c.prompt, lane=LANE,
                                                  note=c.unit.repo, review_key=c.key,
-                                                 readable=lambda text: _grok_answered(text, c.unit))
+                                                 readable=lambda text: _grok_answered(text, c.unit),
+                                                 refuse_second=lambda: refuse_second(c.arm))
             except BudgetExceeded as exc:  # refused here, before it was sent
                 refusal = exc
             finally:
@@ -1006,8 +1024,13 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                     out(c.arm, reason, why)
             return
         ok = _grok_answered(got.text, c.unit)
+        why = "" if ok else UNREADABLE
         if ok:
-            night.cache.put(c.key, c.arm.model, got.text)
+            try:
+                night.cache.put(c.key, c.arm.model, got.text)
+            except Exception as exc:  # this review is lost, not the night's others
+                logger.error("batch prefetch: a review by %s could not be stored", c.arm.model, exc_info=True)
+                ok, why = False, f"its answer couldn't be stored: {type(exc).__name__}: {str(exc)[:200]}"
         with lock:
             if not stop:
                 failures = 0
@@ -1016,13 +1039,16 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             stats.cost_usd += got.usd
             arm.asked_again += got.asked_again
             again = "asked again" if got.asked_again else ""
-            night.ends[c.key] = ("reviewed", again) if ok else ("failed", UNREADABLE + (f", {again}" if again else ""))
+            no_second = f"no second answer: {got.no_second}" if got.no_second else ""
+            arm.why = arm.why or no_second
+            night.ends[c.key] = ("reviewed" if ok else "failed", ", ".join(w for w in (why, again, no_second) if w))
             if ok:
                 arm.reviewed += 1
                 stats.cached_new += 1
             else:
                 arm.failed += 1
-                stats.parse_failed += 1
+                stats.parse_failed += why == UNREADABLE
+                stats.errored += why != UNREADABLE
 
     with ThreadPoolExecutor(max_workers=XAI_WORKERS) as pool:
         list(pool.map(one, sorted(mine, key=lambda c: c.unit_id)))

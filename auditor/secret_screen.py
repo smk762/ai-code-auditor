@@ -9,7 +9,8 @@ it is about to send, at the last step before the send (#759 task 1):
 - ``wiki.ask._anthropic`` (the ask box on Anthropic) and ``scripts/repo_readiness.py --llm``;
 - ``conductor.llm.completion`` (conductor and workers, code review) and ``conductor.llm.tool_turn`` (the hunter loop);
 - ``wiki.batch.BatchRunner`` (wiki notes, drafts and verification, batch and sync);
-- ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``;
+- ``outside_models.OutsideClient.complete``, ``GeminiBatches.request`` and ``xai_review``, ``prose_rules`` and the
+  fix loop's ``Chat.turn``;
 - the evals' own clients: ``scripts/model_eval.py`` ``request_params`` and ``call_with_mirror`` (the prompt gate, and
   ``model_eval_round2``, ``judge_eval``, ``hunter_eval``'s judge and ``overflow_eval``, which call them),
   ``scripts/wiki_eval.py`` ``call``, and ``auditor/fixer_proxy.py`` (the fixer eval's requests, on the way out).

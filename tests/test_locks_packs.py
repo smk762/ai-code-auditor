@@ -1,10 +1,13 @@
 """Regression tests for auditor/locks.py (atomic release, TTL renewal, release errors)."""
 from __future__ import annotations
 
+import contextlib
 import time
+from types import SimpleNamespace
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from auditor import locks
 
@@ -82,6 +85,27 @@ def test_redis_error_on_release_does_not_mask_the_body_exception(fake):
         with locks.pipeline_lock("nightly"):
             fake.fail_release = True
             raise ValueError("real failure")
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("held_by", ["nobody", "another"])
+def test_a_set_whose_reply_is_lost_leaves_no_lock_behind(fake, monkeypatch, required, held_by):
+    """Redis took the key, but the run never learned it: every other run was refused until the TTL ended."""
+    if held_by == "another":
+        fake.store["ai_audit_lock:nightly"] = b"other"
+    take = fake.set
+
+    def lost(*a, **kw):
+        take(*a, **kw)
+        raise RedisTimeoutError("Timeout reading from socket")
+
+    monkeypatch.setattr(fake, "set", lost)
+    monkeypatch.setattr(locks, "get_settings", lambda: SimpleNamespace(redis_url="redis://x", redis_lock_required=required))
+    left = {"ai_audit_lock:nightly": b"other"} if held_by == "another" else {}
+    with pytest.raises(RedisTimeoutError) if required else contextlib.nullcontext():
+        with locks.pipeline_lock("nightly"):
+            assert fake.store == left  # and not only once the body is done
+    assert fake.store == left
 
 
 def test_redis_error_on_release_does_not_fail_a_successful_run(fake):

@@ -358,10 +358,19 @@ def tool_turn(
     }
     if effort:
         kwargs["output_config"] = {"effort": effort}
-    if outside:  # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
+    if outside:
+        import requests
+
+        # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
         chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
-        with ledger.hold(lane, cost_usd(name, int(chars / 3.5), max_tokens), model=name):
-            resp = client.messages.create(**kwargs)
+        guess = int(chars / 3.5)
+        with ledger.hold(lane, cost_usd(name, guess, max_tokens), model=name):
+            try:
+                resp = client.messages.create(**kwargs)
+            except requests.ReadTimeout:  # sent, so it may be billed: charged as held
+                ledger.record_usage_or_refuse(lane, name, {"input_tokens": guess, "output_tokens": max_tokens},
+                                              note=f"{note} (timed out, estimate)")
+                raise
             return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
     resp = client.messages.create(**kwargs)
     cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
