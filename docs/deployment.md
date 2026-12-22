@@ -199,6 +199,28 @@ What the figures mean:
   balance: take a new one.
 - Promotional credit is already taken off the net bill. Its own remaining balance isn't tracked.
 
+## A separate user for interactive agents
+
+An agent started in an editor or a terminal can read whatever the account it runs in can. In yours that includes
+`.env`, the token store and a GitHub login that may bypass the merge rules. Give agents an account of their own:
+
+1. **User.** `sudo adduser --disabled-password --comment "Coding agents" agent`, with your SSH public key in its
+   `authorized_keys`. Add it to no other group: `docker` and `sudo` both amount to root.
+2. **GitHub.** A machine account with write access, never admin, logged in there with `gh auth login`.
+3. **Tokens.** Its own `~/.config/argus/suite.env` (mode 600) with only the `AUDIT_WORK_*` lines and
+   `AI_AUDIT_PUBLIC_BASE_URL`. Leave out the shared token and the provider keys, and don't copy your
+   `~/.claude/settings.json`.
+4. **Editor.** Open its remote window as that user, with SSH agent forwarding and Git credential sharing turned off.
+5. **Its own checkouts.** Never run git as yourself in them: a repo's config can name commands for git to run.
+
+Then prove it, as that user, from the terminal the agents will use:
+
+```bash
+ai-audit agent-user check --owner <your user> --repo <owner>/<name>
+```
+
+It exits 1 while anything is open, and says what to change. `auditor/agent_user.py` lists what it doesn't cover.
+
 ## Audit profiles
 
 A profile audits a repo set apart from the one in `config/`: a client's repo, a side project, anything whose findings
