@@ -179,6 +179,39 @@ def test_a_version_with_no_cpu_build_gets_the_usual_install(tmp_path, cpu_on, co
     assert "no CPU build" in caplog.text
 
 
+def test_a_torch_package_another_dependency_brings_gets_the_env_built_the_usual_way(tmp_path, cpu_on, confined,
+                                                                                       monkeypatch, caplog):
+    """The project pins torch and names no torchvision, but a package it needs does. PyPI's torchvision doesn't
+    import beside a CPU torch, so that env is built again without the CPU step."""
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(list(cmd))
+        if "-r" in cmd and len(seen) == 2:   # the usual install after the CPU step: a dependency's torchvision
+            site = next((tmp_path / "cache").glob("vision-*/lib/python*/site-packages"))
+            (site / "torchvision-0.24.1.dist-info").mkdir()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    root = _project(tmp_path / "vision", "torch==2.9.1", "timm==1.0.22")
+    with caplog.at_level("WARNING"):
+        python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert err == "" and python is not None
+    assert ["--no-deps" in c for c in seen] == [True, False, False]   # the CPU step, the install, the install again
+    assert not list(python.parent.parent.glob("lib/python*/site-packages/torchvision-*"))   # in a fresh env
+    assert "torchvision came from the usual index" in caplog.text
+
+
+def test_only_a_companion_the_cpu_step_did_not_install_beside_a_cpu_torch_counts(tmp_path) -> None:
+    site = tmp_path / "lib" / "python3.12" / "site-packages"
+    for name in ("torch-2.9.1+cpu", "torchaudio-2.9.1+cpu", "torchvision-0.24.1", "torchcodec-0.9.1"):
+        (site / f"{name}.dist-info").mkdir(parents=True)
+    assert validator.usual_torch_companions(tmp_path, ["torch==2.9.1", "torchaudio==2.9.1"]) == ["torchvision"]
+    assert validator.usual_torch_companions(tmp_path, ["torch==2.9.1", "torchaudio==2.9.1", "torchvision==0.24.1"]) == []
+    assert validator.usual_torch_companions(tmp_path, ["torchaudio==2.9.1"]) == []   # torch has its usual build
+    assert validator.usual_torch_companions(tmp_path, []) == []
+
+
 def test_a_uv_env_keeps_no_uv_cache_in_the_cache_dir(tmp_path, runs, monkeypatch):
     """uv's cache can't be trimmed a file at a time, so each build has its own and takes it away."""
     from tests.test_test_python import _proj

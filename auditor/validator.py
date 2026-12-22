@@ -1152,6 +1152,18 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
     return sorted(f"{name}=={version}" for name, version in exact.items())
 
 
+def usual_torch_companions(venv: Path, cpu_pins: list[str]) -> list[str]:
+    """torchaudio and torchvision installed in *venv* from the usual index although torch has its CPU build
+    (*cpu_pins* names torch but not them): another package's dependency, which :func:`torch_cpu_pins` can't see in
+    the project's own lines. PyPI's Linux builds of both load ``libtorch_cuda.so``, so beside a CPU torch they
+    don't import (torchvision 0.24.1 beside torch 2.9.1+cpu, 2026-12-22). Only directory names are read."""
+    took_cpu = {pin.split("==", 1)[0] for pin in cpu_pins}
+    if "torch" not in took_cpu:
+        return []
+    return sorted(name for name in ("torchaudio", "torchvision") if name not in took_cpu
+                  and any((venv / "lib").glob(f"python*/site-packages/{name}-*.dist-info")))
+
+
 def _uv() -> str:
     import sys
 
@@ -1238,7 +1250,8 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         shutil.rmtree(scratch, ignore_errors=True)
         scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
-        try:
+
+        def new_venv() -> None:
             if minor == here:
                 subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True,
                                text=True, timeout=120)
@@ -1252,6 +1265,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                        # file as pip's is, and all it saves here is fetching pip for --seed
                                        UV_CACHE_DIR=str(scratch / "uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+
+        try:
+            new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
             # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
             # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
@@ -1286,6 +1302,15 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                     logger.warning("no CPU build of %s for %s; installing the default builds: %s",
                                    ", ".join(cpu_pins), venv.name, (exc.stderr or "").strip()[-300:])
             proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
+            if cuda_built := usual_torch_companions(venv, cpu_pins):
+                # Another package brought a torch package the project doesn't name, in PyPI's build, which doesn't
+                # import beside a CPU torch. The env is built again as it was before the CPU step existed.
+                logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
+                               "builds instead", venv.name, ", ".join(cuda_built))
+                shutil.rmtree(venv)
+                new_venv()
+                proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                         env=pip_env)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
