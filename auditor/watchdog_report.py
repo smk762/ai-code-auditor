@@ -36,7 +36,8 @@ def public_rows(rows: list[dict[str, Any]], *, since: dict[str, str] | None = No
         if (got := private.get(row["name"])) is None:
             continue
         status = next((s for s in ("fail", "warn") if any(r["status"] == s for r in got)), "ok")
-        step = "" if status == "ok" else f"Sign in, or run ai-audit watchdog --only {row['name']} on the host, to see why"
+        step = "" if status == "ok" else (f"Run ai-audit watchdog --only {row['name']} on the host to see why, or read "
+                                          "/audit/watchdog.json with the API token")
         began = "" if status == "ok" else (since or {}).get(row["name"]) or min(
             (str(r["since"]) for r in got if r["status"] == status and r.get("since")), default="")
         says = f"{PRIVATE_FAMILIES[row['name']]} {_PUBLIC_SAYS[status]}"

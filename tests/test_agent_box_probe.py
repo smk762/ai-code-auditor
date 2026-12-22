@@ -240,6 +240,18 @@ def test_the_network_property_is_judged_only_on_host_ports_a_container_can_reach
     assert targets(lambda ip, port: False)[1] == [] and targets(None)[1] == []  # nothing open, or no control container
 
 
+def test_a_host_address_that_does_not_answer_the_host_is_not_left_out(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(probe, "_reaches", lambda ip, port: ip == "192.0.2.10")
+    docker = FakeDocker(GOOD)
+    probe.run_probe(_cfg(tmp_path), run=docker)
+    args = json.loads(docker.run_argv[-1])
+    assert args["host_ips"] == ["192.0.2.10", "198.51.100.1"] and {ip for ip, _ in args["targets"]} == {"192.0.2.10"}
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: False)
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
+    assert inner.lan(args) == "error"  # the gateway was never shown to have an open port
+    assert LISTENING("fd00::1") == []  # an IPv6 gateway stops no probe
+
+
 def test_the_script_says_couldnt_try_when_no_host_port_is_known_to_be_open(tmp_path: Path, monkeypatch) -> None:
     tried: list[tuple[str, int]] = []
     monkeypatch.setattr(inner, "_connects", lambda ip, port: tried.append((ip, port)))
@@ -393,6 +405,20 @@ def test_what_could_not_be_tried_is_tried_again_hourly_but_not_for_ever(tmp_path
     for hour in range(1, 5):
         nightly(hour, _report("fail", lan="fail"))
     assert runs == [1]
+
+
+def test_a_retry_that_could_not_try_a_failed_property_does_not_hide_it(tmp_path: Path) -> None:
+    def nightly(hour: int, report: dict) -> dict:
+        return probe.nightly(tmp_path, now=T0 + hour * 3600, probe=lambda: report, current=lambda: "fp1")
+
+    probe.write(_report("fail", lan="fail", direct="unprobed"), tmp_path)
+    got = nightly(1, _report("unprobed", at=T0 + 3600))
+    assert (got["properties"]["lan"], got["retries"]) == ("fail", 1)
+    got = nightly(2, _report("fail", at=T0 + 7200, lan="unprobed"))
+    assert (got["properties"]["lan"], got["properties"]["direct"], got["retries"]) == ("fail", "pass", 2)
+    # one that was tried again and held is no longer failing
+    probe.write(_report("fail", lan="fail", direct="unprobed"), tmp_path)
+    assert nightly(1, _report(at=T0 + 3600))["status"] == "pass"
 
 
 def test_a_changed_docker_run_is_probed_at_once(tmp_path: Path, monkeypatch) -> None:
