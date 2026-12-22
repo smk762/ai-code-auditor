@@ -36,7 +36,7 @@ from typing import Any, Callable
 
 from argus_cortex.limits import read_response
 
-from auditor import http_open, linchpin
+from auditor import check_runs, http_open, linchpin
 from auditor.pr_model import (
     WAITING,
     Blocker,
@@ -77,7 +77,7 @@ query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $w
         commits(last: 1) { nodes { commit { statusCheckRollup { state
           contexts(first: 50) { nodes {
             __typename
-            ... on CheckRun { name conclusion status detailsUrl }
+            ... on CheckRun { name conclusion status detailsUrl """ + check_runs.RUN_FIELDS + """ }
             ... on StatusContext { context state targetUrl }
           } }
         } } } }
@@ -157,18 +157,16 @@ def _checks(node: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
     pending = 0
     commits = ((node.get("commits") or {}).get("nodes") or [])
     rollup = ((commits[0].get("commit") or {}).get("statusCheckRollup") or {}) if commits else {}
-    for c in ((rollup.get("contexts") or {}).get("nodes") or []):
+    for c in check_runs.current((rollup.get("contexts") or {}).get("nodes")):
         if c.get("__typename") == "CheckRun":
-            concl = (c.get("conclusion") or "").upper()
-            if concl in ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+            if check_runs.is_red(c):
                 failed.append({"name": c.get("name") or "check", "url": c.get("detailsUrl") or ""})
             elif (c.get("status") or "").upper() != "COMPLETED":
                 pending += 1
         else:
-            st = (c.get("state") or "").upper()
-            if st in ("FAILURE", "ERROR"):
+            if check_runs.is_red(c):
                 failed.append({"name": c.get("context") or "status", "url": c.get("targetUrl") or ""})
-            elif st in ("PENDING", "EXPECTED"):
+            elif check_runs.pending(c):
                 pending += 1
     return failed, pending
 

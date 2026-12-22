@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import pr_fixes, pr_labels, pre_merge_review, untrusted, work
+from auditor import check_runs, pr_fixes, pr_labels, pre_merge_review, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -133,7 +133,7 @@ _VIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     labels(first: 50) { nodes { name } }
     commits(last: 100) { nodes { commit { messageHeadline messageBody
       statusCheckRollup { contexts(first: 100) { nodes { __typename
-        ... on CheckRun { name status conclusion }
+        ... on CheckRun { name status conclusion """ + check_runs.RUN_FIELDS + """ }
         ... on StatusContext { context state } } } } } } }
   } }
 }"""
@@ -184,7 +184,7 @@ def state_of(view: Mapping[str, Any]) -> str:
     if view.get("isDraft"):
         return "draft"
     if st == "red" and pack_loop.review_only(dict(view)):
-        return "pending" if any(pack_loop._pending(c) for c in view.get("statusCheckRollup") or []) else "review"
+        return "pending" if any(check_runs.pending(c) for c in view.get("statusCheckRollup") or []) else "review"
     return st
 
 
