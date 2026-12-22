@@ -115,10 +115,19 @@ def mark_ready(entry: Path, text: str) -> None:
     Raises ``OSError`` when it can't; the env is then not ready."""
     ready = entry / ".ready"
     ready.unlink(missing_ok=True)
-    # Created here or not at all, and written through its descriptor.
-    fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    tmp = entry / f".ready.tmp-{secrets.token_hex(8)}"
+    # Created here or not at all, written through its descriptor, and moved into place only once complete.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, ready)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
     _building(entry).unlink(missing_ok=True)
 
 
