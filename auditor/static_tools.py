@@ -210,7 +210,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
 # Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
 # bandit's defaults.
-DEFAULT_BANDIT_TESTS = "B105,B106,B108,B113,B602"
+DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602"
 # Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
 # closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
 # goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with
@@ -222,7 +222,10 @@ BANDIT_LEFT_OUT: dict[str, str] = {
     "B608": ("0 of 88 packs was a real injection path (64 wontfix, 2 hardening-only fixes, 22 open; 2026-12-08): it "
              "flags any SQL-looking f-string, HTML included; semgrep's formatted-sql-query still flags formatted SQL"),
     "B107": ("0 of 15 packs was real (13 wontfix, 2 open, 0 resolved; 2026-12-16, #653): every hit is an empty "
-             "`token: str = \"\"` default meaning no token; B105 and B106 still flag hard-coded passwords"),
+             "`token: str = \"\"` default meaning no token; B106 still flags a hard-coded password argument"),
+    "B105": ("0 of 44 packs was a hard-coded password (21 wontfix, 19 open, 1 waiver, 3 obsolete; 2026-12-22, #653): "
+             "the hits are env var, header and file names, messages and regexes; B106 still flags a hard-coded "
+             "password argument and the committed-credential scan flags real keys"),
 }
 _BANDIT_SKIP_DIRS = "*/node_modules/*,*/.venv/*,*/venv/*,*/.git/*"
 
