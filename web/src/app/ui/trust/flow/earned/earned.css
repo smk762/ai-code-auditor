@@ -20,7 +20,6 @@
 .earned-bar i.unproven, .flow-key i.e-unproven { background: var(--text-muted); opacity: .45; }
 .earned-bar i.earlier, .flow-key i.e-earlier { background: var(--text-muted); opacity: .2; }
 .flow-key i.e-harm { background: var(--critical); }
-.flow-key i.e-run { background: var(--text-secondary); }
 .earned-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
 .earned-split h4 { margin: 0 0 4px; } .earned-split p { margin: 0; color: var(--text-secondary); }
 @media (max-width: 640px) {
