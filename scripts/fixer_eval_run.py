@@ -269,6 +269,8 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
 def image_id() -> str:
     r = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True,
                        check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"docker image inspect {IMAGE} failed: {(r.stderr or '').strip()}")
     return r.stdout.strip()
 
 

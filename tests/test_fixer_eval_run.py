@@ -100,3 +100,14 @@ def test_docker_commands_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPat
     fr.up(_args(tmp_path), "claude-opus-5-5")
     assert fr.image_id() == "sha256:abc"
     assert seen and all(t is not None and t > 0 for _, t in seen), seen
+
+
+def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-7c1f5cc855: a failed docker image inspect must not return an empty id."""
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="Error: No such image: fixer-eval:pinned\n")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="No such image"):
+        fr.image_id()
