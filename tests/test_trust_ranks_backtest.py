@@ -101,3 +101,9 @@ def test_the_default_is_the_shipped_rule_and_the_others_stay_options(monkeypatch
     monkeypatch.setattr(bt, "report", lambda *a, **k: seen.append("compare") or {})
     assert bt.main(["out", "--json", *argv]) == 0
     assert seen == [ran]
+
+
+@pytest.mark.parametrize("bad_rule", ["Pr", "merge", "unknown", ""])
+def test_bound_rejects_unknown_rule(bad_rule: str) -> None:
+    with pytest.raises(ValueError, match="unknown rule"):
+        bt.bound(60, bad_rule)
