@@ -526,8 +526,21 @@ class Chat:
             kept["tool_calls"] = calls
         self.messages.append(kept)
         self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
-                           "calls": len(calls)})
+                           "calls": len(calls), **({} if calls else {"shape": _reply_shape(data)})})
         return kept
+
+
+def _reply_shape(data: dict[str, Any]) -> str:
+    """What a reply that called no tool was made of: its finish reason and the message's fields that hold something
+    (names only, never their text). A provider that moves its tool calls to another field leaves this trace, and
+    ``auditor/error_signatures.py`` tells a person of a shape it hasn't seen."""
+    def names(d: Any) -> str:
+        return ",".join(sorted(str(k)[:30] for k, v in d.items() if v)[:8]) if isinstance(d, dict) else ""
+
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return f"no choices top={names(data)}"
+    return f"finish={str(choices[0].get('finish_reason'))[:30]} keys={names(choices[0].get('message'))}"
 
 
 # ── a session: the model's tool calls until something ends it ────────────────
