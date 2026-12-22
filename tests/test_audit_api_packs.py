@@ -134,6 +134,7 @@ class _FakeProc:
         self.returncode = -9
 
     def wait(self, timeout=None):
+        self.waits = [*getattr(self, "waits", []), timeout]
         return self.returncode
 
     def communicate(self):
@@ -187,6 +188,7 @@ def test_child_is_killed_when_communicate_raises(monkeypatch: pytest.MonkeyPatch
     except MemoryError:
         pass
     assert procs[0].killed
+    assert procs[0].waits and None not in procs[0].waits  # #1146: the reap after the kill is bounded
     assert audit_api._active_process is None and audit_api._active_run_id is None
 
 
