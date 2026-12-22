@@ -17,8 +17,8 @@ from auditor.config import RepoConfig
 from auditor.llm_cache import ReviewCache
 from auditor.model_registry import REGISTRY
 from auditor.spend_ledger import get_ledger
+from tests import test_finder_mix
 from tests.test_comparisons import _imports
-from tests.test_finder_mix import world  # noqa: F401 - a fixture
 
 OPUS, OPUS6, GROK, NEON = "claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon"
 DAY = 86400.0
@@ -330,7 +330,6 @@ def test_the_route_serves_the_stored_report_in_its_shape(nights: Nights, monkeyp
     import auditor.audit_api as api
     from auditor.api_models.trust import Finders
 
-    monkeypatch.setattr(api, "_output_dir", lambda: str(nights.out))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(nights.out))
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(nights.path))
     client = TestClient(api.app)
@@ -398,7 +397,10 @@ def test_the_cli_only_prices_the_sample(capsys: pytest.CaptureFixture[str], monk
 
 # ── on what the batch review itself records ──────────────────────────────────
 
-def test_a_real_night_of_the_mix_reads_back_unit_by_unit(world: SimpleNamespace, tmp_path: Path) -> None:  # noqa: F811
+world = test_finder_mix.world  # the fixture
+
+
+def test_a_real_night_of_the_mix_reads_back_unit_by_unit(world: SimpleNamespace, tmp_path: Path) -> None:
     """The real prefetch, cache-only pass and pack writer; only the providers are fakes. Every unit gets one LOW finding."""
     from auditor.agent_pack import emit_packs_from_findings
     from auditor.llm_client import LLMClient

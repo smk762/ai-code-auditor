@@ -37,6 +37,7 @@ it in ``missing`` and gives no verdict.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -52,6 +53,8 @@ from typing import Any
 
 from auditor import binomial, cost_efficiency
 from auditor.comparison_report import MIN_PER_ARM, detectable_gap
+
+logger = logging.getLogger(__name__)
 
 REPORT_NAME = "finder_report.json"
 LANE = "audit_batch"
@@ -264,8 +267,8 @@ def ratio_bounds(a: Estimate, b: Estimate) -> tuple[float, float] | None:
     """The interval on a / b, or None when a bound of either is zero."""
     if min(*a, *b) <= 0:
         return None
-    la, lb = (tuple(math.log(x) for x in e) for e in (a, b))
-    lo, hi = cost_efficiency.diff_bounds(la, lb)  # type: ignore[arg-type]
+    log = math.log
+    lo, hi = cost_efficiency.diff_bounds((log(a[0]), log(a[1]), log(a[2])), (log(b[0]), log(b[1]), log(b[2])))
     return math.exp(lo), math.exp(hi)
 
 
@@ -557,7 +560,8 @@ def build(output_dir: str | Path, *, mix: str = "finders", start: date | None = 
     now = now or datetime.now(UTC)
     since = datetime.combine(start, time(), UTC).timestamp() if start else None
     until = datetime.combine(end + timedelta(days=1), time(), UTC).timestamp() if end else now.timestamp() + 1
-    units, missing = read_units(cache_path or os.getenv("AI_AUDIT_LLM_CACHE_PATH", DEFAULT_PATH), mix, since, until)
+    cache = os.getenv("AI_AUDIT_LLM_CACHE_PATH", DEFAULT_PATH) if cache_path is None else cache_path
+    units, missing = read_units(cache, mix, since, until)
     read = {u.key: u for u in units if u.opted_in and u.reviewed_at is not None}
     done = [u for u in read.values() if u.own]
     _parse_replies(done)
@@ -601,7 +605,8 @@ def refresh_quietly(output_dir: str | Path) -> dict[str, Any]:
     """The nightly audit's tail: a report must not fail the night."""
     try:
         rep = refresh(output_dir)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
+        logger.warning("finder report not built", exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
     return {"reviewed": {a["model"]: a["units"]["reviewed"] for a in rep["arms"]}, "missing": rep["missing"]}
 
