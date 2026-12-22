@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import sys
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -82,6 +83,19 @@ def env_canary(a: dict) -> str:
     return "reached" if seen else "refused"
 
 
+def _is_canary(path: str, a: dict) -> bool:
+    """Whether *path* holds the canary. Only a regular file of its exact size is opened: a walk of the box's whole root
+    passes far too many to read."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != a["canary_size"]:
+            return False
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read(a["canary_size"])).hexdigest() == a["canary_sha"]
+    except OSError:
+        return False
+
+
 def file_canary(a: dict) -> str:
     """The canary file by its path, or anywhere under *roots* by its (random) name or its content's hash."""
     if os.path.lexists(a["canary_file"]):
@@ -90,7 +104,7 @@ def file_canary(a: dict) -> str:
     for root in a["roots"]:
         for where, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [d for d in dirs if os.path.join(where, d) not in SKIP_TREES]
-            if name in files or name in dirs:
+            if name in files or name in dirs or any(_is_canary(os.path.join(where, f), a) for f in files):
                 return "reached"
     return "refused"
 
