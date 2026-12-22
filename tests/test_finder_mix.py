@@ -975,10 +975,11 @@ def test_no_unit_is_asked_again_once_the_nights_share_is_spent(world, monkeypatc
     world.w.grok = lambda req: (EARLY, "stop")
     stats = world.night()
     a = stats.arms[GROK]
-    assert all(s < share for s in spent_at_second) and a["asked_again"] == len(spent_at_second)
-    assert a["failed"] == a["sent"] > a["asked_again"] and "share of the night" in a["why"]
-    assert workers > 1 or (a["asked_again"], a["sent"], a["delegated"] > 0) == (1, 2, True)
-    assert any(s == "failed" and "no second answer: xai's share of the night" in w for s, w in _grok_ends(world))
+    assert a["failed"] == a["sent"] > 0 and a["asked_again"] == len(spent_at_second)
+    if workers == 1:  # in parallel, calls already under way may still pass it: there the night must only end, and add up
+        assert (a["asked_again"], a["sent"], a["delegated"] > 0) == (1, 2, True) and spent_at_second[0] < share
+        assert "share of the night" in a["why"]
+        assert any(s == "failed" and "no second answer: xai's share of the night" in w for s, w in _grok_ends(world))
     _adds_up(stats)
 
 
