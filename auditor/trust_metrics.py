@@ -102,7 +102,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "trust.json"
 HISTORY_NAME = "trust_history.jsonl"
-ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (_scan_drop_way_out)
+ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (scan_drop_way_out)
 BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
@@ -2109,7 +2109,7 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
     return out
 
 
-def _scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
+def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
     """How a refresh refused for its scan count alone works again. The person's step is named only when the build
     read some scans and passed every other check: with no scans, or no mirror history, there is nothing to accept,
     and a refresh with no last report skips both checks."""
@@ -2195,7 +2195,7 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     last = load_report(out)
     if lost := lost_inputs(last, report):
         raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}"
-                         f"{_scan_drop_way_out(last, report)}")
+                         f"{scan_drop_way_out(last, report)}")
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 

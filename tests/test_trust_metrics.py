@@ -706,12 +706,12 @@ def test_a_refused_scan_drop_names_the_way_out_and_the_way_out_works(tmp_path: P
 def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm() -> None:
     last = {"inputs": {"scans": 32}, "pack_commits": {"commits": 5}}
     mirrors_read = {"pack_commits": {"commits": 5}}
-    assert "a person has confirmed" in tm._scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
+    assert "a person has confirmed" in tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
     # no scans at all, or the mirrors' history lost too: not a measurement, and with no last report nothing would check
     for lost in ({"inputs": {"scans": 0}} | mirrors_read, {"inputs": {"scans": 15}}):
-        way = tm._scan_drop_way_out(last, lost)
+        way = tm.scan_drop_way_out(last, lost)
         assert "at least 16 scans" in way and "person" not in way
-    assert tm._scan_drop_way_out(last, {"inputs": {"scans": 32}}) == ""  # only the mirrors were lost
+    assert tm.scan_drop_way_out(last, {"inputs": {"scans": 32}}) == ""  # only the mirrors were lost
 
 
 def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
