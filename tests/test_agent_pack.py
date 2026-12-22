@@ -914,8 +914,69 @@ def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan
     other = "checked this file: the comparison is intentional"
     resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": other})
     assert resp.status_code == 200, resp.text
-    rows = [_json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()]
+    # unparseable lines are kept by the rewrite; only JSON rows are the window filter's business
+    rows = [_json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.startswith("{")]
     assert {r["pack"] for r in rows} == {"pack-other", "pack-new"}
+
+
+def test_wontfix_log_rewrite_keeps_unparseable_lines_under_its_lock(tmp_path: Path, monkeypatch):
+    """A status write rewrites the bulk-wontfix log. Lines this version cannot parse (a partial append,
+    a row with no usable ``at``) used to be deleted with the expired rows, and the read-filter-rewrite
+    held no lock of its own, so an append landing in the gap was replaced away."""
+    import fcntl
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    from auditor.agent_pack import BULK_WONTFIX_HOURS, atomic_write_text
+
+    for pid in ("pack-seed", "pack-new"):
+        write_pack(_mk_pack(pid), tmp_path)
+    rebuild_index(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    seed = "checked the seed pack: the window filter is the only drop"
+    assert client.post("/audit/packs/pack-seed/status", json={"status": "wontfix", "note": seed}).status_code == 200
+    log = next(p for p in (tmp_path / "agent_packs").iterdir() if p.name.endswith(".jsonl"))
+    now = datetime.now(UTC)
+    recent = {"at": now.isoformat(), "key": "kept", "pack": "pack-kept"}
+    expired = {"at": (now - timedelta(hours=BULK_WONTFIX_HOURS + 2)).isoformat(),
+               "key": "old", "pack": "pack-old"}
+    partial = '{"at": "' + now.isoformat() + '", "key": "cut", "pack": "pack-cut'
+    log.write_text("\n".join([
+        log.read_text(encoding="utf-8").splitlines()[0],
+        _json.dumps(recent),
+        _json.dumps(expired),
+        _json.dumps({"key": "no-at", "pack": "pack-no-at"}),
+        "not json",
+    ]) + "\n" + partial, encoding="utf-8")  # trailing partial line, the interrupted append
+
+    held: list[bool] = []
+
+    def _probe(path, text, *args, **kwargs):
+        if Path(path) == log:
+            locks = [p for p in log.parent.iterdir() if p.suffix == ".lock" and p.name != ".INDEX.lock"]
+            assert locks, "the notes rewrite has no lock of its own"
+            for lockp in locks:
+                with lockp.open("a+b") as fh:
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        held.append(True)
+                    else:
+                        held.append(False)
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+        return atomic_write_text(path, text, *args, **kwargs)
+
+    monkeypatch.setattr("auditor.agent_pack.atomic_write_text", _probe)
+    note = "checked this pack's own code, the comparison is intentional"
+    resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": note})
+    assert resp.status_code == 200, resp.text
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert partial in lines and "not json" in lines
+    assert _json.dumps({"key": "no-at", "pack": "pack-no-at"}) in lines
+    assert not any("pack-old" in ln for ln in lines)  # only out-of-window rows are dropped
+    assert any("pack-kept" in ln for ln in lines) and any("pack-new" in ln for ln in lines)
+    assert any("pack-seed" in ln for ln in lines)
+    assert held == [True]  # the rewrite ran while the notes lock was held
 
 
 def test_the_status_route_answers_a_bulk_wontfix_with_422(tmp_path: Path, monkeypatch):
