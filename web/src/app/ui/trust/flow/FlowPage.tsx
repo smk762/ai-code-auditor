@@ -26,7 +26,7 @@ const SOON = ["Last month", "All time"];
 /** Each agent and tier's rank, from the same answer as the ranks page. An agent that answer doesn't know has no history:
  *  its rank is the flow's own (`ranks`, the server's decision for it). */
 const standings = (units: Units | undefined, ranks: Data["ranks"]) => new Map<string, Standing>([
-  ...(units ? ranks.map((r) => [unitOf(r.agent, r.tier), { rank: r.rank }] as const) : []),
+  ...ranks.map((r) => [unitOf(r.agent, r.tier), { rank: r.rank }] as const),
   ...(units?.no_history ?? []).map((u) => [unitOf(u.agent, u.tier), { rank: u.rank }] as const),
   ...(units?.units ?? []).map((u) => [u.unit, { rank: u.rank, badges: u.badges }] as const),
 ]);
