@@ -236,14 +236,19 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
     tracked |= {f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}" for r in opened_prs.records(out)}
     import inspect
 
+    rows: list[dict[str, Any]] = []
     params = inspect.signature(hub.open_prs).parameters
-    if "repos" in params and "tolerate_errors" in params:
-        raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
-    elif "repos" in params:
-        raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos)
-    else:
-        raw_prs = hub.open_prs(owner, "", query="base:dev")
-    rows = []
+    try:
+        if "repos" in params and "tolerate_errors" in params:
+            raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
+        elif "repos" in params:
+            raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos)
+        else:
+            raw_prs = hub.open_prs(owner, "", query="base:dev")
+    except Exception as exc:  # a hub that cannot tolerate errors: recorded, and the rest of the sweep still runs
+        logger.warning("pr labels: open PR fetch failed: %s", exc, exc_info=True)
+        rows.append({"url": "", "error": f"open_prs failed: {exc}"[:300]})
+        raw_prs = []
     for p in raw_prs:
         if p.get("error"):
             rows.append({"url": str(p.get("url") or ""), "error": str(p["error"])[:300]})

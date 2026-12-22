@@ -93,6 +93,7 @@
     { "path": "/ui/reports/{name}", "why": "opened from a run's page" },
     { "path": "/ui/architecture/extraction/{candidate_id}", "why": "opened from Extraction" },
     { "path": "/ui/architecture/cycles/{cycle_id}", "why": "opened from Cycles" },
-    { "path": "/audit/topology/legacy", "why": "the old generated map, linked from Topology" }
+    { "path": "/audit/topology/legacy", "why": "the old generated map, linked from Topology" },
+    { "path": "/ui/kit", "why": "the shared UI pieces over invented numbers, for people building pages (web/README.md)" }
   ]
 }

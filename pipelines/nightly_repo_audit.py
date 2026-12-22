@@ -49,6 +49,7 @@ def run() -> None:
         record_run_start(meta.run_id, "repo-audit")
         batch_mode = os.getenv("AI_AUDIT_LLM_BATCH", "").strip().lower() in {"1", "true", "yes", "on"}
         prev_cache_only = os.environ.get("AI_AUDIT_LLM_CACHE_ONLY")
+        prev_llm_cache_only = getattr(llm, "cache_only", False)
         with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200) as lock:
             if batch_mode:
                 from auditor.batch_review import prefetch_reviews
@@ -58,7 +59,13 @@ def run() -> None:
                 # model synchronously (misses — oversize / over budget / failed — are skipped).
                 stats = prefetch_reviews(cfg.repos)
                 logger.info("batch prefetch stats: %s", stats)
+                if oversize := getattr(stats, "oversize_units", None):
+                    # No batch will ever take these (scan.max_unit_chars): named in the run's record every night
+                    meta.extra["oversize_units"] = list(oversize)
                 os.environ["AI_AUDIT_LLM_CACHE_ONLY"] = "1"
+                # *llm* was built above and reads the variable only when it is built, and the pass below uses this
+                # very client: without this line each miss is a full-price sync call.
+                llm.cache_only = True
             try:
                 t0 = time.monotonic()
                 for repo in cfg.repos:
@@ -136,6 +143,7 @@ def run() -> None:
                 # Cache-only covers the per-repo pass alone: post-run steps (pack classes)
                 # need live calls, and a long-lived caller's next run must not inherit it.
                 if batch_mode:
+                    llm.cache_only = prev_llm_cache_only
                     if prev_cache_only is None:
                         os.environ.pop("AI_AUDIT_LLM_CACHE_ONLY", None)
                     else:
@@ -252,6 +260,11 @@ def run() -> None:
     from auditor.merge_enforcement import reconcile_quietly as reconcile_merges
 
     logger.info("merge reconciliation: %s", reconcile_merges(cfg.output_dir))
+    # The size of each PR a session worked on, for the cost report's size bands: read-only on GitHub, before the lock
+    # (the report reads the cache, never the forge).
+    from auditor.pr_sizes import refresh_quietly as refresh_pr_sizes
+
+    logger.info("pr sizes: %s", refresh_pr_sizes(cfg.output_dir))
     from auditor.autonomy import refresh_quietly as refresh_autonomy
     from auditor.comparison_report import refresh_quietly as refresh_comparisons
     from auditor.cost_efficiency import refresh_quietly as refresh_cost

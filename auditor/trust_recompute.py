@@ -103,13 +103,15 @@ def run(output_dir: str | Path | None = None) -> dict[str, Any]:
 
 
 def _run(out: Path) -> dict[str, Any]:
+    from auditor import trust_metrics
+
     steps: dict[str, Any] = {}
     failed: list[str] = []
     try:
         steps["trust_metrics"] = _trust(out)
     except Exception as exc:  # noqa: BLE001 — reported, and the run fails: the tags must not read the old report
         logger.warning("trust recompute: trust metrics failed: %s", exc)
-        steps["trust_metrics"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        steps["trust_metrics"] = {"error": f"{type(exc).__name__}: {exc}"[:trust_metrics.ERROR_CHARS]}
         failed.append("trust_metrics")
     later: tuple[tuple[str, Callable[[Path], dict[str, Any]]], ...] = (
         ("cost_efficiency", _quiet("auditor.cost_efficiency")),

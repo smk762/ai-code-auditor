@@ -1,77 +1,42 @@
 "use client";
 import "./usage.css";
-import { useCallback, useState } from "react";
-import { Chart, token } from "@/components/Chart";
+import { useState } from "react";
+import { ChartCard } from "@/components/ChartCard";
+import { DataTable } from "@/components/DataTable";
+import { Bars, Dot } from "@/components/marks";
 import { Card, Empty, Grid, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { int, money } from "@/lib/format";
+import { rankedBars, stackedBars } from "@/lib/charts";
+import { money } from "@/lib/format";
+import { css, neutral, sequential, SEQUENTIAL } from "@/lib/palette";
+import type { Column } from "@/lib/table";
 import { day, hourSpan, laneLabel, laneToken, NAMED_LANES, share } from "./format";
-import { Bars, Dot, RangeHead, TableView, useRange } from "./parts";
+import { RangeHead, useRange } from "./parts";
 
 type Lanes = Json<"/audit/usage/lanes.json">;
 const NONE = "No spend recorded in this range yet.";
+const dollars = (n: number) => `$${n.toLocaleString()}`;
 
-type Drawing = { days: string[]; series: { label: string; colour: string; values: number[] }[] };
-
-/** Takes what it draws as JSON, so an answer with the same numbers doesn't draw it again. */
-function DailyChart({ drawing }: { drawing: string }) {
-  const make = useCallback(() => {
-    const { days, series: drawn } = JSON.parse(drawing) as Drawing;
-    return {
-      type: "bar" as const,
-      data: {
-        labels: days.map((d) => day(d)),
-        datasets: drawn.map((s) => ({
-          label: s.label, data: s.values, backgroundColor: token(s.colour), borderColor: token("--surface-1"),
-          borderWidth: { top: 2 }, borderSkipped: "bottom" as const, borderRadius: 2, maxBarThickness: 24,
-        })),
-      },
-      options: {
-        interaction: { mode: "index" as const, intersect: false },
-        scales: {
-          x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true } },
-          y: { stacked: true, border: { display: false }, ticks: { callback: (v: string | number) => `$${v}` } },
-        },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            filter: (c: { parsed: { y: number | null } }) => !!c.parsed.y,
-            callbacks: {
-              label: (c: { dataset: { label?: string }; parsed: { y: number | null } }) => ` ${c.dataset.label}: ${money(c.parsed.y)}`,
-              footer: (items: { parsed: { y: number | null } }[]) => `Total ${money(items.reduce((a, c) => a + (c.parsed.y ?? 0), 0))}`,
-            },
-          },
-        },
-      },
-    };
-  }, [drawing]);
-  return <Chart make={make} height={250} label="Spend per day, stacked by lane; the same numbers are in the table below" />;
-}
-
+/** Spend per day, stacked by lane. The table behind it has a column per lane, the unnamed ones too. */
 function Daily({ data }: { data: Lanes }) {
   const spent = new Set(data.days.flatMap((d) => Object.keys(data.daily[d] ?? {})));
   const named = NAMED_LANES.filter((l) => spent.has(l));
   const rest = [...spent].filter((l) => !NAMED_LANES.includes(l)).sort();
+  const all = [...named, ...rest];
   const of = (d: string, lanes: string[]) => lanes.reduce((a, l) => a + (data.daily[d]?.[l] ?? 0), 0);
   // lanes with no colour of their own are one grey series; the table names them
   const series = [...named.map((l) => ({ label: laneLabel(l), colour: laneToken(l), lanes: [l] })),
-    ...(rest.length ? [{ label: rest.length === 1 ? laneLabel(rest[0] ?? "") : "Other lanes", colour: "--neutral", lanes: rest }] : [])];
-  const drawing: Drawing = { days: data.days, series: series.map((s) => ({ label: s.label, colour: s.colour, values: data.days.map((d) => of(d, s.lanes)) })) };
-  if (!spent.size) return <Empty>{NONE}</Empty>;
-  const all = [...named, ...rest];
+    ...(rest.length ? [{ label: rest.length === 1 ? laneLabel(rest[0] ?? "") : "Other lanes", colour: neutral(), lanes: rest }] : [])];
+  const columns: Column<string>[] = [
+    { key: "day", label: "Day", value: (d) => d, render: (d) => day(d, true) },
+    ...all.map((l): Column<string> => ({ key: l, label: laneLabel(l), num: true, value: (d) => data.daily[d]?.[l] ?? 0, render: (d) => money(data.daily[d]?.[l] ?? 0) })),
+    { key: "total", label: "Total", num: true, value: (d) => of(d, all), render: (d) => money(of(d, all)) },
+  ];
   return (
-    <>
-      <DailyChart drawing={JSON.stringify(drawing)} />
-      <div className="legend">{series.map((s) => <span key={s.label}><i style={{ background: `var(${s.colour})` }} />{s.label}</span>)}</div>
-      <TableView>
-        <table>
-          <thead><tr><th>Day</th>{all.map((l) => <th key={l} className="num">{laneLabel(l)}</th>)}<th className="num">Total</th></tr></thead>
-          <tbody>{[...data.days].reverse().map((d) => (
-            <tr key={d}><td>{day(d, true)}</td>{all.map((l) => <td key={l} className="num">{money(data.daily[d]?.[l] ?? 0)}</td>)}<td className="num">{money(of(d, all))}</td></tr>
-          ))}</tbody>
-        </table>
-      </TableView>
-    </>
+    <ChartCard span={8} title="Spend per day, by lane" term="lane" hint="Which days were hungry, and which lane drove them." empty={NONE}
+      label="Spend per day, stacked by lane" height={270}
+      chart={stackedBars({ labels: data.days.map((d) => day(d)), series: series.map((s) => ({ label: s.label, colour: s.colour, values: data.days.map((d) => of(d, s.lanes)) })), format: money, tick: dollars })}
+      data={{ id: "daily", columns, rows: spent.size ? [...data.days].reverse() : [], keyOf: (d) => d, note: "US dollars per day, the newest day first" }} />
   );
 }
 
@@ -87,31 +52,36 @@ function Share({ data }: { data: Lanes }) {
   );
 }
 
+type Process = Lanes["processes"][number];
+const PROCESS: Column<Process>[] = [
+  { key: "name", label: "Process", term: "process", wide: true },
+  { key: "lane", label: "Lane", term: "lane", render: (p) => <><Dot token={laneToken(p.lane)} />{laneLabel(p.lane)}</> },
+  { key: "cost", label: "Spend", num: true, render: (p) => money(p.cost) },
+  { key: "calls", label: "Calls", num: true },
+  { key: "per_call", label: "$/call", num: true, info: "Spend divided by calls: what one call of this process cost on average.",
+    value: (p) => (p.calls ? p.cost / p.calls : null), render: (p) => money(p.calls ? p.cost / p.calls : null) },
+  { key: "input_tokens", label: "Input tokens", num: true },
+  { key: "output_tokens", label: "Output tokens", num: true },
+];
+
+/** The most expensive processes as bars in their lane's colour; calls and tokens are in the table behind. */
 function Processes({ rows }: { rows: Lanes["processes"] }) {
-  if (!rows.length) return <Empty>{NONE}</Empty>;
-  const max = Math.max(...rows.map((p) => p.cost));
   return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Process</th><th className="num">Spend</th><th className="num">Calls</th><th className="num">$/call</th><th className="num">Input tokens</th><th className="num">Output tokens</th></tr></thead>
-      <tbody>{rows.map((p) => (
-        <tr key={p.name}>
-          <td className="wide">{p.name}<span className="in-cell" style={{ width: `${max ? (p.cost / max) * 100 : 0}%`, background: `var(${laneToken(p.lane)})` }} /></td>
-          <td className="num">{money(p.cost)}</td><td className="num">{int(p.calls)}</td><td className="num">{money(p.calls ? p.cost / p.calls : 0)}</td>
-          <td className="num">{int(p.input_tokens)}</td><td className="num">{int(p.output_tokens)}</td>
-        </tr>
-      ))}</tbody>
-    </table></div>
+    <ChartCard title="Hungriest processes" term="process" empty={NONE}
+      hint="Lane · repo or conductor mission, the most expensive first; the rest are added up in the last row. Calls, cost per call and tokens are behind “View data”."
+      label={`Spend per process, the most expensive first${rows[0] ? `: ${rows[0].name}, ${money(rows[0].cost)}` : ""}`}
+      chart={rankedBars({ keepOrder: true, rows: rows.map((p) => ({ label: p.name, value: p.cost, colour: laneToken(p.lane) })), format: money, tick: dollars })}
+      data={{ id: "processes", columns: PROCESS, rows, keyOf: (p) => p.name }} />
   );
 }
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
-const STEPS = [1, 2, 3, 4, 5, 6, 7];
 
 function Heat({ data }: { data: Lanes }) {
   const [at, setAt] = useState<{ d: string; h: number } | null>(null);
   const days = [...data.days].reverse();
   const max = Math.max(0, ...days.flatMap((d) => data.heatmap[d] ?? []));
-  const colour = (v: number) => (v <= 0 || max <= 0 ? undefined : `var(--seq-${Math.min(6, Math.floor((v / max) * 7 - 1e-9)) + 1})`);
+  const colour = (v: number) => { const t = max > 0 ? sequential(v / max) : undefined; return t && css(t); };
   const said = at && `${day(at.d, true)}, ${hourSpan(at.h)}`;
   return (
     <>
@@ -125,22 +95,23 @@ function Heat({ data }: { data: Lanes }) {
         </div>
       </div>
       <div className="heat-foot">
-        <span className="scale"><span>$0</span>{STEPS.map((s) => <i key={s} style={{ background: `var(--seq-${s})` }} />)}<span>{money(max)}/hour</span></span>
+        <span className="scale"><span>$0</span>{SEQUENTIAL.map((t) => <i key={t} style={{ background: css(t) }} />)}<span>{money(max)}/hour</span></span>
         <span>{at ? <>{said}: <b>{money(data.heatmap[at.d]?.[at.h] ?? 0)}</b></> : "Point at an hour for its spend."}</span>
       </div>
     </>
   );
 }
 
-const TopHours = ({ rows }: { rows: Lanes["top_hours"] }) => (!rows.length ? <Empty>{NONE}</Empty> : (
-  <div className="table-wrap"><table>
-    <thead><tr><th>When</th><th>Mostly</th><th className="num">Calls</th><th className="num">Spend</th></tr></thead>
-    <tbody>{rows.map((h) => (
-      <tr key={`${h.date}:${h.hour}`}><td>{day(h.date)} {String(h.hour).padStart(2, "0")}:00</td><td><Dot token={laneToken(h.top_lane)} />{laneLabel(h.top_lane)}</td>
-        <td className="num">{int(h.calls)}</td><td className="num">{money(h.cost)}</td></tr>
-    ))}</tbody>
-  </table></div>
-));
+type Hour = Lanes["top_hours"][number];
+const HOUR: Column<Hour>[] = [
+  { key: "when", label: "When", value: (h) => `${h.date} ${String(h.hour).padStart(2, "0")}:00`, render: (h) => `${day(h.date)} ${String(h.hour).padStart(2, "0")}:00` },
+  { key: "top_lane", label: "Mostly", info: "The lane that spent the most in that hour.", render: (h) => <><Dot token={laneToken(h.top_lane)} />{laneLabel(h.top_lane)}</> },
+  { key: "calls", label: "Calls", num: true },
+  { key: "cost", label: "Spend", num: true, render: (h) => money(h.cost) },
+];
+
+const TopHours = ({ rows }: { rows: Lanes["top_hours"] }) =>
+  (!rows.length ? <Empty>{NONE}</Empty> : <DataTable columns={HOUR} rows={rows} keyOf={(h) => `${h.date}:${h.hour}`} />);
 
 export function LanesPage() {
   const [range, setRange] = useRange();
@@ -152,9 +123,9 @@ export function LanesPage() {
         <>
           <StaleNote error={error} />
           <Grid>
-            <Card span={8} title="Spend per day, by lane" hint="Which days were hungry, and which lane drove them."><Daily data={data} /></Card>
+            <Daily data={data} />
             <Card span={4} title="Share by lane" hint="Of the spend in the selected range."><Share data={data} /></Card>
-            <Card title="Hungriest processes" hint="Lane · repo or conductor mission, the most expensive first; the rest are added up in the last row."><Processes rows={data.processes} /></Card>
+            <Processes rows={data.processes} />
             <Card span={7} title="Spend by hour of day" hint="Darker is more spend in that hour (the server's local time). Spikes line up with the 00:30 conductor, the 00:45 batch review and the hourly merge audits."><Heat data={data} /></Card>
             <Card span={5} title="Hungriest hours" hint="The 10 most expensive single hours in the range."><TopHours rows={data.top_hours} /></Card>
           </Grid>

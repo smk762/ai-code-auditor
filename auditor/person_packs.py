@@ -11,8 +11,8 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
                  # The loop's own controls: which model runs, the billing lane, spend caps, the risk tiers.
                  "*auditor/pack_loop.py", "*auditor/person_packs.py", "*auditor/fix_loop.py", "*auditor/providers.py",
                  "*auditor/provider_spend.py", "*auditor/provider_credit.py", "*auditor/spend_ledger.py",
-                 "*auditor/limits.py", "*auditor/risk.py",
-                 "*config/limits.yaml", "*config/comparisons.yaml")
+                 "*auditor/limits.py", "*auditor/risk.py", "*auditor/model_registry.py",
+                 "*config/limits.yaml", "*config/comparisons.yaml", "*config/models.yaml")
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 

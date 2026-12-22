@@ -14,3 +14,8 @@
   .overview .grid[aria-label="Headline numbers"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .overview .grid[aria-label="Headline numbers"] > * { grid-column: auto; }
 }
+.overview .kpi .track { height: 8px; margin: 6px 0 4px; }
+.overview .kpi .meter { display: flex; width: auto; margin: 6px 0 4px; }
+.overview .kpi .split { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.overview .kpi .split .dot { margin-right: 4px; }
+.overview .card h3 { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin: 16px 0 6px; }

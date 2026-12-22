@@ -298,3 +298,11 @@ def test_the_public_export_screens_markdown_before_rendering_it(wiki: Path) -> N
     html = (wiki / "wiki_public" / "argus-good" / "interfaces.html").read_text()
     assert URL_PASSWORD not in html
     assert "&lt;secret:url-password&gt;" in html and 'href="secret:' not in html  # text, not an autolink
+
+
+@pytest.mark.parametrize("bad", [b"token=ghp_1234567890abcdef1234567890abcdef1234", bytearray(b"secret"), 123, None])
+def test_redact_fails_closed_on_non_string_input(bad: Any) -> None:
+    """pack-ai-code-auditor-1fd60d11d9: non-str input must raise ScreenUnavailable rather than pass through unscreened."""
+    with pytest.raises(secret_screen.ScreenUnavailable):
+        secret_screen.redact(bad)
+    assert secret_screen.redact("") == ""

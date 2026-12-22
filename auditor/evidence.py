@@ -23,6 +23,8 @@ Evidence kind      Resolves when
                    would let a test-side change manufacture the dev failure, so that case needs a
                    waiver (a test-only patch resolves as ``test_only`` without this run, unless the pack
                    cites code).
+                   A source file named ``test_*.py`` is code, not one of those test files, when dev's own copy
+                   holds no test and other source imports it (``structure.sources_named_as_tests``, #1649).
 ``tests``          Other packs that change code: the project's tests (or npm checks) ran and
                    passed. Lint alone is not enough, and neither is a run where every
                    test was skipped (the same goes for ``test_only`` and ``structure``).
@@ -48,6 +50,7 @@ Before all of these: a patch that re-lands what a recent revert removed (``audit
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -224,6 +227,19 @@ def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str
     return out
 
 
+TEST_KINDS = frozenset({"repro", "tests", "test_only", "structure"})  # the kinds that rest on tests
+NOT_RECORDED = "not_recorded"
+
+
+def tests_from(ev: dict[str, Any] | None) -> str:
+    """How the tests behind *ev* were tied to its pack (#1649): ``named`` by the caller in ``pack_tests``,
+    ``matched`` by the validator because their file names the pack's module, or ``whole_run`` when neither picked
+    any (the project's whole suite, or a pack that cites no file). :data:`NOT_RECORDED` for evidence from before
+    this was kept, never a guess; "" for a kind that rests on no test."""
+    ev = ev or {}
+    return str(ev.get("tests_from") or NOT_RECORDED) if ev.get("kind") in TEST_KINDS else ""
+
+
 def for_response(ev: dict[str, Any]) -> dict[str, Any]:
     """The evidence as the validate_patch response shows it: without the stored test source."""
     return {k: v for k, v in ev.items() if k not in RESPONSE_OMITS}
@@ -353,9 +369,9 @@ _KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected
 _ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
 
 
-def _py_sources(root: Path) -> list[tuple[str, str]]:
-    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it but with no
-    file cap: an owner defined in a file left out would read as not defined, or as lacking the name."""
+def _py_sources(root: Path, sources: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
+    """``(relative path, source)`` of *root*'s non-test Python (*sources* as in ``is_test_file``), as
+    :func:`code_vocabulary` walks it but with no file cap: an owner defined in a file left out would read as not defined, or as lacking the name."""
     out: list[tuple[str, str]] = []
     root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
@@ -363,7 +379,7 @@ def _py_sources(root: Path) -> list[tuple[str, str]]:
         rel_dir = Path(dirpath).relative_to(root)
         for name in filenames:
             rel = (rel_dir / name).as_posix()
-            if not name.endswith(".py") or is_test_file(rel):
+            if not name.endswith(".py") or is_test_file(rel, sources):
                 continue
             try:
                 out.append((rel, (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
@@ -491,7 +507,8 @@ class VocabularyIncomplete(Exception):
     """
 
 
-def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = None) -> set[str]:
+def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = None,
+                    sources: frozenset[str] = frozenset()) -> set[str]:
     """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
     Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
     use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283).
@@ -511,7 +528,7 @@ def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = Non
         rel_dir = Path(dirpath).relative_to(root)
         for name in filenames:
             rel = (rel_dir / name).as_posix()
-            if not name.endswith(suffixes) or is_test_file(rel):
+            if not name.endswith(suffixes) or is_test_file(rel, sources):
                 continue
             n += 1
             if only is None and n > _VOCAB_FILE_CAP:
@@ -530,12 +547,13 @@ def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = Non
 
 
 def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path, *,
-                     js: bool = False) -> dict[str, str]:
+                     js: bool = False, sources: frozenset[str] = frozenset()) -> dict[str, str]:
     """Tests whose dev failure only says a name is missing, where the name is in the patched code and nowhere
     in dev's: test id -> that name. Such a test fails on dev because it calls something the patch adds, the
     same as one that can't be collected there, so it shows a new API, not a fixed bug. A missing name that dev's
     code already uses (a fix that adds a function its callers already call, or ``None`` lacking an attribute)
-    is a real failure and stays."""
+    is a real failure and stays. *sources* (relative to the roots) as in ``is_test_file``: without them a name
+    the patch adds to such a file would read as nowhere in the code, and its missing on dev as a bug."""
     namer = js_missing_name if js else missing_name
     wanted = {tid: name for tid, msg in messages.items() if (name := namer(msg))}
     if not wanted:
@@ -553,7 +571,7 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
                 continue
             kind = "kw" if m.re is _KW_OWNER_RE else "attr"
             if dev_src is None or patched_src is None:
-                dev_src, patched_src = _py_sources(dev_root), _py_sources(patched_root)
+                dev_src, patched_src = _py_sources(dev_root, sources), _py_sources(patched_root, sources)
             on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
             if on_dev is None or patched_has is None:
                 continue  # the owner isn't in the code: judged on the vocabulary below
@@ -562,14 +580,15 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
                 out[tid] = name
     if rest:
         try:
-            dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+            dev_words = code_vocabulary(dev_root, js=js, sources=sources)
+            patched_words = code_vocabulary(patched_root, js=js, sources=sources)
         except VocabularyIncomplete:
             # A capped walk proves nothing either way: calling the names new would excuse one dev uses in an unread
             # file, and calling the failures real would count a test of the patch's own API as a repro. Look the
             # names themselves up in the whole tree.
             names = set(rest.values())
-            dev_words = code_vocabulary(dev_root, js=js, only=names)
-            patched_words = code_vocabulary(patched_root, js=js, only=names)
+            dev_words = code_vocabulary(dev_root, js=js, only=names, sources=sources)
+            patched_words = code_vocabulary(patched_root, js=js, only=names, sources=sources)
         out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
     return out
 
@@ -616,11 +635,14 @@ def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple
 
 
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
-                 timeout_s: int = 120) -> ReproResult:
+                 timeout_s: int = 120, changed: list[str] | None = None,
+                 sources: frozenset[str] = frozenset()) -> ReproResult:
     """Run the patch's Python test files on the patched tree, then on dev with those files copied in."""
     from auditor.validator import (
         _has_project,
         ensure_test_venv,
+        ephemeral_venv_cache,
+        has_untrusted_deps,
         loose_test_deps,
         project_root,
         stub_version_files,
@@ -650,7 +672,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             for f in files:
                 per_dir.setdefault(str(Path(f).parent), []).append(f)
             groups += [(root, fs, True) for _, fs in sorted(per_dir.items())]
-    base = None
+    prepared: list[tuple[Path, str, str, list[str], bool, list[str] | None]] = []
     for root, files, loose in groups:
         root_label = _inside(root, tree_r) if root != tree_r else "."
         assert root_label is not None, root  # by_root holds only roots inside the tree
@@ -668,60 +690,83 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             continue
         if loose:
             label = str(Path(runnable[0]).parent) if label == "." else f"{label}/{Path(runnable[0]).parent}"
-        python, err = ensure_test_venv(root, cache_dir, loose_test_deps(root, runnable) if loose else None)
-        if python is None:
-            # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
-            logger.warning("repro: %s: test env did not build: %s", label, err[:300])
-            res.notes.append(f"{label}: test env did not build{public_cause(err)}")
-            continue
-        stub_version_files(root)
-        # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
-        patched, out_p, full_p = _pytest_run(root, python, runnable, timeout_s, keep_going=True)
-        if not patched:
-            res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
-            res.output += f"\n== patched {label}\n{out_p}"
-            continue
-        for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
-            why = _collection_error(f, full_p, out_p)
-            res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
-                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
-        runnable = [f for f in runnable if f in _files_of(patched)]
-        base = base or fresh_base()
-        if base is None:
-            res.notes.append("no dev tree to compare against")
-            break
-        base_root = base.resolve() / root_label
-        _copy_into(tree, base, material)
-        stub_version_files(base_root)
-        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s, keep_going=True)
-        if _dev_never_ran(out_b, full_b):
-            res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
-            continue
-        res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
-        uncollected = [f for f in runnable if f not in _files_of(base_out)]
-        for f in uncollected:
-            why = _collection_error(f, full_b, out_b)
-            guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
-            res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
-                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
-        compared, cmp_full_b = patched, full_b
-        collected = [f for f in runnable if f in _files_of(base_out)]
-        if uncollected and collected:
-            # both trees again with only the files dev imports: whatever the others did at import time on one tree
-            # and not the other must not decide a dev result
-            compared, out_p2, _ = _pytest_run(root, python, collected, timeout_s, keep_going=True)
-            base_out, out_b2, cmp_full_b = _pytest_run(base_root, python, collected, timeout_s, keep_going=True)
-            res.output += f"\n== patched {label}, files dev imports\n{out_p2}\n== dev {label}, same files\n{out_b2}"
-            if _dev_never_ran(out_b2, cmp_full_b):
-                res.notes.append(f"{label}: {out_b2}")
-                base_out = {}
-        prefix = "" if root_label == "." else f"{root_label}/"
-        res.patched.update({prefix + k: v for k, v in patched.items() if k.split("::")[0] in uncollected})
-        res.patched.update({prefix + k: v for k, v in compared.items()})
-        res.base.update({prefix + k: v for k, v in base_out.items()})
-        dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
-                        if base_out.get(k) == "failed" and compared.get(k) == "passed"}
-        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
+        extra = loose_test_deps(root, runnable) if loose else None
+        prepared.append((root, root_label, label, runnable, loose, extra))
+    base: Path | None = None
+    base_fetched = False
+
+    def get_base() -> Path | None:
+        nonlocal base, base_fetched
+        if not base_fetched:
+            base = fresh_base()
+            base_fetched = True
+        return base
+
+    # Decide cache isolation before _copy_into mutates base with patched test files.
+    untrusted_flags = [
+        has_untrusted_deps(root, tree, changed, get_base, extra=extra, loose_files=runnable if loose else None)
+        for root, _rl, _lbl, runnable, loose, extra in prepared
+    ]
+    copied = False
+    for (root, root_label, label, runnable, _loose, extra), isolate_cache in zip(prepared, untrusted_flags, strict=True):
+        with ephemeral_venv_cache() if isolate_cache else contextlib.nullcontext(cache_dir) as env_cache:
+            python, err = ensure_test_venv(root, env_cache, extra)
+            if python is None:
+                # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
+                logger.warning("repro: %s: test env did not build: %s", label, err[:300])
+                res.notes.append(f"{label}: test env did not build{public_cause(err)}")
+                continue
+            stub_version_files(root)
+            # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
+            patched, out_p, full_p = _pytest_run(root, python, runnable, timeout_s, keep_going=True)
+            if not patched:
+                res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
+                res.output += f"\n== patched {label}\n{out_p}"
+                continue
+            for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
+                why = _collection_error(f, full_p, out_p)
+                res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
+                                 + (f". pytest said: {without_host_dirs(why)}" if why else ""))
+            runnable = [f for f in runnable if f in _files_of(patched)]
+            base = get_base()
+            if base is None:
+                res.notes.append("no dev tree to compare against")
+                break
+            base_root = base.resolve() / root_label
+            if not copied:
+                _copy_into(tree, base, material)
+                copied = True
+            stub_version_files(base_root)
+            base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s, keep_going=True)
+            if _dev_never_ran(out_b, full_b):
+                res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
+                continue
+            res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
+            uncollected = [f for f in runnable if f not in _files_of(base_out)]
+            for f in uncollected:
+                why = _collection_error(f, full_b, out_b)
+                guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
+                res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
+                                 + (f". pytest said: {without_host_dirs(why)}" if why else ""))
+            compared, cmp_full_b = patched, full_b
+            collected = [f for f in runnable if f in _files_of(base_out)]
+            if uncollected and collected:
+                # both trees again with only the files dev imports: whatever the others did at import time on one tree
+                # and not the other must not decide a dev result
+                compared, out_p2, _ = _pytest_run(root, python, collected, timeout_s, keep_going=True)
+                base_out, out_b2, cmp_full_b = _pytest_run(base_root, python, collected, timeout_s, keep_going=True)
+                res.output += f"\n== patched {label}, files dev imports\n{out_p2}\n== dev {label}, same files\n{out_b2}"
+                if _dev_never_ran(out_b2, cmp_full_b):
+                    res.notes.append(f"{label}: {out_b2}")
+                    base_out = {}
+            prefix = "" if root_label == "." else f"{root_label}/"
+            res.patched.update({prefix + k: v for k, v in patched.items() if k.split("::")[0] in uncollected})
+            res.patched.update({prefix + k: v for k, v in compared.items()})
+            res.base.update({prefix + k: v for k, v in base_out.items()})
+            dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
+                            if base_out.get(k) == "failed" and compared.get(k) == "passed"}
+            own = frozenset(s.removeprefix(prefix) for s in sources if s.startswith(prefix))
+            _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root, sources=own))
     return res
 
 
@@ -1276,9 +1321,11 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
 
 
 def run_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, venv_cache: Path,
-              node_cache: Path, timeout_s: int = 120) -> ReproResult:
+              node_cache: Path, timeout_s: int = 120, changed: list[str] | None = None,
+              sources: frozenset[str] = frozenset()) -> ReproResult:
     t0 = time.monotonic()
-    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s)
+    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s, changed=changed,
+                       sources=sources)
     res.merge(node_repro(tree, fresh_base, tests, cache_dir=node_cache, timeout_s=timeout_s))
     logger.info("repro run: %d test(s), %d repro, %.1fs", len(res.patched), len(res.repro), time.monotonic() - t0)
     return res
@@ -1372,6 +1419,12 @@ def cites_a_file(pack: dict[str, Any]) -> bool:
 
 def cited_path(pack: dict[str, Any]) -> str:
     return str((pack.get("location") or {}).get("file_path") or "").replace("\\", "/")
+
+
+def cited_in_patch(pack: dict[str, Any], changed: list[str]) -> str:
+    """The pack's cited path as the patch spells it, or as the scan did when the patch doesn't change it."""
+    cited = cited_path(pack)
+    return max((c for c in changed if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
 
 def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
@@ -1468,14 +1521,15 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
            relands_check: str = "", reland_reviewed: str = "",
-           lint_only_why: list[str] | None = None) -> Decision:
+           lint_only_why: list[str] | None = None, sources: frozenset[str] = frozenset()) -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
     ``structure.judge``'s verdict; a structural pack without one is never resolved.
     *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run.
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
-    why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason."""
-    ch = classify_changes(changed)
+    why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason.
+    *sources* are the changed files that only look like a test, read from the base (``is_test_file``)."""
+    ch = classify_changes(changed, sources)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
         "changed_paths": {k: v[:CHANGED_PATHS] for k, v in ch.items()},
@@ -1514,7 +1568,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         # the test-only and docs-only ones included (about four in ten of the waivers counted on 2026-12-12).
         shown = decide(pack, tool=tool, changed=changed, repro=repro, base_sha=base_sha, structure=structure,
                        tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed,
-                       lint_only_why=lint_only_why)
+                       lint_only_why=lint_only_why, sources=sources)
         if shown.status == "resolved":
             shown.evidence["waiver_unused"] = waiver.strip()[:1000]
             return shown
@@ -1537,7 +1591,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, "
                     f"{'a test' if what == 'tests' else 'code'}, but the patch changes only docs or config: change "
                     "what it cites, or pass evidence_waiver")
-    if is_test_file(cited_path(pack)):
+    if is_test_file(cited_in_patch(pack, changed), sources):
         # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
         # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited
         # with three code fixes' tests).
@@ -1549,7 +1603,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", "the cited test is changed, but " + _no_tests(tests, lint_only_why))
     if not ch["code"]:
         cited = cited_path(pack)
-        cites_code = bool(cited and classify_changes([cited])["code"])
+        cites_code = bool(cited and classify_changes([cited_in_patch(pack, changed)], sources)["code"])
         if ev["needs_repro"] and cites_code:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.

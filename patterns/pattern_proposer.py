@@ -102,6 +102,7 @@ def propose_extraction_candidates(
                 "extraction_score": score,
                 "repos_involved": repos,
                 "source_units": source_units,
+                "units_total": len(units),  # source_units lists the first ten only
                 "proposed_library": {
                     "name": package_name,
                     "package_type": "python",

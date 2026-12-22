@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
-import { Card, Grid, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Card, Grid, InfoTip, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
 import { findingsUrl, findingUrl, packUrl, repoUrl, runUrl } from "@/lib/links";
@@ -20,8 +20,8 @@ const Run = ({ id, at }: { id: string; at: string | null }) =>
 function Seen({ at, absent, unsure }: { at: NonNullable<Detail["previous"]>; absent: string; unsure: string }) {
   return at.finding ? (
     <><a href={findingUrl(at.finding.id)}>Reported</a> in <Run id={at.run_id} at={at.started_at} />
-      {at.finding.reworded && <div className="muted">worded as “{at.finding.title}”</div>}</>
-  ) : at.unreviewed ? <>Not reported in <Run id={at.run_id} at={at.started_at} />, which didn&apos;t review all of this file: {unsure}</>
+      {at.finding.reworded && <div className="muted">worded as “{at.finding.title}”<InfoTip term="reworded" /></div>}</>
+  ) : at.unreviewed ? <>Not reported in <Run id={at.run_id} at={at.started_at} />, which didn&apos;t review all of this file<InfoTip term="not_reviewed" />: {unsure}</>
     : <>{absent}: not reported in <Run id={at.run_id} at={at.started_at} /></>;
 }
 
@@ -54,7 +54,7 @@ export function FindingDetail({ id, compact = false }: { id: string; compact?: b
     </Card>
   );
   const runs = (
-    <Card title="Across runs">
+    <Card title="Across runs" info="Where this finding was reported: in the run it is shown from, the run before that one, and the newest run of its repo. A run that reported it under other words still counts as reporting it.">
       <dl>
         <dt>This run</dt><dd><Run id={run.run_id} at={run.started_at} /></dd>
         <dt>Run before</dt><dd>{previous ? <Seen at={previous} absent="New here" unsure="it may be older" /> : <span className="muted">no earlier run scanned {f.repo}</span>}</dd>
@@ -82,7 +82,7 @@ export function FindingDetail({ id, compact = false }: { id: string; compact?: b
         <h1>{f.title}</h1>
         <div className="sub">
           <Severity value={f.severity} /> · <AppLink href={repoUrl(f.repo)}>{f.repo}</AppLink> · <span className="mono" title={f.file_path}>{f.path}{f.line ? `:${f.line}` : ""}</span>
-          {" · "}{words(f.type)} · found by {f.source} · <a href={`/audit/findings/${f.id}/detail.json`}>JSON</a>
+          {" · "}{words(f.type)}<InfoTip term="finding_type" /> · found by {f.source}<InfoTip term="source" /> · <a href={`/audit/findings/${f.id}/detail.json`}>JSON</a>
         </div>
       </header>
       <StaleNote error={error} />

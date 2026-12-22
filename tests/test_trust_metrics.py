@@ -633,6 +633,87 @@ def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monk
     assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
 
 
+def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
+    """A findings DB that still returns some scans, but under half the last report, is not a measurement.
+
+    Nightly refresh (POST /audit/trust/refresh and ``ai-audit trust recompute``) used to write that build:
+    ``lost_inputs`` refused only a read of zero, so a truncated or wrong DB produced the same false regressions.
+    """
+    last = {"inputs": {"scans": 32}}
+    assert tm.lost_inputs(last, {"inputs": {"scans": 16}}) == []  # exactly half still counts
+    assert tm.lost_inputs(last, {"inputs": {"scans": 31}}) == []
+    assert tm.lost_inputs(last, {"inputs": {"scans": 40}}) == []
+    assert tm.lost_inputs(None, {"inputs": {"scans": 1}}) == []
+    [dropped] = tm.lost_inputs(last, {"inputs": {"scans": 15}})
+    assert "15" in dropped and "32" in dropped and "under half" in dropped
+    assert tm.lost_inputs(last, {"inputs": {"scans": 0}}) == [
+        "the findings DB returned no scans (the last report read 32)"]
+    [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
+    assert "1" in one_of_three and "3" in one_of_three
+    assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    now = datetime.now(UTC)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+    good = {"generated_at": at(0), "inputs": {"scans": 32}, "marker": "last good"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(good))
+    # one stored scan against the last report's 32: a partial read, not the zero the old guard caught
+    with pytest.raises(tm.LostInputs, match=r"1 scan, down from 32") as raised:
+        tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert "under half" in str(raised.value)
+    assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    quiet = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)
+    assert "refused" in quiet["error"] and "1 scan, down from 32" in quiet["error"]
+
+
+def test_a_refused_scan_drop_names_the_way_out_and_the_way_out_works(tmp_path: Path, memdb, monkeypatch) -> None:
+    """A real drop is refused at every refresh, so the refusal says what a person does, and that step is followed
+    here: the whole refresh works, the history keeps every row, and the next refresh compares with the new count."""
+    from auditor import server_tag
+
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    now = datetime.now(UTC)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+    report, history = tmp_path / tm.REPORT_NAME, tmp_path / tm.HISTORY_NAME
+    report.write_text(json.dumps({"generated_at": at(0), "inputs": {"scans": 33}}))
+    history.write_text(json.dumps({"at": at(0)}) + "\n")
+    rows = history.read_bytes()
+    error = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
+    assert "at least 17 scans" in error and "a person has confirmed" in error
+    assert error.endswith("move the file back")  # the caller's copy isn't cut short of the step
+    report.rename(tmp_path / "trust.json.aside")
+    assert history.read_bytes() == rows
+    assert server_tag.harm_events("x", tmp_path, None, lambda sha: "") is None  # no report: a tag is refused
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert json.loads(report.read_text())["inputs"]["scans"] == 1
+    assert history.read_bytes().startswith(rows) and len(history.read_text().splitlines()) == 2
+    tm.refresh(tmp_path, mirrors_path=mirrors)  # no longer refused
+
+
+def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm() -> None:
+    last = {"inputs": {"scans": 32}, "pack_commits": {"commits": 5}}
+    mirrors_read = {"pack_commits": {"commits": 5}}
+    assert "a person has confirmed" in tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
+    # no scans at all, or the mirrors' history lost too: not a measurement, and with no last report nothing would check
+    for lost in ({"inputs": {"scans": 0}} | mirrors_read, {"inputs": {"scans": 15}}):
+        way = tm.scan_drop_way_out(last, lost)
+        assert "at least 16 scans" in way and "person" not in way
+    assert tm.scan_drop_way_out(last, {"inputs": {"scans": 32}}) == ""  # only the mirrors were lost
+
+
 def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
     rows = [{"at": at(0), "recurrence_rate": 0.03, "recurrence_observed": 3656, "scan_persistence": 0.91},
             {"at": at(1), "recurrence_rate": 0.95, "recurrence_observed": 698, "scan_persistence": None},

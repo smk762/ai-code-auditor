@@ -159,7 +159,7 @@ def test_the_two_spellings_are_one_agent() -> None:
     assert trailers.agent_id("claude-code", "claude-opus-5-5") == CC
     assert trailers.agents(f"Fix\n\nAgent: {CC_DASH}") == [CC]  # the trailer an interactive session wrote
     assert trailers.render(Path("/nonexistent"), [], agent=CC_DASH) == f"Agent: {CC}"  # and pr-summary writes now
-    assert pack_loop.agent_for(pack_loop.MODEL) == CC
+    assert pack_loop.agent_for("claude-opus-5-5") == CC
     assert trailers.agent_id("conductor", "anthropic/claude-sonnet-4-20250514") == "conductor:claude-sonnet-4-20250514"
     # old rows and records read canonically: a dashed run and a dotted run on one diff are one agent, not two
     merged = BEGAN + timedelta(days=1)
@@ -308,7 +308,7 @@ def test_a_run_that_kept_its_context_is_credited_only_where_it_was_made() -> Non
     assert credited({**rec, "context_fingerprint": "c"}, "other") == "unverified"
     assert credited(rec, "c") == "verified"  # recorded before the context was: merged work keeps its credit
     # beside a run that kept it, as decide reads the two: the newer one alone
-    both = [{**rec, "agent": "claude-code:claude-sonnet-5.5"}, {**rec, "context_fingerprint": "c"}]
+    both = [{**rec, "agent": "claude-code:claude-sonnet-5.5"}, {**rec, "at": _iso(at + timedelta(minutes=1)), "context_fingerprint": "c"}]
     got = tm.attribute([pr], {("a", "f"): both}, at, lambda p: {"fingerprint": "f", "context_fingerprint": "c"})[pr["url"]]
     assert (got["attribution"], got["agent"]) == ("verified", CC)
 

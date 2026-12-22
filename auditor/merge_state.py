@@ -33,9 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import fsync_dir
-
 from auditor import limits
+from auditor.fsutil import fsync_dir_after_write
 
 logger = logging.getLogger(__name__)
 
@@ -104,11 +103,11 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
-        fsync_dir(path.parent)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    fsync_dir_after_write(path)  # the state is saved: a failure here is logged, never raised as "not saved"
 
 
 @contextlib.contextmanager

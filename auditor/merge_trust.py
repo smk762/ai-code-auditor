@@ -341,7 +341,12 @@ def apply_patch(tree: Path, patch_file: Path) -> tuple[str, str]:
     ``("", error)`` (the first mode's): git apply is all or nothing, so a failed mode leaves the tree as it was."""
     error = ""
     for mode in APPLY_MODES:
-        r = subprocess.run(["git", "apply", mode, str(patch_file)], cwd=tree, capture_output=True, timeout=120)
+        try:
+            r = subprocess.run(["git", "apply", mode, str(patch_file)], cwd=tree, capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            err_msg = f"git apply timed out after 120 seconds ({mode})"
+            error = error or err_msg
+            continue
         if r.returncode == 0:
             return mode, ""
         error = error or r.stderr.decode("utf-8", "replace").strip() or "git apply failed"

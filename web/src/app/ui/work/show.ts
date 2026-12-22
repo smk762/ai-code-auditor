@@ -1,5 +1,7 @@
 // Which statuses the queue shows. Open work unless asked: closed packs and dedupe's duplicates are a click away.
 import type { Json } from "@/lib/api";
+import type { Term } from "@/lib/glossary";
+import { packStatus, type Token } from "@/lib/palette";
 
 type Group = Json<"/audit/work/queue.json">["rows"][number]["group"];
 
@@ -13,6 +15,16 @@ export const GROUPS: readonly (readonly [Group, string, string])[] = [
   ["duplicate", "Duplicates", "closed because another pack covers it"],
   ["obsolete", "Obsolete", "no longer applies"],
 ];
+/** Each group's colour: the palette's one map of pack states (lib/palette.ts), the same on every page. */
+export const GROUP_TOKEN = Object.fromEntries(GROUPS.map(([g]) => [g, packStatus(g)])) as Record<Group, Token>;
+export const GROUP_TERM: Record<Group, Term> = {
+  todo: "todo", in_flight: "in_flight", unverified: "unverified", resolved: "resolved", wontfix: "wontfix", duplicate: "duplicate_pack", obsolete: "obsolete",
+};
+export const GROUP_LABEL = Object.fromEntries(GROUPS.map(([g, label]) => [g, label])) as Record<Group, string>;
+/** The group a pack status belongs to, for a status met outside the queue (a run's outcome, a pack's history). */
+export const groupOf = (status: string): Group | undefined =>
+  (Object.hasOwn(OF_STATUS, status) && status !== "all" ? OF_STATUS[status]?.[0] : undefined);
+
 export const OPEN_WORK: readonly Group[] = ["todo", "in_flight", "unverified"];
 
 /** Each pack status's group, for an address from the packs list this page replaced (`?status=open,claimed`). */

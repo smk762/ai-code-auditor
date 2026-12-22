@@ -12,12 +12,18 @@ const FILE: Record<string, string> = {
   "/audit/trust/tagging/state.json": "tagging-state", "/audit/trust/policy/rules.json": "policy-rules", "/audit/trust/policy/merge.json": "policy-merge",
 };
 const cells = (page: Page, table: string, row: number) => page.locator(`${table} tbody tr`).nth(row).locator("td");
+/** The table behind a card's "View data" link, opened. */
+const viewData = async (page: Page, title: string, link = "View data") => {
+  await card(page, title).getByRole("button", { name: link, exact: true }).click();
+  return page.getByRole("dialog");
+};
+const tip = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 test("no page scrolls sideways on a phone, and each has its data", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   for (const path of PAGES) {
     await page.goto(path);
-    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    await expect(page.locator(".trust :is(table, canvas, [role=img])").first(), path).toBeVisible(); // a table, or the picture that took its place
     await expect(page.locator(".trust .err"), path).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390);
   }
@@ -81,12 +87,22 @@ test.describe("flow", () => {
     await expect(rows(page)).toHaveCount(7);
     await expect(rows(page).nth(3)).toContainText("33: Server merges, by grant gr-20260108-aa01");
     await expect(page.getByText("Claimed nothing here in this window: fix-loop:gemini-demo.")).toBeVisible();
+    // how a row's packs ended is one bar, with the counts in its label
+    const grok = rows(page).filter({ has: page.getByRole("img", { name: "resolved 14, unverified 5, given back 3, closed without a fix 0, no result yet 2" }) });
+    await expect(grok).toHaveCount(1);
+    await expect(grok).toContainText("fix-loop:grok-demo");
+    await expect(grok).toContainText("14 of 24 resolved");
+    // the hover text lists the ends in the bar's order
+    await expect(page.getByRole("img", { name: "resolved 15, unverified 0, given back 3, closed without a fix 5, no result yet 1" })).toHaveCount(1);
+    await expect(page.getByTitle("15 resolved, 3 given back, 5 closed without a fix, 1 no result yet", { exact: true })).toHaveCount(1);
+    await page.getByRole("button", { name: "About who would merge now" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Who would merge a pull request for the pack" })).toBeVisible();
   });
 
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
     await page.goto("/ui/trust/flow");
     await node(page, "agent:grok-demo").locator("rect").first().hover();
-    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(1);
+    await expect(page.locator(".flow-graph .lit path.ribbon")).toHaveCount(1);
     await expect(node(page, "tier:HIGH")).toHaveClass(/dim/);
     await expect(node(page, "agent:opus-demo")).toHaveClass(/dim/);
     await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
@@ -100,7 +116,7 @@ test.describe("flow", () => {
       results: agents.map((agent) => ({ agent, tier: "LOW", resolved: 1, unverified: 0, wontfix: 0, returned: 0, none: 0 })) } });
     await page.goto("/ui/trust/flow");
     await expect(page.locator('[data-node^="agent:"]')).toHaveCount(9);
-    await expect(node(page, "agent:other")).toContainText("3 other models");
+    await expect(node(page, "agent:*folded")).toContainText("3 other models");
     await expect(rows(page)).toHaveCount(11);
   });
 
@@ -144,12 +160,13 @@ test.describe("flow", () => {
     await expect(page.getByRole("option", { name: /All time/ })).toBeDisabled();
   });
 
-  test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
+  test("when the units ranks fail the flow still shows its own ranks, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
     await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
-    await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
+    // units.json failed, so the flow's own ranks still mark the agent.
+    await expect(node(page, "agent:opus-demo")).toContainText("merge");
   });
 });
 
@@ -170,6 +187,12 @@ test.describe("ranks", () => {
     await expect(rows(page)).toHaveCount(6);
     await expect(rows(page).nth(1)).toContainText("18 / 45 · 11 maturing");
     await expect(rows(page).nth(1)).toContainText("1.4%–9.2% vs 6%");
+    await expect(rows(page).nth(1).getByRole("img", { name: "95% bounds 1.4% to 9.2% against the tolerance 6%" })).toBeVisible();
+    await page.getByRole("button", { name: "About harm run" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "one harm restarts the count" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About where each agent stands" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Merge needs a harm run of LOW 30, MEDIUM 45, HIGH 60" })).toBeVisible(); // the policy's numbers, from the API
     await expect(page.getByText("No history in any tier: fix-loop:gemini-demo")).toBeVisible();
   });
 
@@ -184,6 +207,7 @@ test.describe("ranks", () => {
     await expect(panel.getByRole("link", { name: "harbour#61" })).toHaveAttribute("href", "https://github.com/acme/harbour/pull/61");
     await expect(panel.getByText("http://code.example/harbour/77")).toBeVisible();
     await expect(panel.locator('a[href^="http://code"]')).toHaveCount(0); // https only
+    await expect(panel.locator("#unit-where .bars").first()).toBeVisible();
     await expect(panel.getByRole("link", { name: "Full page" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(rows(page).nth(1).getByRole("link")).toBeFocused();
@@ -224,16 +248,65 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     const kpi = page.locator("#kpis .kpi");
     await expect(kpi.locator(".value")).toHaveText(["3%", "5%", "3%", "66%"]);
-    await expect(kpi.nth(0)).toContainText("4 of 118 resolutions in the last 30 days ran no tests · waived 8% · since the bar 6% · all-time 22% (211 of 960) · 14 unverified now");
-    await expect(kpi.nth(2)).toContainText("3 of 96 merged fix PRs · 8 fixed forward · 71 past 7 days");
+    await expect(kpi.nth(0)).toContainText("4 of 118 resolutions in the last 30 days ran no tests");
+    // the rest of the report is one tap away, behind the tile's info icon
+    await expect(kpi.nth(0)).toContainText("Waived 8% in the same window · since the bar 6% · all-time 22% (211 of 960) · 14 unverified now");
+    await expect(kpi.nth(2)).toContainText("3 of 96 merged fix PRs");
+    await expect(kpi.nth(2)).toContainText("8 fixed forward · 71 past 7 days");
+    await expect(kpi.nth(0).getByRole("img", { name: "All-time rate over the last 10 measurements: 30% to 21%" })).toBeVisible();
+    await expect(kpi.nth(2).getByRole("img", { name: /^Agent PRs reverted over the last 8 measurements/ })).toBeVisible();
     await expect(page.locator("#exit")).toContainText("Epic done: not yet");
     await expect(page.locator("#exit")).toContainText("revert rate got worse: 1.2% to 3.1%");
-    await expect(cells(page, "#gates", 1)).toHaveText([/recurrence/, "fail", "5.4%3.3%–8.4%", "≤ 5%", "240min 20", "reported", "recurrence #61"]);
-    await expect(cells(page, "#gates", 2).nth(5)).toHaveText("suspends all");
-    await expect(cells(page, "#gates", 5)).toHaveText([/open_backlog/, "needs data info only", "12", "≤ 40", "12min 20", "reported", "work #71"]);
-    await page.getByText("Show as table").click();
-    await expect(page.locator("#history tbody tr")).toHaveCount(10);
-    await expect(cells(page, "#history", 0).first()).toContainText("10 Jan 2026");
+    await expect(page.locator("#exit")).toContainText("pass 2fail 2need data 1not built 1");
+    await expect(page.locator("#exit")).toContainText("and 1 informational, not counted in the bar"); // the seventh gate: the four counts leave it out
+  });
+
+  test("each gate draws the server's value, bounds, threshold and status, and nothing of its own", async ({ page, api }) => {
+    await page.goto("/ui/trust/gates");
+    const gate = (id: string) => page.locator(`#gates [data-gate="${id}"]`);
+    await expect(page.locator("#gates .gate")).toHaveCount(7);
+    await expect(gate("recurrence")).toHaveAttribute("data-status", "fail");
+    await expect(gate("recurrence").locator(".reading")).toHaveText("5.4% 3.3%–8.4% · needs ≤ 5%");
+    await expect(gate("recurrence").getByRole("img", { name: "5.4%, bounds 3.3%–8.4%; needs ≤ 5%; fail" })).toBeVisible();
+    await expect(gate("recurrence").locator(".state")).toHaveText(/^fail.*240 \/ min 20$/);
+    await expect(gate("recurrence")).toContainText("recurrence #61");
+    await expect(gate("reverted_prs").locator(".state")).toContainText("suspends all");
+    await expect(gate("lint_only_window").locator(".state")).not.toContainText("suspends all");
+    await expect(gate("open_backlog").locator(".reading")).toHaveText("12 · needs ≤ 40");
+    await expect(gate("open_backlog").locator(".state")).toHaveText(/^needs data info only.*12 \/ min 20$/);
+    await expect(gate("live_checks").locator(".bullet .value")).toHaveCount(0); // nothing measured: a threshold and no dot
+    await expect(gate("live_checks").getByRole("img", { name: "No value yet; needs ≥ 90%; not built" })).toBeVisible();
+    await expect(gate("repro_fidelity").getByRole("img", { name: "Sample 15, minimum 50" })).toBeVisible();
+    await tip(page, "About exact bounds").click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Exact bounds on the true rate" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    const data = await viewData(page, "Reliability gates");
+    await expect(data.locator("tbody tr")).toHaveCount(7);
+    expect((await data.boundingBox())?.width).toBeGreaterThan(600); // the data window's own width, not the revoke box's
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["recurrence", /whose issue comes back/, "fail", "5.4%", "3.3%", "8.4%", "≤", "5%", "240", "20", "no", "no", "recurrence #61", /may still be under/]);
+    await page.keyboard.press("Escape");
+    await expect(data).toBeHidden();
+    await expect(page).not.toHaveURL(/data=/); // closing goes Back: wait for it before loading again
+    // The colour and the word are the server's status, whatever the numbers say: a value past its threshold that the
+    // server calls a pass is drawn as a pass.
+    const gates = fixture<{ gates: { id: string }[] }>("trust/gates.json");
+    api.answer("/audit/trust/gates.json", { json: { ...gates, gates: gates.gates.map((g) => (g.id === "recurrence" ? { ...g, status: "pass" } : g)) } });
+    await page.goto("/ui/trust/gates");
+    await expect(gate("recurrence")).toHaveAttribute("data-status", "pass");
+    await expect(gate("recurrence").getByRole("img", { name: "5.4%, bounds 3.3%–8.4%; needs ≤ 5%; pass" })).toBeVisible();
+  });
+
+  test("the rates over time are a chart, with each measurement behind View data", async ({ page }) => {
+    await page.goto("/ui/trust/gates");
+    await expect(card(page, "Over time").getByRole("img", { name: /^Agent trust rates over time\. Latest: Resolved on lint alone 21%, Regressed after a fix 5%, Disputed 9%, Agent PRs reverted 3%/ })).toBeVisible();
+    await expect(card(page, "Open finding packs").getByRole("img", { name: /^Open finding packs over time, 228 to 210/ })).toBeVisible();
+    const data = await viewData(page, "Over time");
+    await expect(page).toHaveURL(/\?data=history$/);
+    await expect(data.locator("tbody tr")).toHaveCount(10);
+    await expect(data.locator("tbody tr").first().locator("td").first()).toContainText("10 Jan 2026");
+    await expect(data.locator("tbody tr").first().locator("td").last()).toHaveText("210");
+    await page.keyboard.press("Escape");
+    await expect(data).toBeHidden();
   });
 
   test("a failed history read leaves the report on the page", async ({ page, api }) => {
@@ -241,7 +314,7 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     await expect(card(page, "Over time")).toContainText("Could not load this: 500 disk");
     await expect(page.locator("#kpis .kpi")).toHaveCount(4);
-    await expect(page.locator("#gates tbody tr")).toHaveCount(7);
+    await expect(page.locator("#gates .gate")).toHaveCount(7);
   });
 
   test("with nothing measured yet the page says what to run", async ({ page, api }) => {
@@ -251,7 +324,8 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     await expect(page.locator("#kpis")).toHaveText("No trust metrics yet: run `ai-audit trust`.");
     await expect(page.locator("#exit")).toContainText("Not evaluated yet");
-    await expect(page.locator("#gates tbody tr").first()).toContainText("not evaluated");
+    await expect(page.locator("#gates .gate").first()).toContainText("not evaluated");
+    await expect(page.locator("#gates .gate").first().getByRole("img", { name: "No value yet; needs ≤ 5%; not evaluated" })).toBeVisible();
   });
 });
 
@@ -259,14 +333,14 @@ test.describe("harness changes", () => {
   test("pages, filters and opens a change; the address holds all three", async ({ page, api }) => {
     await page.goto("/ui/trust/harness-changes");
     await expect(rows(page)).toHaveCount(25);
-    await expect(page.locator("#spendgain")).toContainText("11 waiting");
+    await expect(page.locator("#spendgain")).toContainText("as expected 6no change 5contrary 5insufficient 5waiting 11");
     await expect(page.locator("#spendgain")).toContainText("8 with spend unknown");
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page).toHaveURL(/offset=25/);
     await expect(rows(page)).toHaveCount(7);
     const second = await rows(page).first().getByRole("link").getAttribute("href"); // Ctrl-click opens it in a tab of its own
     expect(second).toMatch(/\?offset=25&open=/);
-    await page.getByLabel("Verdict").selectOption("contrary");
+    await page.getByRole("combobox", { name: "Verdict" }).selectOption("contrary");
     await expect(page).toHaveURL(/\?state=contrary$/);
     await expect(rows(page)).toHaveCount(5);
     expect(api.calls.at(-1)).toContain("state=contrary&limit=25");
@@ -276,41 +350,114 @@ test.describe("harness changes", () => {
     await expect(panel).toContainText("+0.03");
   });
 
+  test("a reading below zero is drawn below the one at zero, not on it", async ({ page, api }) => {
+    type Change = { before: { value: number }; latest: { after: { value: number } } | null };
+    const all = fixture<{ changes: Change[] }>("trust/harness-changes.json");
+    const changes = all.changes.map((c, i) => (i === 1 && c.latest ? { ...c, before: { ...c.before, value: 0 }, latest: { ...c.latest, after: { ...c.latest.after, value: -18 } } } : c));
+    api.answer("/audit/trust/harness-changes.json", { json: { ...all, changes } });
+    await page.goto("/ui/trust/harness-changes");
+    const left = (mark: string) => rows(page).nth(1).locator(`.dumbbell .${mark}`).evaluate((e) => parseFloat((e as HTMLElement).style.left));
+    expect(await left("before")).toBe(100); // zero is the top of this scale
+    expect(await left("after")).toBeLessThan(50);
+  });
+
   test("an unknown spend is never $0, and too small a sample is never a gain", async ({ page }) => {
     await page.goto("/ui/trust/harness-changes");
-    await expect(rows(page).nth(3).locator("td").nth(8)).toHaveText("unknown");
+    await expect(rows(page).nth(3).locator("td").nth(5)).toHaveText("unknown");
     await expect(rows(page).nth(2)).toContainText("-0.06 (insufficient, not a gain)");
-    await expect(rows(page).nth(1).locator("td").nth(9)).toHaveText("$31.25");
+    await expect(rows(page).nth(1).locator("td").nth(6)).toHaveText("$31.25");
     await expect(rows(page).nth(0)).toContainText("40 resolutions since it, after 2026-01-20, by 2026-03-01");
+  });
+
+  test("a row draws before and after in the server's verdict, and the numbers are behind View data", async ({ page }) => {
+    await page.goto("/ui/trust/harness-changes");
+    await expect(rows(page).nth(0).getByRole("img", { name: "Before 12%, not observed yet; lower is better; waiting" })).toBeVisible();
+    await expect(rows(page).nth(0).locator(".dumbbell .after")).toHaveCount(0);
+    await expect(rows(page).nth(1).getByRole("img", { name: "Before 12%, after 8%; lower is better; as expected" })).toBeVisible();
+    await expect(rows(page).nth(3).getByRole("img", { name: "Before 12%, after 15%; lower is better; contrary" })).toBeVisible();
+    await expect(rows(page).nth(1).locator(".reading")).toHaveText("12% n=80 → 8% n=75");
+    const left = (row: number, mark: string) => rows(page).nth(row).locator(`.dumbbell .${mark}`).evaluate((e) => parseFloat((e as HTMLElement).style.left));
+    expect(await left(1, "after")).toBeLessThan(await left(1, "before"));
+    await expect(rows(page).nth(1).locator(".dumbbell")).toHaveClass(/down/); // the arrowhead: lower is better
+    await page.getByRole("button", { name: "About verdict" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "What the metric did after the change" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "View data" }).click();
+    const data = page.getByRole("dialog");
+    await expect(data).toContainText("Only the 25 of 32 changes loaded on this page");
+    await expect(data.locator("tbody tr")).toHaveCount(25);
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["hc-20260109-000001", "Refuse a patch that edits its own test only", "guard", "2026-01-09", "as expected", "gate:recurrence", "lower", "12%", "80", "8%", "75", "-0.03", "-0.04", /./, "$1.25", "$31.25"]);
   });
 });
 
 test("the gates count each cause, and link the packs behind it", async ({ page, api }) => {
   await page.goto("/ui/trust/gates");
-  await expect(cells(page, "#causes", 0)).toHaveText(["validator environment", "8", "3", /\+3$/]);
-  await expect(page.locator("#causes a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
+  const title = "Why packs end unverified or waived";
+  await expect(card(page, title).getByRole("img", { name: /^Packs per cause, unverified against waived: validator environment 8 and 3; not testable by design 0 and 7/ })).toBeVisible();
+  let data = await viewData(page, title);
+  await expect(data.locator("tbody tr").first().locator("td")).toHaveText(["validator environment", "8", "3", "—", "—", /\+3$/]);
+  await expect(data.locator("tbody a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
+  await page.keyboard.press("Escape");
+  data = await viewData(page, title, "By repo");
+  await expect(data.locator("tbody tr")).toHaveCount(3);
+  await expect(data.locator("tbody tr").first().locator("td")).toHaveText(["forge", "6", "4", "0", "0"]);
+  await page.keyboard.press("Escape");
   await expect(page.getByText("Precision: insufficient (12 of 50 hand labels)")).toBeVisible();
+  await expect(page.locator("#fidelity")).toContainText("exercises the bug 12");
+  await expect(page.locator("#fidelity").getByRole("img", { name: "15 of 50 hand labels" })).toBeVisible();
   await expect(card(page, "Runtime-unchecked resolutions")).toContainText("Showing the newest 7.");
+  await expect(card(page, "Runtime-unchecked resolutions").locator(".bars")).toContainText("lantern6");
+  await expect(page.locator("#runtime tbody tr")).toHaveCount(7);
   await expect(cells(page, "#repos", 0)).toHaveText(["forge", "410", "18%", "120", "5", "9", "71%"]);
+  await tip(page, "About lint-only").hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "closed on a lint pass alone" }).last()).toBeVisible();
   // the report leaves the per-cause precision out until there are labels
   const ev = fixture<{ causes: object }>("trust/evidence.json");
   api.answer("/audit/trust/evidence.json", { json: { ...ev, causes: { ...ev.causes, precision: { n: 0, min_sample: 50, status: "insufficient" } } } });
   await page.reload();
-  await expect(cells(page, "#causes", 0).first()).toHaveText("validator environment");
+  data = await viewData(page, title);
+  await expect(data.locator("tbody tr").first().locator("td").first()).toHaveText("validator environment");
 });
 
 test("the gates list the packs that came back, a page at a time", async ({ page }) => {
   await page.goto("/ui/trust/gates");
   await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  await expect(page.locator("#recur-summary")).toContainText("regressed 12disputed 22"); // all 34 listed, not the page of 10
+  await expect(page.locator("#recur-summary .bars")).toContainText("forge17");
   await card(page, "Packs that came back").getByRole("button", { name: "Next page" }).click();
   await expect(page).toHaveURL(/\?back=10$/);
   await expect(card(page, "Packs that came back")).toContainText("11–20 of 34");
+});
+
+test("a capped list of packs that came back draws no shape of its own", async ({ page, api }) => {
+  const all = fixture<{ recurrences: object[] }>("trust/activity.json");
+  api.answer("/audit/trust/activity.json", { json: { ...all, recurrences_total: 592 } }); // the list is the first 34 the server walked
+  await page.goto("/ui/trust/gates");
+  await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  await expect(card(page, "Packs that came back")).toContainText("Listed: 34 of 592.");
+  await expect(page.locator("#recur-summary")).toHaveCount(0);
 });
 
 test("comparisons name no winner, and look a pack up", async ({ page, api }) => {
   await page.goto("/ui/trust/comparisons");
   await expect(page.getByText("A comparison informs a person: no rank moves on it, and no row names a winner.")).toBeVisible();
   await expect(page.getByText("12% [-5%..28%]")).toBeVisible();
+  const low = page.locator("section.card").filter({ hasText: "low-winter" }).first();
+  await expect(low.getByRole("img", { name: /^Resolve rate per arm with its interval: claude-code:opus-demo 75% of 44, fix-loop:grok-demo 63% of 38/ })).toBeVisible();
+  await expect(low.getByRole("img", { name: /^Attempted packs by outcome: claude-code:opus-demo 33 resolved, 2 wontfix, 1 resolved, not credited, 3 unverified, 0 no verdict, 1 error/ })).toBeVisible();
+  await expect(low.getByRole("img", { name: "Gap 12%, interval -5% to 28%; the sample could show a gap of about 24%" })).toBeVisible();
+  await expect(low.locator(".pair")).toContainText("no gap shows");
+  await expect(low.locator(".bars")).toContainText("$0.38 · $12.50 in all");
+  await page.getByRole("button", { name: "About detectable gap" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "The smallest gap the current sample could show" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await low.getByRole("button", { name: "View data" }).click();
+  await expect(page).toHaveURL(/\?data=arms-low-winter$/);
+  const arms = page.getByRole("dialog");
+  await expect(arms.locator("tbody tr")).toHaveCount(2);
+  await expect(arms.locator("tbody tr").nth(1)).toContainText("night budget spent: 6 packs, 4 runs");
+  await expect(arms.locator("tbody tr").first()).toContainText("11 PRs (7 mature): 0 reverted, 1 harmful, 1 awaiting a label, 2 came back");
+  await page.keyboard.press("Escape");
   await page.getByLabel("Pack id").fill("pack-forge-0123456789");
   await page.getByRole("button", { name: "Look it up" }).click();
   await expect(page).toHaveURL(/\?pack=pack-forge-0123456789$/);
@@ -325,6 +472,9 @@ test("the policy names every rule's source and sends grants to their pages", asy
   await page.goto("/ui/trust/policy");
   for (const id of ["defines", "earned", "unlocks", "models", "overrides"]) await expect(page.locator(`#${id}`)).toBeVisible();
   await expect(page.locator("#suspensions")).toContainText("lantern/race/fix-loop:grok-demo");
+  await page.getByRole("button", { name: "About t", exact: true }).click(); // the tolerance column, which is headed only "T"
+  await expect(page.getByRole("tooltip").filter({ hasText: "The came-back rate a tier accepts." })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByText("Every autonomy setting (4)").click();
   await expect(cells(page, "#settings", 1)).toHaveText(["earn", "LOW: 30, MEDIUM: 45, HIGH: 60", "the harm run merge needs", "config/autonomy.yaml"]);
   await page.locator("#overrides").getByRole("link", { name: "Merge grants" }).click();
@@ -353,6 +503,8 @@ test.describe("merge grants", () => {
     }
     await expect(page.getByText("in 4 d")).toHaveAttribute("title", "2026-01-15T09:00:00+00:00");
     await expect(page.getByRole("button", { name: /^merge/i })).toHaveCount(0);
+    await page.getByRole("button", { name: "About tier up to" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "The highest risk tier the grant covers." })).toBeVisible();
   });
 
   test("a grant sends what the form says, once, and reads the list again", async ({ page, api }) => {
@@ -538,7 +690,15 @@ test.describe("earned", () => {
     await expect(page.getByText("a short range of claims against every merged PR")).toBeVisible();
     await expect(opus.locator("svg.logo")).toHaveCount(1);
     await expect(page.locator('[data-unit="fix-loop:grok-demo/LOW"]')).toContainText("1 harm");
-    await expect(page.locator("#earned-rows tbody tr")).toHaveCount(5);
+    await expect(page.locator("table")).toHaveCount(0); // the bars say it; the table is behind the link
+    await page.getByRole("button", { name: "About unproven" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "It is shown and never counted." })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator("#earned-rows").getByRole("button", { name: "View data" }).click();
+    const data = page.getByRole("dialog");
+    await expect(data.locator("tbody tr")).toHaveCount(5);
+    await expect(data.locator("thead th")).toHaveText([/^Agent/, /^Tier/, /^Rank/, /^Merged PRs/, /^Clean run/, /^Run asked/, /^Merged in last 7 days \(maturing\)/, /^Unproven/, /^Before last harm/, /^Harmful/]);
+    await page.keyboard.press("Escape");
     await expect(page.getByText("Not drawn: 12 merged PRs")).toBeVisible();
   });
 });

@@ -83,12 +83,16 @@ def test_no_agent_text_or_code_adds_a_label_through_gh_pr_edit() -> None:
     """``gh pr edit --add-label`` exits 1 on these repos and changes nothing: the pack loop's needs-human never
     landed, and agents told to use it left their PRs unlabelled."""
     texts = [ROOT / "auditor" / "house_rules.md", ROOT / "AGENTS.md", ROOT / "CLAUDE.md",
-             *sorted((ROOT / "auditor").glob("*.py")), *sorted((ROOT / "docs").glob("*.md"))]
+             *sorted((ROOT / "auditor").rglob("*.py")), *sorted((ROOT / "docs").rglob("*.md"))]
     # a shell line that runs it, or an argv list that does; prose warning against it is fine
-    run = re.compile(r"^\s*(?:\$ )?gh pr edit\b[^\n]*--(?:add|remove)-label|\"gh\",\s*\"pr\",\s*\"edit\"", re.M)
+    run = re.compile(r"(?<!`)gh pr edit\b[^\n]*--(?:add|remove)-label|[\"']gh[\"'],\s*[\"']pr[\"'],\s*[\"']edit[\"']", re.M)
     bad = [str(p.relative_to(ROOT)) for p in texts if run.search(p.read_text(encoding="utf-8"))]
     assert bad == []
-    assert run.search('gh pr edit 7 --add-label needs-human') and run.search('["gh", "pr", "edit", url]')
+    assert run.search('gh pr edit 7 --add-label needs-human')
+    assert run.search('["gh", "pr", "edit", url]')
+    assert run.search("['gh', 'pr', 'edit', url]")
+    assert run.search('subprocess.run(f"gh pr edit {n} --add-label needs-human", shell=True)')
+    assert run.search('cmd = "gh pr edit 7 --add-label needs-human"')
 
 
 # ── sensitive ────────────────────────────────────────────────────────────────
@@ -478,6 +482,30 @@ def test_the_sweep_records_a_pr_with_no_url_and_keeps_going(tmp_path: Path, monk
     assert seen == [1, 2] and rep["changed"] == 1 and rep["errors"] == 1
     assert [r["url"] for r in rep["prs"]] == [
         f"https://github.com/acme/{REPO}/pull/1", f"https://github.com/acme/{REPO}/pull/2"]
+
+
+class RaisingSweepHub(Hub):
+    """A hub whose open_prs has no ``tolerate_errors`` and raises on the fetch (one repo's 502)."""
+
+    def open_prs(self, owner: str, label: str, *, query: str = "") -> list[dict]:
+        raise RuntimeError("GitHub 502 on the search")
+
+
+class RaisingScopedSweepHub(Hub):
+    """The same fetch failure, from a hub that takes ``repos`` but not ``tolerate_errors``."""
+
+    def open_prs(self, owner: str, label: str, *, query: str = "", repos=None) -> list[dict]:
+        raise RuntimeError("GitHub 502 on the search")
+
+
+@pytest.mark.parametrize("hub_cls", [RaisingSweepHub, RaisingScopedSweepHub])
+def test_a_fetch_error_from_a_hub_without_tolerate_errors_does_not_abort_the_sweep(
+        tmp_path: Path, monkeypatch, hub_cls) -> None:
+    labelled: list[int] = []
+    monkeypatch.setattr(pr_labeller, "label_pr", lambda *a, **k: labelled.append(1))
+    rep = pr_labeller.sweep(tmp_path, hub=hub_cls(), owner="acme", repos={REPO})
+    assert labelled == [] and rep["errors"] == 1
+    assert "GitHub 502" in rep["prs"][0]["error"]
 
 
 def test_the_sweep_never_widens_to_every_repo(tmp_path: Path, monkeypatch) -> None:

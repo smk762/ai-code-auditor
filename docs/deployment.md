@@ -126,9 +126,10 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 | `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
 | `ai-audit-hunt-weekly` | Sunday 19:00 | `ai-audit hunt-weekly`: the bughunt tool loop on Opus over the 6 repos that changed most, in the `hunter_weekly` lane ($15/month cap). Each run's cost and new vs already-known findings go to `reports/conductor/weekly_hunt.jsonl` |
 | `ai-audit-stranded` | daily 17:00 | `ai-audit stranded`: agent work left outside a PR (uncommitted, unpushed, pushed with no PR) in every suite checkout and its worktrees, and open PRs that are red, conflicting or labelled `needs-human`, to `reports/stranded.json`. Reports only; `--prune` removes merged, clean worktrees |
-| `ai-audit-watchdog` | hourly | `ai-audit watchdog` (#364): a free model check per lane, spend lanes gone quiet, merges the poll stopped retrying, repos the poll can't read, a scanner canary, provider spend that stopped, jumped or heads for its cap (or recorded credit running out), and models with no price or a price change coming (#501; thresholds under `watchdog` in `config/limits.yaml`), then the model check and canary again inside `audit-api`. Writes `reports/watchdog.json` (`GET /audit/watchdog.json`), sends each failure to the status webhooks once a day, each recovery once and each notice (an unpriced model, a price change) once. No paid model |
+| `ai-audit-watchdog` | hourly | `ai-audit watchdog` (#364): a free model check per lane, spend lanes gone quiet, merges the poll stopped retrying, repos the poll can't read, a scanner canary, provider spend that stopped, jumped or heads for its cap (or recorded credit running out), and models with no price or a price change coming (#501; thresholds under `watchdog` in `config/limits.yaml`), then the model check and canary again inside `audit-api`. Writes `reports/watchdog.json` (`GET /audit/watchdog.json`) and `reports/watchdog_detail.json` (which agent box property fails: the route serves it only to a person's credential), sends each failure to the status webhooks once a day, each recovery once and each notice (an unpriced model, a price change) once. No paid model |
 | `ai-audit-replay` | Sunday 22:00 | `ai-audit replay`, the history replay. The informational `replay.identity` gate reads its report and is `insufficient` once that is 8 days old |
 | `ai-audit-provider-usage` | every 5 minutes | `ai-audit provider-usage sync` (#1019): Google's bill, live API usage and Antigravity's quotas, each read when it is due. It does nothing until a source is set up ([below](#googles-bill-live-usage-and-antigravity-quotas)) |
+| `ai-audit-session-usage` | daily 18:00 | `ai-audit session-usage collect` (#1611): tokens and a list-price estimate for each interactive Claude Code session, per model, UTC day and main or subagent, with its repo and the PRs it created, from the transcripts under `~/.claude/projects` to `index/interactive_usage.db`. It must run before Claude Code deletes a transcript (30 days by default): the watchdog fails after 3 days without a full collection. Never counted toward a cap |
 
 Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
 is in `config/rest_windows.yaml`. `ai-audit rest-run --force` runs outside it, and `--dry-run` stubs the workers.
@@ -326,7 +327,9 @@ Classic branch protection can do the same with "Restrict who can push", but only
   - a merge by the merge identity must be in the route's log; one that isn't means the credential was used elsewhere;
   - a merge by the owner is a person's: listed and counted, never an alert;
   - a merge by anyone else bypassed the route.
-  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts.
+  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts,
+  except that a merge whose merge-route call ended in error is named on its own (the command's output, the Overview,
+  one watchdog notice per PR): who merged it is unproven until the identity is set.
   The route's share of merges is the metric that judges this change. It writes `reports/merge_reconciliation.json`.
 - The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
   anyone else.

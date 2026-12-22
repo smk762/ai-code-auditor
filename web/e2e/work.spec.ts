@@ -137,7 +137,7 @@ test("open work shows by default, and a status switched on is asked for and kept
 test("filters go to the server, and the ticks stay while they change", async ({ page, api }) => {
   await page.goto("/ui/work?repo=forge");
   await page.getByLabel(`Select ${FORGE.rows[0]?.id}`).check();
-  await page.getByLabel("Severity").selectOption("HIGH");
+  await page.getByRole("combobox", { name: /^Severity/ }).selectOption("HIGH");
   await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-forge-high.json").rows.length);
   await expect(page.getByText("1 pack selected")).toBeVisible();
   await page.getByLabel("Search packs").fill("cache");
@@ -168,7 +168,7 @@ test("a second page is asked for, and changing a filter goes back to the first",
   await page.getByRole("button", { name: "Next page" }).click();
   await expect(page).toHaveURL(/offset=100/);
   await expect(rows(page)).toHaveCount(FORGE.total - 100);
-  await page.getByLabel("Severity").selectOption("HIGH");
+  await page.getByRole("combobox", { name: /^Severity/ }).selectOption("HIGH");
   await expect(page).not.toHaveURL(/offset/);
 });
 
@@ -208,7 +208,7 @@ test("a ticked pack that has since been claimed is no longer selected", async ({
   const id = FORGE.rows[0]?.id;
   await page.getByLabel(`Select ${id}`).check();
   api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: FORGE.rows.map((r) => (r.id === id ? { ...r, status: "claimed", group: "in_flight" } : r)) } });
-  await page.getByLabel("Severity").selectOption("MEDIUM");
+  await page.getByRole("combobox", { name: /^Severity/ }).selectOption("MEDIUM");
   await expect(page.getByLabel(`Select ${id}`)).toBeDisabled();
   await expect(page.getByLabel(`Select ${id}`)).not.toBeChecked();
   await expect(page.getByRole("button", { name: /^Hand over the next/ })).toBeVisible(); // nothing is ticked
@@ -319,7 +319,12 @@ test("the pack loop page says when nothing has run", async ({ page, api }) => {
 test("the pack loop page shows what its sessions ended in, and a failed read of that leaves the rest", async ({ page, api }) => {
   await page.goto("/ui/work/pack-loop");
   const errors = page.locator("main section.card").filter({ has: page.getByRole("heading", { name: "Provider errors in the pack loop", exact: true }) });
-  await expect(errors).toContainText("2 of 21 sessions ended in an error");
+  await expect(errors.getByRole("img", { name: /sessions per provider over 30 days/ })).toBeVisible();
+  await expect(errors).toContainText("6 of 87 sessions ended in an error");
+  await errors.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "xAI" })).toContainText(/21\s*2\s*1\s*18/); // sessions, errors, at a limit, the rest
+  await page.keyboard.press("Escape");
+  await expect(page).not.toHaveURL(/[?&]data=/); // its history step; a reload during it is aborted
   await expect(errors.getByRole("row").filter({ hasText: "429" })).toContainText("new");
   api.answer("/audit/night/provider-errors.json", { status: 500, json: { detail: "log unreadable" } });
   await page.reload();
@@ -330,8 +335,12 @@ test("the pack loop page shows what its sessions ended in, and a failed read of 
 test("history shows the trend as charts and tables, and the packs closed last", async ({ page, api }) => {
   await page.goto("/ui/work/history?repo=forge");
   await expect(page.getByRole("img", { name: "Packs closed per week in forge, by outcome" })).toBeVisible();
-  await page.getByText("Show as table").first().click();
-  await expect(page.getByRole("table").first().locator("tbody tr")).toHaveCount(26);
+  const closed = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Closed per week", exact: true }) });
+  await closed.getByRole("button", { name: "View data" }).click();
+  await expect(page).toHaveURL(/data=closed/);
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(26);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("img", { name: /Open packs per night in forge, split into to do, in flight and unverified/ })).toBeVisible();
   await expect(rows(page)).toHaveCount(50);
   await page.getByRole("combobox", { name: "Outcome" }).selectOption("wontfix");
   await expect.poll(() => api.calls.at(-1)).toContain("show=wontfix&");
@@ -345,7 +354,7 @@ test("history says why a repo has no chart yet, and keeps the trend when the lis
   await expect(page.getByRole("alert").filter({ hasText: "index unreadable" })).toBeVisible();
 });
 
-for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/triage?repo=forge", "/ui/work/history?repo=forge", "/ui/agents", "/ui/agents/tokens"]) {
+for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/triage?repo=forge", "/ui/work/history?repo=forge", "/ui/agents/tokens"]) {
   test(`${path} fits a phone with no sideways scroll`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto(path);
@@ -365,7 +374,7 @@ test("the packs list's old address opens Work with the same filters", async ({ p
 test("legacy status/cols links keep their status filter when another filter changes", async ({ page, api }) => {
   await page.goto("/ui/work?status=resolved");
   await expect(rows(page).first()).toBeVisible();
-  await page.getByLabel("Severity").selectOption("HIGH");
+  await page.getByRole("combobox", { name: /^Severity/ }).selectOption("HIGH");
   await expect(page).toHaveURL(/show=resolved/);
   await expect(page).not.toHaveURL(/status=/);
   await expect.poll(() => decodeURIComponent(api.calls.at(-1) ?? "")).toContain("show=resolved");
@@ -434,7 +443,7 @@ test("a filter changed after a save in the panel reads only the new list", async
   await panelOf(page).getByRole("button", { name: "Save status" }).click();
   await expect(page.getByLabel("Move pack-forge-0000", { exact: true })).toHaveValue("wontfix");
   const before = api.calls.filter((c) => c.includes("queue.json")).length;
-  await page.getByLabel("Severity").selectOption("HIGH");
+  await page.getByRole("combobox", { name: /^Severity/ }).selectOption("HIGH");
   await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-forge-high.json").rows.length);
   await page.waitForTimeout(200);
   const after = api.calls.filter((c) => c.includes("queue.json")).slice(before);
@@ -507,4 +516,107 @@ test("triage lists a repo's tasks by kind, and a task is picked up with its own 
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page)).toContainText("needs a person and a harness-change");
   await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // the last task's line never stays over another list
+});
+
+test("the queue draws the backlog by status and by repo, and explains its words", async ({ page }) => {
+  await page.goto("/ui/work");
+  const c = (EVERY as unknown as { counts: Record<string, number> }).counts;
+  await expect(page.getByRole("img", { name: new RegExp(`^Packs by status: To do ${c.todo}, In flight ${c.in_flight}, Unverified ${c.unverified}, Resolved ${c.resolved}`) })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Open packs per repo, split into to do, in flight and unverified; the most are in forge/ })).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  const repos = (EVERY as unknown as { repos: { repo: string }[] }).repos;
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(repos.length);
+  await expect(page.getByRole("dialog").getByRole("link", { name: "harbour" })).toHaveAttribute("href", "/ui/work?repo=harbour");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About the statuses" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "claimed or in progress" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About score" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "A pack's priority number" })).toBeVisible();
+  await page.goto("/ui/work?repo=forge"); // one repo: its packs alone, so no chart across repos
+  await expect(rows(page)).toHaveCount(100);
+  await expect(page.getByRole("img", { name: /^Open packs per repo/ })).toHaveCount(0);
+});
+
+test("triage draws the tasks by repo and kind, and splits a task's packs by severity", async ({ page }) => {
+  await page.goto("/ui/work/triage");
+  await expect(page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in forge, 3/ })).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "harbour" })).toContainText(/1\s*0\s*0\s*1/);
+  await page.keyboard.press("Escape");
+  await expect(rows(page).filter({ hasText: "forge/cli.py" }).getByRole("img", { name: /Medium 20, Low 10/ })).toBeVisible();
+  await page.getByRole("button", { name: "About the kinds of task" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "only a person may make" })).toBeVisible();
+});
+
+test("the pack loop draws its nights, and keeps what a run skipped and its CI fixes behind links", async ({ page }) => {
+  const loop = fixture<{ days: { date: string }[]; last: { preflight: { id: string }[]; ci: unknown[] } }>("work/pack-loop.json");
+  await page.goto("/ui/work/pack-loop");
+  await expect(page.getByRole("img", { name: /^Pack-loop sessions per night, split into those that resolved/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Pack-loop spend per night, stacked by model/ })).toBeVisible();
+  await expect(page.getByText("1 night with no bar never ran.")).toBeVisible(); // the fixture has no 11 December
+  await expect(page.getByRole("img", { name: "Open 1, Claimed 1, Resolved 1" })).toBeVisible();
+  const nights = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Sessions per night", exact: true }) });
+  await nights.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(loop.days.length);
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "Tue 15 Dec" })).toContainText("opus-5-5 4/6 · grok-4.7 2/3"); // each model's resolves
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "View skipped packs" }).click();
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: loop.last.preflight[0]?.id ?? "" })).toContainText("code_gone");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "View CI fix sessions" }).click();
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(loop.last.ci.length);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About lease" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "A short hold on an agent's pull request" })).toBeVisible();
+  // monitoring first, then the two hand-offs under their own heading
+  const order = await page.locator("main h2").allTextContents();
+  expect(order.indexOf("Provider errors in the pack loop")).toBeLessThan(order.indexOf("Hand work to your own agent"));
+  expect(order.indexOf("Hand work to your own agent")).toBeLessThan(order.indexOf("Clear packs from your own agent"));
+});
+
+test("history with no repo picked draws every repo's open work, and its table leads to a repo", async ({ page }) => {
+  await page.goto("/ui/work/history");
+  await expect(page.getByRole("img", { name: /^Open packs per repo/ })).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  await page.getByRole("dialog").getByRole("link", { name: "harbour" }).click();
+  await expect(page).toHaveURL(/\/ui\/work\/history\?repo=harbour$/);
+  await expect(page.getByText(/Counting since 15 Dec/)).toBeVisible();
+});
+
+test("a pack's history window opened by the address shows in the panel, whose history starts folded", async ({ page }) => {
+  await page.goto("/ui/work?repo=forge&open=pack-forge-0001&data=history");
+  const window = page.getByRole("dialog", { name: "Status history" });
+  await expect(window).toBeVisible(); // a window in a closed fold would hold the page and show nothing
+  await expect(window.locator("tbody tr")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(window).toBeHidden();
+  await expect(panelOf(page).getByRole("list", { name: "Status history" })).toBeVisible();
+});
+
+test("triage keeps its chart by repo while a filter's answer is on its way", async ({ page }) => {
+  await page.goto("/ui/work/triage");
+  const chart = page.getByRole("img", { name: /^Triage tasks per repo/ });
+  await expect(chart).toBeVisible();
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  await page.route(/\/audit\/work\/triage\?.*kind=urgent/, async (route) => { await held; await route.fallback(); });
+  await page.getByRole("button", { name: /^Urgent/ }).click();
+  await expect(page.getByText("Loading…")).toBeVisible();
+  await expect(chart).toBeVisible(); // the switches under it stay where they were clicked
+  release();
+  await expect(rows(page).first()).toBeVisible();
+});
+
+test("triage draws only the repos with the most tasks, and keeps every repo in the table", async ({ page, api }) => {
+  const triage = fixture<{ repos: { repo: string; urgent: number; file: number; person: number }[] }>("work/triage.json");
+  const repos = Array.from({ length: 30 }, (_, i) => ({ repo: `repo-${String(i).padStart(2, "0")}`, urgent: 30 - i, file: 0, person: 0 }));
+  api.answer("/audit/work/triage", { json: { ...triage, repos } });
+  await page.goto("/ui/work/triage");
+  const chart = page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in repo-00, 30/ });
+  await expect(chart).toBeVisible();
+  expect((await chart.boundingBox())!.height).toBeLessThan(400); // thirty bars would be a thousand pixels over the tasks
+  await expect(page.getByText("The 6 repos with the most tasks; the rest are added up.")).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(30);
 });

@@ -2,6 +2,7 @@
 import "./live.css";
 import { useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
+import { Meter } from "@/components/marks";
 import { Card, Empty, Grid, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Loaded, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
@@ -28,6 +29,7 @@ function Feed({ items, at, empty, from }: { items: Item[]; at: (i: Item) => stri
           <span className="at" title={i.at}>{at(i)}</span>
           <span><AppLink className="what" href={i.href}>{i.what}</AppLink><span className="kind">{KIND[i.kind]}</span>
             {i.tone && <span className={`status ${i.tone}`} aria-hidden="true"> ●</span>}</span>
+          {i.progress && <span className="progress"><Meter value={i.progress.value} of={i.progress.of} label={i.progress.label} />{i.progress.label}</span>}
           {i.note && <span className="note">{i.note}</span>}
         </li>
       ))}
@@ -74,13 +76,14 @@ export function LivePage() {
       {failed.map((e) => <StaleNote key={e} error={e} />)}
       <Grid label="Live">
         <Card span={12} title={`Running now (${int(nowItems.length)})`}
+          info="Jobs are the host's scheduled services, pipeline runs are audits in progress, and packs are ones an agent has claimed or is working. A bar shows how far along a run is by repos, or a job by the time it usually takes."
           hint={heldMore > 0 || runsMore > 0 ? <>
             {runsMore > 0 && <>The {int(live.data?.runs.length ?? 0)} pipeline runs started last are listed: <AppLink href="/ui/runs?status=running">all {int(live.data?.total ?? 0)} running</AppLink>. </>}
             {heldMore > 0 && <>The {int(held.data?.rows.length ?? 0)} packs moved last are listed: <AppLink href="/ui/work?show=in_flight">all {int(held.data?.total ?? 0)} in flight</AppLink>.</>}
           </> : undefined}>
           <Feed items={nowItems} at={(i) => `since ${clock(i.at, now)}`} empty="Nothing is running." from={[timers, live, held]} />
         </Card>
-        <Card span={6} title={`Next ${WINDOW / 3_600_000} hours (${int(next.length)})`} hint={<>Scheduled jobs. <AppLink href="/ui/timers">Every job and its schedule</AppLink>.</>}>
+        <Card span={6} title={`Next ${WINDOW / 3_600_000} hours (${int(next.length)})`} term="standing_agent" hint={<>Scheduled jobs. <AppLink href="/ui/timers">Every job and its schedule</AppLink>.</>}>
           <Feed items={next} at={(i) => untilRun(i.at, now)} empty={listAge ? `No job is due in the next day, by a job list written ${listAge} ago.` : "No job is due in the next day."}
             from={[timers]} />
           {!!due.length && (
@@ -94,6 +97,7 @@ export function LivePage() {
           )}
         </Card>
         <Card span={6} title={`Finished in the last ${WINDOW / 3_600_000} hours (${int(past.length)})`}
+          info="Job runs from the host's journal, finished pipeline runs and standing agents' recorded runs, newest first. A coloured dot is how it ended: its words are in the line under it."
           hint={<>{doneCut && <>The {int(doneRuns.length)} pipeline runs started last are listed, and more may have finished. </>}<AppLink href="/ui/runs">Every run</AppLink>.</>}>
           <Feed items={past} at={(i) => ago(i.at, now)} empty="Nothing finished in the last day." from={[timers, live, done, agents]} />
         </Card>

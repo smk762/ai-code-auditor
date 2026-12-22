@@ -50,7 +50,8 @@ def test_a_naive_until_is_held_as_utc_and_does_not_crash(tmp_path: Path) -> None
     taken = pr_lease.claim(tmp_path, URL, OTHER, now=NOW)
     assert taken["agent"] == OTHER
 
-    # a malformed until fails closed instead of raising, and does not block a new claim
+    # a malformed until is not live (fail-open, not fail-closed): it does not raise, leases()
+    # drops the entry, and claim() may take a PR whose expiry cannot be read
     _write(tmp_path, "not-a-timestamp")
     assert pr_lease.leases(tmp_path, now=NOW) == {}
     assert pr_lease.claim(tmp_path, URL, OTHER, now=NOW)["agent"] == OTHER

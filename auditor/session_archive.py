@@ -91,7 +91,17 @@ def _own_secrets() -> list[str]:
              *(v for p in PROVIDERS for v in (p.key_env, p.own_env) if v)}
     values = {os.environ.get(n, "").strip() for n in names} | set(agent_tokens.session_secrets())
     values.update(*(_url_passwords(v) for v in os.environ.values()))
-    return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
+    # Keep every non-empty credential: a short password or PIN is still a secret the archive must scrub.
+    return sorted((v for v in values if v), key=len, reverse=True)
+
+
+def _replace_secret(text: str, secret: str) -> str:
+    """Replace *secret* in *text*. Values shorter than 8 characters match only as a whole token, so a
+    short password does not rewrite ordinary words that happen to contain it."""
+    repl = OWN_SECRET + "\n" * secret.count("\n")
+    if len(secret) >= 8:
+        return text.replace(secret, repl)
+    return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(secret)}(?![A-Za-z0-9_])", repl, text)
 
 
 def _scrub(value: Any, own: list[str], until: float) -> Any:
@@ -104,7 +114,7 @@ def _scrub(value: Any, own: list[str], until: float) -> Any:
         if len(value) > MAX_STRING:
             return f"<not kept: a string of {len(value)} characters>"
         for secret in own:
-            value = value.replace(secret, OWN_SECRET + "\n" * secret.count("\n"))
+            value = _replace_secret(value, secret)
         value = _AGENT_TOKEN.sub(OWN_SECRET, value)
         return secret_screen.screen_text(value, cache=False).text
     if isinstance(value, list):
@@ -155,12 +165,15 @@ def save_transcript(output_dir: str | Path | None, path: Path | None) -> str:
         return ""
     try:
         raw = b""
+        total = 0
         for part in (path, *_subagents(path)):
             with part.open("rb") as fh:
-                raw += fh.read(MAX_BYTES + 1 - len(raw)) + b"\n"
-            if len(raw) > MAX_BYTES:
+                chunk = fh.read(MAX_BYTES + 1 - total)
+            total += len(chunk)
+            if total > MAX_BYTES:
                 break
-        if len(raw) > MAX_BYTES:
+            raw += chunk + b"\n"
+        if total > MAX_BYTES:
             logger.warning("session archive: %s is over %d bytes, not kept", path.name, MAX_BYTES)
             return ""
         own, until = _own_secrets(), time.monotonic() + SCREEN_S

@@ -49,6 +49,34 @@ def test_top_index_skips_malformed_repo_indexes(tmp_path: Path) -> None:
         "good": {"built_at": None, "source_sha": None, "branch": None, "pages": 1}}
 
 
+def test_build_top_index_survives_a_foreign_repo_index(ecosystem: Path) -> None:
+    """A per-repo INDEX.json with a truthy non-string repo must not abort the top-level index.
+
+    The file is what a foreign or older-format writer leaves under reports/wiki/<repo>/INDEX.json.
+    ``build`` reads every one of them when it writes the top index; a list or dict ``repo`` used to
+    raise TypeError before that write, so no repo's entry was updated.
+    """
+    root = ecosystem / "wiki"
+    bodies = {
+        "kept": {"repo": "kept", "built_at": "2026-01-01T00:00:00+00:00", "source_sha": "abc",
+                 "branch": "dev", "pages": [{"slug": "overview"}]},
+        "listrepo": {"repo": ["svc"], "pages": []},          # truthy, unhashable
+        "dictrepo": {"repo": {"name": "svc"}, "pages": []},  # truthy, unhashable
+        "intpages": {"repo": "intpages", "pages": 3},        # len() would raise
+        "badbuilt": {"repo": "badbuilt", "built_at": ["2026"], "pages": []},
+        "numrepo": {"repo": 1, "pages": []},                 # hashable, but not a str
+    }
+    for name, body in bodies.items():
+        (root / name).mkdir(parents=True)
+        (root / name / "INDEX.json").write_text(json.dumps(body))
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=FakeClient(), poll_s=0))
+    repos = json.loads((root / "INDEX.json").read_text())["repos"]
+    assert repos["kept"] == {"built_at": "2026-01-01T00:00:00+00:00", "source_sha": "abc",
+                             "branch": "dev", "pages": 1}
+    assert repos["svc"]["pages"] == 5
+    assert set(repos) == {"kept", "svc"}
+
+
 @pytest.mark.parametrize("previous", [
     [{"slug": "overview"}],                                  # top level is a list
     {"pages": [{"file": "overview.md"}]},                    # entry without slug

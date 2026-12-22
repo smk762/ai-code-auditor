@@ -5,9 +5,13 @@ import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
-import { Empty, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Chart } from "@/components/Chart";
+import { Meter } from "@/components/marks";
+import { Empty, FoldCard, Grid, InfoTip, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { type Json, send, useApi } from "@/lib/api";
 import { ago, int, plural, when, words } from "@/lib/format";
+import { packsUrl } from "@/lib/links";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { usePref } from "@/lib/prefs";
@@ -15,6 +19,7 @@ import { PackDetail } from "../packs/PackDetail";
 import { type Status, STATUSES } from "../packs/parts";
 import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
 import { RepoPick } from "./repo";
+import { Pipeline, repoWork } from "./marks";
 import { GROUPS, groupsOfStatus, shownGroups, toggled } from "./show";
 import { useTyped } from "./typed";
 import "./work.css";
@@ -24,6 +29,7 @@ type Row = Queue["rows"][number];
 // `status` and `cols` are the packs list's names for `show`, and `priority` and `moved` its sorts: its links still work.
 const FILTERS = { repo: "", show: "", q: "", kind: "", severity: "", cls: "", layer: "", sort: "", status: "", cols: "", offset: "0" };
 const LIMIT = 100;
+const TOP_REPOS = 6; // drawn in the chart; the table behind it has every repo
 const SEVERITY = [["", "all"], ["CRITICAL,HIGH", "high+"], ["CRITICAL", "critical"], ["HIGH", "high"], ["MEDIUM", "medium"], ["LOW", "low"], ["INFO", "info"]] as const;
 const SORTS = { severity: "most severe", updated: "last moved", found: "newest found" };
 type Sort = keyof typeof SORTS;
@@ -142,32 +148,35 @@ export function QueuePage() {
   const over = [...perRepo.values()].some((n) => n > max); // the server takes the most severe `max` of each repo
   const handed = [...giving.values()].reduce((a, n) => a + Math.min(n, max), 0);
   const where = repo ? <b>{repo}</b> : "every repo";
+  const byRepo = !repo && repos.length > 1 ? repoWork(repos, { top: TOP_REPOS, href: (r) => packsUrl({ repo: r }) }) : null;
 
   return (
     <div className="work-page packs-list">
       <PageHead title="Work" sub={shown ? <>{plural(shown.total, "pack")} in {where} match, {SORTS[sort]} first</> : "Every pack to hand to a coding agent."} />
+      {byRepo && (
+        <Grid><FoldCard panel="by-repo" title="Open work by repo" info="Packs still to close in each repo: to do, in flight and unverified. Closed packs are left out. Pick a repo in the filters to see its packs alone.">
+          <Chart spec={byRepo.chart} label={`${byRepo.label}. The same numbers are in the table behind “View data”.`} />
+          <div className="chart-foot">
+            <div>{repos.length > TOP_REPOS && `The ${TOP_REPOS} repos with the most open work; the rest are added up.`}</div>
+            <ViewData id="repos" title="Open work by repo" columns={byRepo.columns} rows={byRepo.rows} keyOf={(r) => r.repo} note="Open packs, the repo with the most first" />
+          </div>
+        </FoldCard></Grid>
+      )}
       <section className="card">
+        <Pipeline counts={shown?.counts} show={show} toggle={toggle} />
         <div className="toolbar" role="group" aria-label="Filters">
           <RepoPick repos={repos} value={repo} onChange={pickRepo} every />
           <Search value={f.q} onChange={(q) => filter({ q })} />
-          <Pick label="Kind" value={f.kind} onChange={(kind) => filter({ kind })} options={shown?.kinds ?? {}} />
+          <span className="tipped"><Pick label="Kind" value={f.kind} onChange={(kind) => filter({ kind })} options={shown?.kinds ?? {}} /><InfoTip term="kind" /></span>
           <label>Severity{" "}
             <select value={severity} onChange={(e) => filter({ severity: e.target.value })}>
               {severity && !SEVERITY.some(([v]) => v === severity) && <option value={severity}>{words(severity.toLowerCase())}</option>}
               {SEVERITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </label>
-          <Pick label="Class" value={f.cls} onChange={(cls) => filter({ cls })} options={none(shown?.classes ?? [])} />
-          <Pick label="Layer" value={layer} onChange={(v) => filter({ layer: v })} options={LAYERS} names={LAYER_NAMES} all="work" />
+          <span className="tipped"><Pick label="Class" value={f.cls} onChange={(cls) => filter({ cls })} options={none(shown?.classes ?? [])} /><InfoTip term="finding_class" label="About class" /></span>
+          <span className="tipped"><Pick label="Layer" value={layer} onChange={(v) => filter({ layer: v })} options={LAYERS} names={LAYER_NAMES} all="work" /><InfoTip term="world_model" label="About the world model layer" /></span>
           <Pick label="Order" value={sort} onChange={(v) => filter({ sort: v })} options={none(Object.keys(SORTS))} names={SORTS} all={null} />
-        </div>
-        <div className="filters show" role="group" aria-label="Statuses to show">
-          <span className="muted">Show</span>
-          {GROUPS.map(([g, label, note]) => (
-            <button key={g} type="button" title={note} aria-pressed={show.includes(g)} onClick={() => toggle(g)}>
-              {label}{shown && <span className="n"> {int(shown.counts[g] ?? 0)}</span>}
-            </button>
-          ))}
         </div>
 
         {shown && (
@@ -176,6 +185,7 @@ export function QueuePage() {
               onClick={() => void handOff(selected.size ? [...selected.keys()] : nextUp, repo)}>
               {selected.size ? `Hand over ${int(handed)} selected` : `Hand over the next ${int(handed)}`}
             </button>
+            <InfoTip term="work_handoff" label="About handing over" />
             {!!selected.size && <button type="button" className="secondary" onClick={clearTicks}>Clear</button>}
             <span className="muted" role="status">
               {over ? handoffLimit(selected.size, max, !repo) : selected.size ? `${plural(selected.size, "pack")} selected`
@@ -196,8 +206,10 @@ export function QueuePage() {
               <thead><tr>
                 <th className="pick"><input type="checkbox" aria-label="Select every open pack on this page" checked={allHere} disabled={!here.length}
                   onChange={(e) => tick(here, e.target.checked)} /></th>
-                <th>Severity</th><th>Pack</th><th className="wide">Kind</th><th className="wide">Location</th>
-                <th className="wide num">Score</th><th>Status</th><th className="wide">Updated</th>
+                <Th term="severity">Severity</Th><Th term="pack">Pack</Th><Th className="wide" term="kind">Kind</Th><Th className="wide">Location</Th>
+                <Th className="wide" num term="score">Score</Th>
+                <Th info="Where the pack stands. Choosing another status here moves it; resolving asks for a reason in the pack's own form.">Status</Th>
+                <Th className="wide" info="When the pack's status last changed, or for one never touched, when it was found.">Updated</Th>
               </tr></thead>
               <tbody>
                 {shown.rows.map((r) => {
@@ -212,11 +224,11 @@ export function QueuePage() {
                         <div className="muted mono">
                           {!repo && <>{r.repo} · </>}{r.id}
                           {r.finding_class && <> · {r.class_parent ? <a href={packUrl(r.class_parent)}>{r.finding_class}</a> : r.finding_class}</>}
-                          {r.class_exception && " · guard can't express it"}
+                          {r.class_exception && <> · guard can&apos;t express it<InfoTip term="class_exception" label="About guard can't express it" /></>}
                         </div></td>
                       <td className="wide">{r.kind_label}</td>
                       <td className="wide mono loc">{r.path ? place(r) : ""}</td>
-                      <td className="wide num">{r.score == null ? "" : r.score.toFixed(2)}</td>
+                      <td className="wide num score">{r.score != null && <><Meter value={r.score} of={1} label={`Score ${r.score.toFixed(2)}`} /> {r.score.toFixed(2)}</>}</td>
                       <td className="nowrap status-col">
                         {(STATUSES as readonly string[]).includes(now) ? (
                           <select aria-label={`Move ${r.id}`} value={now} disabled={!!busy} onChange={(e) => void move(r, e.target.value as Status)}>

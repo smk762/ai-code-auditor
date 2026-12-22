@@ -573,18 +573,58 @@ def test_every_change_of_state_the_scanner_sees_is_logged_once(out: Path) -> Non
     assert [s for _, s in pr_fixes.timelines(out)[_url(1)]] == ["red", "green"]
 
 
+@pytest.mark.parametrize("why", ["refused", "box_refused"])
 @pytest.mark.parametrize("refused, cost, failed", [(True, 0.0, False), (True, 0.2, True), (False, 0.0, True)])
-def test_a_provider_turning_sessions_away_never_stops_the_bot(out: Path, refused, cost, failed) -> None:
-    """Three failed passes in a row stop a bot for every provider's PRs, until a person restarts it."""
-    _follow(out, {2: "claude-opus-5-5"})
+def test_a_provider_turning_sessions_away_never_stops_the_bot(grok: Path, why, refused, cost, failed, monkeypatch) -> None:
+    """A session its provider (or the agent box) turned away before it cost anything is not a failed pass, so it never stops the bot:
+    the standing agent stays runnable for every other provider's PRs. A pass that really failed counts, and only
+    three of those in a row stop the bot for every provider's PRs, until a person restarts it."""
+    _follow(grok, {2: "claude-opus-5-5"})
 
     def fixer(r, p, v, **kw):
-        r.action, r.refused, r.cost_usd, r.error = "fix", refused, cost, "session ended on error: HTTPError: 402"
+        r.action, r.cost_usd, r.error = "fix", cost, "session ended on error: HTTPError: 402"
+        setattr(r, why, refused)
         return r
 
-    assert _scan(out, Forge({2: RED}), ci=_ci(fixer)).todo == [_url(2)]
-    [run] = standing_agents.runs(standing_agents.get(RED_CI.agent_id), out)
-    assert (run["outcome"] == "failed") is failed
+    agent = standing_agents.get(RED_CI.agent_id)
+    for i in range(3):
+        if i:  # the host clock, not the pass's now, is what spaces a PR's sessions
+            pr_scanner.request(grok, RED_CI.name, "person")
+        now = NOW + timedelta(minutes=i)
+        assert _scan(grok, Forge({2: RED}), ci=_ci(fixer), now=now).todo == [_url(2)]
+        st = standing_agents.state(agent, grok, now=now)
+        # one or two failed passes leave it runnable; only the third stops it
+        if failed and i == 2:
+            assert st.status == "stopped" and "3 failed" in st.why
+        else:
+            assert st.runnable and st.status != "stopped"
+    assert [(r["outcome"] == "failed") for r in standing_agents.runs(agent, grok)] == [failed] * 3
+
+    _follow(grok, {3: "xai/grok-4.7"})
+    ran: list[str] = []
+
+    def other(r, p, v, **kw):
+        ran.append(r.url)
+        r.action, r.result_line = "fix", "RESULT: pushed"
+        return r
+
+    later = NOW + timedelta(minutes=10)
+    if failed:
+        forge = Forge({3: RED})
+        stopped = _scan(grok, forge, ci=_ci(other), now=later)
+        assert "is stopped" in stopped.stopped and forge.asked == [] and ran == []
+        # a person restarts it by moving started to after the runs that stopped it
+        text = Path(standing_agents.config_file()).read_text(encoding="utf-8")
+        restarted = text.replace("  red-ci-bot:\n    started: 2026-12-19\n",
+                                 "  red-ci-bot:\n    started: 2026-12-20T12:05:00+00:00\n", 1)
+        assert restarted != text
+        cfg = grok / "standing_agents.yaml"
+        cfg.write_text(restarted, encoding="utf-8")
+        monkeypatch.setattr(standing_agents, "CONFIG_PATH", cfg)
+        later = NOW + timedelta(minutes=11)
+    rep = _scan(grok, Forge({3: RED}), ci=_ci(other), now=later)
+    assert rep.todo == [_url(3)] and ran == [_url(3)], (rep.stopped, rep.left, rep.todo, ran)
+    assert standing_agents.state(standing_agents.get(RED_CI.agent_id), grok, now=later).runnable
 
 
 def test_a_green_pr_the_merge_route_refused_for_dev_moving_is_the_conflict_bots_until_its_head_moves(out: Path) -> None:

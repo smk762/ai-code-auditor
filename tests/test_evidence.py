@@ -1,6 +1,7 @@
 """Evidence bar (#58): a pass resolves a pack only with proof that fits it; otherwise unverified."""
 from __future__ import annotations
 
+import difflib
 import json
 import shutil
 import subprocess
@@ -1029,6 +1030,24 @@ def test_trust_metrics_count_evidence_kinds() -> None:
     assert m["lint_only"] == 2  # a waived lint-only resolution still counts as lint-only
 
 
+def test_trust_metrics_count_how_the_tests_were_chosen() -> None:
+    from auditor import trust_metrics as tm
+
+    note = "validate_patch passed (repo=x, tool=pytest, evidence={})"
+
+    def p(pid: str, ev: dict, *statuses: str) -> tm.PackView:
+        hist = [{"status": s, "at": f"2026-12-2{i}T00:00:00+00:00", "note": note.format(ev["kind"]) if s == "resolved" else ""}
+                for i, s in enumerate(statuses or ("resolved",))]
+        return tm.pack_view({"work_item_id": pid, "kind": "nightly", "status": hist[-1]["status"], "repo": {"name": "x"},
+                             "status_history": hist, "verification": {"evidence": ev}})
+    m = tm.false_resolve_metric(tm.resolution_events([
+        p("a", {"kind": "repro", "tests_from": "named"}),
+        p("b", {"kind": "repro", "tests_from": "matched"}, "resolved", "open", "resolved"),  # the first is overwritten
+        p("c", {"kind": "repro"}), p("d", {"kind": "tests", "tests_from": "whole_run"}), p("e", {"kind": "waiver"}),
+    ]))
+    assert m["tests_from"] == {"repro": {"named": 1, "matched": 1, "not_recorded": 2}, "tests": {"whole_run": 1}}
+
+
 def _head(repo: Path) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
                           text=True).stdout.strip()
@@ -1391,6 +1410,114 @@ def test_pack_tests_name_parametrized_cases_and_class_tests(tmp_path: Path) -> N
     assert kept("tests/test_z.py") == ["tests/test_z.py::test_y"]
     # never a partial name, a bare test name, or a prefix of the file path
     assert kept("tests/test_x.py::test", "test_y", "tests/test_x", "tests") == []
+
+
+def test_the_evidence_says_whether_the_tests_were_named_or_matched(mono) -> None:
+    """#1649: recorded for each kind that rests on tests, so the share credited by a match can be followed."""
+    from auditor.agent_pack import load_pack
+
+    def stored(pid: str) -> str | None:
+        return load_pack(mono["out"], pid)["verification"]["evidence"].get("tests_from")
+
+    other = _bug_pack_in(mono, "svc/app/lease_vetting.py", "lease_vetting lets a metadata address through")
+    _post(patch=FIX + NEW_TEST, pack_ids=[mono["pack"], other], pack_tests={other: ["svc/tests/test_calc.py"]})
+    assert (stored(mono["pack"]), stored(other)) == ("matched", "named")
+    # a waiver rests on no test, named or not
+    waived = _bug_pack_in(mono, "svc/app/gpu_lease.py", "the lease is never released")
+    body = _post(patch=FIX, pack_id=waived, pack_tests={waived: ["svc/tests/test_calc.py"]}, evidence_waiver=WAIVER)
+    assert body["pack"]["evidence"] == "waiver" and stored(waived) is None
+
+
+@pytest.mark.parametrize(("named", "want"), [(None, "whole_run"), (["svc/tests/test_calc.py"], "named")])
+def test_evidence_from_the_projects_own_run_is_never_called_matched(mono, monkeypatch, named, want) -> None:
+    for kind in ("tests", "test_only", "structure"):
+        monkeypatch.setattr(evidence, "decide", lambda *a, kind=kind, **k: evidence.Decision(
+            "resolved", kind, "ran", {"kind": kind}))
+        body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], **({"pack_tests": named} if named else {}))
+        assert body["evidence"]["tests_from"] == want, kind
+
+
+def test_old_evidence_reads_as_not_recorded_never_as_matched() -> None:
+    assert evidence.tests_from({"kind": "repro", "repro": {"repro": ["t::a"]}}) == "not_recorded"
+    assert evidence.tests_from({"kind": "repro", "tests_from": "matched"}) == "matched"
+    assert [evidence.tests_from(e) for e in ({"kind": "waiver"}, {"kind": "none"}, {}, None)] == [""] * 4
+
+
+# A source file that only its name makes a test (#1649); which files those are: test_sources_named_as_tests.
+NAMED = "svc/app/test_env.py"
+SOURCE = "def ready(n):\n    return n > 1  # bug\n"
+FIXED = "def ready(n):\n    return n > 0\n"
+IMPORTER = "from app import test_env\n\n\ndef go(n):\n    return test_env.ready(n)\n"
+READY_TEST = "from app.test_env import ready\n\n\ndef test_one_is_ready():\n    assert ready(1)\n"
+
+
+def _diff(path: str, before: str, after: str) -> str:
+    old = f"a/{path}" if before else "/dev/null"
+    return "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), old, f"b/{path}"))
+
+
+@pytest.fixture()
+def named_source(mono) -> Path:
+    """``mono`` with a source file named like a test, and a module that imports it."""
+    root = Path(mono["out"]).parent / "mono"
+    _write(root, {NAMED: SOURCE, "svc/app/run.py": IMPORTER})
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "a source file named like a test")
+    return root
+
+
+def _judge(mono, patch: str, **body) -> dict:
+    return _post(patch=patch, pack_id=_bug_pack_in(mono, NAMED, "one worker is never ready"), **body)
+
+
+def test_a_fix_to_a_source_file_named_like_a_test_is_proven_by_its_own_test(mono, named_source) -> None:
+    body = _judge(mono, _diff(NAMED, SOURCE, FIXED) + _diff("svc/tests/test_ready.py", "", READY_TEST))
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+    assert body["evidence"]["repro"]["repro"] == ["svc/tests/test_ready.py::test_one_is_ready"]
+    assert body["evidence"]["changed_paths"] == {"tests": ["svc/tests/test_ready.py"], "non_code": [], "code": [NAMED]}
+
+
+def test_a_bug_pack_citing_one_needs_a_test_that_fails_without_the_fix(mono, named_source) -> None:
+    body = _judge(mono, _diff(NAMED, SOURCE, FIXED))  # it used to resolve as "the cited test is changed"
+    assert body["pack"]["status"] == "unverified" and "no test added" in body["pack"]["reason"], body["pack"]
+
+
+def test_a_function_the_patch_adds_to_one_is_still_a_new_api_not_a_bug(mono, named_source) -> None:
+    added = SOURCE + "\n\ndef frobnicate():\n    return 1\n"
+    test = "from app import test_env\n\n\ndef test_frob():\n    assert test_env.frobnicate() == 1\n"
+    body = _judge(mono, _diff(NAMED, SOURCE, added) + _diff("svc/tests/test_frob.py", "", test))
+    assert body["pack"]["status"] == "unverified" and "frobnicate" in body["pack"]["reason"], body["pack"]
+
+
+def test_a_patch_cannot_change_what_its_own_files_count_as(mono, named_source) -> None:
+    # source stays source with a test function put in it
+    as_test = FIXED + "\n\ndef test_ready():\n    assert ready(1)\n"
+    body = _judge(mono, _diff(NAMED, SOURCE, as_test))
+    assert body["pack"]["status"] == "unverified" and body["evidence"]["changed_paths"]["code"] == [NAMED], body["pack"]
+
+    # a test helper stays test material with a source import of it added: were it left as dev has it, a change to the
+    # helper alone would make the test fail there
+    helper, better = "def expected():\n    return 9\n", "def expected():\n    return 0\n"
+    test = ("from app.calc import add\nfrom app.test_helper import expected\n\n\n"
+            "def test_zero():\n    assert add(0, 0) == expected()\n")
+    _write(named_source, {"svc/app/test_helper.py": helper})
+    _git(named_source, "add", ".")
+    _git(named_source, "commit", "-qm", "a helper only tests use")
+    body = _judge(mono, _diff("svc/app/test_helper.py", helper, better) + _diff("svc/tests/test_zero.py", "", test)
+                  + _diff("svc/app/run.py", IMPORTER, "from app import test_helper  # noqa: F401\n" + IMPORTER),
+                  pack_tests=["svc/tests/test_zero.py"])
+    assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+    assert "svc/app/test_helper.py" in body["evidence"]["changed_paths"]["tests"]
+
+
+def test_a_replayed_fix_to_one_is_seen_as_already_on_dev(mono, named_source) -> None:
+    from auditor.validate_base import already_on_dev, resolve_base
+
+    (named_source / NAMED).write_text(FIXED)
+    _git(named_source, "commit", "-qam", "fix")
+    tip, when, patch = resolve_base(named_source), "2090-01-01T00:00:00+00:00", _diff(NAMED, SOURCE, FIXED)
+    assert already_on_dev(tip, patch, when, frozenset({NAMED}))["commit"] == tip.sha
+    assert already_on_dev(tip, patch, when) is None
 
 
 TWO_TESTS = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,10 @@\n+import pytest\n+from app.calc import add\n"

@@ -524,6 +524,75 @@ def test_open_prs_refuses_when_github_cannot_list_every_commit(monkeypatch) -> N
         hub.open_prs("smk762", ae.LABEL)
 
 
+def _search_pr(number: int) -> dict:
+    return {
+        "id": f"PR_{number}", "number": number, "url": f"https://github.com/o/r/pull/{number}",
+        "isDraft": False, "body": "", "headRefOid": HEAD, "baseRefName": "dev",
+        "repository": {"name": "r", "nameWithOwner": "o/r"},
+        "labels": {"nodes": [{"name": ae.LABEL}]},
+        "commits": {"pageInfo": {"hasPreviousPage": False}, "nodes": [{"commit": {"message": "c"}}]},
+    }
+
+
+def test_open_prs_follows_search_pages_past_ten(monkeypatch) -> None:
+    """The old ``range(10)`` stop dropped every later PR and returned the rest as if it were the full list.
+    The nightly selection then never saw them. Page 11 must still be read."""
+    hub = ae.GitHubHub(token="t")
+    cursors: list[str | None] = []
+
+    def graphql(_query, variables):
+        cursors.append(variables.get("cursor"))
+        page = len(cursors)
+        return {"search": {
+            "pageInfo": {"hasNextPage": page < 11, "endCursor": f"c{page}"},
+            "nodes": [_search_pr(page)],
+        }}
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    prs = hub.open_prs("smk762", ae.LABEL)
+    assert [p["number"] for p in prs] == list(range(1, 12))
+    assert cursors == [None, *[f"c{i}" for i in range(1, 11)]]
+
+
+def test_open_prs_refuses_a_search_that_still_has_another_page(monkeypatch) -> None:
+    """GitHub search ends at 1000 hits. hasNextPage after that many pages is an incomplete list, not a result."""
+    hub = ae.GitHubHub(token="t")
+
+    def graphql(_query, _variables):
+        return {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "more"}, "nodes": []}}
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    with pytest.raises(RuntimeError, match="truncated PR list"):
+        hub.open_prs("smk762", ae.LABEL)
+
+
+def test_open_prs_refuses_a_next_page_with_no_cursor(monkeypatch) -> None:
+    hub = ae.GitHubHub(token="t")
+    calls = 0
+
+    def graphql(_query, _variables):
+        nonlocal calls
+        calls += 1
+        return {"search": {"pageInfo": {"hasNextPage": True}, "nodes": [_search_pr(1)]}}
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    with pytest.raises(RuntimeError, match="truncated PR list"):
+        hub.open_prs("smk762", ae.LABEL)
+    assert calls == 1  # do not re-read the same page until the cap and then pretend that was all
+
+
+def test_open_prs_records_an_unfinished_search_when_told_to_tolerate_errors(monkeypatch) -> None:
+    """tolerate_errors must not turn a cut-off search into a complete list: the caller sees an error row."""
+    hub = ae.GitHubHub(token="t")
+
+    def graphql(_query, _variables):
+        return {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "more"}, "nodes": []}}
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    prs = hub.open_prs("smk762", ae.LABEL, tolerate_errors=True)
+    assert prs and "truncated PR list" in str(prs[-1].get("error") or "")
+
+
 def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -> None:
     """merge_trust matches a binary file by its blob at the PR's head (#546): a partial list must never stand in."""
     files = _files_hub(monkeypatch, 150).pull("o/r", 1)["files"]

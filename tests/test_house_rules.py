@@ -27,6 +27,7 @@ def test_the_pr_step_points_every_surface_at_the_house_rules() -> None:
 
     assert "/audit/house-rules" in trailers.PR_STEP and "/audit/autonomy/decide" in trailers.PR_STEP
     assert "route.would_merge" in trailers.PR_STEP and "never any other way" in trailers.PR_STEP
+    assert "/audit/autonomy/merge" in trailers.PR_STEP and "merge_pr" in trailers.PR_STEP
 
 
 def _flat(text: str) -> str:
@@ -353,7 +354,7 @@ def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Pat
 
 @pytest.mark.parametrize("path", ["config/autonomy.yaml", "profiles/acme/autonomy.yaml", "config/guard_seeds.yaml",
                                   "auditor/evidence.py", "auditor/reland.py", "auditor/autonomy.py",
-                                  "auditor/house_rules.md", "./auditor/suspension.py",
+                                  "auditor/house_rules.md", "./auditor/suspension.py", "config/models.yaml",
                                   "auditor/merge_trust.py", "auditor//reland.py", "app/../auditor/autonomy.py"])
 def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
                                                                      monkeypatch, path: str) -> None:

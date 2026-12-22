@@ -1,5 +1,4 @@
 "use client";
-import type { ReactNode } from "react";
 import { PageHead } from "@/components/ui";
 import { int } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -25,27 +24,4 @@ export function RangeHead({ title, data, range, setRange }: { title: string; dat
       </div>
     </PageHead>
   );
-}
-
-export const Dot = ({ token }: { token: string }) => <span className="dot" style={{ background: `var(${token})` }} aria-hidden="true" />;
-
-export type Bar = { key: string; label: ReactNode; amount: ReactNode; value: number; token: string };
-
-/** Ranked bars on one scale, each with its name and amount in words. */
-export function Bars({ rows }: { rows: Bar[] }) {
-  const max = Math.max(0, ...rows.map((r) => r.value));
-  return (
-    <div className="bars">
-      {rows.map((r) => (
-        <div key={r.key}>
-          <div className="top"><span className="name"><Dot token={r.token} />{r.label}</span><span className="amount">{r.amount}</span></div>
-          <div className="track"><div className="fill" style={{ width: `${max ? (r.value / max) * 100 : 0}%`, background: `var(${r.token})` }} /></div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export function TableView({ label = "Show as table", children }: { label?: string; children: ReactNode }) {
-  return <details className="as-table"><summary>{label}</summary><div className="table-wrap">{children}</div></details>;
 }

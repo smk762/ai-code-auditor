@@ -19,7 +19,7 @@ Deterministic checks: README age vs code churn, docs present, opsec hits in publ
 the code defines but no doc mentions, `__all__` and docstring coverage, oversize or vendored files
 inside the scanned tree, agent/planning files at the root.
 LLM check (default Sonnet 5.5, effort high, full source): README claims that are stale, wrong or
-missing. --model / --effort swap the reviewer; add new models' prices to auditor/spend_ledger.py.
+missing. --model / --effort swap the reviewer; add new models' prices to config/models.yaml.
 The 2026-11-13 run over 22 repos cost $10.47 (~3M input tokens).
 Spend is recorded on ledger lane "wiki" with note prefix "baseline:".
 
