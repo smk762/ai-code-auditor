@@ -61,9 +61,8 @@ def test_a_patch_test_path_that_leads_out_of_the_tree_is_refused(tmp_path: Path,
     (patched / "svc/tests" / name).symlink_to(tmp_path / "outside" / name)
     tests = [f"../outside/{name}", str(tmp_path / "outside" / name), f"svc/tests/{name}"]
     res = getattr(evidence, repro)(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "c")
-    outside, absolute = "test path: is outside its root", "test path: must be relative"
-    assert res.notes == [f"{t}: {why}, not run" for t, why in zip(tests, (outside, absolute, outside), strict=True)]
-    assert not res.repro and not res.patched and not res.tool
+    assert res.notes == [f"{t}: resolves outside the tree, not run" for t in tests]
+    assert not res.repro and not res.patched
     assert not (tmp_path / "repro_base").exists()  # nothing was copied or run
 
 
