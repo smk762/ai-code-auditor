@@ -404,8 +404,11 @@ def _kept(path: Path) -> bool:
 
 
 def _put(conn: sqlite3.Connection, table: str, keys: dict[str, Any], values: dict[str, Any]) -> str:
-    """Write one row; ``added``, ``updated`` or ``unchanged``."""
-    where = " AND ".join(f"{k} = ?" for k in keys)
+    """Write one row; ``added``, ``updated`` or ``unchanged``.
+
+    ``IS``, not ``=``: SQL never treats NULL as equal to NULL, so a None key would miss its row and be inserted again.
+    """
+    where = " AND ".join(f"{k} IS ?" for k in keys)
     old = conn.execute(f"SELECT {', '.join(values)} FROM {table} WHERE {where}", (*keys.values(),)).fetchone()
     if old == tuple(values.values()):
         return "unchanged"

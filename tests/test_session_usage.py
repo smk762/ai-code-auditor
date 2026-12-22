@@ -160,6 +160,24 @@ def test_a_working_directory_that_cannot_be_looked_at_has_no_repo(host: Host, mo
     assert host.sql("SELECT repo FROM session") == [("",)]
 
 
+def test_collecting_a_shared_message_with_no_id_does_not_insert_it_again(
+        host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A message id of None is SQL NULL. ``=`` never matches it, so the next collection would insert another row."""
+    class Copied:
+        model, at, place, counts, origin = OPUS, NOW, (A, su.MAIN), [0, 0, 0, 0, 0], B
+
+    def scanned(_root: Path, _now: datetime) -> su.Scan:
+        found = su.Scan()
+        found.messages[None] = Copied()
+        found.files = 1
+        return found
+
+    monkeypatch.setattr(su, "scan", scanned)
+    host.collect()
+    host.collect()
+    assert host.sql("SELECT message, session, side, day FROM shared_message") == [(None, A, "main", "2026-12-22")]
+
+
 def test_collecting_twice_changes_nothing(host: Host) -> None:
     host.write(A, said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7\n"))
     host.collect()
