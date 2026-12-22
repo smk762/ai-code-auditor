@@ -17,7 +17,10 @@ result keeps the ``WorkerResult`` schema and packs, the classifier and autonomy 
 Budget: :class:`LoopBudget` caps the tool turns and the bytes of tool output. The last allowed turn's calls
 still run; once the byte cap is reached, later calls are answered "not run: budget spent". Then the model gets one more turn with ``tool_choice: none`` to
 give its final JSON; the result is ``PARTIAL`` with the findings it reports, never ``FAILED``. A ledger
-cap (``BudgetExceeded``) or an API error is ``FAILED`` with the reason, as for a single-shot worker.
+cap (``BudgetExceeded``) after a turn has run is the same ``PARTIAL``: ``trace['budget_hit']`` is ``cost`` and
+the last assistant content is kept, so findings already gathered are not dropped. A wrap-up turn that fails
+after a budget was spent is ``PARTIAL`` from that content too. A cap or API error before any turn, or an API
+error before a budget is hit, is ``FAILED`` with the reason, as for a single-shot worker.
 
 Transcript: ``WorkerResult.trace`` holds every tool call (turn, tool, args, result bytes, cut, error), every
 turn's usage and cost, and the counters (turns, tool calls, tool bytes, budget hit).
@@ -177,9 +180,11 @@ def run_tool_loop(
             result.escalate_reason = result.escalate_reason or f"tool-loop budget hit: {trace['budget_hit']}"
         return done(result)
 
+    last: Any = None
     try:
         while True:
             resp = turn()
+            last = resp
             trace["turns_used"] += 1
             content = list(_get(resp, "content") or [])
             stop = _get(resp, "stop_reason")
@@ -228,7 +233,15 @@ def run_tool_loop(
                 return finish(turn({"type": "none"}), partial=True)
             messages.append({"role": "user", "content": results})
     except BudgetExceeded as exc:
-        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        # The cost cap stops the next turn before it is sent. Finish from the last assistant content, the
+        # same PARTIAL path as a turn or tool-byte cap: FAILED here drops every finding already gathered.
+        trace["budget_hit"] = "cost"
+        if last is None:
+            return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        return finish(last, partial=True)
     except Exception as exc:  # an API or tool failure is this task's FAILED result
         logger.exception("tool loop %s failed", task.id)
+        # The wrap-up turn itself failed after a budget was already spent: keep what the loop gathered.
+        if trace["budget_hit"] and last is not None:
+            return finish(last, partial=True)
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
