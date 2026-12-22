@@ -143,7 +143,7 @@ def test_the_pipeline_ends_with_the_api_however_that_ends(tmp_path: Path, sig: s
                            cwd=Path(__file__).resolve().parents[1])
     try:
         _wait((tmp_path / "pid.ready").exists)
-        pipeline = int(pid.read_text())
+        pipeline = int(pid.read_bytes())
         assert _alive(pipeline)
         api.send_signal(sig)
         _wait(lambda: not _alive(pipeline))
