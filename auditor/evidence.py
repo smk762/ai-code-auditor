@@ -225,6 +225,19 @@ def repro_test_sources(tree: Path, repro_ids: list[str], changed_tests: list[str
     return out
 
 
+TEST_KINDS = frozenset({"repro", "tests", "test_only", "structure"})  # the kinds that rest on tests
+NOT_RECORDED = "not_recorded"
+
+
+def tests_from(ev: dict[str, Any] | None) -> str:
+    """How the tests behind *ev* were tied to its pack (#1649): ``named`` by the caller in ``pack_tests``,
+    ``matched`` by the validator because their file names the pack's module, or ``whole_run`` when neither picked
+    any (the project's whole suite, or a pack that cites no file). :data:`NOT_RECORDED` for evidence from before
+    this was kept, never a guess; "" for a kind that rests on no test."""
+    ev = ev or {}
+    return str(ev.get("tests_from") or NOT_RECORDED) if ev.get("kind") in TEST_KINDS else ""
+
+
 def for_response(ev: dict[str, Any]) -> dict[str, Any]:
     """The evidence as the validate_patch response shows it: without the stored test source."""
     return {k: v for k, v in ev.items() if k not in RESPONSE_OMITS}

@@ -4218,6 +4218,11 @@ export interface components {
             reason: string;
             /** Repro */
             repro: string[];
+            /**
+             * Tests From
+             * @enum {string}
+             */
+            tests_from: "named" | "matched" | "whole_run" | "not_recorded" | "";
             /** Tool */
             tool: string;
             /** Waiver */

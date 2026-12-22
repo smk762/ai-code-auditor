@@ -1029,6 +1029,24 @@ def test_trust_metrics_count_evidence_kinds() -> None:
     assert m["lint_only"] == 2  # a waived lint-only resolution still counts as lint-only
 
 
+def test_trust_metrics_count_how_the_tests_were_chosen() -> None:
+    from auditor import trust_metrics as tm
+
+    note = "validate_patch passed (repo=x, tool=pytest, evidence={})"
+
+    def p(pid: str, ev: dict, *statuses: str) -> tm.PackView:
+        hist = [{"status": s, "at": f"2026-12-2{i}T00:00:00+00:00", "note": note.format(ev["kind"]) if s == "resolved" else ""}
+                for i, s in enumerate(statuses or ("resolved",))]
+        return tm.pack_view({"work_item_id": pid, "kind": "nightly", "status": hist[-1]["status"], "repo": {"name": "x"},
+                             "status_history": hist, "verification": {"evidence": ev}})
+    m = tm.false_resolve_metric(tm.resolution_events([
+        p("a", {"kind": "repro", "tests_from": "named"}),
+        p("b", {"kind": "repro", "tests_from": "matched"}, "resolved", "open", "resolved"),  # the first is overwritten
+        p("c", {"kind": "repro"}), p("d", {"kind": "tests", "tests_from": "whole_run"}), p("e", {"kind": "waiver"}),
+    ]))
+    assert m["tests_from"] == {"repro": {"named": 1, "matched": 1, "not_recorded": 2}, "tests": {"whole_run": 1}}
+
+
 def _head(repo: Path) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
                           text=True).stdout.strip()
@@ -1391,6 +1409,37 @@ def test_pack_tests_name_parametrized_cases_and_class_tests(tmp_path: Path) -> N
     assert kept("tests/test_z.py") == ["tests/test_z.py::test_y"]
     # never a partial name, a bare test name, or a prefix of the file path
     assert kept("tests/test_x.py::test", "test_y", "tests/test_x", "tests") == []
+
+
+def test_the_evidence_says_whether_the_tests_were_named_or_matched(mono) -> None:
+    """#1649: recorded for each kind that rests on tests, so the share credited by a match can be followed."""
+    from auditor.agent_pack import load_pack
+
+    def stored(pid: str) -> str | None:
+        return load_pack(mono["out"], pid)["verification"]["evidence"].get("tests_from")
+
+    other = _bug_pack_in(mono, "svc/app/lease_vetting.py", "lease_vetting lets a metadata address through")
+    _post(patch=FIX + NEW_TEST, pack_ids=[mono["pack"], other], pack_tests={other: ["svc/tests/test_calc.py"]})
+    assert (stored(mono["pack"]), stored(other)) == ("matched", "named")
+    # a waiver rests on no test, named or not
+    waived = _bug_pack_in(mono, "svc/app/gpu_lease.py", "the lease is never released")
+    body = _post(patch=FIX, pack_id=waived, pack_tests={waived: ["svc/tests/test_calc.py"]}, evidence_waiver=WAIVER)
+    assert body["pack"]["evidence"] == "waiver" and stored(waived) is None
+
+
+@pytest.mark.parametrize(("named", "want"), [(None, "whole_run"), (["svc/tests/test_calc.py"], "named")])
+def test_evidence_from_the_projects_own_run_is_never_called_matched(mono, monkeypatch, named, want) -> None:
+    for kind in ("tests", "test_only", "structure"):
+        monkeypatch.setattr(evidence, "decide", lambda *a, kind=kind, **k: evidence.Decision(
+            "resolved", kind, "ran", {"kind": kind}))
+        body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], **({"pack_tests": named} if named else {}))
+        assert body["evidence"]["tests_from"] == want, kind
+
+
+def test_old_evidence_reads_as_not_recorded_never_as_matched() -> None:
+    assert evidence.tests_from({"kind": "repro", "repro": {"repro": ["t::a"]}}) == "not_recorded"
+    assert evidence.tests_from({"kind": "repro", "tests_from": "matched"}) == "matched"
+    assert [evidence.tests_from(e) for e in ({"kind": "waiver"}, {"kind": "none"}, {}, None)] == [""] * 4
 
 
 TWO_TESTS = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,10 @@\n+import pytest\n+from app.calc import add\n"

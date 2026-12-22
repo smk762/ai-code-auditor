@@ -2785,6 +2785,8 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     ch = evidence.classify_changes(changed)
     repro = None
+    named = request.pack_tests.get(pid)
+    matched = False
     # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
     # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
     # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
@@ -2801,12 +2803,12 @@ def _judge_evidence(
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
                                                 node_cache=node_cache, timeout_s=timeout_s, changed=changed)
         repro = cache["repro"]
-        named = request.pack_tests.get(pid)
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
         # fix vouch for the other. A lone pack that cites no file has nothing to match tests against, so it
         # keeps the whole run; pack_tests names a pack's tests when its test doesn't name its module.
         if multi or named or evidence.cites_a_file(pack):
             repro = evidence.for_pack(repro, pack, tree, named=named)
+            matched = not named
     verdict = None
     if pack.get("kind") in evidence.STRUCTURE_KINDS and structure_scans is not None:
         from auditor.structure import judge
@@ -2840,6 +2842,8 @@ def _judge_evidence(
             # a project whose requires-python (as patched) rules that version out ran on its own pick: said here,
             # so what ran there is never read as evidence about the request's version
             d.evidence["python_other"] = others
+    if d.kind in evidence.TEST_KINDS:
+        d.evidence["tests_from"] = "named" if named else "matched" if d.kind == "repro" and matched else "whole_run"
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
