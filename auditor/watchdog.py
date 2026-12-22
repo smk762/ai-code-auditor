@@ -1162,6 +1162,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     ran = {_family(c.name) for c in checks}
     if any(c.name == "jobs:snapshot" for c in checks):  # no usable timers snapshot: no job was re-checked
         ran.discard("jobs")
+    if any(c.name == "box" and c.status == "fail" for c in checks):  # the box probe didn't run: no property re-tried
+        ran.discard("box")
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:

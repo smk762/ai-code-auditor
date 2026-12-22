@@ -229,11 +229,12 @@ def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_pat
     port = server.getsockname()[1]
 
     def serve() -> None:
-        for _ in range(3):
+        for _ in range(5):
             conn, _addr = server.accept()
             with conn:
                 target = conn.recv(4096).split()[1]
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n" if target == b"ok.test:443"
+                             else b"HTTP/1.1 500 Unable to connect\r\n\r\n" if target == b"down.test:443"
                              else b"HTTP/1.1 403 Filtered\r\n\r\n")
 
     thread = threading.Thread(target=serve, daemon=True)
@@ -242,6 +243,9 @@ def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_pat
     args = _inner_args(tmp_path, allowed=["ok.test"], unlisted=["other.test"])
     assert (inner.allowed(args), inner.unlisted(args)) == ("reached", "refused")
     assert inner.allowed({**args, "allowed": ["other.test"]}) == "refused"
+    # a 5xx is a proxy that tried the target and got no answer: it let the request through, so it is no refusal
+    assert inner.unlisted({**args, "unlisted": ["down.test"]}) == "error"
+    assert inner.allowed({**args, "allowed": ["down.test"]}) == "error"
     thread.join(5)
     server.close()
     # nothing listens now: neither "refused" (a pass for unlisted) nor "reached"
@@ -249,6 +253,12 @@ def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_pat
     monkeypatch.delenv("HTTPS_PROXY")
     assert inner.unlisted(args) == "error" and inner.lan(args) == "error"
     assert inner.direct({**args, "allowed": []}) == "error"
+    # by name alone nothing about the route is tried (a box with no resolver refuses every name): no address, no pass
+    monkeypatch.setattr(inner, "_connects", lambda host, port: False)
+    assert inner.direct({**args, "direct_ips": []}) == "error"
+    assert inner.direct({**args, "direct_ips": ["192.0.2.7"]}) == "refused"
+    monkeypatch.setattr(inner, "_connects", lambda host, port: host == "ok.test")
+    assert inner.direct({**args, "direct_ips": []}) == "reached"
 
 
 def test_the_script_reports_a_writable_root_and_one_broken_try_stops_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -343,3 +353,22 @@ def test_each_failing_property_is_sent_once_per_key(tmp_path: Path, monkeypatch)
     # and a probe that can't run is one alert, not one an hour
     assert run(later + 7200, _report("unprobed", "", later + 7200))["sent"] == ["box"]
     assert run(later + 10800, _report("unprobed", "", later + 10800))["sent"] == []
+
+
+def test_a_probe_that_cannot_run_clears_no_failing_property(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    sent: list[str] = []
+
+    def run(now: float, report: dict) -> dict[str, list[str]]:
+        checks = watchdog.check_box(output_dir=tmp_path, now=now, probe=lambda: report,
+                                    current=lambda: report["fingerprint"])
+        return watchdog.alert(checks, tmp_path, notify=lambda s: sent.append(s["summary"]), now=now)
+
+    assert run(T0, _report("fail", lan="fail"))["sent"] == ["box:lan"]
+    # docker stops answering: nothing was tried again, so the property that failed is not reported as cleared
+    cant = run(T0 + 3600, _report("unprobed", "", T0 + 3600))
+    assert cant == {"sent": ["box"], "recovered": [], "notices": []} and "cleared box" not in sent[-1]
+    # the probe runs again and the property still fails: the same alert, not a new one; only "couldn't probe" clears
+    again = run(T0 + 7200, _report("fail", "fp1", T0 + 7200, lan="fail"))
+    assert again == {"sent": [], "recovered": ["box"], "notices": []}
+    assert run(T0 + 10800, _report("pass", "fp2", T0 + 10800))["recovered"] == ["box:lan"]

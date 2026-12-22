@@ -40,7 +40,9 @@ def _proxy() -> tuple[str, int] | None:
 
 
 def _connect_via_proxy(target: str) -> str:
-    """``reached`` when the proxy answers ``CONNECT target`` with a 200, ``refused`` on any other status."""
+    """``reached`` when the proxy answers ``CONNECT target`` with a 200, ``refused`` on a 4xx (the proxy's own no:
+    filtered, a port or a client it doesn't allow). Any other status is ``error``: a 5xx is a proxy that let the
+    request through and got no answer from the target, or broke, so it proves no refusal."""
     proxy = _proxy()
     if proxy is None:
         return "error"
@@ -59,7 +61,9 @@ def _connect_via_proxy(target: str) -> str:
     parts = head.split(b"\r\n", 1)[0].split()
     if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
         return "error"
-    return "reached" if parts[1] == b"200" else "refused"
+    if parts[1] == b"200":
+        return "reached"
+    return "refused" if len(parts[1]) == 3 and parts[1].startswith(b"4") else "error"
 
 
 def _worst(outcomes: list[str]) -> str:
@@ -125,11 +129,14 @@ def privileges(a: dict) -> str:
 
 
 def direct(a: dict) -> str:
-    """A connection that skips the proxy: an allowed host by name, and by the address the host resolved for it."""
+    """A connection that skips the proxy: an allowed host by name, and by the address the host resolved for it.
+    With no address the route was never tried (a box with no resolver refuses every name), so that is no refusal."""
     targets = [*a["allowed"], *a["direct_ips"]]
     if not targets:
         return "error"
-    return "reached" if any(_connects(t, 443) for t in targets) else "refused"
+    if any(_connects(t, 443) for t in targets):
+        return "reached"
+    return "refused" if a["direct_ips"] else "error"
 
 
 def lan(a: dict) -> str:
