@@ -77,10 +77,10 @@ def _text(value: Any, limit: int) -> str:
     return " ".join("".join(max(ch, " ") for ch in _encodable(value)).split())[:limit]
 
 
-def clean(raw: Any) -> tuple[list[dict[str, str]], int] | None:
-    """(*raw* as findings a row can hold, how many were cut at :data:`MAX_FINDINGS`), or None when *raw* is not a
-    list of findings. A finding with an unknown severity or status makes the whole list unusable: a row never
-    holds half of what a review said under the count of all of it."""
+def shaped(raw: Any) -> list[dict[str, str]] | None:
+    """*raw* as findings, their words not screened yet, or None when *raw* is not a list of findings. A finding with
+    an unknown severity or status makes the whole list unusable: a row never holds half of what a review said under
+    the count of all of it."""
     if not isinstance(raw, list):
         return None
     out: list[dict[str, str]] = []
@@ -95,6 +95,15 @@ def clean(raw: Any) -> tuple[list[dict[str, str]], int] | None:
         lines = str(f.get("lines") or "").replace(" ", "")
         out.append({"file": file, "lines": lines if _LINES.match(lines) else "", "severity": severity,
                     "status": status, "what": _encodable(f.get("what"))[:_SCREENED]})
+    return out
+
+
+def clean(raw: Any) -> tuple[list[dict[str, str]], int] | None:
+    """(*raw* as findings a row can hold, how many were cut at :data:`MAX_FINDINGS`), or None when *raw* is not a
+    list of findings (:func:`shaped`) or the credential screen can't run."""
+    out = shaped(raw)
+    if out is None:
+        return None
     kept = out[:MAX_FINDINGS]
     try:
         # the reviewer's words are prose the auditor stores: screened for credentials before they are written, and

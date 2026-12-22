@@ -120,7 +120,7 @@ GET  /audit/prs/opened/handoff        The instruction the pull requests page cop
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
 GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
-POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (never its own PR; no merge trust)
+POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (info only; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
@@ -3985,8 +3985,9 @@ def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
     """Record that this request's agent reviewed one head of a PR (#713). The reviewer is this request's token, never
     the body or the PR text; the PR's author is the agent recorded as having opened it.
 
-    The PR must be open against ``dev`` on the forge and the commits named its own. A review of a PR the token's
-    own agent opened is refused (409) and nothing is written. Information only: the ``pre-merge review`` status,
+    The PR must be open against ``dev`` on the forge and the commits named its own. A review by the
+    agent that opened the PR is recorded with ``same_agent`` true and a ``note``: a token can't show whether it was the
+    same session. Information only: the ``pre-merge review`` status,
     decide, the merge route and grants do not read it, and it posts no marker."""
     from auditor import opened_prs, review_records
 
@@ -4008,7 +4009,7 @@ def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
                                       fix_head=body.fix_head, level=body.level, findings=body.findings)
     except review_records.Refused as exc:
         action_log.refuse(exc.code)
-        raise HTTPException(status_code=409 if exc.code == "self_review" else 422, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except review_records.Unavailable as exc:
         action_log.refuse("unavailable")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
