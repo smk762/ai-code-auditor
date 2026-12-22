@@ -308,7 +308,7 @@ def test_a_run_that_kept_its_context_is_credited_only_where_it_was_made() -> Non
     assert credited({**rec, "context_fingerprint": "c"}, "other") == "unverified"
     assert credited(rec, "c") == "verified"  # recorded before the context was: merged work keeps its credit
     # beside a run that kept it, as decide reads the two: the newer one alone
-    both = [{**rec, "agent": "claude-code:claude-sonnet-5.5"}, {**rec, "context_fingerprint": "c"}]
+    both = [{**rec, "agent": "claude-code:claude-sonnet-5.5"}, {**rec, "at": _iso(at + timedelta(minutes=1)), "context_fingerprint": "c"}]
     got = tm.attribute([pr], {("a", "f"): both}, at, lambda p: {"fingerprint": "f", "context_fingerprint": "c"})[pr["url"]]
     assert (got["attribution"], got["agent"]) == ("verified", CC)
 
