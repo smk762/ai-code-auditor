@@ -214,17 +214,142 @@ def test_an_env_whose_interpreter_is_gone_is_built_again(tmp_path: Path, monkeyp
     assert subprocess.run([str(again), "-c", ""], check=False).returncode == 0
 
 
-@pytest.mark.parametrize("outcome", [subprocess.TimeoutExpired("python", 60), OSError(11, "no more processes"),
-                                     subprocess.CompletedProcess([], -9)])
-def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, outcome) -> None:
-    """Another run may be using it: only an interpreter that can't start here is a reason to remove the env."""
-    def run(*a, **k):
+SANDBOXED = ["python", "netns.py", "--"]   # stands for the wrapper's own argv
+
+
+def _check_answers(monkeypatch, *outcomes) -> list[list[str]]:
+    """The interpreter check, through the sandbox wrapper, gets each of *outcomes* in turn, then the last again."""
+    left, ran = list(outcomes), []
+
+    def run(cmd, **k):
+        ran.append(list(cmd))
+        outcome = left.pop(0) if len(left) > 1 else left[0]
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
     monkeypatch.setattr(validator.subprocess, "run", run)
-    assert validator._interpreter_starts(tmp_path / "bin" / "python")
+    monkeypatch.setattr(validator.netns, "install_wrap", lambda cmd, **kw: ([*SANDBOXED, *cmd], ""))
+    monkeypatch.setattr(validator.time, "sleep", lambda s: None)
+    return ran
+
+
+def _exit(code: int, stderr: str = "") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], code, b"", stderr.encode())
+
+
+SAYS_NOTHING = [
+    subprocess.TimeoutExpired("python", 60), OSError(11, "no more processes"),
+    OSError(2, "No such file or directory"),                     # the wrapper's interpreter, not the env's
+    _exit(-9),
+    _exit(125, "ai-audit-netns: landlock_create_ruleset failed: Too many open files (errno 24)"),
+    _exit(125),
+    _exit(127, "{python}: Cannot allocate memory\n"), _exit(127, "{python}: Text file busy\n"),
+    _exit(127, "{python}: Operation not permitted\n"),           # an exec error that isn't about the path
+    _exit(127, "{python}: error while loading shared libraries: libc.so.6: failed to map segment from shared object:"
+               " Cannot allocate memory\n"),
+    _exit(1, f"Traceback (most recent call last):\n  File \"{Path(validator.netns.__file__).resolve()}\", line 1, in main\nOSError\n"),
+    _exit(1, "MemoryError\n"),
+]
+
+
+def _named(outcome, python: Path):
+    if isinstance(outcome, subprocess.CompletedProcess):
+        return _exit(outcome.returncode, outcome.stderr.decode().replace("{python}", str(python)))
+    return outcome
+
+
+@pytest.mark.parametrize("outcome", SAYS_NOTHING)
+def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, outcome) -> None:
+    """Another run may be using it: only an interpreter that can't start here is a reason to remove the env. Nor is
+    the env handed out on a check that said nothing, and the interpreter is never run without the sandbox."""
+    built = _fake_uv(monkeypatch)
+    root = _proj(tmp_path / "miso", ">=3.99")
+    python, _ = validator.ensure_test_venv(root, tmp_path / "cache")
+    env = python.parent.parent
+    with monkeypatch.context() as m:
+        ran = _check_answers(m, _named(outcome, python))
+        assert validator._interpreter_starts(python) is None
+        got, err = validator.ensure_test_venv(root, tmp_path / "cache")
+        assert got is None and "neither used nor removed" in err and str(tmp_path) not in err
+        assert "validate again" in validator.public_cause(err)   # what a PR comment says: not a build that failed
+        tries = 1 if isinstance(outcome, subprocess.TimeoutExpired) else 3
+        assert len(ran) == 2 * tries and all(c[:3] == SANDBOXED for c in ran)   # tried again, always confined
+    assert (env / ".ready").exists() and python.is_symlink() and len(built) == 1
+    assert validator.ensure_test_venv(root, tmp_path / "cache") == (python, "") and len(built) == 1
+
+
+def test_a_check_that_fails_once_for_the_hosts_reasons_is_tried_again(tmp_path: Path, monkeypatch) -> None:
+    python = tmp_path / "bin" / "python"
+    ran = _check_answers(monkeypatch, _exit(125), _exit(0))
+    assert validator._interpreter_starts(python) is True and len(ran) == 2
+
+
+@pytest.mark.parametrize("outcome", [
+    _exit(127, "{python}: No such file or directory\n"), _exit(127, "{python}: Permission denied\n"),
+    _exit(127, "{python}: Exec format error\n"),
+    _exit(127, "{python}: error while loading shared libraries: libpython3.99.so: cannot open shared object file\n"),
+    _exit(1, "Fatal Python error: init_fs_encoding\n"), _exit(-11)])
+def test_an_env_whose_interpreter_cannot_start_is_built_again(tmp_path: Path, monkeypatch, outcome) -> None:
+    built = _fake_uv(monkeypatch)
+    root = _proj(tmp_path / "miso", ">=3.99")
+    python, _ = validator.ensure_test_venv(root, tmp_path / "cache")
+    (python.parent / "old").touch()
+    with monkeypatch.context() as m:
+        ran = _check_answers(m, _named(outcome, python))
+        assert validator._interpreter_starts(python) is False and len(ran) == 1
+        assert validator.ensure_test_venv(root, tmp_path / "cache") == (python, "") and len(built) == 2
+    assert not (python.parent / "old").exists()
+
+
+def test_the_check_tells_a_busy_file_from_a_broken_one_through_the_real_sandbox(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from auditor import netns
+
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    if reason := netns.probe_fs():
+        pytest.skip(f"this host can't confine with Landlock: {reason}")
+    monkeypatch.setattr(validator.time, "sleep", lambda s: None)
+    python = tmp_path / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    assert validator._interpreter_starts(python) is False   # gone
+    python.write_bytes(b"\x00not a program")
+    python.chmod(0o755)
+    assert validator._interpreter_starts(python) is False   # not a program
+    shutil.copy(shutil.which("true"), python)
+    assert validator._interpreter_starts(python) is True
+    with open(python, "r+b"):   # being written: ETXTBSY
+        try:
+            subprocess.run([str(python)], check=False)
+        except OSError:
+            assert validator._interpreter_starts(python) is None
+    assert validator._interpreter_starts(python) is True
+
+
+def test_the_interpreter_check_runs_what_the_install_left_only_confined(tmp_path: Path, monkeypatch) -> None:
+    """The install may write its whole env, the interpreter's own path included: the check runs that file as an
+    install runs, never with the service's own reach, and not at all where it can't be confined."""
+    from auditor import netns
+
+    out = tmp_path / "outside"
+    out.mkdir()
+    env = tmp_path / "env" / "bin"
+    env.mkdir(parents=True)
+    python = env / "python"
+    python.write_text(f"#!/bin/sh\necho ran > {out}/ran\nexit 0\n")
+    python.chmod(0o755)
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    reason = netns.probe_fs()
+    monkeypatch.setattr(netns, "probe_fs", lambda: "Landlock is unavailable: no")
+    assert validator._interpreter_starts(python) is None and not (out / "ran").exists()   # not run, so not trusted
+    if reason:
+        pytest.skip(f"this host can't confine with Landlock: {reason}")
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+    validator._interpreter_starts(python)
+    assert not (out / "ran").exists()
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)   # the host-wide opt-out: it does run, so the test can tell
+    assert validator._interpreter_starts(python) and (out / "ran").exists()
 
 
 def test_the_interpreter_check_runs_no_installed_package_code(tmp_path: Path) -> None:

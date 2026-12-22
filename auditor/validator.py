@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
 from collections import Counter
@@ -1180,20 +1181,60 @@ def venv_python_version(python: Path) -> str:
     return m.group(1) if m else ""
 
 
-def _interpreter_starts(python: Path) -> bool:
-    """Whether a cached env's interpreter runs here. False only when it can't: its link leads nowhere, it isn't
-    executable here, or it exits with an error. A check that says nothing about the env (a timeout, a kill, the
-    host out of processes) keeps it: another run may be using it.
+# exec failed because of the path itself; any other errno is the host's trouble
+_NOT_RUNNABLE = (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno.ELOOP)
+# what the wrapper, the loader or the interpreter prints when the host, not the env, is short of something
+_HOST_BUSY = (errno.ENOMEM, errno.EAGAIN, errno.ETXTBSY, errno.EMFILE, errno.ENFILE, errno.EIO)
+_CRASHES = (signal.SIGILL, signal.SIGABRT, signal.SIGBUS, signal.SIGSEGV)
+_START_CHECK_PAUSES_S = (1.0, 3.0)  # before each further try of a check that said nothing about the env
 
-    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox."""
-    try:
-        done = subprocess.run([str(python), "-I", "-S", "-c", ""], capture_output=True, timeout=60, check=False,
-                              env=child_env())
-    except subprocess.TimeoutExpired:
+
+def _interpreter_starts(python: Path) -> bool | None:
+    """Whether a cached env's interpreter runs here. ``False`` only when it can't: its link leads nowhere, it isn't
+    executable here, it crashes or it exits with an error. ``None`` when the check says nothing about the env (a
+    timeout, a kill, the host short of memory or processes, the file being written, the sandbox itself failing),
+    after a few tries: the env is then neither used nor removed, since another run may be using it.
+
+    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox. And the file
+    itself is whatever the env's install left at that path (the install may write its whole env), so it runs as an
+    install does: confined, with nothing writable but temp. Where that can't be done here it isn't run at all."""
+    cmd, why = netns.install_wrap([str(python), "-I", "-S", "-c", ""], rw=[])
+    if not cmd:
+        logger.warning("the interpreter of %s was not checked: %s", python.parent.parent.name, why)
+        return None
+    wrapped = cmd[0] != str(python)  # through the sandbox wrapper, unless the host opted out
+    for pause in (*_START_CHECK_PAUSES_S, None):
+        try:
+            done = subprocess.run(cmd, capture_output=True, timeout=60, check=False, env=child_env())
+        except subprocess.TimeoutExpired:
+            return None  # long enough already
+        except OSError as exc:  # wrapped, it is the wrapper that could not be started
+            starts = False if not wrapped and exc.errno in _NOT_RUNNABLE else None
+        else:
+            starts = _start_result(done, python, wrapped)
+        if starts is not None or pause is None:
+            break
+        time.sleep(pause)
+    return starts
+
+
+def _start_result(done: subprocess.CompletedProcess, python: Path, wrapped: bool) -> bool | None:
+    """What one run of :func:`_interpreter_starts`' check says, by its exit and what it printed."""
+    code, said = done.returncode, (done.stderr or b"").decode("utf-8", "replace")
+    if code == 0:
         return True
-    except OSError as exc:
-        return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno.ELOOP)
-    return done.returncode <= 0
+    if code < 0:
+        return False if -code in _CRASHES else None
+    if wrapped and (code == netns.EXIT_SETUP_FAILED or netns._SELF in said):  # its own error, or its traceback
+        return None
+    if "MemoryError" in said or any(os.strerror(n) in said for n in _HOST_BUSY):
+        return None
+    if wrapped and code == 127:
+        # The wrapper's "<path>: <why>" when exec failed. The loader exits 127 too, in words of its own.
+        why = said.strip().removeprefix(f"{python}: ")
+        if why in {os.strerror(n) for n in errno.errorcode if n not in _NOT_RUNNABLE}:
+            return None
+    return False
 
 
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
@@ -1207,7 +1248,8 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
 
     The host and the API container share *cache_dir* under different paths, and uv links an env to its interpreter
     by absolute path. So a uv env's key and uv's interpreter directory are *cache_dir*'s own, and an env whose
-    interpreter doesn't start here is built again, never handed out (#1294).
+    interpreter doesn't start here is built again, never handed out (#1294). One whose check couldn't tell is
+    left as it is and not handed out either: the call returns an error, and a later one checks again.
 
     Where the project pins torch packages exactly and ``validate.torch_cpu`` is on, their CPU builds go in first
     (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was."""
@@ -1239,17 +1281,36 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
         if (venv / ".ready").exists():
-            if _interpreter_starts(python):
+            starts = _interpreter_starts(python)
+            if starts:
                 validate_cache.touch(venv)  # last use, for eviction
                 validate_result_cache.note_env(python)
                 return python, ""
+            if starts is None:
+                return None, (f"the cached test env {venv.name} could not be checked on this host just now, so it was "
+                              "neither used nor removed; try again")
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
         shutil.rmtree(venv, ignore_errors=True)
+        if os.path.lexists(venv):
+            # What is left is what an earlier install's build code kept from being removed (a directory it made
+            # read-only). An env made over it would run those files: unconfined while the venv is made, and in
+            # the CPU step, which writes the cache the builds share.
+            return None, (f"the test env {venv.name} left by an earlier build could not be removed, so no env was "
+                          "built over it; remove it by hand")
         reqs = cache_dir / f".{venv.name}.txt"
-        scratch = cache_dir / f".{venv.name}.tmp"
-        shutil.rmtree(scratch, ignore_errors=True)
+        scratch = validate_cache.scratch_dir(cache_dir, venv.name)
+        if not validate_cache.remove_scratch(scratch):
+            return None, (f"the scratch directory of an earlier build of the test env {venv.name} could not be removed, "
+                          "so no env was built; remove it by hand")
         scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
+        # Every install step below has this build's own HOME and temp, in scratch: never the system temp dir, where the
+        # trees under test are exported, nor, under a tripwire, the HOME and temp that the request's test processes and
+        # its other builds use. The tripwire's decoys are in this HOME too, and what a step prints counts for the request.
+        wire = tripwire.active()
+        build_wire = wire.at(scratch / "h") if wire else None   # child_env points at it while it is active
+        own = {} if build_wire else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
+                                     "TEMP": str(scratch)}
 
         def new_venv() -> None:
             if minor == here:
@@ -1264,23 +1325,22 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                        # this build's own, removed with it: uv's cache can't be trimmed file by
                                        # file as pip's is, and all it saves here is fetching pip for --seed
                                        UV_CACHE_DIR=str(scratch / "uv-cache"),
-                                       UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+                                       UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1", **own))
 
+        wire_token = tripwire.set_active(build_wire)
         try:
             new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
-            # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
+            # to the venv and temp, it can't read the tree or the host to send them anywhere.
             # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
             # mustn't redirect the index either.
-            pip_cache = cache_dir / ".pip-cache"
-            pip_cache.mkdir(exist_ok=True)
-            # Its own HOME and TMPDIR unless a tripwire gives the run decoy ones: never the system temp dir,
-            # where the trees under test are exported.
-            own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
-                                                "TEMP": str(scratch)}
+            # Its pip cache is this build's own, in scratch and removed with it: nothing an install that ran
+            # build code wrote is there for another build to install from. Only the CPU step below, which runs
+            # no build code and reads one fixed index, uses the cache the builds share.
+            pip_cache = scratch / "pip-cache"
+            shared_cache = cache_dir / validate_cache.PIP_CACHE
             pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
-            install, why = netns.install_wrap([*pip, "-r", str(reqs)], rw=[venv, pip_cache, scratch],
-                                              ro=[reqs, uv_pythons])
+            install, why = netns.install_wrap([*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
             if not install:
                 shutil.rmtree(venv, ignore_errors=True)
                 return None, why
@@ -1292,8 +1352,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # the pinned version already there and adds its dependencies from the usual index.
                 first, _ = netns.install_wrap(
                     [*pip, "--no-deps", "--only-binary", ":all:", "--index-url", TORCH_CPU_INDEX, *cpu_pins],
-                    rw=[venv, pip_cache, scratch], ro=[uv_pythons])
+                    rw=[venv, shared_cache, scratch], ro=[uv_pythons])
+                shared_cache.mkdir(exist_ok=True)
                 only_cpu = {k: v for k, v in pip_env.items() if k not in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL")}
+                only_cpu["PIP_CACHE_DIR"] = str(shared_cache)
                 try:
                     proc_run(first, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                              env=only_cpu)
@@ -1308,6 +1370,13 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
                 shutil.rmtree(venv)
+                # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
+                # cache). The second install, and the unconfined step that makes its venv, start from an empty one.
+                if not validate_cache.remove_scratch(scratch):
+                    raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
+                scratch.mkdir(mode=0o700)
+                if build_wire:
+                    build_wire.plant()
                 new_venv()
                 proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                          env=pip_env)
@@ -1318,7 +1387,8 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+            tripwire.reset_active(wire_token)
+            validate_cache.remove_scratch(scratch)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)
