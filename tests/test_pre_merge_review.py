@@ -248,6 +248,15 @@ def test_an_ignored_app_marker_is_named(monkeypatch):
     assert pmr.ignored_markers(HEAD, [app]) == []
 
 
+def _paged(gh, pages):
+    """A ``_gh`` fake that answers ``_pages``' ``--paginate --slurp`` calls from *pages* (path -> items)."""
+    def call(*args):
+        if args[:2] == ("--paginate", "--slurp"):
+            return [pages(args[2])]
+        return gh(*args)
+    return call
+
+
 def test_generated_lines_and_a_stack_parents_lines_dont_make_a_pr_big(monkeypatch):
     """The size floor counts the PR's own hand-written lines (auditor/diff_size.py): a regenerated lockfile or API
     contract doesn't need a review, and a PR cut from another open PR is sized over that PR's head."""
@@ -294,8 +303,7 @@ def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
             return [{"sha": HEAD}] if "page=1" in path else []
         return routes[path]
 
-    monkeypatch.setattr(pmr, "_gh", gh)
-    monkeypatch.setattr(pmr, "_pages", lambda path: routes[path])
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: routes[path]))
     monkeypatch.setattr(pmr, "min_added_lines", lambda: 400)
     assert pmr.main(["--repo", "o/r", "--pr", "9"]) == 0
     status = next(c for c in calls if "statuses" in c[0])
@@ -323,9 +331,8 @@ def test_a_stack_parent_is_left_out_only_when_its_head_is_reviewed(monkeypatch, 
             return {"files": [{"filename": "auditor/x.py", "additions": 3}]}
         raise AssertionError(path)
 
-    monkeypatch.setattr(pmr, "_gh", gh)
     comments = {"repos/o/r/issues/976/comments?per_page=100": parent_comments}
-    monkeypatch.setattr(pmr, "_pages", lambda path: comments[path])
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: comments[path]))
     files = [{"filename": "auditor/x.py", "additions": 1203}]
     size = pmr.own_size("o/r", 9, _pr(additions=1203), files)
     assert (size.added, size.parent) == want
@@ -351,8 +358,7 @@ def test_a_stack_whose_compare_cant_be_read_counts_the_whole_diff(monkeypatch):
             return [{"filename": "auditor/x.py", "additions": 500}] if path.endswith("page=1") else []
         raise AssertionError(path)
 
-    monkeypatch.setattr(pmr, "_gh", gh)
-    monkeypatch.setattr(pmr, "_pages", lambda path: [_marker(sha=phead)])
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: [_marker(sha=phead)]))
     size = pmr.own_size("o/r", 9, _pr(additions=500), [{"filename": "auditor/x.py", "additions": 500}])
     assert (size.added, size.parent) == (500, None)
     assert not pmr.check(_pr(additions=500), ["auditor/x.py"], [], min_lines=400, size=size).ok

@@ -29,6 +29,8 @@ from auditor.fsutil import atomic_write_text
 logger = logging.getLogger(__name__)
 
 NAME = "pr_sizes.json"
+# The cost report's window (cost_efficiency.DEFAULT_DAYS, which imports this module: a test keeps them equal).
+WINDOW_DAYS = 30
 MAX_PER_RUN = 400  # PRs sized in one run: a first run over a 30-day window is ~750, so two nights backfill it
 # Stack parents: the repo's PRs newest first, back to this long before the window's start (a parent is opened
 # before its child, usually within days), and never more than this many pages of 100.
@@ -133,7 +135,6 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
     """Size the due PRs of the cost report's window and write the cache. One PR's failure is counted and the rest
     go on."""
     from auditor import action_record, agent_usage
-    from auditor.cost_efficiency import DEFAULT_DAYS
 
     out = Path(output_dir)
     now = now or datetime.now(UTC)
@@ -143,7 +144,7 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
         hub = GitHubReadHub()
     get = _hub_get(hub)
     cache = load(out)
-    since = now - timedelta(days=DEFAULT_DAYS)
+    since = now - timedelta(days=WINDOW_DAYS)
     urls = session_urls(agent_usage.load_loop_runs(out), action_record.load_ci_runs(out), since=since)
     todo = due(urls, cache, now=now)
     heads: dict[str, dict[int, Candidate]] = {}

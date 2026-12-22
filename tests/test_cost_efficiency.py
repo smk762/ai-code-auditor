@@ -744,6 +744,9 @@ def test_a_session_carries_its_prs_size_band_and_the_report_splits_cost_by_it(tm
 
 
 def test_the_nightly_sizes_prs_before_the_cost_report() -> None:
+    from auditor import pr_sizes
+
+    assert pr_sizes.WINDOW_DAYS == cost_efficiency.DEFAULT_DAYS  # the cache covers the report's window
     src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
     assert src.index("refresh_pr_sizes(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
 

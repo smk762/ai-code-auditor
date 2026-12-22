@@ -24,10 +24,13 @@ is towards a bigger PR, never a smaller one.
 from __future__ import annotations
 
 import itertools
+import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 EDGES: tuple[int, ...] = (20, 50, 100, 250, 500, 1000)
 
@@ -117,7 +120,9 @@ class Size:
                 "parent": self.parent, "method": self.method, "band": self.band}
 
 
-Get = Callable[[str], Any]  # GET on GitHub's REST API: the JSON body; raises on a failure
+# GET on GitHub's REST API: the JSON body. Raises LookupError for a read GitHub refuses; a compare it can't give
+# falls back to the per-file estimate, any other error propagates to the caller.
+Get = Callable[[str], Any]
 
 
 def pages(get: Get, path: str, *, max_pages: int = 30) -> list[dict[str, Any]]:
@@ -148,7 +153,8 @@ def measure(get: Get, repo: str, number: int, head: str, files: Sequence[Mapping
     pnum, phead = up
     try:
         cmp = get(f"/repos/{repo}/compare/{phead}...{head}") or {}
-    except Exception:  # noqa: BLE001 — a compare GitHub can't give (a parent head gone) falls back to per file
+    except LookupError as exc:  # a compare GitHub can't give (a parent head gone): estimated per file below
+        logger.info("diff size: no compare of %s#%s over #%s (%s): per-file estimate", repo, number, pnum, exc)
         cmp = {}
     cfiles = cmp.get("files") if isinstance(cmp, Mapping) else None
     if isinstance(cfiles, list) and len(cfiles) < COMPARE_FILE_LIMIT:
