@@ -184,7 +184,7 @@ def _strip_fenced_blocks(text: str) -> str:
     out: list[str] = []
     fence_char = ""
     fence_len = 0
-    for line in text.split("\n"):
+    for line in _norm_newlines(text).split("\n"):
         if fence_char:
             stripped = line.lstrip(" \t")
             indent = len(line) - len(stripped)
