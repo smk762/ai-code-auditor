@@ -265,7 +265,7 @@ repos:
     path: ~/mirrors/argus-squire
     branch: dev
     enabled: true  # scanned again 2026-12-17: its merges are audited, and a disabled repo's audit fails
-    allow_outside_models: false  # private on GitHub (checked 2026-12-12)
+    allow_outside_models: true  # private on GitHub; the owner opened it to outside models 2026-12-22
     provider: local
     subpath: ""
 
@@ -319,6 +319,7 @@ repos:
     path: ~/mirrors/voluptas
     branch: dev
     enabled: true
+    allow_outside_models: true  # private on GitHub; the owner opened it to outside models 2026-12-22
     provider: local
     subpath: ""
 
@@ -327,6 +328,7 @@ repos:
     path: ~/mirrors/dragonhound-site
     branch: dev
     enabled: true
+    allow_outside_models: true  # private on GitHub; the owner opened it to outside models 2026-12-22
     provider: local
     subpath: ""
 
