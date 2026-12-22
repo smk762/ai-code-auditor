@@ -2795,6 +2795,7 @@ export interface components {
                 [key: string]: number;
             };
             forced_not_counted: components["schemas"]["NotCounted"];
+            handed_over?: components["schemas"]["HandedOver"] | null;
             /** Held */
             held: {
                 [key: string]: number;
@@ -5196,6 +5197,23 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HandedOver */
+        HandedOver: {
+            /** Packs */
+            packs: number;
+            /** Reasons */
+            reasons: {
+                [key: string]: number;
+            };
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** To */
+            to: {
+                [key: string]: number;
+            };
         };
         /** HandoffMany */
         HandoffMany: {

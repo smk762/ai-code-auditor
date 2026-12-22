@@ -29,7 +29,7 @@ each only logged a warning. So these checks look for a signal that should be the
   provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
   Also one notice a morning when Claude's credit or monthly total won't last until 08:00 local, with about when it
   runs out, and a weekly one when no recent credit reading is recorded (nothing can warn without it).
-- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day), or an
+- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day, or one that ended its night), or an
   agent box that refused to start that many.
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
@@ -1065,7 +1065,8 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
             run.clear()
     out = []
     for pid, run in sorted(runs.items()):
-        if len(run) < REFUSED_RUN:
+        # one is enough when it ended the provider's night (pack_loop, model_outage): no second one will come
+        if len(run) < REFUSED_RUN and not any((r.get("outage") or {}).get("reason") for r in run):
             continue
         code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
         prs = len({r["url"] for r in run if r.get("url")})

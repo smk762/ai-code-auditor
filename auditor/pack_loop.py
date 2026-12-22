@@ -47,6 +47,24 @@ else's. A pick a comparison dealt that the run passes over (its provider's budge
 stopping first) is written to ``pack_loop/skips-<date>.jsonl`` with why, so a comparison's report shows an uneven
 split instead of hiding it.
 
+**A model that is out** (:mod:`auditor.model_outage`) hands its packs to the others (owner's rule, 2026-12-22). Out: its
+provider's credit is spent or its key refused, on the first refusal; it turned a session's first turn away after that
+turn's retries; three sessions in a row ended on the provider's errors; or our night or month budget for it is used up.
+Three misses for any other reason, a per-severity cap, a suspension and a provider this run has no budget for are not:
+those packs wait, as before. :func:`next_model` picks who takes a pack: a hash of its id between the models of its tier
+(:func:`comparisons.tier_mix`) by their relative shares, leaving out those that are out or may not have it. The taker
+passes every check it would for a pack of its own (the repo's opt-in, one fix-loop session a pack, its night and month
+budget, its per-severity cap), else the next one is asked, each once. With nobody left the pack waits. Every model does
+its own packs first, as in the nightly review: handed-over HIGH packs come after the run's own CRITICAL and HIGH ones, the
+rest after all of them. So a hand-over uses what the others have to spare and never takes a security pack's session; with
+a backlog that fills the per-severity caps there is nothing to spare, and nothing moves. What never moves (:func:`may_move`): CRITICAL and security packs (Opus's), a fixed sample's packs, a
+forced run's, and a pack any model has had a paid session on, or whose session ended tonight. So a pack is handed over once.
+A Claude **plan's** refusal hands nothing over: the plan's packs wait for it to reset, since a plan session is no money
+and a taker's is; nor does a plan pack go to Claude once the plan refused. A handed-over session belongs to no
+comparison: its line has ``handed`` (the first model, its comparison, the reason, who else could have had it) in place of
+``comparison``, and a later session of the first model on that pack isn't counted either. A PR's CI fixes and reviews stay
+with the model that opened it, whoever is out.
+
 **Mirror sync** (:class:`MirrorSync`): before a repo's first session of the run (a pick's, or a PR's in the CI pass),
 its mirror's ``origin/*`` refs and tags are fetched from the forge (``conductor.mirrors.fetch_repo``; its work tree and
 local branches are left alone), once per repo per run, before the pre-flight reads ``origin/dev``. A repo whose fetch
@@ -130,7 +148,9 @@ from auditor import (
     dev_moved,
     error_signatures,
     http_open,
+    job_models,
     limits,
+    model_outage,
     pack_feedback,
     pack_preflight,
     pr_labels,
@@ -223,6 +243,7 @@ SECURITY_TITLE = risk.SECURITY_TITLE
 OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in comparisons.TIER_SEVERITIES["HIGH"])
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
+URGENT = risk.SEVERITIES["HIGH"]  # CRITICAL and HIGH: worked before anything else
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
@@ -368,16 +389,20 @@ class Pick:
     # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
     # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
     outside_failed: int = 0
+    worked: int = 0  # paid sessions of any model on the pack so far: a pack somebody started on is never handed over
+    was_handed: bool = False  # one of them had it from a model that was out (Outcome.handed)
 
 
 @dataclass(frozen=True)
 class Route:
     """The model a pick goes to, its tier, and why; the comparison that dealt it, if one did."""
     model: str
-    tier: str  # opus | sonnet | haiku | compare | forced
+    tier: str  # opus | sonnet | haiku | compare | forced | handed
     why: str
     comparison: str = ""
     deal: dict[str, Any] = field(default_factory=dict, compare=False)  # what decided it, for the run log (#1139)
+    # set when *model* has the pack from one that is out: {"from", "comparison", "code", "reason", "why", "among"}
+    handed: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
@@ -466,6 +491,47 @@ def route(pick: Pick) -> Route:
     return Route(model, tier_label(tier), pick.severity + holds, deal=deal)
 
 
+# ── a model that is out: who takes its packs ─────────────────────────────────
+
+# Why a provider or a model runs no more sessions tonight, in our own words: a provider's answer may quote a key.
+OUTAGE_WHY = {model_outage.EXHAUSTED: ("no_credit", "the provider says its credit is spent"),
+              model_outage.OFFLINE: ("offline", "the provider refused the key, turned the session away or didn't answer")}
+
+
+def session_outage(res: dict[str, Any], billing: str) -> dict[str, str]:
+    """What a session's result says about its model being out (``model_outage.of_answer``), or {}. The fix loop says so
+    itself; Claude Code gives the API error's HTTP status and words. A plan session's refusal is the plan's, never the
+    API's: {}."""
+    if not res.get("is_error") or billing == "plan":
+        return {}
+    if res.get("outage"):
+        return dict(res["outage"])
+    status, words = int(res.get("api_error_status") or 0), str(res.get("result") or "")
+    return model_outage.of_answer(402 if NO_CREDIT.search(words) else status, words)
+
+
+def _in_fixed_sample(r: Route) -> bool:
+    c = comparisons.by_name(r.comparison) if r.comparison else None
+    return c is not None and bool(c.sample)
+
+
+def may_move(pick: Pick, r: Route | None) -> bool:
+    """Whether *pick*, which :func:`route` gave *r*, may go to another model when its own is out: a pack dealt within
+    its tier (never CRITICAL, security or a forced run's), outside a fixed sample, that nobody has worked."""
+    if r is None or r.tier == "forced" or not r.deal.get("tier") or pick.worked or pick.outside_failed:
+        return False
+    return not _in_fixed_sample(r)
+
+
+def next_model(pick: Pick, tier: str, usable: Callable[[str], bool]) -> tuple[str, list[str]] | None:
+    """Who takes *pick* of *tier* from a model that is out (``job_models.delegate``): its hash, between the models of
+    the tier that are *usable* and may have it, by their relative shares; and the models it was between."""
+    mix = comparisons.tier_mix(tier, TIER_MODEL[tier])
+    among = [m for m in mix.models if usable(m) and not arm_hold(m, pick)]
+    taker = job_models.delegate(mix, pick.id, lambda m: m in among)
+    return (taker, among) if taker else None
+
+
 @dataclass
 class Outcome:
     pick: Pick
@@ -479,9 +545,11 @@ class Outcome:
     # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
     # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
     deal: dict[str, Any] = field(default_factory=dict)
+    handed: dict[str, Any] = field(default_factory=dict)  # Route.handed: whose pack this was, and why it moved
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
+    outage: dict[str, str] = field(default_factory=dict)  # session_outage(): what the error that ended it says of its model
     box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     ended_at: str = ""
     released_stale: bool = False
@@ -594,12 +662,17 @@ def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
                and str(a.get("agent") or "").startswith(f"{OUTSIDE_TOOL}:") == outside)
 
 
-def _outside_sessions(out: Path) -> Counter[str]:
-    """Per pack id, the paid fix-loop sessions the run log holds. A session that ended without a validation (its
-    budget, the turn cap, a silent model, a provider error after some turns, a ``give_up`` that doesn't block)
-    leaves no attempt on the pack, so the log is the only record that an outside model has had its one session.
-    A session that cost nothing (the provider refused the first turn, the claim was taken) isn't counted."""
-    seen: Counter[str] = Counter()
+@dataclass
+class _History:
+    """What the run log says of each pack, by id. Paid sessions only: one that cost nothing (the provider refused the
+    first turn, the claim was taken) isn't counted."""
+    outside: Counter[str] = field(default_factory=Counter)  # the fix loop's
+    worked: Counter[str] = field(default_factory=Counter)  # anyone's
+    handed: set[str] = field(default_factory=set)  # had one from a model that was out
+
+
+def _history(out: Path) -> _History:
+    got = _History()
     for f in sorted((out / REPORT_DIR).glob("*.jsonl")):
         if f.name.startswith("ci-"):
             continue  # CI fix sessions: a PR is open, so the pack isn't picked anyway
@@ -612,12 +685,25 @@ def _outside_sessions(out: Path) -> Counter[str]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(row, dict) or not row.get("cost_usd") or not is_outside(str(row.get("model") or MODEL)):
+            if not isinstance(row, dict) or not row.get("cost_usd"):
                 continue
             pick = row.get("pick")
-            if isinstance(pick, dict) and pick.get("id"):
-                seen[str(pick["id"])] += 1
-    return seen
+            if not isinstance(pick, dict) or not pick.get("id"):
+                continue
+            pid = str(pick["id"])
+            got.worked[pid] += 1
+            if row.get("handed"):
+                got.handed.add(pid)
+            if is_outside(str(row.get("model") or MODEL)):
+                got.outside[pid] += 1
+    return got
+
+
+def _outside_sessions(out: Path) -> Counter[str]:
+    """Per pack id, the paid fix-loop sessions the run log holds. A session that ended without a validation (its
+    budget, the turn cap, a silent model, a provider error after some turns, a ``give_up`` that doesn't block)
+    leaves no attempt on the pack, so the log is the only record that an outside model has had its one session."""
+    return _history(out).outside
 
 
 def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
@@ -655,7 +741,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
     stale_before = now - timedelta(days=stale_days)
     sevs = {s.upper() for s in severities} if severities else None
     cos = checkout_map if checkout_map is not None else checkouts()
-    outside_sessions = _outside_sessions(out)
+    history = _history(out)
     from auditor.revalidate import reserved
 
     revalidating = reserved(out, now=now)  # tonight's revalidate batch (auditor/night_start.py): left to it
@@ -717,7 +803,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
                           outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
-                          or outside_sessions[pid]))
+                          or history.outside[pid],
+                          worked=history.worked[pid], was_handed=pid in history.handed))
         order[pid] = work.work_order(e)
     picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
@@ -1475,18 +1562,23 @@ def _result_line(text: str) -> str:
 
 
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
-             model: str | None = None) -> Outcome:
-    """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None."""
+             model: str | None = None, handed: Route | None = None) -> Outcome:
+    """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None. *handed*: the route of a
+    pack another model has from one that is out."""
     from auditor.agent_pack import load_pack
 
-    r = Route(model, "forced", "--model") if model else route(pick)
+    r = Route(model, "forced", "--model") if model else handed or route(pick)
     # an outside-hosted model's session is the fix loop's, billed to its provider's key; the session signs as the
     # harness that runs it (trailers.agent_for), so a Claude model in the fix loop never gets Claude Code's agent
     harness = harness_for(r.model)
     outside = harness == OUTSIDE_TOOL
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal,
+                handed=r.handed, billing="api" if outside else billing_for(pick.id))
+    if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
+        o.comparison = ""
+        o.route_why += "; not counted: another model had this pack while its own was out"
     o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
@@ -1536,6 +1628,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
         o.refused = provider_refused(res)
+        o.outage = {} if o.box_refused else session_outage(res, o.billing)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -2283,7 +2376,7 @@ MAX_SKIP_IDS = 1000  # pack ids kept per (comparison, arm, reason) and run; "n" 
 def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]]) -> None:
     """One line per run to ``skips-<date>.jsonl``: per comparison, arm and reason, the picks a comparison dealt that
     the run passed over (``n``, and up to :data:`MAX_SKIP_IDS` of their ids), with the reason (``no_budget``, ``night_budget``, ``month_budget``, ``severity_cap``, ``provider_failing``,
-    ``plan_limited``, ``suspended``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
+    ``no_credit``, ``offline``, ``plan_limited``, ``suspended``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
     tallies of ``<date>.jsonl`` don't change."""
     if not skips:
         return
@@ -2345,7 +2438,8 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
     from auditor.spend_ledger import BudgetExceeded
 
     def work(pick: Any, *, budget_usd: float, model: str | None = None, **kw: Any) -> Any:
-        if provider_of(model or route(pick).model) != ANTHROPIC or billing_for(pick.id) == "plan":
+        taker = kw["handed"].model if kw.get("handed") else ""
+        if provider_of(model or taker or route(pick).model) != ANTHROPIC or billing_for(pick.id) == "plan":
             return worker(pick, budget_usd=budget_usd, model=model, **kw)
         with ExitStack() as stack:
             try:
@@ -2382,7 +2476,29 @@ class _Flight:
     usd: float
 
 
-_SKIP, _WAIT, _STOP = "skip", "wait", "stop"
+_SKIP, _STOP = "skip", "stop"
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """Only a running session holds the pick back: ask again when one of *provider*'s has ended."""
+    provider: str
+
+
+@dataclass(frozen=True)
+class _No:
+    """The model may not have the pick tonight, for *why* (*code*: the skips log's). *out*: ``model_outage``'s word when
+    that is because the model is out, "" when the pick just waits."""
+    code: str
+    why: str
+    out: str = ""
+
+
+def outside_month_left(model: str) -> float:
+    """USD an outside *model*'s sessions may still spend this budget month: its provider's cap and the lane's."""
+    from auditor.spend_ledger import get_ledger
+
+    return get_ledger().remaining(LANE, model)
 
 
 @contextmanager
@@ -2411,7 +2527,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         repos: list[str] | None = None, ids: list[str] | None = None, dry_run: bool = False, model: str | None = None,
         max_misses: int = MAX_CONSECUTIVE_MISSES, recover_map: dict[str, Path] | None = None,
         ci_wait_s: int = CI_WAIT_S, ci_only: bool = False, ci: Callable[..., list[CiResult]] = ci_pass, worker: Callable[..., Outcome] = work_one,
-        month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
+        month_left: Callable[[], float] = lane_left, outside_month: Callable[[str], float] = outside_month_left,
+        holds: Callable[[str, str], str] | None = None,
         report: Report | None = None, locked: bool = False,
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
         sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1,
@@ -2425,7 +2542,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     each outside provider its own (``{"xai": 1.0}``; one not named, or None, runs no session). An outside session's
     cap is what its provider has left tonight (at most *per_pack_usd*), so the provider works packs until less than
     :data:`OUTSIDE_MIN_SESSION_USD` is left and never passes its budget. A provider that reaches its budget, or has
-    *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on.
+    *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on, and
+    take the packs of one that is out (the module's docstring). *month_left* and *outside_month* (by model) say what
+    the month has left.
 
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given.
@@ -2498,7 +2617,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                          **ci_stop)
             _append_ci(out, rep.ci)
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
-        ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
+        faults: Counter[str] = Counter()  # how many of those ended on an error of the provider's
+        ended: dict[str, str] = {}        # provider, or one model → why it runs no more sessions tonight
+        spare: list[Pick] = []            # packs whose model is out, for the others once they have done their own
+        handing: dict[str, Route] = {}    # those being offered to the others now, with their own route
+        gone: dict[str, str] = {}         # the same key → model_outage's reason, when that hands its packs over
         plan_limited = False
         night = rep.started_at[:10]  # rule holds (auditor/rule_hold.py) last this night
         check = holds if holds is not None else pack_preflight.Preflight(out, night=night)
@@ -2523,6 +2646,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         reached: set[str] = set()  # picks the loop has had in hand, worked or passed over
         flying: dict[Future[Outcome], _Flight] = {}  # the sessions running now (*parallel* > 1)
         waiting: list[tuple[Pick, str]] = []  # picks (and their provider) only a running session holds back, in order
+        ahead: Pick | None = None  # the pick pull() has looked at and not handed out
         halt = False  # no new session: the run stopped, the ones running finish
 
         def in_flight(provider: str) -> list[_Flight]:
@@ -2540,68 +2664,108 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return False
             return True
 
-        def consider(pick: Pick) -> _Flight | str:
-            """Whether *pick* gets a session now: the flight to start, or _SKIP (passed over), _WAIT (only a running
-            session holds it back: ask again when one ends) or _STOP (the run stops here)."""
+        def end(key: str, code: str, why: str, out: str = "") -> _No:
+            """*key* (a provider, or one model) runs no more sessions tonight."""
+            ended[key], ended_code[key] = why, code
+            if out:
+                gone[key] = out
+            return _No(code, why, out)
+
+        def hand_over(pick: Pick, r: Route, no: _No) -> _Flight | _Wait | _No | str:
+            """*pick*, whose model is out, offered to the others in turn: :func:`admit`'s answer for the first that
+            doesn't refuse it, or *no* when nobody is left."""
+            tried = {r.model}
+
+            def usable(m: str) -> bool:
+                p = provider_of(m)
+                if m in tried or p not in budgets or p in ended or m in ended:
+                    return False
+                cap = (per_severity or {}).get(p)
+                return cap is None or worked[(p, pick.severity)] < cap
+
+            while got := next_model(pick, r.deal["tier"], usable):
+                taker, among = got
+                tried.add(taker)
+                answer = admit(pick, Route(
+                    taker, "handed", f"{pick.severity}: from {r.model}, which is out ({no.why})"[:300], deal=r.deal,
+                    handed={"from": r.model, "comparison": r.comparison, "code": no.code, "reason": no.out,
+                            "why": no.why[:200], "among": among}))
+                if not isinstance(answer, _No):
+                    return answer
+            return no
+
+        def consider(pick: Pick) -> _Flight | _Wait | str:
+            """Whether *pick* gets a session now: the flight to start, on its own model or on another when that one is
+            out, or _SKIP (passed over), a _Wait (only a running session holds it back) or _STOP (the run stops here)."""
             if stopping and stopping() and over():
                 return _STOP
-            r = None if model else route(pick)
+            r = None if model else handing.get(pick.id) or route(pick)
             reached.add(pick.id)
+            got = admit(pick, r)
+            if isinstance(got, _No) and got.out and r is not None and may_move(pick, r):
+                if pick.id not in handing:
+                    handing[pick.id] = r
+                    spare.append(pick)
+                    return _SKIP
+                got = hand_over(pick, r, got)
+            if isinstance(got, _No):
+                passed_over(pick, r, got.code, got.why)
+                return _SKIP
+            return got
+
+        def admit(pick: Pick, r: Route | None) -> _Flight | _Wait | _No | str:
+            """Whether the model of *r* may have *pick* now: every check a session passes before it starts."""
             slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
             provider = slot[0]
-            if provider in ended or provider not in budgets:
-                # its provider is done for tonight (or has no budget): the pack waits for it
-                passed_over(pick, r, ended_code.get(provider, "no_budget"),
-                            ended.get(provider, f"no night budget for {provider}"))
-                return _SKIP
+            key = provider if provider in ended else model or (r.model if r else "")
+            if key in ended:
+                return _No(ended_code[key], ended[key], gone.get(key, ""))
+            if provider not in budgets:  # this run has none for it (by day, a compare lane): not an outage
+                return _No("no_budget", f"no night budget for {provider}")
             agent = session_agent(model or (r.model if r else MODEL))
             if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
                 # a suspension of this repo, class or agent: autonomy.decide answers report for its scope
                 logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
                 suspended.add(str(sus["id"]))
-                passed_over(pick, r, "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
-                return _SKIP  # nothing spent: not a session, not a miss
+                return _No("suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
             cap = (per_severity or {}).get(provider)
             if cap is not None and worked[slot] >= cap:
                 capped.add(f"{provider} {pick.severity or 'unknown'}")
-                passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
-                return _SKIP  # this provider has had its share of this severity tonight: on to the next
+                # this provider has had its share of this severity tonight: on to the next
+                return _No("severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
             mine = in_flight(provider)
             if len(mine) >= per_provider or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
                     and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
                     for f in flying.values()):
-                return _WAIT  # two sessions on one file would conflict with each other's PR
+                return _Wait(provider)  # two sessions on one file would conflict with each other's PR
             if cap is not None and worked[slot] + sum(f.slot == slot for f in mine) >= cap:
-                return _WAIT
+                return _Wait(provider)
             # a running session may still spend its whole cap: that much isn't there for another
             held = sum(f.usd for f in mine)
             spent = spent_by(provider)
             session_usd = per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider) - held)
             if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
                 if held:
-                    return _WAIT
-                ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
-                                   f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                return _SKIP
+                    return _Wait(provider)
+                return end(provider, "night_budget", f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less "
+                           f"than the ${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left", model_outage.EXHAUSTED)
             if spent + held + session_usd > budgets[provider]:
                 if held:
-                    return _WAIT
-                ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
-                                   f"${budgets[provider]:.2f}")
-                ended_code[provider] = "night_budget"
-                passed_over(pick, r, "night_budget", ended[provider])
-                return _SKIP
+                    return _Wait(provider)
+                return end(provider, "night_budget", f"budget: ${spent:.2f} spent, the next session's "
+                           f"${session_usd:.2f} cap would pass ${budgets[provider]:.2f}", model_outage.EXHAUSTED)
             if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
                 if flying:
-                    return _WAIT  # what the running sessions reserve in the month's lane comes back when they end
-                ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
-                                   f"under the next session's ${per_pack_usd:.2f} cap")
-                ended_code[provider] = "month_budget"
-                passed_over(pick, r, "month_budget", ended[provider])
-                return _SKIP
+                    return _Wait(provider)  # what the running sessions reserve in the month's lane comes back when they end
+                return end(provider, "month_budget", f"budget: the {LANE} lane has ${month:.2f} left this month, "
+                           f"under the next session's ${per_pack_usd:.2f} cap", model_outage.EXHAUSTED)
+            if provider != ANTHROPIC and (month := outside_month(model or (r.model if r else MODEL))
+                                          ) < OUTSIDE_MIN_SESSION_USD:
+                if flying:
+                    return _Wait(provider)
+                return end(provider, "month_budget", f"budget: {provider} has ${month:.2f} left this month, under the "
+                           f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs", model_outage.EXHAUSTED)
             if over():
                 return _STOP
             if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
@@ -2610,8 +2774,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if over():  # again: a repo's first fetch can take minutes
                 return _STOP
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
-                passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
-                return _SKIP  # the plan refused a session tonight: the rest would be refused too (not a miss)
+                # the rest of the plan's would be refused too (not a miss). Not an outage: they wait for the plan
+                return _No("plan_limited", "the plan refused a session tonight")
             if why := check(pick.id, pick.status):
                 skip_preflight(out, rep, pick, why)
                 return _SKIP  # nothing spent: not a session, not a miss
@@ -2631,10 +2795,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     # (consider() may have read the lane before the last session held its cap)
                     waiting.insert(0, (pick, provider))
                     return
-                ended[provider], ended_code[provider] = no.why, no.code
-                passed_over(pick, f.route, no.code, no.why)
+                end(provider, no.code, no.why, model_outage.EXHAUSTED if no.code == "month_budget" else "")
+                own = None if model else route(pick)
+                if provider in gone and may_move(pick, own) and not all(p in ended for p in budgets):
+                    waiting.insert(0, (pick, ""))  # nothing ran: consider() offers it to the others
+                else:
+                    passed_over(pick, own, no.code, no.why)
                 return
-            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
+            o.model = o.model or (f.route.model if f.route else model) or MODEL  # as its slot: spent_by charges it there
             rep.outcomes.append(o)
             worked[f.slot] += 1
             _append(out, o)
@@ -2642,16 +2810,43 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if o.limited:
                 plan_limited = True
                 return  # a usage refusal says nothing about the pack: not counted as a miss
+            reason, scope = o.outage.get("reason", ""), o.outage.get("scope", "")
+            if reason in OUTAGE_WHY and scope == model_outage.PROVIDER:
+                code, why = OUTAGE_WHY[reason]
+                end(provider, code, f"{o.model}: {why}", reason)
+                return
+            if reason in OUTAGE_WHY and not o.cost_usd:  # nothing was done for it, after its first turn's retries
+                if scope == model_outage.MODEL:
+                    end(o.model, "offline", f"{o.model}: {OUTAGE_WHY[reason][1]}", reason)
+                    return
+                if not flying:  # our own month; with sessions running, what they hold of it may come back
+                    end(provider, "month_budget", f"budget: {provider}'s month doesn't cover a turn", reason)
+                    return
             # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
             # every other's
             misses[provider] = 0 if o.decided else misses[provider] + 1
+            faults[provider] = 0 if o.decided else faults[provider] + bool(o.outage)
             if misses[provider] >= max_misses:
-                ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
-                ended_code[provider] = "provider_failing"
+                # down only if every one of them ended on the provider's error; else it may be the packs or the host
+                end(provider, "provider_failing", f"{misses[provider]} sessions in a row ended without a decision",
+                    model_outage.OFFLINE if faults[provider] >= misses[provider] else "")
 
         def land(futures: Iterable[Future[Outcome]]) -> None:
             for fut in list(futures):
                 settle(flying.pop(fut), fut.result)
+
+        def pull() -> Pick | None:
+            """The next pick in order, or one of *spare* when it is due: an urgent one before the first pick below HIGH,
+            the rest when every pick has been looked at."""
+            nonlocal ahead
+            ahead = ahead or next(dealt, None)
+            if ahead is None or ahead.severity not in URGENT:
+                due = next((p for p in spare if ahead is None or p.severity in URGENT), None)
+                if due is not None:
+                    spare.remove(due)
+                    return due
+            pick, ahead = ahead, None
+            return pick
 
         def start_next(pool: ThreadPoolExecutor | None) -> bool:
             """Start the first pick that can run now, the held-back ones first. False: none can (or *halt*)."""
@@ -2665,13 +2860,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         i += 1
                         continue
                 else:
-                    nxt = next(dealt, None)
+                    nxt = pull()
                     if nxt is None:
                         return False
                     pick = nxt
                     provider = provider_of(model or route(pick).model) if flying else ""
                 full = limit is not None and len(rep.outcomes) + len(flying) >= limit
-                got: _Flight | str = _WAIT
+                got: _Flight | _Wait | str = _Wait(provider)
                 if full and not flying:
                     rep.stopped = f"limit of {limit} packs"
                     got = _STOP
@@ -2679,8 +2874,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     got = _STOP  # every provider with a budget is done: no pick left could run
                 elif not full:
                     got = consider(pick)
-                if got in (_WAIT, _STOP):
-                    if not held_back:
+                if isinstance(got, _Wait) or got == _STOP:
+                    provider = got.provider if isinstance(got, _Wait) else provider
+                    if held_back:
+                        waiting[i] = (pick, provider)
+                    else:
                         waiting.append((pick, provider))
                     if got == _STOP:
                         halt = True
@@ -2694,7 +2892,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     continue
                 logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
                 start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
-                                stale_days=stale_days, model=model)
+                                stale_days=stale_days, model=model,
+                                **({"handed": got.route} if got.route and got.route.handed else {}))
                 if pool is None:
                     settle(got, start)
                 else:
@@ -2724,11 +2923,16 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         settle(f, fut.result)
                     except Exception:  # the first error is the one raised
                         logger.exception("pack-loop: the session on %s failed as the run stopped", f.pick.id)
-            reached.difference_update(p.id for p, _ in waiting)
+            spare += [p for p, _ in waiting if p.id in handing]
+            reached.difference_update(p.id for p, _ in waiting if p.id not in handing)
             close = getattr(dealt, "close", None)
             if close is not None:
                 close()  # an order holding a pick (a lane's repo) lets it go, also when a session raises
         stop = rep.stopped or "every provider with a budget is done"
+        for pick in spare:  # the run stopped before the others had room for them
+            own = handing[pick.id]
+            key = provider_of(own.model) if provider_of(own.model) in ended else own.model
+            passed_over(pick, own, ended_code[key], ended[key])
         for pick in (p for p in picks if p.id not in reached):
             if not model:
                 passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
@@ -2851,6 +3055,8 @@ def render(rep: Report, *, show: int = 15) -> str:
         for o in rep.outcomes:
             lines.append(f"  {o.pick.severity:8} {o.pick.id} [{o.model or MODEL}]: ${o.cost_usd:.2f} · {o.turns} turns · "
                          f"{o.duration_s / 60:.0f} min · {o.status_after or '?'} {o.pr_url} {o.error[:80]}")
+            if o.handed:
+                lines.append(f"      handed over from {o.handed.get('from')}: {o.handed.get('why')}")
             lines += [f"      breach: {b}" for b in o.breaches]
     if rep.ci:
         lines.append("CI pass: " + ", ".join(f"{s} {sum(c.state == s for c in rep.ci)}"
