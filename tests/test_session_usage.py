@@ -197,8 +197,39 @@ def asked(text: str) -> dict[str, Any]:
 
 def _log(host: Host, session: str) -> None:
     (host.out / "pack_loop").mkdir(parents=True, exist_ok=True)
-    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + '\n{"session_id": "cu',
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + "\n",
                                                              encoding="utf-8")
+
+
+def test_a_cut_short_log_line_still_names_its_session_by_the_worktree(
+        host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack_loop line a crash cut before session_id still names that session: the worktree's transcript file."""
+    monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
+    worktree = "/home/me/demo-pl-pack-0123456789"
+    host.write(LOOP, said("l1", o=9), project=worktree.replace("/", "-"))
+    host.write(A, said("m1", o=1))
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(
+        '{"worktree": "' + worktree + '", "session_id": "cu', encoding="utf-8")
+    assert su.own_sessions(host.out, host.ledger) == {LOOP}
+    host.collect()
+    assert [s for s, *_ in host.usage()] == [A]
+
+
+def test_a_cut_short_log_line_keeps_the_session_id_it_already_wrote(host: Host) -> None:
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "ci-2026-12-20.jsonl").write_text(
+        '{"session_id": "%s", "tokens": {' % LOOP, encoding="utf-8")
+    assert su.own_sessions(host.out, host.ledger) == {LOOP}
+
+
+def test_a_cut_short_log_line_with_no_session_is_not_dropped(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text('{"session_id": "cu', encoding="utf-8")
+    with pytest.raises(su.CollectError, match="cut short"):
+        host.collect()
+    assert host.usage() == []
 
 
 def test_a_loop_session_is_left_out_by_each_record_and_by_name(host: Host) -> None:

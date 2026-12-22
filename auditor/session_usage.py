@@ -119,9 +119,34 @@ def _ro(path: Path) -> sqlite3.Connection:
 
 # ── the auditor's own sessions ──────────────────────────────────────────────
 
+def _sessions_cut_short(line: bytes) -> set[str]:
+    """Session ids a crash left in a line that is not JSON: the id itself, or the one file the worktree names."""
+    text = line.decode("utf-8", "replace")
+    named = re.search(r'"session_id"\s*:\s*"(' + _UUID.pattern + r')"', text)
+    if named:
+        return {named.group(1)}
+    wt = re.search(r'"worktree"\s*:\s*"([^"\\]+)"', text)
+    if wt:
+        path = wt.group(1)
+        if _UUID.fullmatch(Path(path).name):
+            return {Path(path).name}
+        # Claude's project folder spells "/" as "-"; the transcript file's name is the session
+        folder = transcripts_root() / path.replace("/", "-")
+        try:
+            stems = [p.stem for p in folder.iterdir()
+                     if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
+        except OSError:
+            stems = []
+        if len(stems) == 1:
+            return set(stems)
+    files = set(re.findall(r"(" + _UUID.pattern + r")\.jsonl", text))
+    return files if len(files) == 1 else set()
+
+
 def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> set[str]:
     """The ids of the sessions the auditor ran: those in the spend ledger's keys (``<lane>:<session>:<model>``) and in
-    the pack loop's run logs, which also hold its plan-billed ones. Raises when either is there and can't be read."""
+    the pack loop's run logs, which also hold its plan-billed ones. A line a crash cut short still counts, by the id it
+    already wrote or by the worktree's transcript file. Raises when either is there and can't be read."""
     ids: set[str] = set()
     db = Path(ledger or os.getenv("AI_AUDIT_SPEND_DB") or LEDGER_PATH)
     try:
@@ -140,6 +165,12 @@ def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> se
                     try:
                         row = json.loads(line)
                     except ValueError:  # cut short: the worktree's name still tells its session
+                        if not line.strip():
+                            continue
+                        found = _sessions_cut_short(line)
+                        if not found:
+                            raise CollectError(f"can't read which sessions the pack loop ran: {Path(log).name} cut short")
+                        ids.update(found)
                         continue
                     if isinstance(row, dict) and row.get("session_id"):
                         ids.add(str(row["session_id"]))
