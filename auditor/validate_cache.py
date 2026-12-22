@@ -190,6 +190,26 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
     return not entry.exists()
 
 
+def _unlink_below(root: int, rel: str) -> bool:
+    """Unlink the file at *rel* below the directory open as *root*. True when it went.
+
+    Each directory on the way is opened from the one before it and never through a link, so the file removed is
+    in the tree under *root* whatever was renamed since *rel* was listed."""
+    *dirs, name = rel.split(os.sep)
+    fd = os.dup(root)
+    try:
+        for d in dirs:
+            below = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        os.unlink(name, dir_fd=fd)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
 def trim_downloads(cache: Path, *, limit_bytes: int, now: float | None = None) -> int:
     """Delete *cache*'s oldest files until it holds at most *limit_bytes*; returns the bytes freed.
 
@@ -198,30 +218,35 @@ def trim_downloads(cache: Path, *, limit_bytes: int, now: float | None = None) -
     read times can't order them (on the host something reads every file each day). A file's age is the older of
     its content and status times, so build code that sets a time in the future can't keep its files. Files
     written this hour stay: an install that is running wrote them. Directories stay, and nothing is followed
-    through a link, *cache* itself included."""
+    through a link, *cache* itself included.
+
+    Build code writes here while this runs, and this is not confined. So every directory is entered by descriptor,
+    for the listing and again for each unlink: one that has become a link since it was listed is not entered, and
+    its files are left."""
     now = time.time() if now is None else now
     cache = Path(cache)
-    if cache.is_symlink() or not cache.is_dir():
-        return 0
-    files: list[tuple[float, int, str]] = []
-    for dirpath, _dirs, names in os.walk(cache):
-        for name in names:
-            path = os.path.join(dirpath, name)
-            try:
-                st = os.lstat(path)
-            except OSError:
-                continue
-            files.append((min(st.st_mtime, st.st_ctime), st.st_size, path))
-    total = sum(size for _, size, _ in files)
-    freed = 0
-    for written, size, path in sorted(files):
-        if total - freed <= limit_bytes or now - written < MIN_IDLE_S:
-            break
-        try:
-            os.unlink(path)
-        except OSError:
-            continue
-        freed += size
+    try:
+        root = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0  # no cache here, or a link where it should be
+    try:
+        files: list[tuple[float, int, str]] = []
+        for dirpath, _dirs, names, dirfd in os.fwalk(".", dir_fd=root):
+            for name in names:
+                try:
+                    st = os.lstat(name, dir_fd=dirfd)
+                except OSError:
+                    continue
+                files.append((min(st.st_mtime, st.st_ctime), st.st_size, os.path.normpath(os.path.join(dirpath, name))))
+        total = sum(size for _, size, _ in files)
+        freed = 0
+        for written, size, rel in sorted(files):
+            if total - freed <= limit_bytes or now - written < MIN_IDLE_S:
+                break
+            if _unlink_below(root, rel):
+                freed += size
+    finally:
+        os.close(root)
     if freed:
         logger.info("validate cache %s: removed %.1f GB of downloads, %.1f GB left", cache, freed / 1024 ** 3,
                     (total - freed) / 1024 ** 3)

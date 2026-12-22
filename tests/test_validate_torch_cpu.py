@@ -59,8 +59,13 @@ def test_two_pins_of_one_name_or_an_index_of_the_projects_own_leave_it_alone(cpu
     assert validator.torch_cpu_pins(["torch==2.9.1", "torch==2.4.0", "torchaudio==2.9.1"], "3.12") == ["torchaudio==2.9.1"]
     assert validator.torch_cpu_pins(["torch==2.9.1", "torch>=2"], "3.12") == []
     for opt in ("--extra-index-url https://download.pytorch.org/whl/cu124", "-i https://example.invalid/simple",
-                "--index-url=https://example.invalid/simple", "--find-links wheels/", "-f wheels/", "--no-index"):
+                "--index-url=https://example.invalid/simple", "--find-links wheels/", "-f wheels/", "--no-index",
+                # pip also reads a short option with its value attached, and any unambiguous start of a long one
+                "-ihttps://example.invalid/simple", "-fwheels/", "--index https://example.invalid/simple",
+                "--extra-index https://example.invalid/simple", "--find wheels/", "--no-i"):
         assert validator.torch_cpu_pins([opt, *PINS], "3.12") == [], opt
+    for opt in ("--pre", "--prefer-binary", "--trusted-host example.invalid", "--only-binary :all:"):   # no index named
+        assert validator.torch_cpu_pins([opt, *PINS], "3.12") == sorted(PINS), opt
 
 
 def test_off_unless_the_setting_is_on(set_limits) -> None:

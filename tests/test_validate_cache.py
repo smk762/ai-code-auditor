@@ -335,6 +335,34 @@ def test_trimming_follows_no_link_out_of_the_cache(tmp_path: Path) -> None:
     assert validate_cache.trim_downloads(link, limit_bytes=0, now=now + 2 * 3600) == 0 and kept.exists()
 
 
+def test_a_directory_swapped_for_a_link_mid_trim_deletes_nothing_outside(tmp_path: Path, monkeypatch) -> None:
+    """Build code runs with this cache writable while the trim, which is not confined, works through its list. A
+    directory it lists and then finds replaced by a link is not entered: the file of the same name beyond the link
+    stays."""
+    now = time.time() + 5
+    outside = tmp_path / "outside"
+    (outside / "v").mkdir(parents=True)
+    kept = outside / "v" / "victim"
+    kept.write_bytes(b"x" * 5000)
+    cache = tmp_path / "cache"
+    first = _download(cache, "a", hours_ago=72, now=now)
+    _download(cache, "victim", hours_ago=48, now=now)      # cache/http-v2/v/victim, listed before the swap
+    real_unlink = os.unlink
+    swapped: list[bool] = []
+
+    def unlink_then_swap(path, **kw) -> None:
+        real_unlink(path, **kw)
+        if not swapped:                                    # after the first file went: http-v2 becomes a link
+            swapped.append(True)
+            (cache / "http-v2").rename(cache / "moved")
+            (cache / "http-v2").symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(validate_cache.os, "unlink", unlink_then_swap)
+    assert validate_cache.trim_downloads(cache, limit_bytes=0, now=now + 2 * 3600) == 1000
+    assert swapped and not first.exists()
+    assert kept.read_bytes() == b"x" * 5000
+
+
 def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_entry(tmp_path: Path, set_limits) -> None:
     now = time.time() + 5
     set_limits({"validate.pip_cache_max_gb": 1500 / 1024 ** 3})

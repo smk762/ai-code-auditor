@@ -1100,8 +1100,11 @@ def _fits(spec_text: str, minor: str) -> bool:
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 _TORCH_CPU_NAMES = frozenset({"torch", "torchaudio", "torchvision", "torchcodec"})
 _PLAIN_VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
-# A requirements line that names where packages come from: such a project keeps its own choice.
-_INDEX_OPT_RE = re.compile(r"^(?:-i|-f|--index-url|--extra-index-url|--find-links|--no-index)\b")
+# A requirements line that names where packages come from: such a project keeps its own choice. In every spelling
+# pip reads: a short option with its value attached (``-ihttps://…``), and any start of ``--index-url``,
+# ``--extra-index-url``, ``--find-links`` or ``--no-index`` that no other requirements-file option shares
+# (``--extra-index``). No other option pip reads there starts with one of these.
+_INDEX_OPT_RE = re.compile(r"^(?:-i|-f|--i|--ex|--f|--no-i)")
 
 
 def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
