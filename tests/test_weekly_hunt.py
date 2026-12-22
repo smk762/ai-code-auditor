@@ -77,7 +77,7 @@ def test_a_run_uses_its_own_model_budget_and_lane_and_logs_new_vs_known(monkeypa
 
     assert s["repos"] == ["b", "a"]
     assert [x["repo"] for x in seen] == ["b", "a"] and {x["mission"] for x in seen} == {"bughunt"}
-    assert {x["model"] for x in seen} == {"anthropic/claude-opus-5-6"}
+    assert {x["model"] for x in seen} == {"claude-opus-5-6"}
     assert {x["lane"] for x in seen} == {"hunter_weekly"}
     assert {x["budget"].max_turns for x in seen} == {weekly_hunt.MAX_TURNS} and weekly_hunt.MAX_TURNS > 12
     assert (s["findings"], s["known"], s["new"], s["cost_usd"], s["new_per_usd"]) == (2, 1, 1, 1.0, 1.0)

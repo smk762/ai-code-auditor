@@ -86,6 +86,9 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit compare sample` | A fixed sample of a comparison's open packs per arm, priced from the run logs; spends nothing (run it with the pack-loop line it prints) |
 | `ai-audit compare draw` | Draw a comparison's fixed sample from the packs the loop would pick, balanced over repos, each arm from the same packs (auditor/comparison_sample.py) |
 | `ai-audit compare run` | Work what is left of a comparison's fixed sample, each pack once, within tonight's budgets; stops and says why (sample done, budgets, a failing provider) |
+| `ai-audit mix` | The models that share a job's work (config/models.yaml): what each job runs, and which model a unit falls to |
+| `ai-audit mix show` | Each job's model or mix, its effort and where that is set; each mix's shares |
+| `ai-audit mix assign` | Which model of a mix each unit of a file falls to, and why; calls no model |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
