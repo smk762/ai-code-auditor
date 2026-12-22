@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `evidence` alone and no `needs-human` is on it.
 - **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
   before it was fixed, apart from the rest. Report only; it changes no pack.
+- **Review findings per head (#1451):** each pre-merge review the pack loop runs now records what it found against
+  the commit it read (`pack_loop/review_findings.jsonl`, on the audit host only), so a review of a later head can be
+  compared with the earlier one (`python -m auditor.review_findings --repo R --pr N`). Information only: no status,
+  merge or trust decision reads it.
 - The README compares what the auditor catches with Bandit, Ruff and Skylos.
 - The hosted demo's content security policy allows the Cloudflare Web Analytics script.
 - **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
