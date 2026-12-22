@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import usage_windows
 from auditor.git_ops import redact_secrets
 from auditor.provider_usage import DAY, SOURCES, BillRow, LiveRow, QuotaRow, UsageStore
 
@@ -315,7 +316,16 @@ def collect_antigravity(store: UsageStore, *, now: float) -> str:
             raise SourceError(f"agy couldn't be started ({type(exc).__name__})") from exc
     if r.returncode != 0:
         raise SourceError(f"agy usage exited {r.returncode}: signed out, or older than 1.5.22?")
-    store.replace_quota("antigravity", parse_agy(r.stdout), now=now)
+    rows = parse_agy(r.stdout)
+    store.replace_quota("antigravity", rows, now=now)
+    try:  # the history burn rates are worked out from (auditor/usage_windows.py); the quota itself is already stored
+        usage_windows.record(
+            [usage_windows.Reading(at=now, provider="antigravity", group=q.label, window=q.span, resets_at=q.resets_at,
+                                   used_pct=None if q.remaining_pct is None else round(100 - q.remaining_pct, 2))
+             for q in rows], path=usage_windows.history_path(store.path), now=now)
+    except OSError as exc:
+        logger.warning("antigravity: the quota history couldn't be written: %s", exc)
+        return f"read, but its history for burn rates couldn't be written ({type(exc).__name__})"
     return ""
 
 
