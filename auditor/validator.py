@@ -1761,7 +1761,9 @@ def pytest_counts(output: str) -> dict[str, Any]:
 def merge_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """One record for several runs. A run whose counts are unknown makes the whole record ``partial``."""
     known = [p for p in parts if p]
-    if not known:
+    # No runs at all is a true empty result. Runs that all lack a summary are unknown, not zero:
+    # returning {} here hid that, and a caller can read a missing record as zero passed/failed/skipped.
+    if not parts:
         return {}
     out: dict[str, Any] = {k: sum(p[k] for p in known)
                            for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "errors")}
