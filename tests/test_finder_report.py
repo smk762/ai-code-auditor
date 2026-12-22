@@ -18,7 +18,7 @@ from auditor.llm_cache import ReviewCache
 from auditor.model_registry import REGISTRY
 from auditor.spend_ledger import get_ledger
 from tests import test_finder_mix
-from tests.test_comparisons import _imports
+from tests.test_cost_efficiency import _imports
 
 OPUS, OPUS6, GROK, NEON = "claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon"
 DAY = 86400.0
@@ -525,8 +525,12 @@ def test_the_route_serves_the_stored_report_in_its_shape(nights: Nights, monkeyp
 
 def test_nothing_that_ranks_gates_or_routes_reads_it() -> None:
     root = Path(finder_report.__file__).resolve().parent
-    readers = {p.stem for p in root.glob("*.py") if _imports(p) & {"finder_report", "finder_paired"}}
-    assert readers == set()
+    readers = {
+        ".".join(p.relative_to(root).with_suffix("").parts)
+        for p in root.rglob("*.py")
+        if _imports(p, root) & {"finder_report", "finder_paired"}
+    }
+    assert readers == {"routes.trust"}
 
 
 # ── the paired sample's price ────────────────────────────────────────────────
