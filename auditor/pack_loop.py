@@ -1980,7 +1980,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():
             r.action, r.error = "left", "the run was asked to stop"
-        elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
+        elif state in ("red", "conflict", "review") and (read := _read_leases(out))[1]:
+            r.error = read[1]  # nobody can say who holds the PR, so no session; the pass keeps what it has paid for
+        elif state in ("red", "conflict", "review") and (held := read[0].get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
         elif state in ("red", "conflict", "review"):
@@ -2019,7 +2021,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     lease = pr_lease.claim(out, url, author)
                 except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
                     r.action, r.error = "leased", f"lease held: {exc}"[:500]
-                except OSError as exc:  # a lease file that can't be written holds this PR only, not the pass
+                except (OSError, ValueError) as exc:  # a lease file that can't be read or written holds this PR only
                     logger.exception("pack-loop: couldn't take the lease on %s", url)
                     r.error = f"lease: {type(exc).__name__}: {exc}"[:500]
                 else:
@@ -2043,7 +2045,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     finally:
                         try:
                             pr_lease.release(out, url, author, lease["token"])
-                        except OSError:  # the lease expires on its own; the pass goes on
+                        except (OSError, ValueError):  # the lease expires on its own; the pass goes on
                             logger.exception("pack-loop: couldn't release the lease on %s", url)
                     if not taken:
                         r.error = (f"another pass already saw it {p.get('state')}"
@@ -2063,6 +2065,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         results.append(r)
         _update_pr(out, url, p)
     return results
+
+
+def _read_leases(out: Path) -> tuple[dict[str, dict[str, Any]], str]:
+    """The live PR leases, and why they can't be read (:func:`pr_lease.read_map` raises on a corrupt file) or ""."""
+    try:
+        return pr_lease.leases(out), ""
+    except (OSError, ValueError) as exc:
+        logger.exception("pack-loop: couldn't read the PR leases")
+        return {}, f"lease: {type(exc).__name__}: {exc}"[:500]
 
 
 def pr_author(p: dict[str, Any]) -> str:

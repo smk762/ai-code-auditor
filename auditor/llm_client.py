@@ -157,16 +157,35 @@ def finding_line(value: Any, unit: CodeUnit) -> int:
 
 
 def _quoted_line(quote: str, lines: list[str]) -> int | None:
-    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside."""
+    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside.
+
+    A quote may be abridged ("a ... b") or join several lines ("a; b"). Its opening part then places it only when
+    every other part follows in the code, in order: an opening alone can sit on a line the quote isn't about."""
     wanted = " ".join(next((q for q in quote.splitlines() if q.strip()), "").strip().strip("`").split())
-    for part in (wanted, wanted.split("...")[0], wanted.split("; ")[0]):  # abridged, or several lines joined
-        part = part.strip()
-        if len(part) < _MIN_QUOTE:
+    code = [" ".join(line.split()) for line in lines]
+    for sep in ("", "...", "; "):
+        head, _, tail = wanted.partition(sep) if sep else (wanted, "", "")
+        head = head.strip()
+        if len(head) < _MIN_QUOTE:
             continue
-        at = [i for i, line in enumerate(lines) if part in " ".join(line.split())]
-        if at:
-            return at[0] if len(at) == 1 else None
+        at = [i for i, line in enumerate(code) if head in line]
+        if len(at) > 1:
+            return None
+        if at and _follows(re.split(r"\.\.\.|; ", tail), " ".join([code[at[0]].split(head, 1)[1], *code[at[0] + 1:]])):
+            return at[0]
     return None
+
+
+def _follows(parts: list[str], text: str) -> bool:
+    """Whether each of *parts* is in *text*, each one after the last. The punctuation or backtick a quote closes a
+    part with isn't the code's."""
+    pos = 0
+    for part in (p.strip().rstrip("`;,. ") for p in parts):
+        found = text.find(part, pos)
+        if found < 0:
+            return False
+        pos = found + len(part)
+    return True
 
 
 def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -> list[dict[str, Any]]:
