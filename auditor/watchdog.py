@@ -568,7 +568,7 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
         out.append(Check(f"prices:{model}", "warn",
                          f"{model} has no rate in PRICES ({'; '.join(said)}): its calls are charged the dearest "
                          "known rate, so its spend reads high against the caps",
-                         "Add its list price to PRICES in auditor/spend_ledger.py (from the provider's price page), "
+                         "Add its list price to config/models.yaml (from the provider's price page), "
                          "or change the config to a priced model", alert_key="unpriced"))
     notice = limits.number("watchdog.price_change_notice_days")
     today = datetime.fromtimestamp(now).date()

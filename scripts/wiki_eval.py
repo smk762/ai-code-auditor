@@ -20,7 +20,7 @@ Arms: plain model names (haiku/sonnet/opus) draft from notes only; "-v2" adds st
 over the v2 draft. The production setup chosen on 2026-11-13 is opus-v2v (ai-code-auditor#8).
 
 Re-running when new models or prices arrive:
-  1. add the model's price to PRICES in auditor/spend_ledger.py;
+  1. add the model's price to config/models.yaml;
   2. add arms to ARMS (and STRUCTURE_ARMS / VERIFY_BASE for -v2 / -v2v variants);
   3. compare against the incumbent, reusing cached notes and an earlier run as the baseline:
        python scripts/wiki_eval.py --stage all --arms opus-v2v,<new>-v2v \\

@@ -133,7 +133,7 @@ def settings(path: Path | None = None) -> Settings:
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
-        raise ValueError(f"{NAME}: model must be one with a price in auditor/spend_ledger.py")
+        raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
     if not isinstance(comment, bool) or type(least) is not int or least < 0 or type(days) is not int or days < 1:
         raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
     return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0)

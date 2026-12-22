@@ -147,6 +147,7 @@ from auditor import proc as procs
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
+from auditor.model_registry import REGISTRY
 from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
     OUTSIDE_TOOL,
@@ -166,11 +167,12 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-# the most capable: CRITICAL, security packs, and a HIGH pack no comparison deals
-MODEL = "claude-opus-5-6"
-SONNET = "claude-sonnet-5-6"
-HAIKU = "claude-haiku-5-5"
-AGENT = "claude-code:claude-opus-5.6"
+# The tiers' models, from config/models.yaml (pack_loop_tiers). MODEL is the most capable: CRITICAL, security packs, and
+# a HIGH pack no comparison deals
+MODEL = REGISTRY.pack_loop_tiers["HIGH"]
+SONNET = REGISTRY.pack_loop_tiers["MEDIUM"]
+HAIKU = REGISTRY.pack_loop_tiers["LOW"]
+AGENT = session_agent(MODEL)
 # What a run line or a PR with no model recorded ran on: every session before the tiers (2026-12-06) was this one.
 # It stays when MODEL moves on, so a new model is never credited the old one's sessions or handed its PRs.
 UNRECORDED_MODEL = "claude-opus-5-5"
