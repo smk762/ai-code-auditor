@@ -388,7 +388,11 @@ def _repo_prs(output_dir: Path, repo: str) -> list[dict[str, Any]]:
     from auditor.pr_intel import load_report
 
     keep = ("ref", "number", "title", "url", "state", "next_action", "idle_days")
-    return [{k: p[k] for k in keep} for p in (load_report(output_dir) or {}).get("prs") or [] if p.get("repo") == repo]
+    return [
+        {k: p.get(k) for k in keep}
+        for p in (load_report(output_dir) or {}).get("prs") or []
+        if isinstance(p, dict) and p.get("repo") == repo
+    ]
 
 
 def repo_page(output_dir: str | Path, repo: str) -> dict[str, Any] | None:

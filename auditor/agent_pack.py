@@ -1219,6 +1219,12 @@ def _keeper_problem(pack_id: str, keeper: str, exists: Any, link_of: Any) -> str
         if cur == pack_id:
             return f"{keeper} is itself a duplicate of {pack_id}: linking them would make a cycle"
         seen.add(cur)
+    else:
+        nxt = link_of(cur)
+        if nxt == pack_id:
+            return f"{keeper} is itself a duplicate of {pack_id}: linking them would make a cycle"
+        if nxt and nxt not in seen:
+            return f"{keeper} has a duplicate chain longer than {_DUPLICATE_CHAIN_MAX} links and cannot be verified"
     return ""
 
 

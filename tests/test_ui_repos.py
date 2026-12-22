@@ -347,3 +347,26 @@ def test_github_slugs_need_a_github_host_and_skip_bad_entries(tmp_path: Path, mo
     assert ui_repos._github_slugs() == {"a": "o/a", "b": "o/b"}
     cfg.write_text("- a list, not a mapping\n")
     assert ui_repos._github_slugs() == {}
+
+
+def test_repo_page_tolerates_pr_records_with_missing_optional_fields(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-1ccf293750: missing keys in pr_intel.json must not raise KeyError."""
+    from auditor import config, ui_repos
+
+    (tmp_path / "pr_intel.json").write_text(json.dumps({
+        "generated_at": "2026-12-21T00:00:00Z",
+        "prs": [{"repo": "argus-cortex", "ref": "argus-cortex#1", "number": 1, "title": "Fix",
+                 "url": "https://github.com/o/argus-cortex/pull/1", "state": "open"}],
+    }))
+
+    class _Cfg:
+        repos = [config.RepoConfig(name="argus-cortex", path="")]
+
+    monkeypatch.setattr(config, "load_ecosystem_config", lambda: _Cfg())
+    page = ui_repos.repo_page(tmp_path, "argus-cortex")
+    assert page is not None
+    assert page["prs"] == [{
+        "ref": "argus-cortex#1", "number": 1, "title": "Fix",
+        "url": "https://github.com/o/argus-cortex/pull/1", "state": "open",
+        "next_action": None, "idle_days": None,
+    }]

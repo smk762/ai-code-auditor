@@ -136,8 +136,10 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
                 missing.append(cand)
                 continue
             raise RuntimeError(last_err) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"GitHub unreachable for {slug}: {exc}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise RuntimeError(f"GitHub unreachable for {slug}@{cand}: {exc}") from exc
+        except ValueError as exc:
+            raise RuntimeError(f"Malformed GitHub response for {slug}@{cand}: {exc}") from exc
 
         # an exact ref or nothing: a list (prefix matches) or another branch's ref is this branch missing
         if not isinstance(payload, dict) or payload.get("ref", f"refs/heads/{cand}") != f"refs/heads/{cand}":

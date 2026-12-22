@@ -1028,3 +1028,22 @@ def test_a_re_report_refreshes_detected_at_but_keeps_when_it_was_first_made(tmp_
     assert emit("2026-12-12T00:00:00+00:00") == pid
     prov = load_pack(str(tmp_path), pid)["provenance"]
     assert prov["detected_at"].startswith("2026-12-12") and prov["first_detected_at"].startswith("2026-12-01")
+
+
+def test_duplicate_note_rejects_chain_longer_than_walk_limit(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted."""
+    from auditor import agent_pack as ap
+
+    n = 55
+    for i in range(n):
+        p = _mk_pack(f"pack-c{i}")
+        if i == 0:
+            p.status = "wontfix"
+            p.status_note = "Duplicate of pack-c1"
+        else:
+            p.status = "wontfix"
+            p.governance["duplicate_of"] = f"pack-c{(i + 1) % n}"
+        write_pack(p, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+    dry = ap.link_duplicate_notes(tmp_path)
+    assert dry["planned"] == 0 and dry["links"] == []
