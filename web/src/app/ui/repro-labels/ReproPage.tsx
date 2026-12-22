@@ -1,6 +1,6 @@
 "use client";
 import { AppLink } from "@/components/AppLink";
-import { Badge } from "@/components/ui";
+import { Badge, InfoTip } from "@/components/ui";
 import { send, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { Code, LabelPage, Meta, numbered, PackLink, Said } from "../labelling/LabelPage";
@@ -26,16 +26,16 @@ export function ReproPage() {
     <LabelPage q={q} title="Does the repro test exercise the bug?" error={error} goal={need} skip="unclear" save={save}
       missing={<>No labelling queue yet. Run <code>ai-audit trust</code> (it also runs after every nightly repo audit).</>}
       empty="No pack is resolved on a repro test right now."
-      sub={(t) => <>{int(t.counted)} labelled of {int(need)} needed ({int(t.total)} recent repro resolutions in the queue, built {ago(data?.generated_at)}).
+      sub={(t) => <>{int(t.counted)} labelled of {int(need)} needed<InfoTip term="minimum_sample" /> ({int(t.total)} recent repro resolutions in the queue, built {ago(data?.generated_at)}).
         {t.counted >= need && <> Enough: the share appears on the <AppLink href="/ui/trust">trust page</AppLink> after the next trust refresh.</>}</>}
       how={<>
-        <p>Read the finding, then the test that resolved it.</p>
+        <p>Read the finding, then the repro<InfoTip term="repro" /> test that resolved it.</p>
         <dl>
           <dt>Exercises the bug</dt><dd>It drives the cited code into the state the finding describes and checks it.</dd>
-          <dt>Adjacent</dt><dd>Right code, wrong property.</dd>
+          <dt>Adjacent<InfoTip term="adjacent_test" /></dt><dd>Right code, wrong property.</dd>
           <dt>Unrelated</dt><dd>It would fail on dev for some other reason.</dd>
         </dl>
-        <p>These labels measure the evidence bar (#251). They never move a pack. They are saved outside git, in the eval dir.</p>
+        <p>These labels measure the evidence bar<InfoTip term="evidence_bar" /> (#251). They never move a pack. They are saved outside git, in the eval dir.</p>
       </>}
       choices={numbered((data?.choices ?? []).map((c) => ({ id: c.id, text: c.label })))}
       ready={!!it} itemError={one.error} retry={() => void one.reload()}>

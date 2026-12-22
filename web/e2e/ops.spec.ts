@@ -58,6 +58,47 @@ test.describe("night", () => {
     }
   });
 
+  test("draws how the missions ended, tonight and over the recent nights, with spend on its own chart", async ({ page }) => {
+    await page.goto("/ui/night");
+    const kpis = page.getByRole("group", { name: "Headline numbers" });
+    await expect(kpis.getByRole("img", { name: "completed 2, partial 1, escalated 1, failed 2" })).toBeVisible();
+    await expect(kpis).toContainText("confirmed · 1 dismissed · 1 for manual review"); // three separate counts, not parts of one total
+    const nights = card(page, "Recent nights");
+    await expect(nights.getByRole("img", { name: /^Missions per night, stacked by how they ended, for the last 3 nights/ })).toBeVisible();
+    await expect(nights.getByRole("img", { name: /^Conductor spend per night/ })).toBeVisible();
+    await expect(nights.locator("tbody tr")).toHaveCount(3); // the list stays: it opens a night
+    await nights.getByRole("button", { name: "View data" }).click();
+    const window = page.getByRole("dialog", { name: "Recent nights" });
+    await expect(window.locator("tbody tr")).toHaveCount(3);
+    await expect(window.getByRole("row").filter({ hasText: "rest-20261120-0031" })).toContainText("$1.83");
+    await expect(window.getByRole("columnheader", { name: /^Escalated/ })).toBeVisible();
+  });
+
+  test("explains its words where they are used", async ({ page }) => {
+    await page.goto("/ui/night");
+    await page.getByRole("button", { name: "About missions completed" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^One task the night conductor hands to a worker/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await card(page, "Draft PRs and fixes held back").getByRole("button", { name: "About draft prs and fixes held back" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /rank for that work allows a report only/ })).toBeVisible();
+  });
+
+  test("class guards show how far each reaches as a meter, and say so when none exist", async ({ page, api }) => {
+    api.answer("/audit/night/class-coverage.json", { json: { days: 7, classes: [
+      { class_id: "missing-timeout", pack_id: "pack-class-1", status: "open", guard_type: "lint rule", reference_helper: null, repos_covered: 2, repos_affected: 5, remaining: ["forge", "harbour", "lantern"], done: false, open_baseline: 14, new_last_week: 2 },
+    ], shared_helpers: [{ rule: "cortex-copy", since: "1.4.0", done: 3, repos: 4, copies: 2, exempt: 1, not_reached: ["quill"] }] } });
+    await page.goto("/ui/night");
+    const guards = card(page, "Class guards and shared helpers");
+    await expect(guards.getByRole("img", { name: "2 of 5 repos covered" })).toBeVisible();
+    await expect(guards.getByRole("img", { name: "3 of 4 repos done" })).toBeVisible();
+    await guards.getByRole("button", { name: "About not reached" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /Nothing there stops the next copy/ })).toBeVisible();
+    api.answer("/audit/night/class-coverage.json", { json: { days: 7, classes: [], shared_helpers: [] } });
+    await page.reload();
+    await expect(guards).toContainText("No class-guard packs emitted yet.");
+    await expect(guards.getByRole("table")).toHaveCount(0);
+  });
+
   test("says when there is no session yet", async ({ page, api }) => {
     api.answer("/audit/night.json", { json: { session: null, history: [] } });
     await page.goto("/ui/night");
@@ -109,6 +150,20 @@ test.describe("timers", () => {
     await expect(rows(page).filter({ hasText: "5 repos" }).getByRole("link", { name: "more" })).toHaveCount(0);
   });
 
+  test("reads a schedule in plain words, and draws how long the runs took against the usual", async ({ page }) => {
+    await page.goto("/ui/timers");
+    const replay = rows(page).filter({ hasText: "Re-check resolved packs" });
+    await expect(replay).toContainText("every day at 05:00");
+    await expect(replay).toContainText("*-*-* 05:00"); // the line as systemd writes it stays
+    await expect(replay.getByRole("img", { name: /^Run times, oldest first: .*; usually 15m 40s$/ })).toBeVisible();
+    await expect(rows(page).filter({ hasText: "Restore the newest backup" })).toContainText("every Sunday at 06:00");
+    await page.getByRole("columnheader", { name: /^Schedule/ }).getByRole("button").click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /as systemd writes it/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About watchdog" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^An hourly check for signals/ })).toBeVisible();
+  });
+
   test("says when there is no snapshot, and when it is old", async ({ page, api }) => {
     await page.clock.setFixedTime(new Date("2026-11-20T19:00:00Z"));
     await page.goto("/ui/timers");
@@ -157,6 +212,16 @@ test.describe("standing agents", () => {
     await expect(jobs.nth(0)).toContainText("two checks are red");
     await expect(jobs.nth(1)).toContainText("3 failed run(s) in a row");
     await expect(jobs.nth(2)).toContainText("none yet");
+  });
+
+  test("shows what a job has spent of its cap, and says when it may call no paid model", async ({ page }) => {
+    await page.goto("/ui/timers");
+    const jobs = card(page, "Standing agents").locator("tbody tr");
+    await expect(jobs.nth(1).getByRole("img", { name: "$0.40 of the $2.00 cap spent" })).toBeVisible();
+    await expect(jobs.nth(1)).toContainText("$0.40 of $2.00");
+    await expect(jobs.nth(0)).toContainText("no paid model");
+    await card(page, "Standing agents").getByRole("button", { name: "About standing agents" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^A recurring job an agent session works on a schedule/ })).toBeVisible();
   });
 
   test("hands over the line that fetches the job's instructions", async ({ page, api }) => {

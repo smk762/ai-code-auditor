@@ -1,10 +1,13 @@
 "use client";
 import { type FormEvent, useRef, useState } from "react";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
-import { Badge, StaleNote, Waiting } from "@/components/ui";
+import { Badge, InfoTip, StaleNote, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
+import type { Column } from "@/lib/table";
 import { get, type Json, send, useApi } from "@/lib/api";
 import { int, plural, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
+import { CycleGraph } from "./CycleGraph";
 import { AUTH_HINT, canHandOff, isThere, leaveFieldFirst, PackLink, RepoLink, Said, useSave } from "../parts";
 
 type Cycle = Json<"/audit/cycles/{cycle_id}/proposal">;
@@ -65,17 +68,7 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
       <StaleNote error={error} />
       <Said error={failed} said={said} next={next} />
       {c.was && <p className="hint">Still or again a cycle after {c.was} was resolved: needs a fresh approval.</p>}
-      <section className="card">
-        <h2>{c.edges.length ? "Imports in the cycle" : "Modules"}</h2>
-        <ul className="plain mono">
-          {c.edges.length ? c.edges.map((e) => (
-            <li key={`${e.from}>${e.to}`}>{e.sites[0] ?? e.from} → {e.to} <span className="muted">({e.names.join(", ")}){e.lazy && " · inside a function"}{e.implicit && " · implicit: Python runs the package first"}</span></li>
-          )) : c.members.map((m) => <li key={m}>{m}</li>)}
-        </ul>
-        {c.cuts.length > 0 && (
-          <p className="hint">Fewest cuts that clear it (a hint: it counts imports and can&apos;t see the real dependency): <span className="mono">{c.cuts.map((e) => `${e.from} → ${e.to}`).join("; ")}</span></p>
-        )}
-      </section>
+      <Imports c={c} />
       {d && !editing && (
         <section className="card">
           <h2>{d.status === "approved" ? "Approved" : "Dismissed"} {when(d.decided_at)}</h2>
@@ -108,6 +101,52 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
   );
 }
 
+type Import = Cycle["edges"][number];
+const edgeKey = (e: { from: string; to: string }) => `${e.from}>${e.to}`;
+
+/** The cycle's imports: drawn, listed with where each is written, and behind "View data" for a download. */
+function Imports({ c }: { c: Cycle }) {
+  const cut = new Set(c.cuts.map(edgeKey));
+  if (!c.edges.length) {
+    return (
+      <section className="card">
+        <h2>Modules</h2>
+        <ul className="plain mono">{c.members.map((m) => <li key={m}>{m}</li>)}</ul>
+      </section>
+    );
+  }
+  const columns: Column<Import>[] = [
+    { key: "from", label: "Importing module" },
+    { key: "to", label: "Imported module" },
+    { key: "site", label: "Written at", value: (e) => e.sites.join(" ") },
+    { key: "names", label: "Names", value: (e) => e.names.join(" "), wide: true },
+    { key: "lazy", label: "Inside a function", term: "lazy_import" },
+    { key: "implicit", label: "Implicit", term: "implicit_import" },
+    { key: "cut", label: "In the fewest cuts", term: "fewest_cuts", value: (e) => cut.has(edgeKey(e)) },
+  ];
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Imports in the cycle</h2><InfoTip term="module_cycle" /></div>
+      <CycleGraph members={c.members} edges={c.edges} cuts={c.cuts} />
+      <ul className="plain mono imports">
+        {c.edges.map((e) => (
+          <li key={edgeKey(e)}>
+            <span>{e.sites[0] ?? e.from} → {e.to}</span>
+            <span className="muted">({e.names.join(", ")})</span>
+            {e.lazy && <Badge>inside a function</Badge>}
+            {e.implicit && <Badge title="Python runs the package first">implicit</Badge>}
+            {cut.has(edgeKey(e)) && <Badge>fewest cuts</Badge>}
+          </li>
+        ))}
+      </ul>
+      <div className="card-foot">
+        <p className="hint">{c.cuts.length > 0 && "The fewest cuts are a hint: they count imports and can't see the real dependency."}</p>
+        <ViewData id="imports" title={`Imports in ${c.id}`} columns={columns} rows={c.edges} keyOf={edgeKey} note={c.repo} />
+      </div>
+    </section>
+  );
+}
+
 function lead(p: Proposal): string {
   if (p.verdict === "leave") return "suggests leaving this cycle alone.";
   if (p.offered) return "proposed the note below: read it against the imports, then approve or edit it.";
@@ -120,7 +159,7 @@ function ProposalCard({ p }: { p: Cycle["proposal"] }) {
   const pairs = (list: Proposal["add"]) => (list.length ? list.map((e) => <div key={`${e.from}>${e.to}`}>{e.from} → {e.to}</div>) : "none");
   return (
     <section className="card">
-      <h2>Agent proposal · {p.author}</h2>
+      <div className="card-head"><h2>Agent proposal · {p.author}</h2><InfoTip term="cycle_proposal" /></div>
       <p>{p.author} {lead(p)}</p>
       <dl className="facts">
         {!p.offered && <><dt>Proposed note</dt><dd>{p.note}</dd></>}

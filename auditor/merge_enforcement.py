@@ -716,7 +716,6 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     for (name, _slug), (merges, err) in zip(want, listed, strict=True):
         rows = []
         read_here = 0
-        logged_here = logged | {m["merge_sha"] for m in merges if (name, m["pr"]) in errored}
         for m in merges:
             if (hit := known.get(m["merge_sha"])) is not None:
                 by: str | None = hit["by"]
@@ -728,7 +727,9 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
                 by = None
             if by:
                 seen[m["merge_sha"]] = {"by": by, "merged_at": str(m["merged_at"])}
-            cat = categorize(m["merge_sha"], by, logged_here, ident, own)
+            # only the identity's merge is settled (#1600): anyone else's is sorted as if the call was never made
+            settled = bool(ident) and (by or "").lower() == ident.lower() and (name, m["pr"]) in errored
+            cat = categorize(m["merge_sha"], by, logged | {m["merge_sha"]} if settled else logged, ident, own)
             rows.append({**m, "repo": name, "merged_by": by, "category": cat})
         by_cat: dict[str, int] = {}
         for r in rows:

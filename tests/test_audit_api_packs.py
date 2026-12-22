@@ -134,6 +134,7 @@ class _FakeProc:
         self.returncode = -9
 
     def wait(self, timeout=None):
+        self.waits = [*getattr(self, "waits", []), timeout]
         return self.returncode
 
     def communicate(self):
@@ -187,6 +188,7 @@ def test_child_is_killed_when_communicate_raises(monkeypatch: pytest.MonkeyPatch
     except MemoryError:
         pass
     assert procs[0].killed
+    assert procs[0].waits and None not in procs[0].waits  # #1146: the reap after the kill is bounded
     assert audit_api._active_process is None and audit_api._active_run_id is None
 
 
@@ -397,6 +399,29 @@ def test_webhook_with_a_bad_signature_is_refused(monkeypatch: pytest.MonkeyPatch
     r = TestClient(audit_api.app).post("/audit/hooks/github", content=b"{}",
                                        headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(b"{}", "x")})
     assert r.status_code == 401
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_webhook_body_over_the_cap_is_a_413_before_it_is_all_read(monkeypatch: pytest.MonkeyPatch,
+                                                                   chunked: bool) -> None:
+    # Correctly signed, so only the cap can refuse it: without one the route reads it all and answers 400 (not JSON).
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    monkeypatch.setattr(audit_api, "GITHUB_WEBHOOK_MAX_BYTES", 1024, raising=False)
+    body = b"x" * 4096
+
+    def chunks():
+        for i in range(0, len(body), 512):
+            yield body[i:i + 512]
+
+    r = TestClient(audit_api.app).post(
+        "/audit/hooks/github", content=chunks() if chunked else body,
+        headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")})
+    assert r.status_code == 413 and "1024 bytes" in r.text
+
+
+def test_webhook_cap_lets_through_the_largest_payload_github_sends() -> None:
+    assert audit_api.GITHUB_WEBHOOK_MAX_BYTES >= 25 * 1024 * 1024
 
 
 def test_force_does_not_override_the_merge_hook_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:

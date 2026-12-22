@@ -1,8 +1,6 @@
 .usage td.wide { min-width: 220px; overflow-wrap: anywhere; }
 .usage .in-cell { display: block; height: 6px; margin-top: 4px; border-radius: 0 3px 3px 0; min-width: 1px; }
 
-.usage details.as-table { margin-top: 10px; }
-.usage details.as-table summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); width: fit-content; }
 .usage .line-key { width: 16px !important; height: 0 !important; border-radius: 0 !important; border-top: 2px solid; }
 .usage .line-key.dashed { border-top-style: dashed; }
 
@@ -32,3 +30,13 @@
 .usage form.credit input[type="number"] { width: 120px; }
 .usage td.text { min-width: 230px; }
 .usage td.when { min-width: 150px; }
+
+.usage .legend.inline { margin-top: 0; }
+.usage .legend i.solid { background: var(--text-secondary); }
+.usage .legend i.faded { background: var(--text-secondary); opacity: 0.35; }
+.usage .meter-row + .facts { margin-top: 14px; }
+.usage .stack { display: grid; gap: 14px; }
+.usage .words { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; }
+.usage td .meter { display: flex; width: auto; min-width: 90px; margin-top: 4px; height: 6px; }
+.usage h3 { font-size: 13px; margin: 18px 0 8px; }
+.usage .chart-foot .links { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }

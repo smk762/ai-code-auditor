@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { arrange, edgePath, type MapData, matches, targets, towards } from "./places";
+import { arrange, edgePath, edgeWidth, type MapData, matches, targets, towards } from "./places";
 
 const data = JSON.parse(readFileSync(join(import.meta.dirname, "../../../../fixtures/structure/map.json"), "utf8")) as MapData;
 const spots = arrange(data, (t) => t.length * 6, () => true);
@@ -39,5 +39,18 @@ describe("the map's layout", () => {
     expect(found("workflow engine")).toEqual(["looms"]);
     expect(found("data stores").length).toBe(3);
     expect(found(" ").length).toBe(data.nodes.length);
+  });
+});
+
+describe("a link's width", () => {
+  it("grows with the files it was found in, up to a limit, and only for links read from the code", () => {
+    const w = (kind: "imports" | "uses" | "flow" | "violation", weight: number) => edgeWidth({ kind, weight });
+    expect(w("imports", 1)).toBeUndefined();
+    expect(w("flow", 9)).toBeUndefined();
+    expect(w("violation", 3)).toBeUndefined();
+    expect(w("imports", 2)).toBeLessThan(w("imports", 9) ?? 0);
+    expect(w("uses", 4)).toBeGreaterThan(1);
+    expect(w("imports", 100_000)).toBe(w("uses", 100_000));
+    expect(w("imports", 100_000)).toBeLessThan(5);
   });
 });

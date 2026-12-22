@@ -261,21 +261,23 @@ async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed",
 @_tool("write")
 async def validate_patch(ctx: Context, repo: str, patch: str, pack_id: str = "", pack_ids: list[str] | None = None,
                          pack_tests: dict[str, list[str]] | None = None, evidence_waiver: str = "",
-                         base_ref: str = "", agent: str = "", way_in: dict[str, str] | None = None) -> dict[str, Any]:
+                         base_ref: str = "", agent: str = "", way_in: dict[str, str] | None = None,
+                         python: str = "") -> dict[str, Any]:
     """Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after.
     With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes
     unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails
     on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named
     for its module. way_in says, per pack, where the failing input comes from and which code lets it through
     (recorded with the evidence). evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit
-    a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`.
+    a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`. python (e.g. "3.12") runs
+    the tests on that version instead of the default, for behaviour that differs by version: only one the repo's CI tests.
     A patch that re-lands what a recent revert removed stays unverified, waiver or not, until a person
     reviews it against the revert's reason; that review can't be sent through this tool.
     Takes up to several minutes; don't call it again while one may still be running."""
     body: dict[str, Any] = {"repo": repo, "patch": patch}
     for key, value in (("pack_id", pack_id), ("pack_ids", pack_ids), ("pack_tests", pack_tests),
                        ("evidence_waiver", evidence_waiver), ("base_ref", base_ref), ("agent", agent),
-                       ("way_in", way_in)):
+                       ("way_in", way_in), ("python", python)):
         if value:
             body[key] = value
     return (await _call(ctx, "POST", "/audit/validate_patch", body=body,

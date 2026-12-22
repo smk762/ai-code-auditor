@@ -1,8 +1,9 @@
-"""Verification targets (#917): each fixture repo (Python, TypeScript/JavaScript, Rust, Go) yields its state
-machine, retry, lease, round-trip and money code as ranked targets with the tool for its language and the property
-to state; tests, vendored, generated, UI and CRUD code never do, however strong their signals; substrings and
-lease-error handling are not signals; the mirror's origin/dev is read through git and nothing is written under it;
-no model or network is called; and nothing that resolves, closes or gates packs reads the report."""
+"""Verification targets (#917): each fixture repo (Python, TypeScript/JavaScript, Rust, Go) yields its state machine,
+retry, lease, round-trip and money code as ranked targets with the tool for its language and the property to state;
+tests, vendored, generated, UI and CRUD code never do, however strong their signals; substrings and lease-error
+handling are not signals; a switch that only reads a state is no state machine; the mirror's origin/dev is read
+through git and nothing is written under it; no model or network is called; and nothing that resolves, closes or gates
+packs reads the report."""
 from __future__ import annotations
 
 import ast
@@ -591,3 +592,129 @@ def test_an_unnamed_state_signal_does_not_hide_a_later_field(monkeypatch) -> Non
     assert "`" not in first.detail
     assert fire.detail.get("field") == "self.state"
     assert "`self.state`" in fire.as_target()["property"]
+
+
+# ── a switch that only reads a state is no state machine (#917) ─────────────
+# The shapes are the ones the scanned repos' mirrors hold (names changed): of the four functions there that switch
+# on a state, one names it for display and one dispatches on it (neither moves it), and two write it.
+
+def _score(path: str, src: str, symbol: str) -> int:
+    return max(c.score for c in vt.file_candidates(path, src) or [] if c.symbol == symbol)
+
+
+READS_ONLY = {
+    # a label per state, the state type in the file, and labels that spell some states' own names
+    "ts label": ("src/lib/verdict.ts", "verdictLabel",
+                 'export type VerdictState = "none" | "safe" | "unsafe";\n\n'
+                 "export function verdictLabel(state: VerdictState): string {\n  switch (state) {\n"
+                 '    case "none":\n      return "no verdict";\n    case "safe":\n      return "safe";\n'
+                 '    case "unsafe":\n      return "unsafe";\n  }\n}\n'),
+    # a handler per state, none of which this function moves
+    "js dispatch": ("src/input/controls.js", "onMouseMove",
+                    "function onMouseMove( event ) {\n\tswitch ( this.state ) {\n\t\tcase _STATE.ROTATE:\n"
+                    "\t\t\tif ( this.enableRotate === false ) return;\n\t\t\tthis._handleRotate( event );\n"
+                    "\t\t\tbreak;\n\t\tcase _STATE.PAN:\n\t\t\tthis._handlePan( event );\n\t\t\tbreak;\n\t}\n}\n"),
+    "ts colour": ("src/lib/badge.ts", "badgeColour",
+                  "export function badgeColour(props: { status: string }): string {\n  let colour = \"grey\";\n"
+                  "  switch (props.status) {\n    case \"ok\":\n      colour = \"green\";\n      break;\n"
+                  "    default:\n      colour = \"red\";\n  }\n  return colour;\n}\n"),
+    "python label": ("core/labels.py", "label",
+                     "class Status(Enum):\n    NEW = 1\n    PAID = 2\n\n\n"
+                     "def label(status: Status = Status.NEW) -> str:\n    match status:\n        case Status.NEW:\n"
+                     "            return \"new\"\n        case Status.PAID:\n            return \"paid\"\n"
+                     "    return \"?\"\n"),
+    "go label": ("fsm/label.go", "label",
+                 "package fsm\n\ntype State int\n\nfunc label(state State) string {\n\tswitch state {\n"
+                 "\tcase Stopped:\n\t\treturn \"stopped\"\n\tcase Running:\n\t\treturn \"running\"\n\t}\n"
+                 "\treturn \"\"\n}\n"),
+    "rust label": ("src/label.rs", "Peer.label",
+                   "pub enum PeerState { Idle, Open }\n\nimpl Peer {\n    pub fn label(&self) -> &'static str {\n"
+                   "        match self.state {\n            PeerState::Idle => \"idle\",\n"
+                   "            PeerState::Open => \"open\",\n        }\n    }\n}\n"),
+    "c name": ("src/conn_name.c", "state_name",
+               "enum conn_state { IDLE, OPEN };\n\nconst char *state_name(enum conn_state state)\n{\n"
+               "    switch (state) {\n    case IDLE: return \"idle\";\n    case OPEN: return \"open\";\n"
+               "    default: return \"?\";\n    }\n}\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(READS_ONLY))
+def test_a_switch_that_only_reads_a_state_is_not_a_target(case: str) -> None:
+    path, symbol, src = READS_ONLY[case]
+    assert "switch_on_state" in _signals(path, src, symbol)  # seen, and weighed as a read
+    assert _score(path, src, symbol) < vt.MIN_SCORE
+    assert vt.assess(DictTree({path: src}))["targets"] == []
+
+
+MOVES = {
+    # the handler that puts the state back in its default branch
+    "js reset": ("src/input/controls.js", "onTouchMove",
+                 "function onTouchMove( event ) {\n\tswitch ( this.state ) {\n\t\tcase _STATE.TOUCH_ROTATE:\n"
+                 "\t\t\tthis._handleTouchRotate( event );\n\t\t\tbreak;\n\t\tdefault:\n"
+                 "\t\t\tthis.state = _STATE.NONE;\n\t}\n}\n"),
+    "ts write of a computed state": ("src/sync/conn.ts", "Conn.handle",
+                                     "export class Conn {\n  handle(event) {\n    switch (this.state) {\n"
+                                     "      case 1:\n        this.state = this.after(event);\n        break;\n"
+                                     "    }\n  }\n}\n"),
+    "ts returns the next state": ("src/sync/next.ts", "next",
+                                  'export type JobState = "idle" | "running" | "done";\n\n'
+                                  "export function next(state: JobState, ok: boolean): JobState {\n"
+                                  '  switch (state) {\n    case "idle":\n      return "running";\n'
+                                  '    case "running":\n      return ok ? "done" : "idle";\n'
+                                  '    default:\n      return state;\n  }\n}\n'),
+    "ts arrow returns the next state": ("src/sync/step.ts", "step",
+                                        "export const step = (state: JobState, ok: boolean): JobState => {\n"
+                                        '  switch (state) {\n    case "idle":\n      return "running";\n'
+                                        '    default:\n      return state;\n  }\n};\n'),
+    "ts returns a new record": ("src/sync/reduce.ts", "reduce",
+                                "export function reduce(job: Job, ok: boolean): Job {\n  switch (job.status) {\n"
+                                '    case "queued":\n      return { ...job, status: "running" };\n'
+                                '    default:\n      return job;\n  }\n}\n'),
+    "js returns an enum member": ("src/sync/next.js", "next",
+                                  "function next(state, ok) {\n  switch (state) {\n    case JobState.Idle:\n"
+                                  "      return JobState.Running;\n    default:\n      return state;\n  }\n}\n"),
+    "python returns the next status": ("core/flow.py", "advance",
+                                       "def advance(\n    status: Status,\n    paid: bool,\n) -> Status:\n"
+                                       "    match status:\n        case Status.NEW:\n"
+                                       "            return Status.PAID if paid else status\n"
+                                       "        case _:\n            return status\n"),
+    "python keyword write": ("core/order_flow.py", "advance",
+                             "def advance(order, paid):\n    match order.status:\n        case \"new\":\n"
+                             "            return replace(order, status=\"paid\")\n        case _:\n"
+                             "            return order\n"),
+    "go returns the next state": ("fsm/next.go", "Machine.next",
+                                  "package fsm\n\nfunc (m *Machine) next(ev Event) (State, error) {\n"
+                                  "\tswitch m.state {\n\tcase Stopped:\n\t\treturn Running, nil\n\t}\n"
+                                  "\treturn m.state, nil\n}\n"),
+    "rust returns the next state": ("src/next.rs", "Peer.next",
+                                    "impl Peer {\n    fn next(&self, ev: Event) -> PeerState {\n"
+                                    "        match self.state {\n            PeerState::Idle => PeerState::Open,\n"
+                                    "            other => other,\n        }\n    }\n}\n"),
+    "rust struct literal": ("src/step.rs", "Peer.step",
+                            "impl Peer {\n    fn step(self, ev: Event) -> Peer {\n        match self.state {\n"
+                            "            PeerState::Idle => Peer { state: PeerState::Open, ..self },\n"
+                            "            _ => self,\n        }\n    }\n}\n"),
+    "c returns the next state": ("src/conn_next.c", "conn_next",
+                                 "enum conn_state conn_next(enum conn_state state, int ev)\n{\n"
+                                 "    switch (state) {\n    case IDLE: return OPEN;\n    default: return state;\n"
+                                 "    }\n}\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MOVES))
+def test_a_switch_beside_a_write_or_a_returned_state_is_still_a_target(case: str) -> None:
+    path, symbol, src = MOVES[case]
+    r = vt.assess(DictTree({path: src}))
+    assert [(t["symbol"], t["kind"]) for t in r["targets"]] == [(symbol, vt.STATE_MACHINE)]
+
+
+def test_a_switch_that_reads_a_transition_table_is_still_a_target() -> None:
+    src = ("TRANSITIONS = {\"new\": [\"paid\"], \"paid\": []}\n\n\ndef allowed(order, to):\n    match order.status:\n"
+           "        case \"void\":\n            return False\n    return to in TRANSITIONS[order.status]\n")
+    assert _score("core/allowed.py", src, "allowed") >= vt.MIN_SCORE
+
+
+def test_an_event_switch_beside_a_state_that_is_only_read_is_not_a_target() -> None:
+    src = ("function describe(event) {\n  switch (this.state) {\n    case 1:\n      switch (event.type) {\n"
+           "        case \"a\": return \"one\";\n      }\n  }\n  return \"\";\n}\n")
+    assert _score("src/describe.js", src, "describe") < vt.MIN_SCORE

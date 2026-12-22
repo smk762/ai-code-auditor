@@ -1,0 +1,10 @@
+.runs-page > .grid { margin-bottom: 12px; }
+.run-key { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.run-key span { display: inline-flex; align-items: center; }
+.run-key .cross { color: var(--critical); margin-right: 6px; font-size: 11px; }
+/* one bar split into named parts, each part's number in words under it */
+.split .track { height: 14px; gap: 2px; background: none; border-radius: 0; overflow: visible; }
+.split .fill { border-radius: 3px; min-width: 3px; }
+.split .legend b { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.split .legend .off { opacity: .55; }
+.run-notes { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; display: grid; gap: 4px; }

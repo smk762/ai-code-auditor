@@ -102,7 +102,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -129,12 +128,14 @@ from auditor import (
     agent_tokens,
     comparisons,
     dev_moved,
+    error_signatures,
     http_open,
     limits,
     pack_feedback,
     pack_preflight,
     pr_labels,
     pr_lease,
+    review_findings,
     risk,
     rule_hold,
     session_archive,
@@ -142,6 +143,7 @@ from auditor import (
     untrusted,
     work,
 )
+from auditor import proc as procs
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
@@ -164,11 +166,14 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-# the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
-MODEL = "claude-opus-5-5"
-SONNET = "claude-sonnet-5-5"
+# the most capable: CRITICAL, security packs, and a HIGH pack no comparison deals
+MODEL = "claude-opus-5-6"
+SONNET = "claude-sonnet-5-6"
 HAIKU = "claude-haiku-5-5"
-AGENT = "claude-code:claude-opus-5.5"
+AGENT = "claude-code:claude-opus-5.6"
+# What a run line or a PR with no model recorded ran on: every session before the tiers (2026-12-06) was this one.
+# It stays when MODEL moves on, so a new model is never credited the old one's sessions or handed its PRs.
+UNRECORDED_MODEL = "claude-opus-5-5"
 # Billing trial (2026-12): a session bills the API key from .env ("api") or the Claude Code login's plan ("plan",
 # the key dropped from its env). "trial" splits packs 50/50 by BILLING_TRIAL_SALT until BILLING_UNTIL_VAR's date,
 # then falls back to "api". Only API sessions are money, so only they go in the ledger.
@@ -331,10 +336,20 @@ head before it merges (it touches a sensitive path, the merge policy or the work
    own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
    gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
    Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
+   The review reports at most a set number of findings: its cap (the `--max-findings` you passed, else the limit
+   the skill or its report states for the level you ran). If its list of findings is as long as that cap, or the
+   report says it left some out, end that line with `; dropped by the review's cap: <n>.`, where `<n>` is the number
+   the report gives, else `unknown`. A list exactly as long as the cap counts as capped, even when nothing was left
+   out. If you can't tell the cap and the review listed any finding, count it as capped. A capped review must not
+   read as a clean one.
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
   seed, or --no-verify. Don't watch CI: the loop checks it again.
+- Before the last line, one line with every finding as JSON, for the loop's own record (it stays on the audit host,
+  never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
+  after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
+  there are none), all on that one line.
 - End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
 
 
@@ -1071,8 +1086,9 @@ def provider_refused(res: dict[str, Any]) -> bool:
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
-    without the shared API secrets (people and the CLI only) or the outside providers' keys (a Claude session never
-    calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
+    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
@@ -1081,6 +1097,8 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
+    for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
+        env.pop(var)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
     if billing == "plan":  # with a key in its env, a headless session bills the key, not the login's plan
@@ -1135,18 +1153,16 @@ def lane_left() -> float:
 def _run_group(cmd: list[str], *, cwd: Path, timeout_s: float, env: dict[str, str]) -> subprocess.CompletedProcess:
     """``subprocess.run`` in a session of its own: on timeout the whole process group is killed, not only the
     direct child, so a session's tool processes (a test run, a validate_patch curl) don't outlive it."""
-    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
-                          start_new_session=True) as proc:
-        try:
-            out, err = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
-            raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    child = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
+                             start_new_session=True)
+    try:
+        out, err = child.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        procs.stop(child)  # bounded: a tool process that left the group still holds the pipes
+        raise
+    finally:
+        procs.release(child)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
 def session_settings(agent: str) -> tuple[str, Path]:
@@ -1900,7 +1916,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     packs are skipped.
 
     Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
-    that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
+    that opened the PR, on its recorded model (else :data:`UNRECORDED_MODEL`), never another. Where the loop has no unattended
     harness for a fix-loop agent, no interactive agent can take its PR
     either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
@@ -1964,7 +1980,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # reviews, conflicts and CI fixes count apart; both run as the PR's author (auditor/unblock.py)
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
-            recorded = str(p.get("model") or "") or MODEL
+            recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
             author = str(p.get("author") or "") or session_agent(recorded)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
@@ -2085,8 +2101,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 {"detached": True} if p.get("source") == "registered" else {}))
             detached = wt if p.get("source") == "registered" else None
         logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
+        reviewed_head = ""
         if r.state == "review":
             r.action = "review"
+            # the commit the reviewer starts on, read before the session: afterwards a boxed clone is the session's
+            try:
+                reviewed_head = _git(wt, "rev-parse", "HEAD").strip()
+            except (subprocess.SubprocessError, OSError):
+                reviewed_head = ""  # no row is recorded without it
             prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
@@ -2132,6 +2154,11 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")
+        if r.state == "review" and not outside and r.result_line.startswith("RESULT: reviewed"):
+            # the fix loop records its own (fix_loop.run_review); information only, and it never raises
+            review_findings.record(output_dir, repo=r.repo, pr_url=r.url, head=reviewed_head, reviewer=r.agent,
+                                   source="pack-loop", findings=review_findings.parse(str(res.get("result") or "")),
+                                   session=r.session_id)
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
@@ -2172,9 +2199,19 @@ _LOG_LOCK = threading.Lock()
 def _append(output_dir: Path, o: Outcome) -> None:
     d = output_dir / REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({**asdict(o), "hit": o.hit}) + "\n"
+    row = {**asdict(o), "hit": o.hit}
     with _LOG_LOCK, (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(line)
+        fh.write(json.dumps(row) + "\n")
+    _error_signatures(output_dir, row)
+
+
+def _error_signatures(output_dir: Path, row: dict[str, Any]) -> None:
+    """Log the session's error signatures and tell the status webhooks of a new one
+    (:mod:`auditor.error_signatures`). Never stops the loop."""
+    try:
+        error_signatures.observe(output_dir, row)
+    except Exception:  # a signature not logged costs a notice, never the run
+        logger.exception("pack-loop: couldn't log a session's error signatures")
 
 
 def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
@@ -2187,8 +2224,10 @@ def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for r in ran:
         day = (r.started_at or datetime.now(UTC).isoformat())[:10]
+        row = asdict(r)
         with _LOG_LOCK, (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(asdict(r)) + "\n")
+            fh.write(json.dumps(row) + "\n")
+        _error_signatures(output_dir, {**row, "started_at": row["started_at"] or day})
 
 
 SKIPS_PREFIX = "skips-"
@@ -2728,8 +2767,8 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
                 rows.append(row)
         ran = [r for r in rows if r.get("cost_usd")]
         per_day.append({**_tally(ran), "date": day, "preflight_skipped": preflight,
-                        "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
-                                     for m in sorted({r.get("model") or MODEL for r in ran})},
+                        "by_model": {m: _tally([r for r in ran if (r.get("model") or UNRECORDED_MODEL) == m])
+                                     for m in sorted({r.get("model") or UNRECORDED_MODEL for r in ran})},
                         "by_billing": {b: _billing_tally([r for r in rows if (r.get("billing") or "api") == b])
                                        for b in sorted({r.get("billing") or "api" for r in rows})}})
     return {"last": last, "days": per_day}

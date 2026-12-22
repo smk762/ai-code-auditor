@@ -16,6 +16,8 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/google_collectors.py): read them now, or show them |
 | `ai-audit provider-usage sync` | Read each configured source that is due; exits 1 when one fails |
 | `ai-audit provider-usage show` | The bill, balance left, live usage and quotas last read |
+| `ai-audit provider-usage reading` | Record what a provider's own page says of a plan window, taken now: its used share and reset time (auditor/usage_windows.py) |
+| `ai-audit provider-usage windows` | Each plan window's burn rate against its time to reset: spare, or running out before it |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
 | `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
@@ -88,6 +90,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit pack-loop` | Work the most severe resolvable packs, one headless Claude Code session each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free |
 | `ai-audit pr-scanner` | One pass of the cleanup crew's PR bots (auditor/pr_scanner.py): a conflict, CI-fix or review session, as its author, for each blocked agent PR, under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing |
 | `ai-audit merge-bot` | One pass of merge_bot (auditor/merge_bot.py): ask the server to merge each green pack-loop PR it says its agent may merge (no LLM) |
+| `ai-audit error-signatures` | A night's session errors per provider, by signature (auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM |
 | `ai-audit issues-audit` | One run of issues_audit_bot (auditor/issues_audit.py): say which open issues of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run prices it, free |
 | `ai-audit agent-box` | The agent box pack-loop sessions run in (auditor/agent_box.py): setup builds the images, network and egress proxy; check also proves what a box can reach and mints the agent App's token for a repo (no LLM) |
 | `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM) |

@@ -90,6 +90,18 @@ def _build_parser() -> argparse.ArgumentParser:
     psync.add_argument("--force", action="store_true", help="Read it even if it isn't due yet")
     pshow = pusage_sub.add_parser("show", help="The bill, balance left, live usage and quotas last read")
     pshow.add_argument("--json", action="store_true", help="Machine-readable output")
+    pread = pusage_sub.add_parser("reading", help="Record what a provider's own page says of a plan window, taken "
+                                                  "now: its used share and reset time (auditor/usage_windows.py)")
+    pread.add_argument("provider", choices=["anthropic", "xai", "gemini", "openai"])
+    pread.add_argument("window", choices=["5h", "weekly", "monthly"])
+    pread.add_argument("--used-pct", type=float, required=True, help="The share of the window used, 0 to 100")
+    pread.add_argument("--resets-at", required=True,
+                       help="When the window resets, ISO with its offset (2026-12-28T09:00:00+00:00)")
+    pread.add_argument("--group", default="", help="The plan's name, when one provider has two (default: its plan)")
+    pread.add_argument("--note", default="", help="Where the reading came from")
+    pwin = pusage_sub.add_parser("windows", help="Each plan window's burn rate against its time to reset: spare, or "
+                                                 "running out before it")
+    pwin.add_argument("--json", action="store_true", help="Machine-readable output")
 
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
@@ -827,6 +839,10 @@ def _build_parser() -> argparse.ArgumentParser:
     mb = sub.add_parser("merge-bot", help="One pass of merge_bot (auditor/merge_bot.py): ask the server to merge each "
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
+
+    es = sub.add_parser("error-signatures", help="A night's session errors per provider, by signature "
+                        "(auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM")
+    es.add_argument("--night", default="", metavar="YYYY-MM-DD", help="The run logs' date (default: today, UTC)")
 
     ia = sub.add_parser("issues-audit", help="One run of issues_audit_bot (auditor/issues_audit.py): say which open issues "
                         "of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run "
@@ -3509,6 +3525,18 @@ def _provider_usage(args: argparse.Namespace) -> None:
         rep = provider_usage.report()
         print(json.dumps(rep, indent=2) if args.json else "\n".join(provider_usage.lines(rep)))
         return
+    if args.provider_usage_command in {"reading", "windows"}:
+        from auditor import usage_windows
+
+        if args.provider_usage_command == "reading":
+            try:
+                usage_windows.record_person(args.provider, args.window, args.used_pct, args.resets_at,
+                                            group=args.group, note=args.note)
+            except ValueError as exc:
+                raise SystemExit(f"provider-usage reading: {exc}") from exc
+        rep = usage_windows.report()
+        print(json.dumps(rep, indent=2) if getattr(args, "json", False) else "\n".join(usage_windows.lines(rep)))
+        return
     from auditor import google_collectors
 
     done = google_collectors.sync(args.source, force=args.force)
@@ -4235,6 +4263,12 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "error-signatures":
+        from datetime import UTC, datetime
+
+        from auditor import error_signatures
+
+        print(error_signatures.render(_output_dir_default(), args.night or datetime.now(UTC).date().isoformat()))
     elif args.command == "issues-audit":
         _run_issues_audit(args, _output_dir_default())
     elif args.command == "pr-scanner":

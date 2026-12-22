@@ -949,6 +949,29 @@ def test_the_reconciliation_settles_a_merge_call_that_errored(world) -> None:
     assert rep["by_route"] == 1 and not rep["flagged"]
 
 
+@pytest.mark.parametrize(("identity", "merged_by", "category", "alerts"), [
+    ("audit-merge-bot", "Audit-Merge-Bot", "route", False),  # logins compare case-insensitively
+    ("audit-merge-bot", "owner-login", "owner", False),
+    ("audit-merge-bot", "someone-else", "other", True),
+    ("audit-merge-bot", None, "unread", True),
+    ("", "someone-else", "person_or_unattributed", False),
+])
+def test_an_errored_call_settles_only_the_merge_identitys_merge(world, identity: str, merged_by: str | None,
+                                                               category: str, alerts: bool) -> None:
+    """#1600: the errored call stands in for a log row only where GitHub names the merge identity. Anyone else's
+    merge of that PR is sorted as if the call had never been made: the owner's hand merge stays the owner's, and
+    with no identity configured nothing counts as the route's."""
+    world["hub"].merge_error = TimeoutError("read timed out")
+    assert _merge(world)[1]["outcome"] == "error"
+    now = datetime.now(UTC)
+    kw: dict[str, Any] = {"targets": [("demo", "owner/demo")], "now": now, "identity": identity,
+                          "owners": {"owner-login"}}
+    rep = merge_enforcement.reconcile(world["out"], hub=_github(_prs(now, (7, MERGE_SHA)), {7: merged_by}), **kw)
+    assert rep["counts"][category] == 1 and rep["by_route"] == (category == "route")
+    assert bool(rep["flagged"]) == alerts
+    assert [c.status for c in watchdog.check_merges(report=rep)] == (["warn"] if alerts else ["ok"])
+
+
 def test_the_reconciliation_reads_who_merged_each_merge_once(world) -> None:
     """#638: merged_by never changes once a PR is merged, so the next night reads only new merges; an unread one
     is asked again, and a merge that left the window leaves the cache."""

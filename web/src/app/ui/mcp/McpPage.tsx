@@ -1,23 +1,31 @@
 "use client";
+import { Eye, PenLine } from "lucide-react";
 import { CopyLine } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
-import { Badge, Card, FoldCard, Grid, PageHead, Waiting } from "@/components/ui";
+import { StackBar } from "@/components/StackBar";
+import { Badge, Card, FoldCard, Grid, PageHead, Th, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { plural } from "@/lib/format";
+import { series } from "@/lib/palette";
 import { useHashScroll } from "@/lib/hash";
 import "./mcp.css";
 
 type Tool = Json<"/audit/mcp.json">["tools"][number];
 const anchor = (t: Tool) => t.name.replace(/_/g, "-");
+// Read-only or not is said three ways: the word, the icon (an eye, a pen) and the colour.
+const KINDS = [{ key: "read", label: "read-only", color: series(0) }, { key: "write", label: "changes state: needs a token", color: series(1) }];
+const Mark = ({ t }: { t: Tool }) => (t.read_only ? <Eye size={13} aria-hidden="true" /> : <PenLine size={13} aria-hidden="true" />);
 
 function ToolCard({ t }: { t: Tool }) {
   return (
     <section className="tool" id={anchor(t)}>
-      <h3><code>{t.name}</code> {t.read_only ? <Badge>read-only</Badge> : <span className="badge writes">changes state: needs a token</span>}</h3>
+      <h3><code>{t.name}</code> {t.read_only ? <Badge><Mark t={t} /> read-only</Badge> : <span className="badge writes"><Mark t={t} /> changes state: needs a token</span>}</h3>
       <Markdown html={t.html} />
       {!!t.arguments.length && (
-        <div className="table-wrap"><table>
-          <thead><tr><th>Argument</th><th>Type</th><th>Default</th></tr></thead>
+        <details>
+          <summary>{plural(t.arguments.length, "argument")}</summary>
+          <div className="table-wrap"><table>
+          <thead><tr><Th>Argument</Th><Th>Type</Th><Th info="What the tool uses when the argument is left out. “required” means it can't be left out.">Default</Th></tr></thead>
           <tbody>
             {t.arguments.map((a) => (
               <tr key={a.name}>
@@ -27,6 +35,7 @@ function ToolCard({ t }: { t: Tool }) {
             ))}
           </tbody>
         </table></div>
+        </details>
       )}
     </section>
   );
@@ -43,8 +52,11 @@ export function McpPage() {
           <Card title="Server address" hint="Streamable HTTP."><CopyLine text={d.endpoint} label="Server address" rows={1} /></Card>
           <Card><Markdown html={d.connect_html} /></Card>
           <FoldCard panel="loop" title="The loop" hint="What the server tells every client that connects."><pre className="loop">{d.loop}</pre></FoldCard>
-          <Card title="Tools" hint={`${plural(d.tools.length, "tool")}, read from the running server: what a client's tools/list returns.`}>
-            <p className="names">{d.tools.map((t) => <a key={t.name} href={`#${anchor(t)}`}>{t.name}</a>)}</p>
+          <Card title="Tools" term="mcp_tool" hint={`${plural(d.tools.length, "tool")}, read from the running server: what a client's tools/list returns.`}>
+            <div className="kinds">
+              <StackBar legend parts={KINDS} counts={{ read: d.tools.filter((t) => t.read_only).length, write: d.tools.filter((t) => !t.read_only).length }} />
+            </div>
+            <p className="names">{d.tools.map((t) => <a key={t.name} href={`#${anchor(t)}`} title={t.read_only ? "read-only" : "changes state: needs a token"}><Mark t={t} /> {t.name}</a>)}</p>
             {d.tools.map((t) => <ToolCard key={t.name} t={t} />)}
           </Card>
         </Grid>

@@ -285,3 +285,86 @@ def test_fix_patch_rejects_rebased_chain_whose_code_differs_despite_an_empty_com
     d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a * b\n"}, "fix add")
     pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
     assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+
+def test_fix_patch_distinguishes_binary_commits_even_with_the_same_message(tmp_path) -> None:
+    """pack-ai-code-auditor-46169d5753: binary-only commits produce distinct content patch-ids."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    (repo / "assets").mkdir()
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\x03")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-qb", "pr")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xff")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-q", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xee")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset")
+    d2 = _git(repo, "rev-parse", "HEAD")
+
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+    # Identical binary replay still matches even if its commit message changed
+    _git(repo, "reset", "--hard", "-q", base)
+    e1_base = base
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xff")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset [rebased]")
+    e2 = _git(repo, "rev-parse", "HEAD")
+    got_base, patch, files = rv.fix_patch(repo / ".git", {**pr, "merge_sha": e2}, "app/calc.py")
+    assert got_base == e1_base and files == ["app/calc.py"] and "+    return a + b" in patch
+
+
+def test_fix_patch_refuses_to_match_on_mode_change_or_git_diff_failure(tmp_path, monkeypatch) -> None:
+    """pack-ai-code-auditor-46169d5753: unidentifiable diffs (mode change, git failure) return None and never match."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n", "app/other.py": "X = 1\n"}, "init")
+
+    _git(repo, "checkout", "-qb", "pr")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "app/calc.py").chmod(0o755)
+    _git(repo, "add", "app/calc.py")
+    _git(repo, "commit", "-qm", "chmod")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-fq", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "app/other.py").chmod(0o755)
+    _git(repo, "add", "app/other.py")
+    _git(repo, "commit", "-qm", "chmod")
+    d2 = _git(repo, "rev-parse", "HEAD")
+
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+    # Also verify a diff-tree failure returns None and refuses to match by commit message
+    _git(repo, "checkout", "-qb", "pr2", "pr~2")
+    p1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    p2 = _commit(repo, {"app/other.py": "X = 2\n"}, "other")
+    _git(repo, "checkout", "-qb", "dev2", "pr~2")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    q2 = _commit(repo, {"app/other.py": "X = 999\n"}, "other")
+
+    real_git = rv._git
+
+    def failing_diff_tree(git_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "diff-tree" and "-p" in args:
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: bad object")
+        return real_git(git_dir, *args)
+
+    monkeypatch.setattr(rv, "_git", failing_diff_tree)
+    pr2 = {"merge_sha": q2, "commit_shas": [p1, p2], "number": 8, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr2, "app/calc.py") == ("", "", [])

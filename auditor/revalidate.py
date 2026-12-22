@@ -171,15 +171,22 @@ def _files(git_dir: Path, *args: str) -> list[str]:
     return [x for x in r.stdout.splitlines() if x] if r.returncode == 0 else []
 
 
-def _patch_id(git_dir: Path, sha: str) -> str:
-    """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty or binary)."""
-    shown = _git(git_dir, "diff-tree", "-r", "-p", "--root", "--no-ext-diff", sha)
+def _patch_id(git_dir: Path, sha: str) -> str | None:
+    """Stable patch-id of *sha*'s change, ``""`` for an empty commit, or ``None`` when git fails or
+    the diff has no patch-id (merge commit, mode change, empty file)."""
+    shown = _git(git_dir, "diff-tree", "-r", "-p", "--binary", "--root", "--no-ext-diff", sha)
     if shown.returncode != 0 or not shown.stdout.strip():
-        return ""
+        return None
     r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
                        timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    if r.returncode != 0:
+        return None
     parts = r.stdout.split()
-    return parts[0] if r.returncode == 0 and parts else ""
+    if parts:
+        return parts[0]
+    # An empty commit (--allow-empty) prints only its sha; non-empty diffs without a patch-id
+    # (e.g. a pure mode change or empty-file add) are unidentifiable -> None.
+    return "" if len(shown.stdout.splitlines()) <= 1 else None
 
 
 def _commit_message(git_dir: Path, sha: str) -> str:
@@ -187,7 +194,9 @@ def _commit_message(git_dir: Path, sha: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def _pair_matches(git_dir: Path, chain_sha: str, chain_id: str, pr_sha: str, pr_id: str) -> bool:
+def _pair_matches(git_dir: Path, chain_sha: str, chain_id: str | None, pr_sha: str, pr_id: str | None) -> bool:
+    if chain_id is None or pr_id is None:
+        return False
     if chain_id or pr_id:
         return bool(chain_id and pr_id and chain_id == pr_id)
     chain_msg = _commit_message(git_dir, chain_sha)
