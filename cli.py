@@ -738,6 +738,17 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    prus = sub.add_parser("pr-usage", help="Tokens, billed dollars and a list-price estimate per merged PR, from "
+                          "interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py)")
+    prus.add_argument("--since", default=None, help="First UTC day, a date (default: 30 days before --until)")
+    prus.add_argument("--until", default=None, help="Last UTC day, a date (default: today)")
+    prus.add_argument("--all-repos", action="store_true", help="Name PRs of repos outside the auditor too; without it "
+                      "they are one line")
+    prus.add_argument("--refresh", action="store_true", help="First read from GitHub when PRs were made and merged "
+                      "(read-only; the nightly step does this)")
+    prus.add_argument("--top", type=int, default=20, help="Merged PRs listed, costliest first (--json has every PR)")
+    prus.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     prsz = sub.add_parser("pr-sizes", help="Size the PRs the cost report's sessions worked on (own hand-written "
                           "added lines, generated files and stack parents left out) into pr_sizes.json; read-only "
                           "on GitHub")
@@ -4295,14 +4306,17 @@ def main() -> None:
         fixes = fix_records.load(cfg.output_dir)
         print(json.dumps(fixes, indent=2) if args.json else fix_records.render(fixes))
     elif args.command == "trust" and args.view == "recompute":
-        from auditor import trust_recompute
+        from auditor import trust_metrics, trust_recompute
 
         rep = trust_recompute.run(cfg.output_dir)
         if args.json:
             print(json.dumps(rep, indent=2, default=str))
         else:
             for name, got in rep["steps"].items():
-                print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
+                if name in rep["failed"] and got.get("error"):  # whole: a refusal ends with the way out of it
+                    print(f"{name:16} FAILED {str(got['error'])[:trust_metrics.ERROR_CHARS]}")
+                else:
+                    print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
         other = [s for s in rep["failed"] if s not in rep["blocking"]]
         if other:  # read by no tag and no rank: said, and the tags go on
             print(f"ai-audit trust recompute: failed, not blocking the tags: {', '.join(other)}", file=sys.stderr)
@@ -4384,6 +4398,18 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "pr-usage":
+        from auditor import cost_efficiency, pr_usage
+
+        out = load_ecosystem_config().output_dir
+        if args.refresh:
+            pr_usage.refresh_facts(out)
+        try:
+            rep = pr_usage.report(out, since=cost_efficiency.parse_when(args.since),
+                                  until=cost_efficiency.parse_when(args.until, end=True), all_repos=args.all_repos)
+        except ValueError as exc:
+            sys.exit(f"ai-audit pr-usage: {exc}")
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(pr_usage.lines(rep, args.top)))
     elif args.command == "pr-sizes":
         from auditor import pr_sizes
 

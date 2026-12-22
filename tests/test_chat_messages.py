@@ -108,6 +108,20 @@ def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, se
     assert res.trace["out"] == "exhausted"
 
 
+def test_a_turn_that_times_out_after_it_was_sent_is_charged_as_held(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("auditor.outside_models.with_retries", lambda f, **kw: f())
+
+    def slow(*a: Any, **kw: Any) -> Any:
+        raise requests.ReadTimeout("slow")
+
+    res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="grok-4.7",
+                        client=ChatMessages("grok-4.7", post=slow), lane="hunter_weekly")
+    [row] = get_ledger().rows_since(0)
+    assert res.status == "FAILED" and row[1:3] == ("hunter_weekly", "grok-4.7") and row[4] > 0
+    assert row[7] > row[5] * 6 / 1e6 > 0.05 and get_ledger().reserved("hunter_weekly") == 0
+    assert res.trace["cost_usd"] == pytest.approx(row[7], abs=1e-6)  # and the hunt's own figure has it
+
+
 @pytest.mark.parametrize(("answers", "exc", "out"), [
     (0, requests.ConnectTimeout("no route"), "offline"),
     (0, _http(400, DEAD[0]), "offline"), (0, _http(400, DEAD[1]), "offline"),  # a dead key
