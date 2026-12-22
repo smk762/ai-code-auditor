@@ -2,11 +2,11 @@
 argus-ci ref the repo runs carries it and no unexempted copy is left on dev."""
 from __future__ import annotations
 
-import importlib
 import json
 import subprocess
 import textwrap
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -136,17 +136,39 @@ def test_a_pin_that_is_not_a_ref_carries_nothing(suite) -> None:
     assert sh.rule_at(suite["argus-ci"], "dev", RULE)  # a branch, read as the mirror's remote has it
 
 
+def _cortex_modules() -> dict[str, ModuleType]:
+    import argus_cortex.fs
+    import argus_cortex.hashing
+    import argus_cortex.moderation.nudenet
+    import argus_cortex.numeric
+    import argus_cortex.server
+    import argus_cortex.timestamps
+
+    return {
+        "argus_cortex.fs": argus_cortex.fs,
+        "argus_cortex.hashing": argus_cortex.hashing,
+        "argus_cortex.moderation.nudenet": argus_cortex.moderation.nudenet,
+        "argus_cortex.numeric": argus_cortex.numeric,
+        "argus_cortex.server": argus_cortex.server,
+        "argus_cortex.timestamps": argus_cortex.timestamps,
+    }
+
+
 def _in_cortex(module: str) -> bool:
     return module == "argus_cortex" or module.startswith("argus_cortex.")
 
 
 def test_every_registry_helper_is_one_cortex_ships() -> None:
+    allowed = _cortex_modules()
     for rule, entry in sh.load_registry().items():
         for dotted in entry["helpers"]:
             module, _, name = dotted.rpartition(".")
             # The dotted path itself must name cortex: hasattr on any importable module (os.path.join) used to pass.
             assert _in_cortex(module), f"{rule}: {dotted} isn't in the installed cortex"
-            imported = importlib.import_module(module)
+            imported = allowed.get(module)
+            assert imported is not None, (
+                f"{rule}: {dotted} isn't in the installed cortex allowlist; add {module} to _cortex_modules()"
+            )
             loaded = getattr(imported, "__name__", "")
             assert _in_cortex(loaded), f"{rule}: {dotted} isn't in the installed cortex"
             file = getattr(imported, "__file__", None)
@@ -156,6 +178,18 @@ def test_every_registry_helper_is_one_cortex_ships() -> None:
 
 def test_a_helper_sourced_outside_cortex_is_not_one_it_ships(monkeypatch) -> None:
     monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["os.path.join"]}})
+    with pytest.raises(AssertionError, match="isn't in the installed cortex"):
+        test_every_registry_helper_is_one_cortex_ships()
+
+
+def test_a_helper_module_outside_the_allowlist_is_not_dynamically_imported(monkeypatch) -> None:
+    import importlib
+
+    def _forbid_dynamic_import(*args: object, **kwargs: object) -> None:
+        raise AssertionError(f"unexpected dynamic import: {args!r} {kwargs!r}")
+
+    monkeypatch.setattr(importlib, "import_module", _forbid_dynamic_import)
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.unlisted.helper"]}})
     with pytest.raises(AssertionError, match="isn't in the installed cortex"):
         test_every_registry_helper_is_one_cortex_ships()
 
