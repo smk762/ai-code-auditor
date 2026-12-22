@@ -218,3 +218,110 @@ def test_sync_resolves_a_pack_once_every_copy_is_gone_and_never_on_unknown(world
     assert ex.sync_packs(world["out"], world["paths"], path=world["decisions"])["resolved"] == 1
     pack = load_pack(world["out"], "pack-ext-shar-005")
     assert pack["status"] == "resolved" and "every copy is gone" in pack["status_note"]
+
+
+# ── groups (#545 task 1) ─────────────────────────────────────────────────────
+# The shapes below are the ones the suite's own report holds, each marked by hand with what a
+# person deciding should see: "drop" (test code only), a group name (one decision with the others
+# of that name), or "alone".
+
+WIRE = ("argus-cortex", "src/argus_cortex/wire.py"), ("argus-puppet", "src/argus_puppet/models.py")
+FORK = ("argus-echo", "engines/miso/server.py"), ("voluptas", "Miso/server.py")
+MARKED: list[tuple[str, list[tuple[str, str, str]]]] = [
+    ("wire", [(*WIRE[0], "Coverage"), (*WIRE[1], "Coverage")]),
+    ("fork", [(*FORK[0], "_clamp"), (*FORK[1], "_clamp")]),
+    ("wire", [(*WIRE[0], "_check_bbox"), (*WIRE[1], "_check_bbox")]),
+    # one more file than the fork pair: a different set of copies, so a different decision
+    ("alone", [(*FORK[0], "_Cap"), (*FORK[1], "_Cap"), ("argus-echo", "engines/qwen/server.py", "_Cap")]),
+    ("drop", [("argus-cortex", "tests/test_schema_compat.py", "_minor"),
+              ("argus-iris", "tests/test_schema_compat.py", "_minor")]),
+    ("drop", [("argus-echo", "engines/miso/test_lock.py", "_Slow"), ("voluptas", "Miso/lock_test.py", "_Slow"),
+              ("argus-mask", "conftest.py", "_Slow")]),
+    ("fork", [(*FORK[0], "Storage"), (*FORK[1], "Storage")]),
+    # a script, or one copy outside the tests: not test-only, a person decides
+    ("alone", [("argus-proof", "scripts/demo_tape.py", "TapeError"), ("argus-quarry", "scripts/demo_tape.py", "TapeError")]),
+    ("alone", [("argus-proof", "src/argus_proof/http.py", "_origin"), ("agent-composer", "tests/test_x.py", "_origin")]),
+    ("alone", [("argus-cortex", "src/argus_cortex/net.py", "_resolve"), ("argus-puppet", "src/argus_puppet/weights.py", "_resolve")]),
+]
+
+
+def _marked() -> list[dict]:
+    return [_cand(f"ext-shar-{i:03d}", units) for i, (_, units) in enumerate(MARKED)]
+
+
+def _keys(c: dict) -> set[str]:
+    return {ex.unit_key(u) for u in ex.units_of(c)}
+
+
+def test_grouping_asks_what_a_person_marked_and_loses_no_copy(tmp_path: Path) -> None:
+    out = ex.group_candidates(_marked(), tmp_path)
+    want: dict[str, set[str]] = {}
+    for i, (mark, units) in enumerate(MARKED):
+        if mark != "drop":
+            want.setdefault(mark if mark != "alone" else f"alone-{i}", set()).update(_keys(_cand("x", units)))
+    assert sorted(map(sorted, map(_keys, out))) == sorted(map(sorted, want.values()))  # 10 candidates, 6 decisions
+    assert len(out) == 6
+    wire = next(c for c in out if "Coverage" in str(c["source_units"]))
+    # a group names its members, each with its own copies: nothing is hidden inside it
+    assert [g["title"] for g in wire["grouped"]] == ["Extract Coverage", "Extract _check_bbox"]
+    assert sorted(k for g in wire["grouped"] for k in g["units"]) == sorted(_keys(wire))
+    assert wire["title"] == "Extract 2 symbols shared by argus-cortex/wire.py and argus-puppet/models.py (2 repos)"
+    assert "Coverage, _check_bbox" in wire["rationale"][1]
+    assert all("grouped" not in c for c in out if len(_keys(c)) == 2 and c is not wire)
+    # the dropped ones can be read back, and every copy in them is test code
+    dropped = json.loads((tmp_path / ex.DROPPED_FILE).read_text())
+    assert (dropped["reported"], dropped["kept"], len(dropped["test_only"])) == (10, 6, 2)
+    assert {k for d in dropped["test_only"] for k in d["units"]} == {
+        k for mark, units in MARKED if mark == "drop" for k in _keys(_cand("x", units))}
+
+
+def test_a_candidate_a_decision_covers_is_never_merged_or_dropped(tmp_path: Path) -> None:
+    cands = _marked()
+    decisions = {"ext-old": {"status": "approved", "all_units": ex.units_of(cands[0])},
+                 "ext-test": {"status": "dismissed", "all_units": ex.units_of(cands[4])}}
+    out = ex.stabilize_ids(ex.group_candidates(cands, tmp_path, decisions), tmp_path, decisions)
+    by_id = {c["id"]: c for c in out}
+    assert _keys(by_id["ext-old"]) == _keys(cands[0]) and "grouped" not in by_id["ext-old"]
+    assert _keys(by_id["ext-test"]) == _keys(cands[4])  # decided before the drop: its decision still finds it
+    assert not any("Coverage" in str(c["source_units"]) for c in out if c["id"] != "ext-old")
+
+
+def test_a_group_keeps_its_id_and_its_decision_as_members_come_and_go(tmp_path: Path) -> None:
+    first = ex.stabilize_ids(ex.group_candidates(_marked(), tmp_path), tmp_path)
+    fork = next(c for c in first if "Storage" in str(c["source_units"]))
+    decisions = {fork["id"]: {"status": "approved", "all_units": ex.units_of(fork), "units": ex.units_of(fork)[:1]}}
+    later = _marked() + [_cand("ext-shar-099", [(*FORK[0], "_fade"), (*FORK[1], "_fade")])]
+    second = ex.stabilize_ids(ex.group_candidates(later, tmp_path, decisions), tmp_path, decisions)
+    again = next(c for c in second if "Storage" in str(c["source_units"]))
+    assert again["id"] == fork["id"] and len(again["grouped"]) == 3
+    assert {c["id"] for c in first} <= {c["id"] for c in second}
+
+
+def test_a_copy_the_target_already_has_is_flagged_and_is_never_a_copy_to_replace(world: dict) -> None:
+    out = ex.stabilize_ids(ex.group_candidates(_marked(), world["out"]), world["out"])
+    flagged = {c["title"]: c["import_from"] for c in out if c.get("import_from")}
+    assert flagged == {
+        "Extract 2 symbols shared by argus-cortex/wire.py and argus-puppet/models.py (2 repos)":
+            {"repo": "argus-cortex", "paths": ["src/argus_cortex/wire.py"]},
+        "Extract _resolve": {"repo": "argus-cortex", "paths": ["src/argus_cortex/net.py"]}}
+    wire = next(c for c in out if c["title"].startswith("Extract 2 symbols"))
+    assert wire["rationale"][0].startswith("argus-cortex already has this in src/argus_cortex/wire.py: import it")
+    assert "_check_bbox" in wire["rationale"][0] and "Coverage" not in wire["rationale"][0]  # only the private name
+    # a test in the target is not a copy to import from
+    assert "import_from" not in ex.mark_import(_cand("x", [("argus-cortex", "tests/test_a.py", "f"), ("argus-mint", "a.py", "f")]))
+
+    for repo, path in WIRE:
+        f = world["mirrors"] / repo / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("class Coverage: ...\ndef _check_bbox(b): ...\n")
+    world["paths"].update({r: str(world["mirrors"] / r) for r, _ in WIRE})
+    (world["out"] / "extraction_candidates.yaml").write_text(yaml.safe_dump({"candidates": out}))
+    res = _approve(world, wire["id"])
+    assert (res["copies"], res["left"]) == (2, 2)  # puppet's two; cortex's are the ones to keep
+    pack = load_pack(world["out"], res["pack_id"])
+    assert {c["repo"] for c in pack["governance"]["extraction"]["copies"]} == {"argus-puppet"}
+    assert "argus-cortex already has this logic in `argus-cortex/src/argus_cortex/wire.py`" in pack["narrative"]["description"]
+    assert pack["location"]["file_path"] == "src/argus_cortex/wire.py"
+    (world["mirrors"] / WIRE[1][0] / WIRE[1][1]).write_text("from argus_cortex.wire import Coverage\n")
+    assert ex.sync_packs(world["out"], world["paths"], path=world["decisions"])["resolved"] == 1
+    assert (world["mirrors"] / WIRE[0][0] / WIRE[0][1]).read_text().startswith("class Coverage")  # read, never written

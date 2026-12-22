@@ -15,6 +15,13 @@ decision sharing most of its units (``repo:path:symbol``, Jaccard ≥ ``MATCH_MI
 of its units, and records the units per id in ``reports/extraction_ids.json``. An id no candidate
 matched is kept there for ``IDS_KEEP_DAYS``, so a cluster one partial run missed gets it back.
 
+**Groups.** ``group_candidates`` runs before the ids are given. It drops a candidate whose every copy is in
+a test (listed in ``reports/extraction_dropped.json``, so the drop can be read back), and merges the
+undecided candidates that share one set of files into one candidate: thirty symbols two files share
+are one decision, not thirty. A merged candidate keeps every copy of every member and lists the
+members under ``grouped``. A candidate decided on its own stays on its own. ``import_from``
+marks a candidate the target repo already has a copy of: the work is an import, not a design.
+
 **Progress.** A unit is a copy of the logic in one file. Each sync re-reads the selected units
 from the mirrors: a copy whose file no longer defines the symbol is ``gone``. The pack lists what
 is left. A copy that can't be read is ``unknown``, never ``gone``.
@@ -65,6 +72,12 @@ _WORKING = frozenset({"open", "claimed", "in_progress", "unverified"})
 # Copies in these places are left out of an approval by default: a test or script helper is a
 # poor reason for a service to depend on a library.
 _SIDE_PATH = re.compile(r"(^|/)(tests?|scripts|demo|examples?|benchmarks?)/|(^|/)test_[^/]*\.py$|_test\.py$")
+# Narrower than ``_SIDE_PATH``: a candidate is dropped only when every copy is test code. One whose
+# copies are scripts or demos stays for a person to decide.
+_TEST_PATH = re.compile(r"(^|/)tests?/|(^|/)(test_[^/]*|conftest)\.py$|_test\.py$")
+DROPPED_FILE = "extraction_dropped.json"
+# How many member symbols a merged candidate's note names; ``grouped`` and the copies list them all.
+_NAMED = 12
 
 
 def decisions_path() -> str:
@@ -110,10 +123,118 @@ def load_decisions(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
     return read_decisions(path or decisions_path())
 
 
-# ── stable ids ───────────────────────────────────────────────────────────────
-
 def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
+
+
+# ── groups (#545 task 1) ─────────────────────────────────────────────────────
+
+def only_tests(candidate: dict[str, Any]) -> bool:
+    """Whether every copy is in a test: nothing a service would import from a library."""
+    units = units_of(candidate)
+    return bool(units) and all(_TEST_PATH.search(u["path"]) for u in units)
+
+
+def _merge(members: list[dict[str, Any]]) -> dict[str, Any]:
+    """One candidate for *members*, which share one set of files: every copy of every member, the
+    best member's scores, and the members themselves under ``grouped``."""
+    members = sorted(members, key=lambda c: -float(c.get("extraction_score") or 0.0))
+    out = dict(members[0])
+    files: dict[tuple[str, str], dict[str, Any]] = {}
+    for c in members:
+        for u in c.get("source_units") or []:
+            if not isinstance(u, dict) or not u.get("repo"):
+                continue
+            repo, syms = str(u["repo"]), u.get("symbols") or []
+            unit = files.setdefault((repo, rel_path(repo, str(u.get("path") or ""))),
+                                    {**u, "symbols": []})
+            unit["symbols"] += [s for s in (syms if isinstance(syms, list) else [syms]) if s not in unit["symbols"]]
+    out["source_units"] = list(files.values())
+    names = sorted(f"{repo}/{path.rsplit('/', 1)[-1]}" for repo, path in files)
+    shown = " and ".join(names) if len(names) <= 2 else f"{names[0]} and {len(names) - 1} more files"
+    repos = sorted({repo for repo, _ in files})
+    out["title"] = f"Extract {len(members)} symbols shared by {shown} ({len(repos)} repos)"
+    out["repos_involved"] = repos
+    out["grouped"] = [{"title": str(c.get("title") or ""), "extraction_score": c.get("extraction_score"),
+                       "units": [unit_key(u) for u in units_of(c)]} for c in members]
+    firsts = [units_of(c)[0]["symbol"] for c in members]
+    more = f" and {len(firsts) - _NAMED} more" if len(firsts) > _NAMED else ""
+    note = f"{len(members)} candidates share these files, so they are one decision: {', '.join(firsts[:_NAMED])}{more}."
+    out["rationale"] = [note, *_texts(members[0].get("rationale"))]
+    lib = dict(out.get("proposed_library") or {})
+    lib["public_api"] = list(dict.fromkeys(a for c in members for a in _texts((c.get("proposed_library") or {})
+                                                                             .get("public_api"))))
+    out["proposed_library"] = lib
+    return out
+
+
+def _texts(value: Any) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else [str(value)] if value else []
+
+
+def mark_import(candidate: dict[str, Any], target: str = DEFAULT_TARGET) -> dict[str, Any]:
+    """Set ``import_from`` (in place) when *target* already has a copy outside its tests and scripts,
+    and say so first in the rationale: nothing is left to design, the other copies import that one."""
+    units = units_of(candidate)
+    have = [u for u in units if u["repo"] == target and suggested(u)]
+    if not have or all(u["repo"] == target for u in units):
+        return candidate
+    paths = sorted({u["path"] for u in have})
+    private = sorted({u["symbol"] for u in have if u["symbol"].startswith("_")})
+    more = f" and {len(private) - _NAMED} more" if len(private) > _NAMED else ""
+    candidate["import_from"] = {"repo": target, "paths": paths}
+    candidate["rationale"] = [
+        f"{target} already has this in {', '.join(paths)}: import it from there and delete the other copies. "
+        "There is no shared version to design."
+        + (f" Private in {target}, so a public name comes first: {', '.join(private[:_NAMED])}{more}."
+           if private else ""),
+        *_texts(candidate.get("rationale"))]
+    return candidate
+
+
+def group_candidates(candidates: list[dict[str, Any]], output_dir: str | Path,
+                     decisions: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The candidates a person is asked about: test-only ones dropped (and listed in ``DROPPED_FILE``),
+    undecided ones that share one set of files merged, and ``import_from`` marked. Call before
+    ``stabilize_ids``.
+
+    A candidate matching a decision (the rule ``stabilize_ids`` gives ids by) is never dropped, and is
+    merged only into the group that decision was made on: its decision and pack must keep finding it."""
+    decided = [{unit_key(u) for u in d.get("all_units") or d.get("units") or [] if isinstance(u, dict)}
+               for d in (decisions or {}).values()]
+
+    def match(keys: set[str], d: set[str]) -> float:
+        return s if (s := _jaccard(keys, d)) >= MATCH_MIN else 0.0
+
+    by_files: dict[frozenset[tuple[str, str]], list[dict[str, Any]]] = {}  # in the order first reported
+    dropped = []
+    for c in candidates:
+        units = units_of(c)
+        keys = {unit_key(u) for u in units}
+        if only_tests(c) and not any(match(keys, d) for d in decided):
+            dropped.append({"title": str(c.get("title") or ""), "units": sorted(keys)})
+        else:
+            by_files.setdefault(frozenset((u["repo"], u["path"]) for u in units), []).append(c)
+    grouped: list[dict[str, Any]] = []
+    for members in by_files.values():
+        keys = [{unit_key(u) for u in units_of(c)} for c in members]
+        whole = set().union(*keys)
+        # A decision made on the group covers the group. One made on a member before there was a group
+        # (it matches that member better than the whole) keeps the member apart, so no other member
+        # turns up as an unticked copy of work already decided.
+        if any(match(whole, d) and match(whole, d) >= max(match(k, d) for k in keys) for d in decided):
+            apart: list[dict[str, Any]] = []
+        else:
+            apart = [c for c, k in zip(members, keys, strict=True) if any(match(k, d) for d in decided)]
+        rest = [c for c in members if not any(c is a for a in apart)]
+        grouped += [mark_import(c) for c in ([_merge(rest)] if len(rest) > 1 else rest) + apart]
+    atomic_write_text(Path(output_dir) / DROPPED_FILE, json.dumps(
+        {"updated_at": utc_now_iso(), "reported": len(candidates), "kept": len(grouped),
+         "test_only": dropped}, indent=1) + "\n")
+    return grouped
+
+
+# ── stable ids ───────────────────────────────────────────────────────────────
 
 
 def stabilize_ids(candidates: list[dict[str, Any]], output_dir: str | Path,
@@ -286,10 +407,16 @@ def build_pack(cid: str, decision: dict[str, Any], copies: list[dict[str, Any]],
     consumers = sorted({c["repo"] for c in copies if c["repo"] != target})
     where = f"`{module}`" if module else f"a module in {target} you choose"
     copy_lines = [f"- [{c['state']}] {c['repo']}/{c['path']} :: {c['symbol']}" for c in copies]
+    # Copies the target already has (``decide`` keeps them out of the copies to replace).
+    have = sorted({str(u.get("path") or "") for u in decision.get("target_has") or [] if isinstance(u, dict)})
+    if have:
+        where = ", ".join(f"`{target}/{p}`" for p in have)
     desc = [
         str(decision.get("title") or f"Extract {symbol}"),
         "",
-        (f"Approved {str(decision.get('decided_at', ''))[:10]}: move this duplicated logic into {where} "
+        (f"Approved {str(decision.get('decided_at', ''))[:10]}: {target} already has this logic in {where}. "
+         "Replace each copy below with an import from it." if have else
+         f"Approved {str(decision.get('decided_at', ''))[:10]}: move this duplicated logic into {where} "
          "and replace each copy below with an import from it."),
         *([f"Note from the approver: {decision['note']}"] if decision.get("note") else []),
         "",
@@ -301,7 +428,10 @@ def build_pack(cid: str, decision: dict[str, Any], copies: list[dict[str, Any]],
          "purpose, leave it and say why in the pack note."),
         "",
         "Order of work:",
-        (f"1. {target}: add the shared function with tests, on a branch from origin/dev. Validate with "
+        (f"1. {target}: check what it has covers what the copies need, and give a private name a public one, "
+         f"with tests, on a branch from origin/dev. Skip this step if nothing there has to change. Validate with "
+         f"POST /audit/validate_patch (repo {target}, pack_id {pack_id(cid)}) and open the PR." if have else
+         f"1. {target}: add the shared function with tests, on a branch from origin/dev. Validate with "
          f"POST /audit/validate_patch (repo {target}, pack_id {pack_id(cid)}) and open the PR."),
         ("2. Once that is on dev, one PR per consumer repo: import the shared function, delete the local copy, "
          f"and add or bump the {target} dependency. Validate each the same way."),
@@ -315,7 +445,7 @@ def build_pack(cid: str, decision: dict[str, Any], copies: list[dict[str, Any]],
     pid = pack_id(cid)
     # The pack's repo is the target, so its location may only name a file there (a copy already in
     # the target); a consumer's copy would point at a path the target doesn't have.
-    first = next((c for c in left if c["repo"] == target), None) or {}
+    first = next((c for c in left if c["repo"] == target), None) or ({"path": have[0]} if have else {})
     score = decision.get("score")
     return AgentCodingPack(
         work_item_id=pid,
@@ -327,7 +457,8 @@ def build_pack(cid: str, decision: dict[str, Any], copies: list[dict[str, Any]],
         narrative={
             "title": str(decision.get("title") or f"Extract {symbol}"),
             "description": "\n".join(desc),
-            "recommendation": f"Add the shared function to {where}, then migrate each consumer in its own PR.",
+            "recommendation": (f"Import it from {where} in each consumer, one PR per consumer." if have else
+                               f"Add the shared function to {where}, then migrate each consumer in its own PR."),
             "acceptance_criteria": [
                 f"{target} exposes the shared function, with tests",
                 f"No copy left in: {', '.join(consumers) or '(none)'}",
@@ -415,11 +546,17 @@ def decide(output_dir: str | Path, candidate_id: str, status: str, *, target_rep
                 raise ValueError("target_repo must be a repo name")
             if target_module and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,150}", target_module):
                 raise ValueError("target_module must be a dotted Python module path")
+        # A copy the target already has is the one to keep, never one to replace: tracked as a copy, it
+        # would stay ``left`` and the pack could not resolve.
+        target_has = [u for u in all_units if u["repo"] == target_repo and suggested(u)] if status == "approved" else []
+        if status == "approved":
+            chosen = [u for u in chosen if u["repo"] != target_repo]
         sym = (cand or prev or {}).get("title", "")
         decision = {
             "status": status, "title": sym, "symbol": chosen[0]["symbol"] if chosen else "",
             "target_repo": target_repo if status == "approved" else "", "target_module": target_module,
             "units": chosen if status == "approved" else [], "all_units": all_units,
+            **({"target_has": target_has} if target_has else {}),
             "repos": sorted({u["repo"] for u in all_units}),
             "score": (cand or prev or {}).get("extraction_score", (prev or {}).get("score")),
             "note": (note or "")[:2000], "decided_at": utc_now_iso(),
