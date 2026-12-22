@@ -253,8 +253,8 @@ def test_the_record_is_the_change_however_the_patch_was_written(tmp_path: Path, 
     pr = tree.change(**files)
     sent = tree.change(*flags, **files)
     if flags == ("--no-prefix",):  # a bare diff: no git headers at all
-        sent = sent.replace("--- x.py", "--- a/x.py").replace("+++ x.py", "+++ b/x.py").replace("+++ new.py", "+++ b/new.py")
         sent = "\n".join(ln for ln in sent.split("\n") if not ln.startswith(("diff --git", "index ", "new file")))
+        sent = sent.replace("--- a/", "--- ").replace("+++ b/", "+++ ")
     assert merge_trust.fingerprint(tree.recorded(sent)) == merge_trust.fingerprint(pr)
     assert (tree.path / "new.py").read_bytes() == b"n = 1  \n"  # tested as sent
 
