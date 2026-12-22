@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -10,8 +11,8 @@ from typing import Any
 
 import pytest
 
+from auditor import pack_loop, spend_ledger, watchdog
 from auditor import session_usage as su
-from auditor import spend_ledger, watchdog
 from auditor.spend_ledger import SpendLedger
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
@@ -190,6 +191,10 @@ def test_a_session_across_midnight_is_split_by_utc_day(host: Host) -> None:
     assert host.usage() == [(A, "2026-12-20", "main", 2, 6), (A, "2026-12-21", "main", 1, 8)]
 
 
+def asked(text: str) -> dict[str, Any]:
+    return {"type": "user", "timestamp": "2026-12-20T09:59:00Z", "message": {"content": [{"type": "text", "text": text}]}}
+
+
 def _log(host: Host, session: str) -> None:
     (host.out / "pack_loop").mkdir(parents=True, exist_ok=True)
     (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + '\n{"session_id": "cu',
@@ -227,6 +232,28 @@ def test_a_folder_named_pl_is_not_the_loops(host: Host) -> None:
     assert [s for s, *_ in host.usage()] == [A]
 
 
+def test_a_kept_session_stays_when_only_its_subagents_transcript_is_left(host: Host) -> None:
+    project = "-home-me-pl-demo"  # reads like the loop's; only the main transcript says it is /home/me/pl/demo
+    main = host.write(A, {**said("m1", o=10), "cwd": "/home/me/pl/demo"}, project=project)
+    host.write(A, said("s1", o=4), project=project, agent="x")
+    host.collect()
+    want = [(A, "2026-12-20", "main", 1, 10), (A, "2026-12-20", "subagent", 1, 4)]
+    assert host.usage() == want
+    main.unlink()
+    assert host.collect()["dropped"] == 0 and host.usage() == want
+
+
+def test_the_first_prompt_tells_a_loop_session_no_record_names(host: Host) -> None:
+    for prompt in (pack_loop.PREAMBLE, pack_loop.CI_FIX, pack_loop.REVIEW):
+        assert prompt.startswith(su.UNATTENDED)
+    host.write(LOOP, asked(pack_loop.CI_FIX), said("l1", o=1), project="-home-me-demo-pr-fix")  # cut off, never logged
+    host.write(A, asked("Why did this pack fail?"), asked(pack_loop.PREAMBLE), said("m1", o=1),
+               project="-home-me-demo-pl-demo-0123456789")  # by hand, in the worktree the loop left
+    host.write(B, {**asked(pack_loop.PREAMBLE), "forkedFrom": {"sessionId": LOOP}}, asked("And now?"), said("b1", o=1))
+    rep = host.collect()
+    assert [s for s, *_ in host.usage()] == [A, B] and rep["loop_by_name"] == 1
+
+
 def test_a_session_the_loop_names_later_is_removed(host: Host) -> None:
     host.write(A, said("m1", o=1))
     host.write(LOOP, said("l1", o=1), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7"))
@@ -259,9 +286,30 @@ def test_created_prs_come_from_gh_pr_create_only(host: Host) -> None:
         (A, 1, 1), (A, 2, 0), (B, 1, 0)]
 
 
+def test_only_the_pull_request_that_already_existed_is_not_created(host: Host) -> None:
+    url = "https://github.com/me/demo/pull/"
+    host.write(A, *ran("t1", "git worktree add w; gh pr create", f"fatal: 'w' already exists\n{url}1\n"),
+               *ran("t2", "for b in x y; do gh pr create --head $b; done",
+                    f'a pull request for branch "x" into branch "dev" already exists:\n{url}2\n{url}3\n'),
+               *ran("t3", "gh pr create || gh pr view --json url", f"A pull request already exists for me:x.\n{url}4"),
+               *ran("t4", "gh pr create || gh pr view --json url",
+                    f'a pull request for branch "z" into branch "dev" already exists:\n{url}5\n{url}5'))
+    host.collect()
+    assert host.sql("SELECT number, created FROM session_pr ORDER BY number") == [(1, 1), (3, 1)]
+
+
+def test_a_url_inside_another_commands_line_is_not_the_created_one(host: Host) -> None:
+    url = "https://github.com/me/demo/pull/"
+    host.write(A, *ran("t1", "gh pr create --fill; ./report.sh", f"{url}1\nlast night: {url}2 merged\n"),
+               *ran("t2", "for r in a b; do u=$(gh pr create --fill); echo $r $u; done", f"a {url}3\nb {url}4\n"))
+    host.collect()
+    assert host.sql("SELECT number FROM session_pr WHERE created = 1 ORDER BY number") == [(1,), (3,), (4,)]
+
+
 def test_a_price_change_restates_nothing_and_a_new_price_fills_in(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     host.write(A, said("m1", o=M), said("m2", o=M, model="claude-new-9"))
-    assert host.collect()["unpriced"] == ["claude-new-9"]
+    rep = host.collect()
+    assert rep["unpriced"] == ["claude-new-9"] and "add it to config/models.yaml" in "\n".join(su.lines(rep))
     assert host.usage("model, est_usd") == [("claude-new-9", None), (OPUS, 20.0)]
     monkeypatch.setitem(spend_ledger.PRICES, OPUS, (40.0, 200.0))
     monkeypatch.setitem(spend_ledger.PRICES, "claude-new-9", (1.0, 3.0))
@@ -329,6 +377,29 @@ def test_an_unreadable_transcript_is_named_and_the_rest_is_kept(host: Host, monk
     assert host.sql("SELECT ok_at FROM collection") == [(None,)] and "1 transcript(s) unreadable" in host.health()["detail"]
 
 
+def test_a_folder_that_cannot_be_listed_is_reported_not_taken_for_empty(
+        host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    host.write(A, said("m1", o=1))
+    host.write(B, said("m2", o=1), project="-closed")
+    _log(host, LOOP)
+    closed = {str(host.root / "-closed")}
+
+    def refusing(real: Any) -> Any:
+        def call(path: Any = ".") -> Any:
+            if str(path) in closed:
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+        return call
+    monkeypatch.setattr("os.scandir", refusing(os.scandir))
+    monkeypatch.setattr("os.listdir", refusing(os.listdir))
+    rep = host.collect()
+    assert not rep["ok"] and rep["unreadable"] == ["-closed: PermissionError"]
+    assert [s for s, *_ in host.usage()] == [A] and "1 transcript(s) unreadable" in host.health()["detail"]
+    closed.add(str(host.out / "pack_loop"))
+    with pytest.raises(su.CollectError, match="pack loop"):  # or the loop's sessions would be counted
+        host.collect()
+
+
 def test_a_malformed_line_is_reported_and_a_half_written_last_line_is_not(host: Host) -> None:
     host.write(A, said("m1", o=1), {"type": "assistant", "timestamp": "2026-12-20T10:00:00Z", "message": {"model": OPUS}},
                tail='{"type": "assist')
@@ -340,6 +411,28 @@ def test_a_malformed_line_is_reported_and_a_half_written_last_line_is_not(host: 
     assert [(s, n) for s, _, _, n, _ in host.usage()] == [(A, 1), (B, 2)]
     h = host.health()
     assert h["status"] == "warn" and "2 line(s) not counted" in h["detail"] and h["alert_key"]
+
+
+def test_a_changed_count_is_no_new_notice(host: Host) -> None:
+    host.write(A, said("m1", o=1), said("m2", o=1, model="claude-new-9"), tail="{broken\n")
+    host.collect()
+    first = host.health()
+    host.write(B, said("m3", o=1), tail="{broken\n{broken\n")
+    host.collect()
+    again = host.health()
+    assert first["detail"] != again["detail"] and first["alert_key"] == again["alert_key"] == "malformed,claude-new-9"
+    host.write(B, said("m3", o=1), said("m4", o=1, model="claude-new-10"))
+    host.collect()
+    assert host.health()["alert_key"] != first["alert_key"]  # another problem is
+
+
+@pytest.mark.parametrize("name", sorted(su.TOKENS))
+def test_a_renamed_token_field_is_not_stored_as_zero(host: Host, name: str) -> None:
+    renamed = said("m2", o=7)
+    renamed["message"]["usage"]["new_" + name] = renamed["message"]["usage"].pop(name)
+    host.write(A, said("m1", o=1), renamed)
+    rep = host.collect()
+    assert host.usage("messages, output") == [(1, 1)] and rep["malformed"] == {f"-home-me-demo/{A}.jsonl": 1}
 
 
 def test_transcripts_without_usage_are_a_failed_collection(host: Host) -> None:
@@ -363,6 +456,13 @@ def test_a_format_change_is_a_failure_while_old_transcripts_remain(host: Host) -
     assert host.health(NOW + timedelta(days=su.STALE_DAYS, hours=1))["status"] == "fail"
     host.write(B, said("s", "2026-12-24T11:00:00Z", model=su.SYNTHETIC))  # still an answer line, though no model's
     assert host.collect(now=later)["ok"]
+
+
+def test_a_first_prompt_after_idle_days_is_no_format_change(host: Host) -> None:
+    host.write(A, said("m1", o=1), {"type": "system", "timestamp": "2026-12-20T10:00:05Z"})
+    host.write(B, {**asked("Good morning"), "timestamp": "2026-12-26T09:00:00Z"})
+    rep = host.collect(now=datetime(2026, 12, 26, 9, 0, 1, tzinfo=UTC))
+    assert rep["ok"] and not rep["silent"]
 
 
 def test_a_host_without_claude_code_is_no_failure(host: Host) -> None:
@@ -404,6 +504,14 @@ def test_the_watchdog_fails_when_the_last_full_collection_is_old(host: Host, mon
     monkeypatch.setattr(su, "health", lambda: old)
     assert "interactive" in watchdog.CHECKS
     assert [(c.name, c.status) for c in watchdog.RUNNERS["interactive"]()] == [("interactive", "fail")]
+
+
+def test_a_store_never_created_fails_once_transcripts_have_waited(host: Host) -> None:
+    path = host.write(A, said("m1", o=1))
+    for days, status in ((su.STALE_DAYS - 0.1, "warn"), (su.STALE_DAYS + 0.1, "fail")):
+        at = (NOW - timedelta(days=days)).timestamp()
+        os.utime(path, (at, at))
+        assert host.health()["status"] == status and "never collected" in host.health()["detail"]
 
 
 def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(

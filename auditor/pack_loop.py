@@ -203,6 +203,8 @@ UNRECORDED_MODEL = "claude-opus-5-5"
 BILLING_VAR = "AI_AUDIT_PACK_LOOP_BILLING"
 BILLING_UNTIL_VAR = "AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL"
 BILLING_TRIAL_SALT = "billing-1"
+PLAN_NEEDS_HOST = ("plan billing can't run in the agent box, and with the box on no Claude session runs on the host: "
+                   f"set {BILLING_VAR}=api, or turn the box off ({agent_box.ENV_VAR}=0)")
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # A session never gets the people-and-CLI secrets, only its own agent token (#270); one list for every surface.
 SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
@@ -1564,7 +1566,8 @@ def _result_line(text: str) -> str:
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
              model: str | None = None, handed: Route | None = None) -> Outcome:
     """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None. *handed*: the route of a
-    pack another model has from one that is out."""
+    pack another model has from one that is out. A plan-billed Claude session with the agent box on raises
+    :class:`NotStarted` before the pack is claimed (#1143)."""
     from auditor.agent_pack import load_pack
 
     r = Route(model, "forced", "--model") if model else handed or route(pick)
@@ -1579,6 +1582,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
         o.route_why += "; not counted: another model had this pack while its own was out"
+    if not outside and o.billing == "plan" and agent_box.wanted():
+        raise NotStarted("plan_unboxed", PLAN_NEEDS_HOST)
     o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
@@ -1593,7 +1598,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.error = "hand-off skipped it: " + "; ".join(s.get("why", "") for s in hand.get("skipped") or [])[:300]
             return o
         handed = True
-        if not outside and o.billing == "api" and agent_box.wanted():  # plan billing can't run boxed
+        if not outside and agent_box.wanted():
             box = make_box(pick)
             wt, branch = box.work, box.branch
             o.box, o.branch = box.name, branch
@@ -2230,6 +2235,9 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.result_line = f"RESULT: cant_fix a box opened this PR and {why}, so no session runs on the host"
             r.duration_s = round(time.monotonic() - t0, 1)
             return r
+        if not outside and not boxable and agent_box.wanted():
+            # the host's setting is at fault, not the PR: the attempt is given back and the refusal alerted on
+            raise agent_box.BoxRefused(PLAN_NEEDS_HOST)
         if boxable and agent_box.wanted():
             box = make_pr_box(r.repo, str(p.get("checkout")), r.pack_id, branch)
             r.box, wt = box.name, box.work
@@ -2797,7 +2805,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     return
                 end(provider, no.code, no.why, model_outage.EXHAUSTED if no.code == "month_budget" else "")
                 own = None if model else route(pick)
-                if provider in gone and may_move(pick, own) and not all(p in ended for p in budgets):
+                moves = provider in gone or pick.id in handing  # a taker that can't start it: on to the next
+                if moves and may_move(pick, own) and not all(p in ended for p in budgets):
                     waiting.insert(0, (pick, ""))  # nothing ran: consider() offers it to the others
                 else:
                     passed_over(pick, own, no.code, no.why)

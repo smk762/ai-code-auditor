@@ -523,7 +523,7 @@ def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_pat
     assert discarded == [box]
 
 
-def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None):
+def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None, handoff=None):
     box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-x", slug="o/r")
     box.dir.mkdir()
     calls: dict = {"discard": [], "keep": [], "worktree": []}
@@ -558,7 +558,10 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None
     monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
     pick = pack_loop.Pick(id="pack-r-x", repo="r", severity="MEDIUM", score=1, status="open", checkout="/x/r",
                           title="Off-by-one in the page count")
-    o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
+    api = FakeApi()
+    if handoff is not None:
+        monkeypatch.setattr(api, "handoff", handoff)
+    o = pack_loop.work_one(pick, api=api, output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
     return o, box, calls
 
 
@@ -665,9 +668,25 @@ def test_a_boxed_sessions_pr_is_one_it_opened_from_the_repo_itself(monkeypatch):
     assert agent_box.pr_for("o/r", "fix/pack-loop-x", since=start) == "https://github.com/o/r/pull/12"
 
 
-def test_a_plan_billed_pick_runs_on_the_host_even_with_the_box_on(tmp_path, monkeypatch):
-    o, _box, calls = _boxed_pick(tmp_path, monkeypatch, billing="plan")
-    assert calls["worktree"] == ["pack-r-x"] and o.box == "" and calls["discard"] == []
+def test_a_plan_billed_pack_is_refused_before_its_claim_while_the_box_is_on(tmp_path, monkeypatch):
+    """#1143: it used to run on the host, as the owner, with the box switched on."""
+    def no(*_a, **_k):
+        raise AssertionError("a plan session ran on the host")
+
+    with pytest.raises(pack_loop.NotStarted) as no_start:
+        _boxed_pick(tmp_path, monkeypatch, billing="plan", session=no, handoff=no)
+    assert no_start.value.code == "plan_unboxed" and pack_loop.BILLING_VAR in no_start.value.why
+
+
+def test_a_plan_billed_fix_of_a_host_prs_ci_is_refused_while_the_box_is_on(tmp_path, monkeypatch):
+    """The host's setting is at fault, not the PR: it isn't handed to a person and keeps its attempt."""
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "plan")
+    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: pytest.fail("a session ran"))
+    r, p = _red(tmp_path, box="")
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert r.box_refused and r.untried and "plan billing" in r.error and not r.result_line and r.cost_usd == 0
 
 
 def test_the_boxed_docker_client_keeps_the_hosts_docker_config(tmp_path, monkeypatch):

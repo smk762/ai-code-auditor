@@ -288,6 +288,18 @@ def test_a_plans_refusal_hands_nothing_over_and_no_plan_pack_goes_to_claude_afte
     assert Counter(m for _p, m in night.ran) == {OPUS: 1, GROK: 1, NEON: 9}
 
 
+def test_a_plan_session_the_box_rules_out_hands_nothing_over_and_a_taker_ruled_out_so_is_passed(night, monkeypatch):
+    """Plan billing can't run boxed (#1143): Claude's own packs wait, and Grok's go to a model that can start."""
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "plan")
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda *_a, **_k: True)
+    monkeypatch.setattr(pack_loop.agent_box, "sweep", lambda *_a, **_k: [])
+    night.run(_packs(_dealt(OPUS, 3)))
+    assert night.ran == [] and set(night.skipped()) == {(OPUS, "plan_unboxed")}
+    night.says["xai"] = NO_CREDIT
+    night.run(_packs(_dealt(GROK, 10, prefix="g")))
+    assert Counter(m for _p, m in night.ran) == {GROK: 1, NEON: 9}
+
+
 @pytest.mark.parametrize(("res", "billing", "want"), [
     (CLAUDE_NO_CREDIT, "api", ("exhausted", "provider")),
     ({"is_error": True, "result": "Credit balance is too low"}, "api", ("exhausted", "provider")),
