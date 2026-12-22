@@ -557,10 +557,11 @@ def test_what_the_run_log_holds_of_a_pack_counts_unless_the_session_never_worked
     log = {"timed out on the plan": {"billing": "plan", "error": "TimeoutExpired"}, "paid": {"cost_usd": 0.1},
            "limited": {"limited": True, "billing": "plan"}, "tokens": {"outage": "unavailable", "tokens": {"in": 5}},
            "refused": {"refused": True, "outage": "no_credit"}, "box": {"box_refused": True}, "skipped": {"preflight": "gone"}}
+    _index(night.out, _packs(list(log)))
     (night.out / "pack_loop").mkdir(parents=True)
     (night.out / "pack_loop" / "2026-12-20.jsonl").write_text(
         "".join(json.dumps({**row, "pick": {"id": k}, **v}) + "\n" for k, v in log.items()))
-    assert set(pack_loop._history(night.out).worked) == {"timed out on the plan", "paid", "limited", "tokens"}
+    assert {p.id for p in pack_loop.select(night.out)[0] if p.worked} == {"timed out on the plan", "paid", "limited", "tokens"}
 
 
 def test_a_fixed_samples_packs_wait_for_their_arm(night, tmp_path, set_comparisons):
@@ -680,12 +681,9 @@ def test_a_running_session_that_shows_the_provider_is_down_says_so_after_its_bud
     assert [r["ended_night"] for r in night.rows() if r["model"] == GROK].count("no_credit") == 1
 
 
-def test_the_first_reason_stands_whichever_session_lands_last(night, monkeypatch):
+def test_the_first_reason_stands_whichever_session_lands_last(night):
     """Two of Claude's at once, one out of credit and one our ledger refused: down either way round, for the credit."""
     import threading
-    from contextlib import nullcontext
-
-    monkeypatch.setattr(pack_loop, "_ledger_hold", lambda _usd: nullcontext())
     for prefix, credit_first in (("a", True), ("b", False)):
         ids = _dealt(OPUS, 6, prefix=prefix)
         landed = threading.Event()
