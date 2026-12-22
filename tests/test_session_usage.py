@@ -106,6 +106,59 @@ def test_a_copied_message_counts_once_even_after_the_original_is_deleted(host: H
     assert host.usage() == want
 
 
+def test_a_fork_with_the_originals_times_takes_nothing_from_it(host: Host) -> None:
+    rows = [said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7")]
+    copies = [{**r, "forkedFrom": {"sessionId": B, "messageUuid": "u"}} for r in rows]
+    new = said("m2", "2026-12-21T09:00:00.000Z", o=3)
+    want = [(A, "2026-12-21", "main", 1, 3), (B, "2026-12-20", "main", 2, 10)]
+    host.write(B, *rows)
+    host.collect()
+    host.write(A, *copies, new)  # sorts first, and B's messages are already in the store
+    host.collect()
+    assert host.usage() == want
+    host.db.unlink()
+    host.collect()  # both met for the first time
+    assert host.usage() == want
+    assert host.sql("SELECT session, created FROM session_pr ORDER BY session") == [(A, 0), (B, 1)]
+
+
+def test_a_fork_whose_original_is_gone_counts_only_its_own(host: Host) -> None:
+    old = host.write(B, said("m1", o=10), said("m3", o=4))
+    host.collect()
+    old.unlink()  # before any collection saw both
+    fork = {"forkedFrom": {"sessionId": B, "messageUuid": "u"}}
+    host.write(A, {**said("m1", o=10), **fork}, said("m2", "2026-12-21T09:00:00.000Z", o=3))
+    _log(host, LOOP)
+    host.write(LOOP.replace("c", "d"), {**said("l1", o=9), "forkedFrom": {"sessionId": LOOP}}, said("d1", o=1))
+    want = [(A, "2026-12-21", "main", 1, 3), (B, "2026-12-20", "main", 2, 14),
+            (LOOP.replace("c", "d"), "2026-12-20", "main", 1, 1)]
+    host.collect()
+    assert host.usage() == want
+    assert host.collect()["rows"] == {"unchanged": 3} and host.usage() == want
+
+
+def test_a_fork_read_before_its_original_is_not_counted_again(host: Host) -> None:
+    copy = {**said("m1", o=10), "forkedFrom": {"sessionId": A, "messageUuid": "u"}}
+    host.write(B, copy, said("m2", "2026-12-21T09:00:00.000Z", o=1))
+    host.collect()  # the original couldn't be read this time
+    host.write(A, said("m1", o=10), said("m3", o=4))
+    host.collect()
+    assert sum(o for *_, o in host.usage()) == 15
+
+
+def test_a_working_directory_that_cannot_be_looked_at_has_no_repo(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.is_dir
+
+    def closed(self: Path, **k: Any) -> bool:  # what Python 3.12 does below a directory it may not enter
+        if self == Path("/closed/work"):
+            raise PermissionError(13, "denied")
+        return real(self, **k)
+    host.write(A, {**said("m1", o=1), "cwd": "/closed/work"})
+    monkeypatch.setattr(Path, "is_dir", closed)
+    host.collect()
+    assert host.sql("SELECT repo FROM session") == [("",)]
+
+
 def test_collecting_twice_changes_nothing(host: Host) -> None:
     host.write(A, said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7\n"))
     host.collect()
@@ -155,6 +208,23 @@ def test_a_loop_session_is_left_out_by_each_record_and_by_name(host: Host) -> No
     rep = host.collect()
     assert [s for s, *_ in host.usage()] == [A]
     assert (rep["loop_sessions"], rep["loop_by_name"]) == (2, 1)
+
+
+def test_a_loop_sessions_copied_message_stays_left_out_after_its_transcript_goes(host: Host) -> None:
+    loop = host.write(LOOP, said("m1", o=100), project="-home-me-demo-pl-demo-0123456789")
+    host.write(A, said("m1", "2026-12-21T09:00:00Z", o=100), said("m2", "2026-12-21T09:01:00Z", o=1))
+    host.collect()
+    loop.unlink()
+    host.collect()
+    assert host.usage("session, output") == [(A, 1)]
+
+
+def test_a_folder_named_pl_is_not_the_loops(host: Host) -> None:
+    host.write(A, {**said("m1", o=1), "cwd": "/home/me/pl/demo"}, project="-home-me-pl-demo")
+    host.write(LOOP, {**said("l1", o=1), "cwd": "/home/me/demo-pl-x-0123456789/web"},
+               project="-home-me-demo-pl-x-0123456789-web")
+    host.collect()
+    assert [s for s, *_ in host.usage()] == [A]
 
 
 def test_a_session_the_loop_names_later_is_removed(host: Host) -> None:
@@ -224,6 +294,15 @@ def test_no_text_reaches_the_store(host: Host) -> None:
     assert b"SECRET" not in host.db.read_bytes() and host.db.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_line_with_text_or_a_huge_number_for_an_identifier_is_not_stored(host: Host) -> None:
+    host.write(A, said("m1", o=1), said("m2", o=1, model="SECRET PROMPT"), said("SECRET REPLY", o=1), said("m3", o=10**30),
+               {"type": "pr-link", "prRepository": "SECRET words", "prNumber": 3},
+               {"type": "pr-link", "prRepository": "me/demo", "prNumber": 10**30})
+    rep = host.collect()
+    assert rep["malformed"] == {f"-home-me-demo/{A}.jsonl": 5} and host.usage("messages, output") == [(1, 1)]
+    assert b"SECRET" not in host.db.read_bytes()
+
+
 def test_a_dry_run_writes_nothing(host: Host) -> None:
     host.write(A, said("m1", o=1))
     assert host.collect(dry_run=True)["totals"]["sessions"] == 1 and not host.db.exists()
@@ -271,6 +350,30 @@ def test_transcripts_without_usage_are_a_failed_collection(host: Host) -> None:
         host.collect(now=NOW + timedelta(days=1))
     assert host.health()["status"] == "warn" and len(host.usage()) == 1
     assert host.health(NOW + timedelta(days=su.STALE_DAYS, hours=1))["status"] == "fail"
+
+
+def test_a_format_change_is_a_failure_while_old_transcripts_remain(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    host.collect()
+    host.write(B, *({"type": "turn", "timestamp": f"2026-12-{d}T11:00:00Z"} for d in (21, 22, 23, 24)))
+    later = NOW + timedelta(days=2)
+    rep = host.collect(now=later)
+    assert not rep["ok"] and "SILENT" in "\n".join(su.lines(rep))
+    assert "format changed" in host.health(later)["detail"]
+    assert host.health(NOW + timedelta(days=su.STALE_DAYS, hours=1))["status"] == "fail"
+    host.write(B, said("s", "2026-12-24T11:00:00Z", model=su.SYNTHETIC))  # still an answer line, though no model's
+    assert host.collect(now=later)["ok"]
+
+
+def test_a_host_without_claude_code_is_no_failure(host: Host) -> None:
+    rep = host.collect()  # the default install enables the timer there too
+    assert rep["ok"] and "0 sessions" in "\n".join(su.lines(rep)) and host.health()["status"] == "ok"
+    assert host.collect()["ok"]
+    path = host.write(A, said("m1", o=1))
+    host.collect()
+    path.unlink()
+    with pytest.raises(su.CollectError, match="none are there"):  # they were there before
+        host.collect()
 
 
 def test_a_gap_to_claude_codes_own_total_is_reported(host: Host) -> None:

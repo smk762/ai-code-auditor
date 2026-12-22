@@ -25,7 +25,8 @@ call. A row never shrinks: when part of a session's transcript is gone, what was
 
 **Left out**: every session the auditor charged or ran itself. The spend ledger's keys and the pack loop's run logs name
 them; a session neither names (one that crashed, is still running, or ran before the logs held ids) is known by the
-loop's worktree name (``<repo>-pl-<pack>``). One recorded first and named by the loop later is removed.
+loop's worktree name (``<repo>-pl-<pack>``). One recorded first and named by the loop later is removed. A session in the
+loop's other worktrees (``<repo>-pr-<branch>``) that crashed before its id was logged is counted: people use that name too.
 """
 from __future__ import annotations
 
@@ -61,7 +62,9 @@ RATES = ("rate_input", "rate_output", "rate_cache_write", "rate_cache_write_1h",
 _LOOP_DIR = re.compile(r".-pl-.")  # pack_loop's worktrees: <repo>-pl-<pack>
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
-_PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?![\w#/'])")  # not a comment's, or one in quoted code
+_NAME = re.compile(r"[\w.:/@\[\]-]{1,200}")  # a model or message id: never text
+_REPO = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
+_PR_URL = re.compile(r"https://github\.com/([\w.-]{1,100}/[\w.-]{1,100})/pull/(\d{1,9})(?![\w#/'])")  # not a comment's, or one in quoted code
 _SLUG = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 _DDL = (
@@ -137,13 +140,15 @@ class _Message:
     at: datetime
     place: Place
     counts: list[int]  # input, output, cache_write, cache_write_1h, cache_read
+    origin: str  # the session this line was copied from, when a fork's; '' for its own
 
 
 @dataclass(slots=True)
 class _Session:
     loop_dir: bool = False
     cwd: str = ""
-    prs: dict[tuple[str, int], datetime | None] = field(default_factory=dict)  # (repo, number) → created; None: linked
+    # (repo, number) → when it was created and whether a fork copied that; None: linked
+    prs: dict[tuple[str, int], tuple[datetime, bool] | None] = field(default_factory=dict)
     claude: tuple[float, datetime] | None = None  # Claude Code's own total, and up to when
 
 
@@ -155,6 +160,8 @@ class Scan:
     files: int = 0
     unreadable: list[str] = field(default_factory=list)
     malformed: Counter[str] = field(default_factory=Counter)  # transcript → lines
+    last_line: datetime | None = None  # the newest line of any kind, and the newest answer among them
+    last_answer: datetime | None = None
 
 
 def _when(value: Any) -> datetime:
@@ -164,11 +171,21 @@ def _when(value: Any) -> datetime:
     return at.astimezone(UTC)
 
 
+def _name(value: Any, shape: re.Pattern[str] = _NAME) -> str:
+    """*value*, which the store keeps as it is, so anything but an identifier is refused."""
+    if not isinstance(value, str) or not shape.fullmatch(value):
+        raise ValueError("not an identifier")
+    return value
+
+
 def _counts(usage: dict[str, Any]) -> list[int]:
     split = usage.get("cache_creation") or {}
     written = int(usage.get("cache_creation_input_tokens") or 0)
-    return [int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), written,
-            min(int(split.get("ephemeral_1h_input_tokens") or 0), written), int(usage.get("cache_read_input_tokens") or 0)]
+    out = [int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), written,
+           min(int(split.get("ephemeral_1h_input_tokens") or 0), written), int(usage.get("cache_read_input_tokens") or 0)]
+    if not all(0 <= n < 10**12 for n in out):  # SQLite would refuse a huge one, and the whole collection with it
+        raise ValueError("not a token count")
+    return out
 
 
 def _created(content: Any) -> set[tuple[str, int]]:
@@ -181,20 +198,26 @@ def _created(content: Any) -> set[tuple[str, int]]:
 class _Reader:
     """One transcript, line by line, into a :class:`Scan`."""
 
-    def __init__(self, scan: Scan, place: Place, info: _Session):
-        self.scan, self.place, self.info = scan, place, info
+    def __init__(self, scan: Scan, place: Place, info: _Session, now: datetime):
+        self.scan, self.place, self.info, self.now = scan, place, info, now
         self.creates: set[str] = set()  # this transcript's gh pr create calls
         self.last: datetime | None = None
 
     def row(self, d: dict[str, Any]) -> None:
-        kind = d.get("type")
+        # a fork's copies keep the original's times
+        kind, origin = d.get("type"), str((d.get("forkedFrom") or {}).get("sessionId") or "")
         if d.get("timestamp"):
             at = _when(d["timestamp"])
             self.last = max(self.last or at, at)
+            if at <= self.now:
+                self.scan.last_line = max(self.scan.last_line or at, at)
         if self.place[1] == MAIN and not self.info.cwd:
             self.info.cwd = str(d.get("cwd") or "")
         if kind == "pr-link":
-            self.info.prs.setdefault((str(d["prRepository"]), int(d["prNumber"])), None)
+            number = int(d["prNumber"])
+            if not 0 < number < 10**9:
+                raise ValueError("not a PR number")
+            self.info.prs.setdefault((_name(d["prRepository"], _REPO), number), None)
         elif kind == "cost-state":
             # its own end: subagents may still have been answered after the main transcript's last line
             end = datetime.fromtimestamp((float(d["startTime"]) + float(d["totalDuration"])) / 1000, UTC)
@@ -209,24 +232,28 @@ class _Reader:
                 if _CREATE.search(str((block.get("input") or {}).get("command") or "")):
                     self.creates.add(str(block["id"]))
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in self.creates:
-                at = self.last or datetime.max.replace(tzinfo=UTC)
+                made = (self.last or datetime.max.replace(tzinfo=UTC), bool(origin))
                 for pr in _created(block.get("content")):
-                    self.info.prs[pr] = min(self.info.prs.get(pr) or at, at)
-        if kind == "assistant" and message.get("model") != SYNTHETIC:
-            self._message(message, _when(d["timestamp"]))
+                    self.info.prs[pr] = min(self.info.prs.get(pr) or made, made)
+        if kind == "assistant":
+            at = _when(d["timestamp"])
+            if message.get("model") != SYNTHETIC:
+                self._message(message, at, origin)
+            self.scan.last_answer = max(self.scan.last_answer or at, at)
 
-    def _message(self, message: dict[str, Any], at: datetime) -> None:
-        mid, counts = str(message["id"]), _counts(message["usage"])
+    def _message(self, message: dict[str, Any], at: datetime, origin: str) -> None:
+        mid, model, counts = _name(message["id"]), _name(message["model"]), _counts(message["usage"])
         seen = self.scan.messages.get(mid)
         if seen is None:
-            self.scan.messages[mid] = _Message(str(message["model"]), at, self.place, counts)
+            self.scan.messages[mid] = _Message(model, at, self.place, counts, origin)
             return
         seen.counts = [max(a, b) for a, b in zip(seen.counts, counts, strict=True)]
         if seen.place != self.place:
             self.scan.shared.add(mid)
-            # a copy is written after the original; the same moment goes to the main transcript
-            seen.place = min((seen.at, seen.place[1] != MAIN, seen.place),
-                             (at, self.place[1] != MAIN, self.place))[2]
+            # a copy is written after the original, or marked as a fork's; then the main transcript goes first
+            _, _, _, seen.place, seen.origin = min(
+                (seen.at, bool(seen.origin), seen.place[1] != MAIN, seen.place, seen.origin),
+                (at, bool(origin), self.place[1] != MAIN, self.place, origin))
         seen.at = min(seen.at, at)
 
 
@@ -238,7 +265,7 @@ def _transcripts(root: Path) -> Iterator[tuple[Path, Place]]:
         yield path, (parts[1].removesuffix(".jsonl"), MAIN if len(parts) == 2 else SUBAGENT)
 
 
-def scan(root: Path) -> Scan:
+def scan(root: Path, now: datetime) -> Scan:
     """Every transcript under *root*. A line that can't be used is counted, one still being written (the last, with no
     line end) isn't; a file that can't be read is named and the rest are read."""
     out = Scan()
@@ -246,7 +273,7 @@ def scan(root: Path) -> Scan:
         info = out.sessions.setdefault(place[0], _Session())
         info.loop_dir |= bool(_LOOP_DIR.search(path.relative_to(root).parts[0]))
         name = str(path.relative_to(root))
-        reader = _Reader(out, place, info)
+        reader = _Reader(out, place, info, now)
         out.files += 1
         try:
             with path.open("rb") as fh:
@@ -287,7 +314,7 @@ def _repo(cwd: str, cache: dict[str, str]) -> str:
         return ""
     if cwd not in cache:
         path = Path(cwd)
-        while not path.is_dir() and path != path.parent:
+        while not os.path.isdir(path) and path != path.parent:  # Path.is_dir raises on a closed parent before 3.13
             path = path.parent
         try:
             url = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"], capture_output=True,
@@ -322,6 +349,12 @@ def _memory(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _kept(path: Path) -> bool:
+    """Whether the store holds any usage."""
+    with closing(_memory(path)) as conn:
+        return bool(conn.execute("SELECT EXISTS (SELECT 1 FROM usage)").fetchone()[0])
+
+
 def _put(conn: sqlite3.Connection, table: str, keys: dict[str, Any], values: dict[str, Any]) -> str:
     """Write one row; ``added``, ``updated`` or ``unchanged``."""
     where = " AND ".join(f"{k} = ?" for k in keys)
@@ -346,7 +379,9 @@ def _write(conn: sqlite3.Connection, found: Scan, own: set[str]) -> dict[str, An
     """Merge *found* into the store. Returns what changed."""
     settled = {m: at for m, *at in conn.execute("SELECT message, session, side, day FROM shared_message")}
     known = {r[0] for r in conn.execute("SELECT session FROM session")}
-    by_name = {s for s, i in found.sessions.items() if i.loop_dir} - own
+    # a project's folder spells "/" as "-": where the session's own directory is known, one of its names must match
+    by_name = {s for s, i in found.sessions.items()
+               if i.loop_dir and (not i.cwd or any(_LOOP_DIR.search(p) for p in Path(i.cwd).parts))} - own
     left_out = own | by_name
     for sid in known & left_out:  # recorded while the loop's session was still running
         for table in ("usage", "session", "session_pr"):
@@ -356,10 +391,13 @@ def _write(conn: sqlite3.Connection, found: Scan, own: set[str]) -> dict[str, An
     spans: dict[str, tuple[datetime, datetime]] = {}
     checked: dict[str, float] = {}  # our estimate of the messages Claude Code's own total covers
     for mid, m in found.messages.items():
-        sid, side, day = settled.get(mid) or (*m.place, m.at.date().isoformat())
-        if mid in found.shared:
+        gone = m.origin in known or m.origin in left_out  # only the copy was read: the original's row or the loop has it
+        place = (m.origin, MAIN) if gone else m.place
+        sid, side, day = settled.get(mid) or (*place, m.at.date().isoformat())
+        if m.origin or mid in found.shared:
             _put(conn, "shared_message", {"message": mid}, {"session": sid, "side": side, "day": day})
-        if sid in left_out:
+        # settled in a session that is neither here nor in the store: one left out by name, whose transcript is gone
+        if sid in left_out or (sid not in found.sessions and sid not in known):
             continue
         key = (sid, m.model, day, side)
         totals[key] = [a + b for a, b in zip(totals.get(key, [0] * len(COUNTS)), [1, *m.counts], strict=True)]
@@ -449,12 +487,12 @@ def _mark(conn: sqlite3.Connection, now: datetime, ok: bool, problems: dict[str,
 def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Path | None = None,
             ledger: str | Path | None = None, dry_run: bool = False, now: datetime | None = None) -> dict[str, Any]:
     """Read every transcript and merge it into the store, in one transaction. With *dry_run* the same steps run on a
-    copy in memory. ``ok`` is False when a transcript couldn't be read: the rest is kept, and the last good collection
-    stays the one before. Raises CollectError, writing only that it failed, when nothing can be collected."""
+    copy in memory. ``ok`` is False when a transcript couldn't be read, or new ones hold no answers: the rest is kept, and
+    the last good collection stays the one before. Raises CollectError, writing only that it failed, when nothing can be collected."""
     now, db = now or datetime.now(UTC), store_path(path)
     try:
-        found = scan(root or transcripts_root())
-        if not found.messages:
+        found = scan(root or transcripts_root(), now)
+        if not found.messages and (found.files or _kept(db)):  # neither: Claude Code isn't used on this host
             raise CollectError(f"no usage in {found.files} transcript(s) under {root or transcripts_root()}: none are "
                                "there, or their format changed")
         own = own_sessions(output_dir, ledger)
@@ -468,11 +506,14 @@ def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Pat
         changed = _write(conn, found, own)
         gaps = _gaps(conn, now)
         unpriced = [m for (m,) in conn.execute("SELECT DISTINCT model FROM usage WHERE est_usd IS NULL ORDER BY model")]
-        ok = not found.unreadable
-        _mark(conn, now, ok, {"unreadable": len(found.unreadable), "malformed": found.malformed.total(),
+        # transcripts still grow but nothing new in them is an answer: their format changed
+        silent = found.last_line is not None and (
+            found.last_answer is None or found.last_line - found.last_answer > timedelta(days=STALE_DAYS))
+        ok = not found.unreadable and not silent
+        _mark(conn, now, ok, {"unreadable": len(found.unreadable), "malformed": found.malformed.total(), "silent": int(silent),
                               "unpriced": unpriced, "gaps": len(gaps)})
         return {"ok": ok, "dry_run": dry_run, "store": str(db.resolve()), "files": found.files, **changed,
-                "unreadable": found.unreadable, "malformed": dict(found.malformed), "unpriced": unpriced, "gaps": gaps,
+                "unreadable": found.unreadable, "silent": silent, "malformed": dict(found.malformed), "unpriced": unpriced, "gaps": gaps,
                 "totals": _totals(conn)}
 
 
@@ -484,8 +525,8 @@ def lines(rep: dict[str, Any]) -> list[str]:
            f"{r.get('unchanged', 0)} unchanged",
            f"Left out: {rep['loop_sessions']} sessions the ledger or the pack loop's logs name, {rep['loop_by_name']} "
            f"more by the loop's worktree name; {rep['dropped']} recorded earlier removed",
-           f"In the store: {t['sessions']} sessions ({t['sessions_no_repo']} with no known repo), {t['first_day']} to "
-           f"{t['last_day']}, ${t['est_usd']:,.2f} at API list prices (an estimate, not a bill)"]
+           f"In the store: {t['sessions']} sessions ({t['sessions_no_repo']} with no known repo), {t['first_day'] or '-'} to "
+           f"{t['last_day'] or '-'}, ${t['est_usd']:,.2f} at API list prices (an estimate, not a bill)"]
     out += [f"  {side:9s} {s['messages']:>9,} messages  {s['input']:>13,} in  {s['output']:>13,} out  "
             f"{s['cache_write']:>15,} cache write ({s['cache_write_1h']:,} 1h)  {s['cache_read']:>17,} cache read  "
             f"${s['est_usd']:,.2f}" for side, s in t["sides"].items()]
@@ -497,6 +538,8 @@ def lines(rep: dict[str, Any]) -> list[str]:
     out += [f"GAP {g['session']}: ${g['est_usd']:,.2f} here, ${g['claude_usd']:,.2f} by Claude Code" for g in rep["gaps"]]
     out += [f"NO PRICE {m}: add it to auditor/spend_ledger.py PRICES" for m in rep["unpriced"]]
     out += [f"MALFORMED {name}: {n} line(s) not counted" for name, n in rep["malformed"].items()]
+    if rep["silent"]:
+        out.append(f"SILENT: over {STALE_DAYS:g} days of new transcript lines hold no answer; their format may have changed")
     out += [f"UNREADABLE {name}" for name in rep["unreadable"]]
     return out
 
@@ -524,7 +567,7 @@ def health(*, path: str | Path | None = None, root: Path | None = None, now: dat
                 "next_step": f"Move it aside only if it can't be repaired, then {run}", "alert_key": "store"}
     what = problems.get("error") or ", ".join(
         [f"{problems[k]} {label}" for k, label in (("unreadable", "transcript(s) unreadable"), ("malformed", "line(s) "
-         "not counted"), ("gaps", "session(s) far from Claude Code's own total")) if problems.get(k)]
+         "not counted"), ("silent", "sign that the transcripts' format changed (new lines, no answers)"), ("gaps", "session(s) far from Claude Code's own total")) if problems.get(k)]
         + [f"no price for {m}" for m in problems.get("unpriced") or []])
     if last is None or now - last > timedelta(days=STALE_DAYS):
         return {"name": name, "status": "fail", "alert_key": "stale",
