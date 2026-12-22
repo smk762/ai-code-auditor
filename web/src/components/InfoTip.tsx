@@ -71,14 +71,20 @@ export function InfoTip({ term, label, children }: Props) {
   return (
     <span className="infotip" ref={wrap}
       onMouseEnter={() => { stay(); setOpen((o) => o || "peek"); }}
-      onMouseLeave={() => { stay(); leaving.current = setTimeout(() => setOpen((o) => (o === "peek" ? false : o)), LEAVE_MS); }}>
+      onMouseLeave={() => {
+        stay();
+        // a tip shown for the keyboard stays while its icon has the focus, wherever the pointer goes
+        leaving.current = setTimeout(() => setOpen((o) => (o === "peek" && document.activeElement !== button.current ? false : o)), LEAVE_MS);
+      }}>
       <button type="button" ref={button} aria-label={label ?? (term ? `About ${termName(term)}` : "About this")} aria-describedby={id}
         onFocus={() => setOpen((o) => o || "peek")}
-        onBlur={() => setOpen(false)}
+        // a press on the tip's own text takes the focus off the icon: the tip stays, so its text can be selected
+        onBlur={(e) => { if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}
         onClick={(e) => { e.stopPropagation(); stay(); setOpen((o) => (o === "kept" ? false : "kept")); }}>
         <Info size={13} strokeWidth={2} aria-hidden="true" />
       </button>
-      <span role="tooltip" id={id} popover="manual" ref={tip}>{term ? define(term) : children}</span>
+      <span role="tooltip" id={id} popover="manual" ref={tip} tabIndex={-1}
+        onBlur={(e) => { if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}>{term ? define(term) : children}</span>
     </span>
   );
 }

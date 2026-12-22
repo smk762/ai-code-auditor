@@ -114,6 +114,26 @@ test.describe("info tips", () => {
     await expect(page.getByRole("button", { name: /small marks/i })).toHaveCount(2); // the heading and its tip: the arrow is no third name
   });
 
+  test("stay open while their own text is pressed, and while the keyboard is on the icon", async ({ page }) => {
+    await page.goto("/ui/kit");
+    const icon = page.getByRole("button", { name: "About this example", exact: true });
+    await icon.click(); // kept open
+    const text = tip(page, /^Like this one/);
+    await text.click(); // a press on the text, as when selecting it
+    await expect(text).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await icon.focus(); // shown for the keyboard
+    await expect(text).toBeVisible();
+    await icon.hover();
+    await page.mouse.move(0, 0); // the pointer passes over and leaves
+    await page.waitForTimeout(400);
+    await expect(text).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+
   test("charts in rows share one table, and the value axes take the same room", async ({ page }) => {
     await page.goto("/ui/kit");
     const rows = card(page, "Charts in rows");
