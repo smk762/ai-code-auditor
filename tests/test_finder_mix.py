@@ -3,6 +3,7 @@ providers' HTTP and SDK calls are fakes, and every one of them is recorded."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -132,6 +133,9 @@ def world(tmp_path: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_
         monkeypatch.setenv(var, val)
     for var in job_models.env_names(PLAN):
         monkeypatch.delenv(var, raising=False)
+    # the id holds the path, and pytest's temp directory would deal every run differently
+    unit_key = br.unit_key
+    monkeypatch.setattr(br, "unit_key", lambda u: unit_key(replace(u, file_path=Path(u.file_path).name)))
     monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
     monkeypatch.setattr("auditor.repo_auditor.build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr("auditor.repo_auditor.run_static_checks", lambda *a: [])
