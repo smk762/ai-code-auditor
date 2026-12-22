@@ -140,10 +140,13 @@ def _write(output_dir: str | Path, session: str, suffix: str, lines: Iterable[st
 def _subagents(path: Path) -> list[Path]:
     """The transcripts of the subagents the session at *path* started (``<session>/subagents/``). A boxed session
     wrote that dir: one that resolves outside it (a symlink) is someone else's file, never read."""
+    parent = path.parent.resolve()
     try:
-        session_dir = safe_join(path.parent.resolve(), path.stem, label="session dir")
+        session_dir = safe_join(parent, path.stem, label="session dir")
         base = safe_join(session_dir, "subagents", label="subagents dir")
     except PathRefused:
+        return []
+    if session_dir != parent / path.stem or base != session_dir / "subagents":
         return []
     return [p for p in sorted(base.glob("agent-*.jsonl")) if p.resolve() == p and p.is_file()]
 

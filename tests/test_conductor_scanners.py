@@ -205,3 +205,19 @@ def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path:
     with pytest.raises(PathRefused):
         sc.run_scanners(tmp_path, out_dir)
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_run_scanners_refuses_intra_dir_symlink_without_deleting_target(tmp_path: Path) -> None:
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    keep = out_dir / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    (out_dir / "exit-codes.txt").symlink_to(keep)
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, out_dir)
+    assert keep.read_text(encoding="utf-8") == "keep"

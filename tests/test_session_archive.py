@@ -212,3 +212,23 @@ def test_save_transcript_does_not_read_sibling_subagents_for_dot_stem(
     with caplog.at_level(logging.WARNING, logger="auditor.session_archive"):
         session_archive.save_transcript(tmp_path / "out", src)
     assert "is over 20 bytes" not in caplog.text
+
+
+def test_save_transcript_does_not_follow_symlinked_session_or_subagents_dir(tmp_path: Path) -> None:
+    other_subs = tmp_path / "other-session" / "subagents"
+    other_subs.mkdir(parents=True)
+    (other_subs / "agent-other.jsonl").write_text('{"n": 99}\n', encoding="utf-8")
+
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text('{"n": 1}\n', encoding="utf-8")
+    (tmp_path / SID).symlink_to(tmp_path / "other-session")
+    name = session_archive.save_transcript(tmp_path / "out1", src)
+    assert [r["n"] for r in _read(tmp_path / "out1" / "pack_loop" / "transcripts" / name)] == [1]
+
+    (tmp_path / SID).unlink()
+    inner = tmp_path / SID / "real_sub"
+    inner.mkdir(parents=True)
+    (inner / "agent-inner.jsonl").write_text('{"n": 88}\n', encoding="utf-8")
+    (tmp_path / SID / "subagents").symlink_to(inner)
+    name2 = session_archive.save_transcript(tmp_path / "out2", src)
+    assert [r["n"] for r in _read(tmp_path / "out2" / "pack_loop" / "transcripts" / name2)] == [1]
