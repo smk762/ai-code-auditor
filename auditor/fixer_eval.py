@@ -29,6 +29,7 @@ import json
 import logging
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -392,11 +393,14 @@ ARMS = ("A0", "A1")
 
 
 def prompt(task: Task, arm: str, *, python: str, checker: str = "") -> str:
-    """A0: the plain bug report. A1: the full brief plus the evidence bar, with *checker* to run it offline."""
-    where = f"cd {task.project} && " if task.project else ""
+    """A0: the plain bug report. A1: the full brief plus the evidence bar, with *checker* to run it offline.
+
+    The project (a directory name from the scanned repo) and the interpreter are quoted for the shell the fixer runs
+    them in; *checker* is already a command line, the caller's own."""
+    where = f"cd {shlex.quote(task.project)} && " if task.project else ""
     p = (f"Fix this bug in the repository in the current directory.\n\nFile: {task.path}\nTitle: {task.title}\n\n"
          f"{task.description}\n\nAdd or update a test that shows the bug, and keep the change scoped to it. There is "
-         f"no internet access and nothing can be installed. Run tests with:\n  {where}PYTHONPATH=src:. {python} -m pytest "
+         f"no internet access and nothing can be installed. Run tests with:\n  {where}PYTHONPATH=src:. {shlex.quote(python)} -m pytest "
          "-q <files>\nWhen you are done, say whether the bug is fixed.")
     if arm == "A1":
         p += (f"\n\nRecommendation from the audit: {task.recommendation}\n\nAcceptance: a test from your change must "

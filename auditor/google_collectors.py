@@ -50,6 +50,7 @@ OVERLAP_S = 900
 FIRST_READ_S = DAY
 MAX_READ_S = 7 * DAY  # after a longer gap the minutes before it are lost
 AGY_TIMEOUT_S = 30
+_END_OF_1970 = datetime(1971, 1, 1, tzinfo=UTC).timestamp()
 GEMINI = "generativelanguage.googleapis.com"
 # [domain:]project.dataset.table: it goes into the query's text, where a parameter can't name a table
 _TABLE = re.compile(r"(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,61}[a-z0-9]\.\w{1,1024}\.[\w-]{1,1024}")
@@ -273,7 +274,9 @@ def _reset(text: Any) -> float | None:
     except ValueError as exc:
         raise SourceError("agy usage: a reset time that isn't a date") from exc
     ts = (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
-    return ts if ts > 0 else None
+    # Compared to the end of 1970, not to 0: the sentinel written with an offset (1970-01-01T00:00:00-05:00) is hours
+    # after the epoch.
+    return ts if ts >= _END_OF_1970 else None
 
 
 def parse_agy(text: str) -> list[QuotaRow]:
