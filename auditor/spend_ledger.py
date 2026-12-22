@@ -53,8 +53,10 @@ from auditor.providers import free_tier, model_name_of, provider_of
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
 PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-6": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-sonnet-5": (2.00, 10.00),  # the previous Sonnet; reads at the default 0.1x
+    "claude-opus-5-6": (4.00, 20.00),
     "claude-opus-5-5": (4.00, 20.00),
     "claude-opus-5": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
@@ -87,7 +89,9 @@ PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {
 # wiki: generated repo wiki (ai-code-auditor#8), ~$20-30/mo with incremental rebuilds
 # classes: LLM finding classifier (#53); evals + backfill approved up to $5 on 2026-11-16
 CACHE_READ_MULT: dict[str, float] = {
+    "claude-sonnet-5-6": 0.05,
     "claude-sonnet-5-5": 0.05,
+    "claude-opus-5-6": 0.05,
     "claude-opus-5-5": 0.05,
     "claude-fable-5-2": 0.025,
     # xAI's /v1/language-models listing (cached 0.50 of 2.00 per 1M): checked on 2026-12-09 against the

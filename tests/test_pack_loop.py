@@ -639,7 +639,7 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(t
 
     res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
                             view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
-    assert sorted(sessions) == [("u/2", "red", pack_loop.MODEL, 1, None),
+    assert sorted(sessions) == [("u/2", "red", pack_loop.UNRECORDED_MODEL, 1, None),  # no model recorded
                                 ("u/5", "review", "gemini/gemini-4-neon", 0, 1)]
     assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending",
                                               "u/5": "review"}
@@ -720,7 +720,7 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
     opus = {"sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}  # lines from before tiers ran on Opus
     assert s["last"]["preflight"] == []
-    assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.MODEL: opus},
+    assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.UNRECORDED_MODEL: opus},
                           "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
@@ -864,8 +864,8 @@ def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
 
 
 def test_each_model_signs_as_its_own_agent():
-    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.5"
-    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.5"
+    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.6"
+    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.6"
     assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
 
 
@@ -904,7 +904,7 @@ def test_a_refused_pack_session_is_on_its_line(tmp_path, monkeypatch):
 def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch):
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM", title="Off-by-one in the page count"))
     assert seen["model"] == o.model == pack_loop.SONNET and o.tier == "sonnet"
-    assert '"claude-code:claude-sonnet-5.5"' in seen["prompt"]
+    assert '"claude-code:claude-sonnet-5.6"' in seen["prompt"]
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM"), model="claude-x-1-0")
     assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
 
@@ -960,7 +960,7 @@ def test_a_ci_fix_runs_on_the_model_that_opened_the_pr(tmp_path):
         return r
 
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
-    assert used == {"u/h": pack_loop.HAIKU, "u/old": pack_loop.MODEL}  # a PR from before tiers: Opus, as it was
+    assert used == {"u/h": pack_loop.HAIKU, "u/old": pack_loop.UNRECORDED_MODEL}  # a PR from before tiers: the Opus it was
 
 
 def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
@@ -1087,7 +1087,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
         return cmd, env, env[agent_tokens.ENV_VAR]
 
     cmd, env, tok = session(pack_loop.SONNET)
-    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
+    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.6", "work")
     assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
@@ -1100,10 +1100,21 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]
-    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.5"
+    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.6"
     agent_tokens.revoke(sha_prefix=agent_tokens.digest(tok))  # a person cut it off: the next session gets a new one
     fresh = session(pack_loop.SONNET)[2]
     assert fresh != tok and agent_tokens.resolve(fresh).scope == "work"
+
+
+def test_a_session_inherits_no_other_agents_suite_line():
+    """The suite file is loaded into the loop's env, agent token lines included: a session keeps only its own."""
+    from auditor import agent_tokens
+
+    lines = {**dict.fromkeys(agent_tokens.SUITE_TOKEN_VARS, "another-agents"),
+             "AUDIT_WORK_CLAUDE_CODE_CLAUDE_7": "unlisted", "AUDIT_ADMIN_CLAUDE_CODE_CLAUDE_OPUS_5_5": "admin"}
+    env = pack_loop.session_env({"PATH": "/bin", "AUDIT_API_PORT": "8765", **lines}, agent_token="its-own")
+    assert not set(lines) & set(env) and env[agent_tokens.ENV_VAR] == "its-own"
+    assert env["PATH"] == "/bin" and env["AUDIT_API_PORT"] == "8765"  # only the token lines go
 
 
 def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypatch):
@@ -1113,7 +1124,7 @@ def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypa
     agent_tokens.path().write_text("tokens: [unclosed")  # can't mint into a file it can't read
     monkeypatch.setattr(pack_loop, "_run_group", lambda *a, **kw: pytest.fail("a session started without a token"))
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")
-    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.5")
+    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.6")
 
 
 def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(tmp_path, monkeypatch):

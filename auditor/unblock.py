@@ -103,7 +103,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
             continue
         if not _PR_URL.match(str(url)) or url in done:
             continue
-        model = str(p.get("model") or "") or pack_loop.MODEL
+        model = str(p.get("model") or "") or pack_loop.UNRECORDED_MODEL
         # one the scanner took on (pr_scanner.adopt) keeps the author and source it was registered with
         got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url),
                     "author": str(p.get("author") or "") or session_agent(model), "model": model,

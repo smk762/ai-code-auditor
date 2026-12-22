@@ -71,7 +71,7 @@ def provider_errors(output_dir: str | Path, *, days: int = DAYS, now: datetime |
     """``providers`` (sessions, how many ended in an error, how many at a limit) and ``signatures``, the latest first:
     the masked text, the models, how often, on how many nights, first and last seen. ``started`` is false for an error
     before the model was asked anything. ``new``: first seen on the loop's latest day, with earlier days on record."""
-    from auditor.pack_loop import MODEL
+    from auditor.pack_loop import UNRECORDED_MODEL
 
     today = (now or datetime.now(UTC)).date()
     rows = _rows(Path(output_dir), (today - timedelta(days=days - 1)).isoformat(), today.isoformat())
@@ -80,7 +80,7 @@ def provider_errors(output_dir: str | Path, *, days: int = DAYS, now: datetime |
     providers: dict[str, dict[str, Any]] = {}
     found: dict[tuple[str, str, bool], dict[str, Any]] = {}
     for day, row in rows:
-        model = str(row.get("model") or MODEL)
+        model = str(row.get("model") or UNRECORDED_MODEL)
         pid = account_of(model)
         label = BY_ID[pid].label
         p = providers.setdefault(pid, {"id": pid, "label": label, "sessions": 0, "errors": 0, "at_limit": 0})

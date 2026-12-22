@@ -159,7 +159,7 @@ def test_the_two_spellings_are_one_agent() -> None:
     assert trailers.agent_id("claude-code", "claude-opus-5-5") == CC
     assert trailers.agents(f"Fix\n\nAgent: {CC_DASH}") == [CC]  # the trailer an interactive session wrote
     assert trailers.render(Path("/nonexistent"), [], agent=CC_DASH) == f"Agent: {CC}"  # and pr-summary writes now
-    assert pack_loop.agent_for(pack_loop.MODEL) == CC
+    assert pack_loop.agent_for("claude-opus-5-5") == CC
     assert trailers.agent_id("conductor", "anthropic/claude-sonnet-4-20250514") == "conductor:claude-sonnet-4-20250514"
     # old rows and records read canonically: a dashed run and a dotted run on one diff are one agent, not two
     merged = BEGAN + timedelta(days=1)
