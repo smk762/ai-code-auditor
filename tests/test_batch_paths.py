@@ -6,7 +6,8 @@ wrappers that end in one: ``LLMClient``, ``OutsideClient``, ``conductor.llm.comp
 ``run_worker``, the eval scripts' ``call`` / ``call_with_mirror``) is listed in ``SYNC_CALLERS`` with why it is not
 batched. A new one fails here: route it through the batch path (``wiki.batch.Runner``, which the wiki, the
 classifier, the recurrence judge and the eval scripts share, or the scan's ``auditor/batch_review.py``), or list it
-with its reason. A listed site that is gone fails too, so the list stays the inventory.
+with its reason. A listed site that is gone fails too, so the list stays the inventory. A file that does not
+parse is recorded as ``path::<unparsed>`` and fails here as well: dropping it would hide a new single-shot call.
 
 Raw HTTP senders (``auditor/fix_loop.py``'s and ``auditor/fixer_proxy.py``'s tool loops, ``outside_models``' own
 post) are not matched by call name; a new single-shot sender written as a bare ``requests.post`` is left to review.
@@ -90,8 +91,9 @@ SYNC_CALLERS: dict[str, str] = {
 def call_sites(root: Path | None = None) -> dict[str, set[str]]:
     """``path::function`` -> the model senders it calls.
 
-    A file that is not UTF-8, or not valid Python, is recorded under ``<unparsed>`` and skipped. One file
-    mid-edit must not abort the inventory of the rest.
+    A file that is not UTF-8, or not valid Python, is recorded under ``<unparsed>`` and the scan continues,
+    so one file mid-edit does not abort the inventory of the rest. The batch guard fails on that record:
+    an unread file cannot be verified as batched or sync.
     """
     found: dict[str, set[str]] = {}
     base = ROOT if root is None else root
@@ -135,11 +137,33 @@ def _sender(f: ast.expr) -> str | None:
 
 
 def test_every_model_call_site_is_batched_or_names_why_it_is_sync() -> None:
-    new = {site: sorted(what) for site, what in call_sites().items()
-           if site not in SYNC_CALLERS and not site.endswith("::<unparsed>")}
+    sites = call_sites()
+    # Empty, or an explicit allowlist with a reason. Never dropped: a file the parser cannot read cannot
+    # be verified as batched or sync, so a new single-shot call in it would otherwise go unnoticed.
+    unparsed = {site: sorted(what) for site, what in sites.items() if site.endswith("::<unparsed>")}
+    new = {site: sorted(what) for site, what in sites.items() if site not in SYNC_CALLERS and site not in unparsed}
+    assert not unparsed, (
+        f"files the parser could not read, so their model calls cannot be verified as batched or sync: {unparsed}. "
+        "Fix the syntax or encoding; an unparsed file is not an allowlisted exception")
     assert not new, (
         f"model calls outside the batch path: {new}. A single-shot call nobody waits on goes through "
         "wiki.batch.Runner (or auditor/batch_review.py for the scan); otherwise list it in SYNC_CALLERS with why")
+
+
+def test_unparsed_call_sites_fail_the_batch_guard(monkeypatch) -> None:
+    """A site call_sites cannot attribute must fail the guard, not vanish from it."""
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "call_sites",
+        lambda root=None: {"auditor/mid_edit.py::<unparsed>": {"SyntaxError"}},
+    )
+    raised = False
+    try:
+        test_every_model_call_site_is_batched_or_names_why_it_is_sync()
+    except AssertionError as exc:
+        raised = True
+        assert "::<unparsed>" in str(exc), exc
+    assert raised, "unparsed call sites were silently excluded from the batch guard"
 
 
 def test_the_listed_sync_call_sites_still_exist() -> None:
