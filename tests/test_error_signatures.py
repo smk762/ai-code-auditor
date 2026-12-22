@@ -475,6 +475,49 @@ def test_a_notice_that_fails_or_reaches_nobody_still_logs(tmp_path: Path) -> Non
     assert [r["session"] for r in es.read(tmp_path)] == ["s1", "s2"], "appended, and the bad lines skipped"
 
 
+def test_a_notice_that_reached_nobody_is_tried_again_by_the_next_session(tmp_path: Path) -> None:
+    """A webhook that was down when the signature first showed costs the notice a session, not the whole window."""
+    def boom(_status: dict[str, Any]) -> None:
+        raise OSError("down")
+
+    told: list[dict[str, Any]] = []
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / es.LOG_NAME).write_text("")
+    err = "session ended on error: KeyError: 'choices'"
+    for session, down in (("s1", boom), ("s2", lambda s: [{"sent": False}]), ("s3", lambda s: [])):
+        (row,) = es.observe(tmp_path, _row(session, err), notify=down)
+        assert row["new"] and row["unsent"], session
+    (row,) = es.observe(tmp_path, _row("s4", err), notify=told.append)
+    assert len(told) == 1 and told[0]["session"] == "s4" and row["new"] and "unsent" not in row
+    (row,) = es.observe(tmp_path, _row("s5", err), notify=told.append)
+    assert len(told) == 1 and "new" not in row, "told once it got out: known from then on"
+
+
+def test_a_night_tries_a_notice_that_reaches_nobody_at_most_so_many_times(tmp_path: Path) -> None:
+    tries: list[dict[str, Any]] = []
+    told: list[dict[str, Any]] = []
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / es.LOG_NAME).write_text("")
+    err = "session ended on error: KeyError: 'choices'"
+    for i in range(es.MAX_NOTICES + 3):
+        es.observe(tmp_path, _row(f"s{i}", err), notify=lambda s: tries.append(s) or [])
+    assert len(tries) == es.MAX_NOTICES, "a webhook that stays down is not asked once per failing session"
+    es.observe(tmp_path, _row("next", err, night="2026-12-23"), notify=told.append)
+    assert len(told) == 1, "still new the night after: the sessions past the night's cap didn't make it known"
+
+
+def test_a_session_from_the_night_before_that_ends_later_is_not_told_again(tmp_path: Path) -> None:
+    """Sessions are logged as they end: one that started before midnight (UTC) can end after one that started
+    after it, and what the later night's session was told is known to it."""
+    told: list[dict[str, Any]] = []
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / es.LOG_NAME).write_text("")
+    err = "session ended on error: KeyError: 'choices'"
+    es.observe(tmp_path, _row("after-midnight", err, night="2026-12-22"), notify=told.append)
+    es.observe(tmp_path, _row("before-midnight", err, night="2026-12-21"), notify=told.append)
+    assert [s["session"] for s in told] == ["after-midnight"]
+
+
 def test_an_end_at_the_sessions_own_limit_is_no_error(tmp_path: Path) -> None:
     """As on the night page: the provider answered as it should. A CI-fix line has no ``subtype`` to say so."""
     capped = {"session_id": "s", "is_error": True, "error": "session ended on turns: 30 turns"}

@@ -21,7 +21,8 @@ half, with no model:
   provider hasn't shown in the last :data:`WINDOW_DAYS` days: the provider, the signature, the session and its trace.
   That is after the first session that shows it, so before the run gives up on the provider. At most
   :data:`MAX_NOTICES` a provider and night; the first call on a host with no log yet reads the run logs and traces
-  already there and tells nothing.
+  already there and tells nothing. A notice no status webhook took leaves its signature new (the row says
+  ``unsent``), so the provider's next session that shows it tries again.
 - :func:`night_counts` is a night's table, read leniently: per provider, the sessions, those that ended in an error,
   and each signature's count (``ai-audit error-signatures``).
 
@@ -249,10 +250,26 @@ def _send(status: dict[str, Any], notify: Callable[[dict[str, Any]], Any] | None
     return any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
 
 
+def _notice(provider: str, model: str, session: str, tell: list[dict[str, Any]]) -> dict[str, Any]:
+    """The status webhooks' ``notice`` of the signatures in *tell*, all one session's."""
+    who = provider or "an unknown provider"
+    one = (f"{who}: {len(tell)} new error signature(s) in the pack loop's sessions (not seen in "
+           f"{WINDOW_DAYS} days): {tell[0]['signature']}")
+    lines = [f"- [{r['kind']}] {r['signature']} (x{r['n']})" for r in tell]
+    where = f"session {session or '?'} ({model or '?'}), trace {REPORT_DIR}/{TRACE_DIR}/{session}.json"
+    return {"type": "pack_loop_error_signature", "source": "ai-code-auditor", "severity": "notice",
+            "requires_ack": False, "quiet_exempt": False,
+            "started_at": datetime.now(UTC).isoformat(timespec="seconds"), "summary_one_liner": one[:300],
+            "summary": "\n".join([one, *lines, where]), "provider": provider, "model": model,
+            "session": session, "signatures": [{k: r[k] for k in ("kind", "signature", "n")} for r in tell]}
+
+
 def observe(output_dir: str | Path, row: dict[str, Any], *,
             notify: Callable[[dict[str, Any]], Any] | None = None) -> list[dict[str, Any]]:
     """Log one session's signatures and tell the status webhooks of each its provider hasn't shown in
-    :data:`WINDOW_DAYS` days. *row* is the session's run-log line. The rows written; those told carry ``new``."""
+    :data:`WINDOW_DAYS` days. *row* is the session's run-log line. The rows written; those it set out to tell carry
+    ``new``, and ``unsent`` too when no status webhook took the notice: the signature then stays new, and the
+    provider's next session that shows it tries again (each try counts toward :data:`MAX_NOTICES`)."""
     out = Path(output_dir)
     if not _ran(row):
         return []
@@ -264,30 +281,30 @@ def observe(output_dir: str | Path, row: dict[str, Any], *,
             return []
         night, provider = mine[0]["night"], mine[0]["provider"]
         since = _since(night)
-        past = [r for r in read(out) if r.get("provider") == provider and since <= r["night"] <= night]
-        known = {(r.get("kind"), r["signature"]) for r in past}
-        told = len({(r.get("kind"), r["signature"]) for r in past if r.get("new") and r["night"] == night})
+        # no later bound: a session that started the night before and ends after one that started tonight still
+        # finds what that one was told
+        past = [r for r in read(out) if r.get("provider") == provider and since <= r["night"]]
+        unsent: set[tuple[Any, str]] = set()
+        for r in past:  # in the log's order: a notice that got out settles an earlier one that didn't
+            if r.get("new"):
+                (unsent.add if r.get("unsent") else unsent.discard)((r.get("kind"), r["signature"]))
+        known = {(r.get("kind"), r["signature"]) for r in past} - unsent
+        told = sum(1 for r in past if r.get("new") and r["night"] == night)
         fresh = [r for r in mine if r["kind"] in TOLD and (r["kind"], r["signature"]) not in known]
         tell = fresh[:max(0, MAX_NOTICES - told)]
         for r in tell:
             r["new"] = True
+        # sent before the rows are written, so a row says whether its notice got out, and under the lock, so no
+        # other session tells the same signature meanwhile (a notice waits at most the webhooks' timeout)
+        if tell and not _send(_notice(provider, mine[0]["model"], session, tell), notify):
+            for r in tell:
+                r["unsent"] = True
+            logger.warning("error signatures: the notice reached no status webhook, so the next session that shows "
+                           "it tries again: %s: %s", provider or "an unknown provider", tell[0]["signature"])
         _append(out, mine)
     if len(fresh) > len(tell):
         logger.warning("error signatures: %d more new signature(s) for %s on %s not told (%d a night)",
                        len(fresh) - len(tell), provider or "an unknown provider", night, MAX_NOTICES)
-    if tell:
-        who = provider or "an unknown provider"
-        one = (f"{who}: {len(tell)} new error signature(s) in the pack loop's sessions (not seen in "
-               f"{WINDOW_DAYS} days): {tell[0]['signature']}")
-        lines = [f"- [{r['kind']}] {r['signature']} (x{r['n']})" for r in tell]
-        where = f"session {session or '?'} ({mine[0]['model'] or '?'}), trace {REPORT_DIR}/{TRACE_DIR}/{session}.json"
-        if not _send({"type": "pack_loop_error_signature", "source": "ai-code-auditor", "severity": "notice",
-                      "requires_ack": False, "quiet_exempt": False,
-                      "started_at": datetime.now(UTC).isoformat(timespec="seconds"), "summary_one_liner": one[:300],
-                      "summary": "\n".join([one, *lines, where]), "provider": provider, "model": mine[0]["model"],
-                      "session": session, "signatures": [{k: r[k] for k in ("kind", "signature", "n")} for r in tell]},
-                     notify):
-            logger.warning("error signatures: the notice reached no status webhook: %s", one)
     return mine
 
 
