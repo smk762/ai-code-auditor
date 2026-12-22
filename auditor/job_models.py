@@ -8,7 +8,11 @@ A pinned model switches the job's mix off, and :attr:`Plan.source` says so.
 the date, the order of the items or what the others got. An item the dealt model may not see (*blocked*, a repo that
 hasn't opted in to outside models) is dealt again, by a second hash, between the models that may see it, in proportion
 to their shares. The deal keeps both models and the reason, so a comparison can leave those items out: the outside
-models never had a chance at them. A model that is out of budget or failing is no reason to deal again. Its items wait.
+models never had a chance at them.
+
+A model that is out for the night (``auditor/model_outage.py``) hands the items it can't do to the others
+(:func:`delegate`): a third hash, between the models that are not out and may see the item, in proportion to their
+shares. The first deal stands, so the item goes to its own model again the next time.
 
 A code unit's id in a deal is :func:`auditor.llm_cache.unit_key`: its repo, its path in the repo, its symbol and its
 normalised code. Not the model, the effort or the prompt, so a prompt change doesn't move a unit to another model, nor
@@ -29,6 +33,7 @@ from auditor.model_registry import Mix
 
 CONFIG = "config/models.yaml"
 REDEAL = "may-see"  # the second deal's salt is "<salt>:may-see"
+DELEGATE = "delegate"
 NOT_OPTED_IN = "not_opted_in"
 
 
@@ -91,6 +96,17 @@ class Dealt:
     second_point: float | None = None
 
 
+def _among(mix: Mix, key: str, salt: str, may: Callable[[str], bool]) -> tuple[str, float] | None:
+    """The model that *key*'s point under *salt* gives it between those that *may* take it, by their relative shares, and
+    the point. None when none may."""
+    able = [a for a in mix.arms if may(a.model)]
+    if not able:
+        return None
+    p = hash_deal.point(salt, key)
+    i = hash_deal.band([a.share_pct for a in able], p / 100 * sum(a.share_pct for a in able))
+    return able[-1 if i is None else i].model, p
+
+
 def deal(mix: Mix, key: str, blocked: Callable[[str], str] | None = None) -> Dealt:
     """The model of *mix* that takes *key*. *blocked* says why a model may never see this item, or ""."""
     p = hash_deal.point(mix.salt, key)
@@ -100,12 +116,17 @@ def deal(mix: Mix, key: str, blocked: Callable[[str], str] | None = None) -> Dea
     why = blocked(first) if blocked else ""
     if not why or blocked is None:
         return Dealt(first, first, p)
-    able = [a for a in mix.arms if not blocked(a.model)]
-    if not able:
+    second = _among(mix, key, f"{mix.salt}:{REDEAL}", lambda m: not blocked(m))
+    if second is None:
         raise ValueError(f"no model of the {mix.name} mix may see this item ({why})")
-    p2 = hash_deal.point(f"{mix.salt}:{REDEAL}", key)
-    j = hash_deal.band([a.share_pct for a in able], p2 / 100 * sum(a.share_pct for a in able))
-    return Dealt(able[-1 if j is None else j].model, first, p, why, p2)
+    return Dealt(second[0], first, p, why, second[1])
+
+
+def delegate(mix: Mix, key: str, usable: Callable[[str], bool]) -> str | None:
+    """The model that takes *key* over from one that is out. *usable*: it is not out, and may see the item. None: nobody
+    is left."""
+    got = _among(mix, key, f"{mix.salt}:{DELEGATE}", usable)
+    return got[0] if got else None
 
 
 def deal_in_turn(mix: Mix, keys: list[tuple[str, Callable[[str], str]]], turns: dict[str, int]) -> list[Dealt]:
@@ -116,12 +137,10 @@ def deal_in_turn(mix: Mix, keys: list[tuple[str, Callable[[str], str]]], turns: 
     out = []
     for key, blocked in keys:
         least = min((had[m] for m in mix.models if not blocked(m)), default=0)
-        waiting = Mix(mix.name, mix.salt, tuple(a for a in mix.arms if had[a.model] == least and not blocked(a.model)))
-        if not waiting.arms:
+        got = _among(mix, key, mix.salt, lambda m: had[m] == least and not blocked(m))
+        if got is None:
             raise ValueError(f"no model of the {mix.name} mix may see {key}")
-        p = hash_deal.point(mix.salt, key)
-        i = hash_deal.band([a.share_pct for a in waiting.arms], p / 100 * sum(a.share_pct for a in waiting.arms))
-        model = waiting.arms[-1 if i is None else i].model
+        model, p = got
         had[model] += 1
         out.append(Dealt(model, model, p))
     return out

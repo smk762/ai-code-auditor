@@ -71,12 +71,16 @@ def find(cache: ReviewCache, unit: CodeUnit, reviewers: Sequence[Reviewer], inst
 
 # ── what an outside provider may spend a night ───────────────────────────────
 
-def night_left(provider: str, lane: str) -> float:
-    """USD *provider*'s reviewers may still spend tonight: ``spend.finder_night_usd`` less what the lane spent and
-    holds with it in the last 12 hours. Its monthly cap and the lane's bind too (``SpendLedger.remaining``)."""
+NIGHT_S = 12 * 3600
+
+
+def night_left(provider: str, lane: str, *, earlier: Sequence[str] = ()) -> float:
+    """USD *provider*'s reviewers may still spend tonight: ``spend.finder_night_usd`` less what the lane spent with it
+    in the last 12 hours and what it holds, *earlier* aside: the holds of an earlier night's batches, which were that
+    night's spend. Its monthly cap and the lane's bind too, and count those (``SpendLedger.remaining``)."""
     cap = limits.usd(f"spend.finder_night_usd.{provider}")
     if cap is None:
         return 0.0
     ledger = get_ledger()
-    spent = sum(r[7] for r in ledger.rows_since(time.time() - 12 * 3600) if r[1] == lane and provider_of(r[2]) == provider)
-    return cap - spent - ledger.reserved(lane, provider=provider)
+    spent = sum(r[7] for r in ledger.rows_since(time.time() - NIGHT_S) if r[1] == lane and provider_of(r[2]) == provider)
+    return cap - spent - ledger.reserved(lane, provider=provider, exclude_keys=earlier)

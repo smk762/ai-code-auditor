@@ -223,3 +223,20 @@ def test_the_cli_shows_where_each_unit_falls_and_why(tmp_path: Path, monkeypatch
     for bad in (("assign", "nope", "r", "a.py"), ("assign", "finders", "x", "a.py"), ("assign", "finders", "r", "../x")):
         with pytest.raises(SystemExit, match="ai-audit mix assign: no "):
             run(*bad)
+
+
+def test_a_model_that_is_out_hands_over_by_the_others_shares_and_by_the_hash_alone() -> None:
+    mix = model_registry.REGISTRY.jobs["batch_review"].mix
+    keys = [f"u{i}" for i in range(20000)]
+    out = {"grok-4.7", "claude-sonnet-5-6"}
+    got = [job_models.delegate(mix, k, lambda m: m not in out) for k in keys]
+    shares = {a.model: a.share_pct for a in mix.arms if a.model not in out}
+    for m, share in shares.items():
+        assert got.count(m) / len(keys) == pytest.approx(share / sum(shares.values()), abs=0.015), m
+    assert set(got) == set(shares)
+    assert got == [job_models.delegate(mix, k, lambda m: m not in out) for k in keys]
+    # its own hash: the units of one model don't all go the way their first deal points
+    first = [job_models.deal(mix, k).point for k in keys]
+    opus = [p for p, m in zip(first, got, strict=True) if m == "claude-opus-5-5"]
+    assert min(opus) < 5 and max(opus) > 95
+    assert job_models.delegate(mix, "u1", lambda m: False) is None

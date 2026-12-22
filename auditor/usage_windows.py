@@ -11,7 +11,7 @@ process on the host writes it, the API container reads it, as with the ledger fi
   are shown as unknown until someone does.
 
 A reading is dropped a day after its window reset (it can't be compared with anything after the reset), or after
-:data:`KEEP_DAYS`; the newest of each window stays, so its row says "stale" instead of vanishing.
+:data:`KEEP_DAYS`; the newest of each window stays however old, so its row says "stale" instead of vanishing.
 
 :func:`report` works out every figure the page shows; the page only prints them. Per window:
 
@@ -173,7 +173,7 @@ def _prunable(readings: list[Reading], now: float) -> set[int]:
     out = set()
     for i, r in enumerate(readings):
         over = (r.resets_at if r.resets_at is not None else r.at) < now - KEEP_AFTER_RESET_S
-        if r.at < now - KEEP_DAYS * DAY or (over and i != newest[r.key]):
+        if i != newest[r.key] and (over or r.at < now - KEEP_DAYS * DAY):
             out.add(i)
     return out
 

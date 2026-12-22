@@ -158,6 +158,8 @@ listed_models:
 # hash of the salt and the item (auditor/hash_deal.py), so it goes to the same model on every retry and every night.
 # Shares total 100. Changing the salt, a share or the order of the models deals some items differently from then on;
 # reviews already made are kept. An item an outside model may not see is dealt again between the mix's Claude models.
+# A model that is out for the night (budget or credit spent, no key, offline) hands what it can't do to the others, by
+# their shares.
 # `ai-audit mix assign` shows where a file's units fall and why.
 mixes:
   finders:

@@ -240,6 +240,20 @@ def test_readings_of_windows_long_reset_are_dropped_but_each_windows_newest_stay
     assert _row(path, idle)["no_projection"]["code"] == "reset_since_reading"
 
 
+def test_a_windows_last_reading_stays_however_old_so_it_never_reads_as_no_reading(path, monkeypatch) -> None:
+    """Past KEEP_DAYS it was dropped, and a plan a person had read showed "no reading yet"."""
+    monkeypatch.setattr(uw, "PRUNE_BATCH", 1)
+    plan, later = ("anthropic", "Claude plan", "weekly"), AT + (uw.KEEP_DAYS + 1) * 24 * HOUR
+    record([_read(1, 30.0, resets_in=50, key=plan, source="person"),
+            _read(0, 40.0, resets_in=50, key=plan, source="person")], path=path, now=AT)
+    record([Reading(later, *KEY, 3.0, later + HOUR)], path=path, now=later)
+    assert [(r.key, r.used_pct) for r in uw.load(path)] == [(plan, 40.0), (KEY, 3.0)]  # only the newest of the two
+    windows = report(path, now=NOW + timedelta(days=uw.KEEP_DAYS + 1))["windows"]
+    (row,) = [w for w in windows if (w["provider"], w["group"], w["window"]) == plan]
+    assert row["stale"] and row["reading"]["used_pct"] == 40.0
+    assert row["no_projection"]["code"] == "reset_since_reading"
+
+
 def test_a_line_that_cannot_be_read_is_skipped_not_guessed(path) -> None:
     record([_read(0, 30.0)], path=path, now=AT)
     with path.open("a", encoding="utf-8") as fh:

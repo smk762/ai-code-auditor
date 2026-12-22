@@ -45,6 +45,13 @@ class Nights:
              first: str = "", reason: str = "") -> list[str]:
         keys = [f"k{self.n + i}" for i in range(n)]
         self.n += n
+        if first:  # the model that was out has a row of its own for the unit
+            llm_cache.time = SimpleNamespace(time=lambda: at)
+            self.cache.add_deals({"key": f"{key}-first", "unit": f"u{key}", "repo": f"repo{i % 3}", "mix": "finders",
+                                  "model": first, "effort": "medium", "first": first, "reason": "", "opted_in": 1,
+                                  "risky": int(i % 4 == 0 if risky is None else risky), "chars": 100 + i % 50}
+                                 for i, key in enumerate(keys))
+            self.cache.add_deal_nights({f"{key}-first": ("delegated", f"{reason}: out") for key in keys})
         for night in range(nights):
             llm_cache.time = SimpleNamespace(time=lambda night=night: at + night * DAY)
             self.cache.add_deals({"key": key, "unit": f"u{key}", "repo": f"repo{i % 3}" if opted_in else "closed",
@@ -60,7 +67,7 @@ class Nights:
                 get_ledger()._conn.execute(
                     "INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, note, profile, request_key) "
                     "VALUES (?,?,?,0,0,?,'',?,?)", (at + 60, "audit_batch", model, usd, get_ledger().scope(),
-                                                    None if model == GROK else f"batch:b1:{key}"))
+                                                    f"xai:ab12:{key}" if model == GROK else f"batch:batches/1:{key}"))
             get_ledger()._conn.commit()
         return keys
 
@@ -236,7 +243,11 @@ def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_wi
     for m in (OPUS, OPUS6):
         nights.model(m, 1000, confirmed=40, wrong=20, usd=0.01)
     nights.model(GROK, 600, confirmed=24, wrong=12, usd=0.01)
+    shut = nights.report()
+    grok_takes = nights.deal(GROK, 100, first=NEON, reason="offline", usd=0.5)
+    nights.packs(grok_takes[:50], "wrong")
     before = nights.report()
+    assert _arm(before, GROK)["cost"] == _arm(shut, GROK)["cost"] and _arm(before, GROK)["cost"]["usd"] == pytest.approx(6)
     taken = nights.deal(OPUS, 300, first=GROK, reason="exhausted", usd=0.05)  # Opus is lucky on Grok's units
     nights.packs(taken[:200], "confirmed")
     nights.deal(OPUS6, 50, first=GROK, reason="offline")
@@ -253,11 +264,18 @@ def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_wi
     assert "handed over 350 units" in finder_report.render(rep)
 
 
-def test_an_outside_model_that_took_units_on_has_a_cost_only_where_the_ledger_names_them(nights: Nights) -> None:
-    nights.deal(GROK, 10, usd=0.01)  # rows without a review key
-    assert _arm(nights.report(), GROK)["cost"]["usd"] == pytest.approx(0.1)
-    nights.deal(GROK, 10, first=OPUS, reason="offline", usd=0.01)
-    assert _arm(nights.report(), GROK)["cost"]["usd"] is None
+def test_a_unit_its_first_model_reviewed_later_is_its_own(nights: Nights) -> None:
+    """Grok was out and so was the model that took the unit on; the next night Grok reviewed it itself."""
+    nights.deal(OPUS6, 5, first=GROK, reason="offline", state="delegated", why="exhausted: no money")
+    keys = [f"{k}-first" for k in ("k0", "k1", "k2")]
+    llm_cache.time = SimpleNamespace(time=lambda: NIGHT + DAY)
+    for key in keys:
+        nights.cache.put(key, GROK, "[]")
+    nights.cache.add_deal_nights({k: ("reviewed", "") for k in keys})
+    rep = nights.report()
+    g = _arm(rep, GROK)
+    assert (g["units"]["dealt"], g["units"]["reviewed"], g["delegated"]["handed_over"]) == (5, 3, 2)
+    assert _arm(rep, OPUS6)["delegated"]["taken_on"] == 0  # it passed them on too
 
 
 def test_a_pair_is_compared_over_the_nights_both_reviewed(nights: Nights) -> None:
@@ -340,7 +358,7 @@ def test_the_route_serves_the_stored_report_in_its_shape(nights: Nights, monkeyp
     got = client.get("/audit/trust/finders.json")
     assert got.status_code == 200 and Finders.model_validate(got.json())
     assert _arm(got.json(), GROK)["units"]["reviewed"] == 200
-    assert _arm(got.json(), GROK)["cost"]["usd"] == pytest.approx(4.0)  # single calls: no review key in the ledger
+    assert _arm(got.json(), GROK)["cost"]["usd"] == pytest.approx(4.0)
 
 
 def test_nothing_that_ranks_gates_or_routes_reads_it() -> None:

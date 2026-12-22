@@ -1,0 +1,56 @@
+"""When a model is out for the night, and when a failed request may be sent to another (auditor/model_outage.py)."""
+from __future__ import annotations
+
+from typing import Any
+
+import anthropic
+import httpx
+import pytest
+import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
+
+from auditor import model_outage as mo
+from auditor.spend_ledger import BudgetExceeded
+
+REQ = httpx.Request("POST", "https://x")
+
+
+def _http(status: int, text: str = "") -> requests.HTTPError:
+    resp = requests.Response()
+    resp.status_code, resp._content = status, text.encode()
+    return requests.HTTPError(f"{status} Client Error", response=resp)
+
+
+def _sdk(status: int, text: str = "") -> Exception:
+    return anthropic.APIStatusError(text, response=httpx.Response(status, request=REQ), body=None)
+
+
+def _unreached(cause: Exception) -> Exception:
+    exc = anthropic.APIConnectionError(request=REQ)
+    exc.__cause__ = cause
+    return exc
+
+
+@pytest.mark.parametrize(("exc", "out", "never_sent"), [
+    (BudgetExceeded("lane"), "exhausted", True),
+    (mo.NoKey("unset"), "offline", True),
+    (_http(401), "offline", True), (_sdk(401), "offline", True),
+    (_http(402), "exhausted", True),
+    (_http(429, "used all available credits"), "exhausted", True),
+    (_http(403, "monthly spending limit reached"), "exhausted", True),
+    (_sdk(400, "Your credit balance is too low"), "exhausted", True),
+    (_http(429, "slow down"), "offline", True),  # after its retries
+    (_http(503), "offline", True), (_sdk(529), "offline", True),
+    (requests.ConnectTimeout(), "offline", True),
+    (requests.ConnectionError(MaxRetryError(None, "/", NewConnectionError(None, "refused"))), "offline", True),
+    (_unreached(httpx.ConnectError("no route")), "offline", True),
+    # it may have been taken, or it is about this one request: nobody else gets it
+    (_http(400, "bad request"), "", False), (_sdk(400, "too long"), "", False),
+    (_http(500), "", False), (_sdk(500), "", False), (_http(500, "credit service failed"), "", False),
+    (requests.ReadTimeout(), "", False),
+    (requests.ConnectionError(ProtocolError("Connection aborted")), "", False),
+    (_unreached(httpx.ReadTimeout("slow")), "", False),
+    (ValueError("not json"), "", False),
+])
+def test_what_counts_as_out_and_what_was_never_sent(exc: Any, out: str, never_sent: bool) -> None:
+    assert (mo.out(exc), mo.never_sent(exc)) == (out, never_sent)

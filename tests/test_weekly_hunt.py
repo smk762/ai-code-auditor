@@ -149,7 +149,9 @@ MIX = ("claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon", "gemin
 
 
 def _weeks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], n: int,
-           fails: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+           fails: tuple[str, ...] = (), out: dict[str, str] | None = None,
+           asked: list[tuple[str, str]] | None = None) -> list[dict[str, Any]]:
+    out, asked = out or {}, [] if asked is None else asked
     _env(monkeypatch, tmp_path, _repos(tmp_path, *names))
     monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
 
@@ -157,6 +159,9 @@ def _weeks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str], n:
         r = WorkerResult(task_id=task.id, status="FAILED" if model in fails else "COMPLETED", summary="s",
                          findings=[{"file": "b.py", "line": 5, "title": f"t {model}", "severity": "LOW"}])
         r.trace = {"cost_usd": 0.5, "model": model, "effort": effort}
+        asked.append((task.id, model))
+        if model in out:
+            r.status, r.findings, r.trace["cost_usd"], r.trace["out"] = "FAILED", [], 0.0, out[model]
         return r
 
     monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
@@ -173,7 +178,7 @@ def test_every_model_hunts_once_before_any_hunts_twice(monkeypatch: pytest.Monke
     assert {w["mix"] for w in weeks} == {"finders"} and {w["effort"] for w in weeks} == {"medium"}
 
 
-def test_a_closed_repo_is_hunted_by_claude_and_a_failed_model_hands_its_task_to_no_one(
+def test_a_closed_repo_is_hunted_by_claude_and_a_task_that_failed_stays_failed(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     weeks = _weeks(monkeypatch, tmp_path, [*"abcde", "closed"], 4, fails=("grok-4.7",))
     deals = [d for w in weeks for d in w["deals"]]
@@ -186,6 +191,34 @@ def test_a_closed_repo_is_hunted_by_claude_and_a_failed_model_hands_its_task_to_
     for w in weeks:
         failed = [d["task"] for d in w["deals"] if d["model"] == "grok-4.7"]
         assert [t for t, s in w["statuses"].items() if s == "FAILED"] == failed
+        assert all(d["model"] == d["first"] and d["reason"] == "" for d in w["deals"])
+
+
+def test_a_model_that_is_out_passes_its_task_on_and_the_record_says_so(monkeypatch: pytest.MonkeyPatch,
+                                                                       tmp_path: Path):
+    out = {"grok-4.7": "exhausted", "claude-opus-5-5": "offline", "gemini-helium": "offline"}
+    asked: list[tuple[str, str]] = []
+    weeks = _weeks(monkeypatch, tmp_path, [*"abcde", "closed"], 7, out=out, asked=asked)
+    deals = [d for w in weeks for d in w["deals"]]
+    moved = [d for d in deals if d["first"] in out]
+    assert {d["first"] for d in moved} == set(out)
+    for d in deals:
+        assert d["reason"] == out.get(d["first"], "") and (d["model"] != d["first"]) == bool(d["reason"])
+        assert d["model"] not in out and d["cost_usd"] == 0.5
+    assert all(d["model"].startswith("claude") for d in deals if d["repo"] == "closed")
+    assert {s for w in weeks for s in w["statuses"].values()} == {"COMPLETED"}
+    # one that is out is asked once a week, and its turns still count as its own
+    for m in out:
+        assert sum(x == m for _, x in asked) <= 7
+    turns = [sum(d["first"] == m for d in deals) for m in MIX]
+    assert max(turns) - min(turns) <= 1, turns
+
+
+def test_with_no_model_left_a_hunt_fails_and_keeps_its_place(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    asked: list[tuple[str, str]] = []
+    w, = _weeks(monkeypatch, tmp_path, list("ab"), 1, out=dict.fromkeys(MIX, "exhausted"), asked=asked)
+    assert set(w["statuses"].values()) == {"FAILED"} and sorted(m for _, m in asked) == sorted(MIX)
+    assert all((d["model"], d["reason"]) == (d["first"], "") for d in w["deals"])
 
 
 def test_a_hunts_pack_names_the_model_that_found_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -199,4 +232,4 @@ def test_a_hunts_pack_names_the_model_that_found_it(monkeypatch: pytest.MonkeyPa
     assert len(packs) == 2
     for p in packs:
         assert p.provenance["found_by"] == {"model": model[p.repo["name"]], "effort": "medium", "mix": "finders",
-                                            "opted_in": True}
+                                            "first": model[p.repo["name"]], "reason": "", "opted_in": True}

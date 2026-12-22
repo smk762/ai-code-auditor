@@ -497,6 +497,16 @@ def test_loose_project_with_unchanged_deps_still_reuses_shared_venv_cache(
     assert seen_caches == [shared.resolve()]
 
 
+def test_a_one_shot_venv_cache_goes_whatever_modes_its_install_left() -> None:
+    """It is in the system temp dir, where nothing evicts what is left."""
+    with validator.ephemeral_venv_cache() as cache:
+        for name, mode in (("read-only", 0o555), ("unreadable", 0)):
+            (cache / "env" / name).mkdir(parents=True)
+            (cache / "env" / name / "f").write_text("x")
+            (cache / "env" / name).chmod(mode)
+    assert not cache.exists()
+
+
 def test_ephemeral_venv_cache_skips_background_eviction_and_result_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

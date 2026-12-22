@@ -251,12 +251,13 @@ class SpendLedger:
             cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
 
-    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "") -> float:
+    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "",
+                               key: str | None = None) -> float:
         """:meth:`record_usage` after a paid call has returned, never raising: the call is never failed over
         bookkeeping. A failure is logged and stops this ledger instead: every later :meth:`check` refuses, so
         spend the ledger couldn't record never runs on past a cap. Returns the cost, 0.0 when unrecorded."""
         try:
-            return self.record_usage(lane, model, usage, note=note)
+            return self.record_usage(lane, model, usage, note=note, key=key)
         except Exception as exc:  # any failure leaves the spend unrecorded
             logger.exception("spend ledger record failed (%s/%s): refusing further paid calls", lane, model)
             self._unrecorded = f"{lane}/{model}: {type(exc).__name__}"
@@ -314,6 +315,20 @@ class SpendLedger:
             return
         with self._lock:
             self._conn.executemany("DELETE FROM reservation WHERE key = ?", [(k,) for k in keys])
+            self._conn.commit()
+
+    def held(self, keys: Sequence[str]) -> dict[str, float]:
+        """What *keys* hold, those that have run out but were never released included."""
+        with self._lock:
+            rows = self._conn.execute(f"SELECT key, usd FROM reservation WHERE key IN ({','.join('?' * len(keys))})",
+                                      list(keys)).fetchall()
+        return {k: float(usd) for k, usd in rows}
+
+    def rename_holds(self, names: dict[str, str]) -> None:
+        """Give holds a new key each (old -> new), the money unchanged, so no cap is asked again."""
+        with self._lock:
+            self._conn.executemany("UPDATE OR REPLACE reservation SET key = ? WHERE key = ?",
+                                   [(new, old) for old, new in names.items()])
             self._conn.commit()
 
     @contextlib.contextmanager
@@ -528,12 +543,12 @@ class SpendLedger:
                 (ts, every_profile, self.scope()),
             ).fetchall()
 
-    def lane_rows(self, lane: str, since: float, until: float) -> list[tuple[str, str, float]]:
-        """(request key or "", model, USD) of *lane*'s rows in [since, until), this profile's."""
+    def keyed_costs(self, lane: str, since: float, until: float) -> list[tuple[str, float]]:
+        """(request key, USD) of *lane*'s rows in [since, until) that have a key, this profile's."""
         with self._lock:
             return self._conn.execute(
-                "SELECT COALESCE(request_key,''), model, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? "
-                "AND profile = ?", (lane, since, until, self.scope())).fetchall()
+                "SELECT request_key, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? AND profile = ? "
+                "AND request_key IS NOT NULL", (lane, since, until, self.scope())).fetchall()
 
     def summary(self) -> dict[str, Any]:
         with self._lock:

@@ -81,6 +81,7 @@ LIMITS = (
     "The model that wrote a finding also set its severity, and severity decides which model fixes the pack. So who judges "
     "a finding is not independent of who found it. judged_by shows the split; own is what a model judged itself.",
     "A wrong finding is an agent's judgement, not a proof. A confirmed one is proven by a test.",
+    "A call that timed out is charged at its worst case, so a model that times out often looks a little dearer than it is.",
     "A model that ran out during a night is compared only within the risk groups it reviewed. Units another model took on "
     "for it are in no comparison.",
 )
@@ -222,20 +223,15 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
     return packs
 
 
-def read_costs(units: dict[str, Unit], outside: set[str], start: float, end: float) -> dict[str, float]:
-    """USD per model for *units*. A ledger row that names its review (``...:<review key>``) counts only for one of these,
-    so closed repos and units taken on stay out. A row without one counts whole for its model, which must be in
-    *outside*: an outside model that took on no units, whose every call was for a unit of its own."""
-    from auditor.spend_ledger import get_ledger, stored_model
+def read_costs(units: dict[str, Unit], start: float, end: float) -> dict[str, float]:
+    """USD per model for *units*: every charge whose ledger key (``...:<review key>``) names one of them, failed calls
+    included. What closed repos and units taken on cost stays out."""
+    from auditor.spend_ledger import get_ledger
 
     usd: dict[str, float] = defaultdict(float)
-    names = {stored_model(m): m for m in outside}
-    for key, model, cost in get_ledger().lane_rows(LANE, start, end):
-        if key:
-            if unit := units.get(key.rsplit(":", 1)[-1]):
-                usd[unit.model] += cost
-        elif model in names:
-            usd[names[model]] += cost
+    for key, cost in get_ledger().keyed_costs(LANE, start, end):
+        if unit := units.get(key.rsplit(":", 1)[-1]):
+            usd[unit.model] += cost
     return dict(usd)
 
 
@@ -357,8 +353,10 @@ def _decided_fast(packs: Sequence[Pack], now: float) -> tuple[int, int]:
 
 
 def handed_over(model: str, units: Iterable[Unit]) -> dict[str, Unit]:
-    """The units first dealt to *model* that went to another one, by unit."""
-    return {u.unit: u for u in units if u.opted_in and u.first == model and not u.own}
+    """The units first dealt to *model* that others were given and it never reviewed itself, by unit."""
+    mine = [u for u in units if u.opted_in and u.first == model]
+    done = {u.unit for u in mine if u.own and u.reviewed_at is not None}
+    return {u.unit: u for u in mine if not u.own and u.unit not in done}
 
 
 def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pack], taken_packs: Sequence[Pack],
@@ -366,7 +364,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
     """*units*: every unit of the mix. *packs* are those of the model's own units, *taken_packs* of units it took on."""
     over = handed_over(model, units)
     open_ = [u for u in units if u.opted_in and u.own and u.model == model and u.unit not in over]
-    taken = [u for u in units if u.opted_in and not u.own and u.model == model]
+    taken = [u for u in units if u.opted_in and not u.own and u.model == model and u.state != "delegated"]
     done = [u for u in open_ if u.reviewed_at is not None]
     waited = [n for u in open_ for n in u.nights if n[1] == "deferred"]
     n = len(done)
@@ -552,7 +550,6 @@ def build(output_dir: str | Path, *, mix: str = "finders", start: date | None = 
           now: datetime | None = None, cache_path: str | Path | None = None) -> dict[str, Any]:
     """The report on units *mix* first dealt from *start* to *end* (UTC days, both included; default: every night there
     is). Reviews count up to *end*, what became of their findings up to *now*. KeyError on an unknown mix."""
-    from auditor import model_scope
     from auditor.llm_cache import DEFAULT_PATH
     from auditor.model_registry import REGISTRY
 
@@ -569,10 +566,7 @@ def build(output_dir: str | Path, *, mix: str = "finders", start: date | None = 
     if done and any(u.findings for u in done) and not packs:
         missing = [*missing, "found_by.key (or no finding became a pack)"]
     began = min((u.dealt_at for u in units), default=None)  # before the night's calls; its deal_nights come after them
-    outside = {a.model for a in arms if model_scope.provider_class(a.model) == model_scope.OUTSIDE}
-    outside -= {u.model for u in units if u.opted_in and not u.own}
-    spent = read_costs({u.key: u for u in units if u.opted_in and u.own}, outside, began,
-                       until) if began is not None else {}
+    spent = read_costs({u.key: u for u in units if u.opted_in and u.own}, began, until) if began is not None else {}
     factors = _factors(done) if done else {}
     sides = []
     for a in arms:
@@ -686,6 +680,6 @@ def render(rep: dict[str, Any]) -> str:
                 gap += f", could show {m['detectable'] * 100:.2g} points"
             lines.append(f"    {name}: {m['state'].replace('_', ' ')}{gap} (n={m['n_a']} and {m['n_b']})"
                          + (f": {m['why']}" if m["why"] else ""))
-    lines += ["", rep["hunt"]["text"] + " Tasks so far: " + ", ".join(f"{m} {n}" for m, n in rep["hunt"]["tasks"].items()),
+    lines += ["", rep["hunt"]["text"] + " Tasks dealt so far: " + ", ".join(f"{m} {n}" for m, n in rep["hunt"]["tasks"].items()),
               "", "Limits"]
     return "\n".join(lines + [f"  - {t}" for t in rep["limits"]])

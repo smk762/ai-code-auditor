@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 
 from auditor.spend_ledger import get_ledger
 from conductor import hunter_loop
@@ -102,6 +103,27 @@ def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, se
     p = _Provider()
     res = _run(tmp_path, p)
     assert res.status == "FAILED" and "budget" in res.summary and p.requests == []
+    assert res.trace["out"] == "exhausted"
+
+
+@pytest.mark.parametrize(("answers", "exc", "out"), [
+    (0, requests.ConnectTimeout("no route"), "offline"),
+    (0, requests.ReadTimeout("slow"), ""),  # it may have been taken
+    (1, requests.ConnectTimeout("no route"), ""),  # it answered a turn: the task is its own
+])
+def test_a_hunt_says_its_model_is_out_only_when_it_answered_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: int, exc: Exception, out: str) -> None:
+    monkeypatch.setattr("auditor.outside_models.with_retries", lambda f, **kw: f())
+    p = _Provider(*[_turn(calls=[_call("grep", '{"pattern": "adult"}')], finish="tool_calls")] * answers)
+
+    def post(*a: Any, **kw: Any) -> Any:
+        if not p.turns:
+            raise exc
+        return p(*a, **kw)
+
+    res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="grok-4.7",
+                        client=ChatMessages("grok-4.7", post=post), lane="hunter_weekly")
+    assert res.status == "FAILED" and res.trace.get("out", "") == out and len(p.requests) == answers
 
 
 def test_an_outside_model_never_goes_to_the_anthropic_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
