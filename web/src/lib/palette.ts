@@ -59,12 +59,16 @@ export type Status = "ok" | "warn" | "critical";
 /** A state's colour. Kept for states: never a series, and never the only sign (say the state in words too). */
 export const status = (s: Status): Token => `--${s}`;
 
+/** Which of `steps` equal bands a share above 0 falls in, 1 to `steps`. A band's top edge stays in it (1/7 is step 1),
+ *  and a share too tiny for the edge's nudge still gets step 1, never 0. */
+const step = (share: number, steps: number) => Math.max(1, Math.min(steps, Math.floor(Math.min(1, share) * steps - 1e-9) + 1));
+
 const SEQ = 7;
 /** How much, as one hue from faint to strong: `share` is 0 to 1 of the largest value. Zero or less has no colour
  *  (undefined): leave the mark its empty background. */
 export function sequential(share: number): Token | undefined {
   if (!(share > 0)) return undefined;
-  return `--seq-${Math.min(SEQ, Math.floor(Math.min(1, share) * SEQ - 1e-9) + 1)}`;
+  return `--seq-${step(share, SEQ)}`;
 }
 /** Every step of the sequential ramp, faint first, for a scale's key. */
 export const SEQUENTIAL: readonly Token[] = Array.from({ length: SEQ }, (_, i): Token => `--seq-${i + 1}`);
@@ -76,6 +80,6 @@ export const DIVERGING = { negative: "--div-2", zero: "--div-4", positive: "--di
 /** A signed amount on the diverging ramp: `share` is −1 to 1 of the largest size. Three steps each side; 0 is grey. */
 export function diverging(share: number): Token {
   if (!share) return DIVERGING.zero;
-  const step = Math.min(3, Math.floor(Math.min(1, Math.abs(share)) * 3 - 1e-9) + 1);
-  return `--div-${share < 0 ? 4 - step : 4 + step}`;
+  const n = step(Math.abs(share), 3);
+  return `--div-${share < 0 ? 4 - n : 4 + n}`;
 }

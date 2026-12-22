@@ -69,6 +69,14 @@ describe("the palette", () => {
     expect([-1, -0.5, -0.1, 0, 0.1, 0.5, 1, 9].map(diverging)).toEqual(["--div-1", "--div-2", "--div-3", "--div-4", "--div-5", "--div-6", "--div-7", "--div-7"]);
   });
 
+  it("gives any positive share, however tiny, a step that exists: never --seq-0 or the diverging grey", () => {
+    for (const share of [1e-12, Number.MIN_VALUE]) {
+      expect(sequential(share)).toBe("--seq-1");
+      expect(diverging(share)).toBe("--div-5");
+      expect(diverging(-share)).toBe("--div-3");
+    }
+  });
+
   it("answers a token's name where there is no page to read it from", () => {
     expect(token("--series-1")).toBe("--series-1");
   });
