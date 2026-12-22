@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, guard_hook, suite_rules, validator
+from auditor import agent_tokens, guard_hook, own_outputs, suite_rules, validator
 from tests.test_evidence import FIX, NEW_TEST, _git
 
 
@@ -37,8 +37,8 @@ def _touch(tree: Path, *paths: str) -> Path:
     "out/_suite_rules/x",                                  # the output dir has any name
 ])
 def test_a_file_at_an_own_output_path_is_named(tmp_path: Path, path: str) -> None:
-    assert validator.own_output_paths(_touch(tmp_path, path), [path]) == [path]
-    assert path in validator.own_output_refusal(tmp_path, [path])
+    assert own_outputs.own_output_paths(_touch(tmp_path, path), [path]) == [path]
+    assert path in own_outputs.own_output_refusal(tmp_path, [path])
 
 
 @pytest.mark.parametrize("path", [
@@ -50,32 +50,32 @@ def test_a_file_at_an_own_output_path_is_named(tmp_path: Path, path: str) -> Non
     "reports/summary.json",
 ])
 def test_a_repos_own_files_are_not(tmp_path: Path, path: str) -> None:
-    assert validator.own_output_paths(_touch(tmp_path, path), [path]) == []
-    assert validator.own_output_refusal(tmp_path, [path]) == ""
+    assert own_outputs.own_output_paths(_touch(tmp_path, path), [path]) == []
+    assert own_outputs.own_output_refusal(tmp_path, [path]) == ""
 
 
 def test_a_patch_that_deletes_a_stray_copy_is_not_refused(tmp_path: Path) -> None:
     """*changed* names a deleted path too; the patched tree no longer holds it."""
     gone = "engines/qwen/reports/guard_hook_history.jsonl"
-    assert validator.own_output_paths(tmp_path, [gone, "reports/_suite_rules/abc/check.py"]) == []
+    assert own_outputs.own_output_paths(tmp_path, [gone, "reports/_suite_rules/abc/check.py"]) == []
 
 
 def test_the_refusal_names_a_few_paths_and_counts_the_rest(tmp_path: Path) -> None:
     paths = [f"reports/_suite_rules/abc/f{i}.py" for i in range(6)]
-    why = validator.own_output_refusal(_touch(tmp_path, *paths), paths)
+    why = own_outputs.own_output_refusal(_touch(tmp_path, *paths), paths)
     assert paths[0] in why and paths[2] in why and paths[3] not in why and "(and 3 more)" in why, why
 
 
 def test_the_names_are_the_ones_the_auditor_writes(tmp_path: Path, monkeypatch) -> None:
     """The hook's history file and the directory the catalogue is exported under, as their writers name them."""
-    assert guard_hook.HISTORY_NAME in validator.OWN_OUTPUT_FILE_NAMES
+    assert guard_hook.HISTORY_NAME in own_outputs.OWN_OUTPUT_FILE_NAMES
     seen: list[Path] = []
     monkeypatch.delenv("AI_AUDIT_SUITE_RULES_DIR", raising=False)
     (tmp_path / "argus-ci" / ".git").mkdir(parents=True)
     monkeypatch.setattr(suite_rules, "mirror_paths", lambda *_: {"argus-ci": tmp_path / "argus-ci"})
     monkeypatch.setattr(suite_rules, "export_catalogue", lambda mirror, cache: seen.append(cache))
     suite_rules.catalogue_dir(cache_root=tmp_path / "out")
-    assert [c.name for c in seen] == ["_suite_rules"] and seen[0].name in validator.OWN_OUTPUT_DIR_NAMES
+    assert [c.name for c in seen] == ["_suite_rules"] and seen[0].name in own_outputs.OWN_OUTPUT_DIR_NAMES
 
 
 # ── the route ───────────────────────────────────────────────────────────────────────────────────────────────

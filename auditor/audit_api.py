@@ -3089,7 +3089,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import tempfile
 
     from auditor import validate_base_cache, validate_circuit, validate_result_cache
-    from auditor.validator import (extract_failure_summary, other_pythons, own_output_refusal, python_choice_error,
+    from auditor.own_outputs import own_output_refusal
+    from auditor.validator import (extract_failure_summary, other_pythons, python_choice_error,
                                    reset_requested_python, set_requested_python, validate_patch_tree)
     from auditor.repo_resolver import resolve_repo_path
 
