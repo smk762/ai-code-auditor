@@ -26,6 +26,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
+from auditor import agent_box
 from auditor import fixer_eval_stats as stats
 from auditor.fixer_eval import (
     ARMS,
@@ -118,8 +119,11 @@ _DOCKER_QUICK_TIMEOUT_S = 30
 
 
 def up(args: argparse.Namespace, models: str) -> None:
-    subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False,
-                   timeout=_DOCKER_QUICK_TIMEOUT_S)
+    try:
+        agent_box.isolated_network(NET, run=subprocess.run, recreate=(
+            f"once no eval is running, run `docker rm -f {PROXY}`, `docker network rm {NET}` and this again"))
+    except agent_box.BoxRefused as exc:
+        raise SystemExit(str(exc)) from None
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
     # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",

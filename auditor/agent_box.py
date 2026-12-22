@@ -12,7 +12,8 @@ admin bypass, a CLAUDE.md known gap), the LAN and whatever MCP header ``~/.claud
   GitHub App for the one repository (:func:`push_token`, :data:`PERMISSIONS`: push and PRs, no workflows, no
   administration, so no bypass). Values reach ``docker run`` through its environment (``-e NAME``), never its argv.
   Plan billing would need the owner's login in the box, so a plan session is refused (:class:`BoxRefused`).
-- **No way out but the proxy**: the box network is ``--internal``; its one other member, the proxy container
+- **No way out but the proxy**: the box network is ``--internal`` and the host has no address on it
+  (:data:`ISOLATED`); its one other member, the proxy container
   (``docker/agent-box/proxy.Dockerfile``), lets through HTTPS to the hosts in ``config/agent_box.yaml`` and the
   audit API's host, nothing else (no LAN address, no other site).
 - **Nothing else of the host**: read-only root, tmpfs HOME and scratch (``TMPDIR``), ``--cap-drop ALL``,
@@ -77,6 +78,12 @@ BOX_HOME = "/home/agent"
 # The box's and the proxy's writable tmpfs, which TMPDIR names. Not /tmp: that stays on the read-only root, so a
 # tool that ignores TMPDIR fails loudly instead of writing somewhere unexpected.
 BOX_TMP = "/scratch"
+# Docker's gateway mode "isolated": the bridge of an --internal network gets no host address. Each IP version has its
+# own option, and both are always set: a daemon's default-network-opts can turn IPv6 on for a new network.
+ISOLATED = {f"com.docker.network.bridge.gateway_mode_{v}": "isolated" for v in ("ipv4", "ipv6")}
+# The API version of Docker Engine 28.0, the first with that mode. Engine 27 refuses the value, but an older one
+# ignores an option it doesn't know and still shows it in ``network inspect``, so the engine is asked, not the network.
+ISOLATED_API = (1, 48)
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 
@@ -230,8 +237,31 @@ def _sessions_running(run: Runner) -> bool:
     return bool(_docker(["ps", "-q", "--filter", f"label={LABEL}.session"], run=run).stdout.strip())
 
 
+def isolated_network(name: str, *, recreate: str, labels: tuple[str, ...] = (),
+                     run: Runner = subprocess.run) -> dict[str, Any]:
+    """The docker network *name* as ``network inspect`` shows it, created when missing: no route out and no host
+    address on it. :class:`BoxRefused` when the engine can't make one, or when *name* exists without either property.
+    An existing network is never changed or removed here, since a session may be on it: *recreate* ends the refusal's
+    message and says how a person replaces it."""
+    api = _docker(["version", "-f", "{{.Server.APIVersion}}"], run=run).stdout.strip()
+    if tuple(int(n) for n in api.split(".")) < ISOLATED_API:
+        raise BoxRefused(f"this Docker engine (API {api}) can't keep the host off a network: Docker Engine 28.0 or "
+                         f"newer (API {'.'.join(map(str, ISOLATED_API))}) is needed")
+    if _docker(["network", "inspect", name], run=run, check=False).returncode != 0:
+        _docker(["network", "create", "--internal", *(a for k, v in ISOLATED.items() for a in ("-o", f"{k}={v}")),
+                 *(a for label in labels for a in ("--label", label)), name], run=run)
+    net = json.loads(_docker(["network", "inspect", name], run=run).stdout)[0]
+    if not net.get("Internal"):
+        raise BoxRefused(f"docker network {name} exists but isn't --internal: {recreate}")
+    options = net.get("Options") or {}
+    if any(options.get(k) != v for k, v in ISOLATED.items()):
+        raise BoxRefused(f"docker network {name} exists but gives the host an address on it: {recreate}")
+    return net
+
+
 def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, unattended: bool = False) -> None:
-    """The box network (``--internal``: no route out), both images, and the proxy on it with *hosts* allowed.
+    """The box network (:func:`isolated_network`: no route out, no host address), both images, and the proxy on it
+    with *hosts* allowed.
     An image that is missing or built from older ``docker/agent-box/`` files is built here. That replaces the proxy,
     which cuts off every session using it, so an *unattended* caller (a session about to start) is refused instead
     while another session runs; its pack stays open for a later run.
@@ -248,11 +278,10 @@ def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.r
 
 
 def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: bool) -> None:
-    if _docker(["network", "inspect", cfg.network], run=run, check=False).returncode != 0:
-        _docker(["network", "create", "--internal", "--label", f"{LABEL}=1", cfg.network], run=run)
-    net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
-    if not net.get("Internal"):
-        raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
+    # Before anything is built or replaced: a refusal here leaves a session already on the old network alone.
+    net = isolated_network(cfg.network, labels=(f"{LABEL}=1",), run=run, recreate=(
+        f"once `docker ps -q --filter label={LABEL}.session` prints nothing, run `docker rm -f {cfg.proxy}`, "
+        f"`docker network rm {cfg.network}` and `ai-audit agent-box setup`"))
     # A network created without an explicit subnet, or whose IPAM was altered, can have an empty Config.
     # Indexing it would crash; an empty subnet would also be wrong in the proxy's BOX_ALLOW rule.
     configs = (net.get("IPAM") or {}).get("Config")

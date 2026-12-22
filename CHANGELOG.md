@@ -106,6 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The host has no address on the agent box's network:** `ai-audit agent-box setup` creates it with Docker's
+  `isolated` gateway mode, and the fixer eval's `--up` does the same for its own. This needs Docker Engine 28.0 or
+  newer. An existing network without the mode is refused, and the message says how to recreate it. Until then no box
+  session starts, and none runs on the host instead.
 - argus-cortex 0.23 (from 0.21) and argus-ci v1.4.0 (from v1.2.0). The suite rules new since v1.2.0
   (`inter-path-join`, `subprocess-timeout`, `unbounded-read`) start with today's hits in the baseline. A directory
   fsync that really fails now raises instead of being ignored.
