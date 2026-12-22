@@ -912,13 +912,16 @@ def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
             assert (r.model, r.tier) == (pack_loop.MODEL, "opus") and r.why.startswith("security"), (sev, kw, r)
 
 
-def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
+def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
               (f"pack-r-{i:04x}" for i in range(200))}
-    assert {r.model for r in routes.values()} == {pack_loop.HAIKU}
+    opus = {pid for pid, r in routes.items() if r.comparison == "low-opus-5-6-1"}
+    assert 20 < len(opus) < 60 and {routes[pid].model for pid in opus} == {"claude-opus-5-6"}  # its 20%
+    rest = [r for pid, r in routes.items() if pid not in opus]
+    assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in routes.values()} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
-    assert 70 < sum(r.tier == "compare" for r in routes.values()) < 130
+    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
 
