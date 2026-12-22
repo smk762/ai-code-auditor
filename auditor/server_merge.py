@@ -78,6 +78,7 @@ LOG_NAME = "server_merges.jsonl"
 BASE_BRANCH = "dev"
 MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
 API = "https://api.github.com"
+MAX_GITHUB_RESPONSE_BYTES = 20 * 1024 * 1024
 REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 HOLD_LABEL = "needs-human"
@@ -215,6 +216,8 @@ class GitHubRest:
     def _send(self, token: str, method: str, path: str, body: Any, accept: str) -> Any:
         from urllib.parse import urlsplit
 
+        from argus_cortex.limits import read_response
+
         from auditor import http_open
 
         url = self.api + path
@@ -227,7 +230,8 @@ class GitHubRest:
                                               "Content-Type": "application/json",
                                               "User-Agent": self.USER_AGENT})
         with http_open.urlopen(req, timeout=60) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw = read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=60,
+                                what="GitHub API response").decode("utf-8", errors="replace")
         if accept != "application/vnd.github+json":
             return raw
         return json.loads(raw) if raw.strip() else {}
