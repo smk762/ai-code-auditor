@@ -65,19 +65,19 @@ class Job:
     model: str  # "" when the job is on a mix
     mix: Mix | None
     effort: str
+    keep_reviews_by: tuple[str, ...] = ()  # other models whose fresh reviews still count, so none is paid for twice
 
 
 @dataclass(frozen=True)
 class JobSpec:
     """What a job's code can run. The config is checked against it, so a job can't be given a model it can't call."""
     providers: tuple[str, ...]
-    mixes: bool  # whether the job deals its work between the models of a mix
 
 
 # The jobs the file must name, each one once. Another job moves here with the code that reads its entry.
 JOB_SPECS = {
-    "batch_review": JobSpec(providers=("anthropic",), mixes=False),
-    "weekly_hunt": JobSpec(providers=("anthropic",), mixes=False),
+    "batch_review": JobSpec(providers=("anthropic", "xai", "gemini")),
+    "weekly_hunt": JobSpec(providers=("anthropic", "xai", "gemini")),
 }
 
 
@@ -217,7 +217,7 @@ def _mix(name: str, raw: Any, where: str, prices: dict[str, Rates]) -> Mix:
 
 
 def _job(name: str, raw: Any, where: str, prices: dict[str, Rates], mixes: dict[str, Mix]) -> Job:
-    entry, spec = _mapping(raw, where, ("effort",), ("model", "mix")), JOB_SPECS[name]
+    entry, spec = _mapping(raw, where, ("effort",), ("model", "mix", "keep_reviews_by")), JOB_SPECS[name]
     if ("model" in entry) == ("mix" in entry):
         raise ModelsError(f"{where}: must name either a model or a mix")
     if entry["effort"] not in EFFORTS:
@@ -226,8 +226,6 @@ def _job(name: str, raw: Any, where: str, prices: dict[str, Rates], mixes: dict[
     if "mix" in entry:
         if not isinstance(entry["mix"], str) or entry["mix"] not in mixes:
             raise ModelsError(f"{where}.mix: no mix {entry['mix']!r} under mixes")
-        if not spec.mixes:
-            raise ModelsError(f"{where}.mix: this job runs one model; it can't deal a mix")
         mix = mixes[entry["mix"]]
     elif not isinstance(entry["model"], str) or entry["model"] not in prices:
         raise ModelsError(f"{where}.model: {entry['model']!r} has no entry under prices")
@@ -238,7 +236,10 @@ def _job(name: str, raw: Any, where: str, prices: dict[str, Rates], mixes: dict[
     # A repo that hasn't opted in to outside models needs a model that may see it.
     if all(is_outside(m) for m in models):
         raise ModelsError(f"{where}: needs a Claude model for the repos outside models may not see")
-    return Job(name, "" if mix else entry["model"], mix, entry["effort"])
+    keep = entry.get("keep_reviews_by", [])
+    if not isinstance(keep, list) or any(not isinstance(m, str) or m not in prices for m in keep):
+        raise ModelsError(f"{where}.keep_reviews_by: must be a list of models under prices, not {keep!r}")
+    return Job(name, "" if mix else entry["model"], mix, entry["effort"], tuple(keep))
 
 
 def load(path: Path = PATH) -> Registry:

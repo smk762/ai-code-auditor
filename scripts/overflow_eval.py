@@ -51,7 +51,8 @@ from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_client import LLMClient, _parse_findings_json
-from auditor.outside_models import OutsideClient, PublicScope, configured_models
+from auditor.outside_models import OutsideClient, configured_models
+from auditor.public_scope import PublicScope
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger

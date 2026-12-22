@@ -1,0 +1,156 @@
+"""The hunter tool loop on an outside model (#1636): the loop is the one Claude runs, its turns translated."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import requests
+
+from auditor.spend_ledger import get_ledger
+from conductor import hunter_loop
+from conductor.chat_messages import ChatMessages
+from conductor.hunter_loop import LoopBudget, run_tool_loop
+from tests.test_model_outage import DEAD, _http, _sdk
+from tests.test_hunter_loop import CALC, _task, make_repo
+
+ANSWER = json.dumps({"task_id": "demo-bughunt-001", "status": "COMPLETED", "summary": "one bug",
+                     "findings": [{"title": "off by one", "severity": "LOW", "file": "calc.py", "line": 5}]})
+
+
+class _Provider:
+    """A chat endpoint that answers with *turns*, one per request."""
+
+    def __init__(self, *turns: dict[str, Any]) -> None:
+        self.turns, self.requests, self.urls = list(turns), [], []
+
+    def __call__(self, url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+        self.urls.append(url)
+        self.requests.append(json)
+        body = self.turns.pop(0)
+        return type("R", (), {"status_code": 200, "raise_for_status": lambda s: None, "json": lambda s: body})()
+
+
+def _call(name: str, args: str, cid: str = "c1") -> dict[str, Any]:
+    return {"id": cid, "type": "function", "function": {"name": name, "arguments": args},
+            "extra_content": {"google": {"thought_signature": "sig"}}}
+
+
+def _turn(content: str | None = None, calls: list[dict[str, Any]] | None = None, finish: str = "stop") -> dict[str, Any]:
+    msg = {"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})}
+    return {"choices": [{"message": msg, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1300,
+                      "prompt_tokens_details": {"cached_tokens": 400}}}
+
+
+@pytest.fixture(autouse=True)
+def _open(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    config = tmp_path_factory.mktemp("config") / "ecosystem.yaml"
+    config.write_text("repos:\n  - {name: demo, path: /x, allow_outside_models: true}\n  - {name: shut, path: /y}\n",
+                      encoding="utf-8")
+    monkeypatch.setattr("auditor.config.config_path", lambda name, *a, **kw: config)
+    monkeypatch.setenv("AI_AUDIT_XAI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "")
+
+
+def _run(tmp_path: Path, provider: _Provider, model: str = "gemini-4-neon", **kw: Any) -> Any:
+    return run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model=model, effort="medium",
+                         client=ChatMessages(model, post=provider), budget=LoopBudget(), lane="hunter_weekly", **kw)
+
+
+@pytest.mark.parametrize(("model", "host"), [("gemini-4-neon", "googleapis.com"), ("grok-4.7", "x.ai")])
+def test_a_hunt_reads_a_file_and_reports_what_it_found(tmp_path: Path, model: str, host: str) -> None:
+    call = _call("read_file", '{"path": "calc.py"}')
+    p = _Provider(_turn(calls=[call], finish="tool_calls"), _turn(ANSWER))
+    res = _run(tmp_path, p, model)
+    assert res.status == "COMPLETED" and [f["title"] for f in res.findings] == ["off by one"]
+    assert all(host in u for u in p.urls)
+    first, second = p.requests
+    assert first["reasoning_effort"] == "medium" and first["tool_choice"] == "auto"
+    assert [t["function"]["name"] for t in first["tools"]] == ["read_file", "grep", "list_dir"]
+    assert [m["role"] for m in second["messages"]] == ["system", "user", "assistant", "tool"]
+    assert second["messages"][2]["tool_calls"] == [call]  # as sent, signature included
+    assert second["messages"][3]["tool_call_id"] == "c1" and "return age >= 18" in second["messages"][3]["content"]
+    assert (res.trace["model"], res.trace["effort"], res.trace["turns_used"]) == (model, "medium", 2)
+    rows = get_ledger().rows_since(0)
+    assert [(r[1], r[2], r[4], r[5]) for r in rows] == [("hunter_weekly", model, 600, 300)] * 2
+    assert res.trace["cost_usd"] == pytest.approx(sum(r[7] for r in rows), abs=1e-5)
+
+
+def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
+    p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
+    p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    res = run_tool_loop(_task(repo), model="grok-4.7", client=ChatMessages("grok-4.7", post=p),
+                        budget=LoopBudget(max_turns=2), lane="hunter_weekly")
+    assert res.status == "PARTIAL" and len(res.findings) == 1 and res.trace["budget_hit"] == "turns"
+    assert res.trace["calls"][0]["error"]
+    last = p.requests[-1]
+    assert last["tool_choice"] == "none" and [m["role"] for m in last["messages"]][-2:] == ["tool", "user"]
+
+
+def test_a_repo_that_has_not_opted_in_is_never_sent(tmp_path: Path) -> None:
+    p = _Provider()
+    task = _task(make_repo(tmp_path, {"calc.py": CALC}))
+    task.repo = "shut"
+    res = run_tool_loop(task, model="grok-4.7", client=ChatMessages("grok-4.7", post=p), lane="hunter_weekly")
+    assert res.status == "FAILED" and "not opted in" in res.summary and p.requests == []
+
+
+def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, set_limits) -> None:
+    set_limits({"spend.providers.gemini_usd": 0})
+    p = _Provider()
+    res = _run(tmp_path, p)
+    assert res.status == "FAILED" and "budget" in res.summary and p.requests == []
+    assert res.trace["out"] == "exhausted"
+
+
+@pytest.mark.parametrize(("answers", "exc", "out"), [
+    (0, requests.ConnectTimeout("no route"), "offline"),
+    (0, _http(400, DEAD[0]), "offline"), (0, _http(400, DEAD[1]), "offline"),  # a dead key
+    (0, _http(400, '{"error": "Messages cannot be empty"}'), ""),
+    (0, requests.ReadTimeout("slow"), ""),  # it may have been taken
+    (1, requests.ConnectTimeout("no route"), ""),  # it answered a turn: the task is its own
+])
+def test_a_hunt_says_its_model_is_out_only_when_it_answered_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: int, exc: Exception, out: str) -> None:
+    monkeypatch.setattr("auditor.outside_models.with_retries", lambda f, **kw: f())
+    p = _Provider(*[_turn(calls=[_call("grep", '{"pattern": "adult"}')], finish="tool_calls")] * answers)
+
+    def post(*a: Any, **kw: Any) -> Any:
+        if not p.turns:
+            raise exc
+        return p(*a, **kw)
+
+    res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="grok-4.7",
+                        client=ChatMessages("grok-4.7", post=post), lane="hunter_weekly")
+    assert res.status == "FAILED" and res.trace.get("out", "") == out and len(p.requests) == answers
+
+
+def test_an_outside_model_never_goes_to_the_anthropic_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hunter_loop, "anthropic_client", lambda: pytest.fail("the Anthropic client"))
+    from conductor.llm import tool_turn
+
+    with pytest.raises(ValueError, match="chat_messages only"):
+        tool_turn(object(), model="grok-4.7", system="s", messages=[], tools=[], lane="hunter_weekly")
+    with pytest.raises(ValueError, match="no chat endpoint"):
+        ChatMessages("claude-opus-5-5")
+
+
+@pytest.mark.parametrize(("status", "body", "out", "summary"), [
+    (503, "", "offline", ""), (529, "", "offline", ""), (500, "", "", ""),
+    (401, "sk-ant-secret", "offline", "the provider refused its API key (HTTP 401)")])
+def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(tmp_path: Path, status: int, body: str, out: str,
+                                                                  summary: str) -> None:
+    """A message has no batch behind it that a 503 could hide."""
+    def create(**kw: Any) -> Any:
+        raise _sdk(status, body)
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="claude-opus-5-6", client=client,
+                        lane="hunter_weekly")
+    assert res.status == "FAILED" and res.trace["out"] == out
+    assert summary in res.summary and (not summary or body not in res.summary)

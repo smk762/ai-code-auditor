@@ -41,9 +41,11 @@ def _build_parser() -> argparse.ArgumentParser:
     repo.add_argument(
         "--batch",
         action="store_true",
-        help="Review uncached units via the Anthropic Batches API first (half price, slower)",
+        help="Review uncached units first, in batches where the provider has them (half price, slower), with "
+             "the model or mix of jobs.batch_review in config/models.yaml",
     )
-    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5)")
+    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5); with "
+                      "--batch it goes before jobs.batch_review in config/models.yaml")
     repo.add_argument("--effort", default="", help="Override AI_AUDIT_LLM_EFFORT (low|medium|high|xhigh|max)")
     repo.add_argument(
         "--estimate",
@@ -131,7 +133,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     hw = sub.add_parser(
         "hunt-weekly",
-        help="Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
+        help="Weekly bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
              "most, in the hunter_weekly lane; findings become packs, counted new or already known",
     )
     hw.add_argument("--dry-run", action="store_true", help="Print the repos it would hunt; no model call")
@@ -1324,12 +1326,13 @@ def _run_eval_classes(args) -> None:
         clients, scope = [], None
         if args.outside and not args.dry_run:
             from auditor import outside_models as om
+            from auditor import public_scope
 
             models = om.configured_models()
             if not models:
                 raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
                                  "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
-            scope = om.PublicScope()
+            scope = public_scope.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
         out = council.run(first, _output_dir_default(), Path(_output_dir_default()) / "agent_packs",
@@ -2319,17 +2322,38 @@ def _run_mix(args: argparse.Namespace) -> None:
     repo = next((r for r in load_ecosystem_config().repos if r.name == args.repo), None)
     if repo is None:
         sys.exit(f"ai-audit mix assign: no repo {args.repo!r} in the repo config")
-    root = Path(resolve_scan_root(repo)).resolve()
-    path = (root / args.path).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    root = Path(resolve_scan_root(repo))
+    path = Path(os.path.normpath(root / args.path))
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
         sys.exit(f"ai-audit mix assign: no file {args.path!r} in {args.repo}")
-    # the path as the scan spells it: it is part of the unit's id
-    units = extract_code_units(repo.name, Path(resolve_scan_root(repo)) / args.path)
+    units = extract_code_units(repo.name, path)
     try:
-        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)])
+        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)], root)
     except KeyError:
         sys.exit(f"ai-audit mix assign: no mix {args.mix!r} in config/models.yaml")
     print(json.dumps(rows, indent=2) if args.json else job_models.render_assign(rows))
+
+
+def _batch_review_plan(args: argparse.Namespace):
+    """What ``repo-run --batch`` reviews with (jobs.batch_review), also set as the scan's model for the steps that use
+    one; None when the scan provider isn't Anthropic, where nothing is batched."""
+    from auditor import job_models, model_scope
+    from auditor.config import load_model_provider_config
+
+    provider = load_model_provider_config().provider
+    plan = job_models.plan("batch_review", model=args.model or None, effort=args.effort or None)
+    refused = job_models.batch_refusal(plan, provider)
+    if provider != "anthropic":
+        print(f"ai-audit repo-run --batch: {refused}", file=sys.stderr)
+        return None
+    if refused:
+        sys.exit(f"ai-audit repo-run --batch: {refused}")
+    print(plan, file=sys.stderr)
+    if os.getenv("AI_AUDIT_LLM_MODEL") and not args.model:
+        print("  AI_AUDIT_LLM_MODEL doesn't set this job's model", file=sys.stderr)
+    claude = next(m for m in plan.models if model_scope.provider_class(m) == model_scope.ANTHROPIC)
+    os.environ["AI_AUDIT_LLM_MODEL"], os.environ["AI_AUDIT_LLM_EFFORT"] = claude, plan.effort
+    return plan
 
 
 def _compare_deadline(args: argparse.Namespace, now=None):
@@ -3724,6 +3748,7 @@ def main() -> None:
         if token:
             os.environ["AI_AUDIT_AUTH_TOKEN"] = token
     if args.command == "repo-run":
+        review_plan = _batch_review_plan(args) if args.batch or args.estimate else None
         if args.model:
             os.environ["AI_AUDIT_LLM_MODEL"] = args.model
         if args.effort:
@@ -3734,15 +3759,15 @@ def main() -> None:
         if args.estimate:
             from auditor.batch_review import prefetch_reviews
 
-            stats = prefetch_reviews(cfg.repos, dry_run=True)
-            print(json.dumps(stats.__dict__, indent=2, default=str))
+            stats = prefetch_reviews(cfg.repos, dry_run=True, plan=review_plan)
+            print(json.dumps({"runs": str(review_plan or ""), **stats.__dict__}, indent=2, default=str))
             return
         if args.sync_mirrors:
             from conductor.mirrors import sync_mirrors
 
             for r in sync_mirrors():
                 print(f"mirror {r.name}: {'ok' if r.ok else 'FAILED'} {r.action} {r.branch or ''} {r.error}".rstrip())
-        run_repo_audit()
+        run_repo_audit(**({"review_plan": review_plan} if review_plan else {}))
     elif args.command == "ecosystem-run":
         run_ecosystem_audit()
     elif args.command == "rest-run":

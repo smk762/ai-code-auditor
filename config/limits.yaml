@@ -64,6 +64,14 @@ spend:
                     # for the rest of December, re-evaluated in January (#501)
     gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
+  # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
+  # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
+  # it go to the mix's other models the same night. null = that provider reviews nothing. Default null.
+  # Raised on 2026-12-22 for December (xai was 3, gemini 4); to be scaled back in January (#501).
+  finder_night_usd:
+    xai: 8        # xAI (Grok)
+    gemini: 9     # Google Gemini
+    openai: null  # no OpenAI model reviews
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
   # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
@@ -203,8 +211,11 @@ watchdog:
 scan:
   # Characters in one code unit at most; a bigger unit is never sent for review.
   max_unit_chars: 60000
-  # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
+  # Seconds the nightly batch review waits for its batches, all of them together, before leaving them for the next run.
   batch_max_wait_s: 21600
+  # Seconds it waits, from sending them, for an outside provider's batches. One still running is read the next night, so
+  # a slow provider doesn't hold up the night's packs. Default 3600.
+  outside_batch_max_wait_s: 3600
   # Hours an audit run started through the API (POST /audit/run) may take. At the cap its pipeline and every process
   # it started are killed, and the run is recorded as timed_out. More than 0, at most 168; there is no "no limit".
   # Read as a run starts, so an edit applies to the next one. Default 8.

@@ -8,16 +8,22 @@ A pinned model switches the job's mix off, and :attr:`Plan.source` says so.
 the date, the order of the items or what the others got. An item the dealt model may not see (*blocked*, a repo that
 hasn't opted in to outside models) is dealt again, by a second hash, between the models that may see it, in proportion
 to their shares. The deal keeps both models and the reason, so a comparison can leave those items out: the outside
-models never had a chance at them. A model that is out of budget or failing is no reason to deal again. Its items wait.
+models never had a chance at them.
 
-A code unit's id in a deal is :func:`auditor.llm_cache.unit_key`: its repo, path, symbol and normalised code, as the review cache keys it
-but without the model, the effort or the prompt, so a prompt change doesn't move a unit to another model.
+A model that is out for the night (``auditor/model_outage.py``) hands the items it can't do to the others
+(:func:`delegate`): a third hash, between the models that are not out and may see the item, in proportion to their
+shares. The first deal stands, so the item goes to its own model again the next time.
+
+A code unit's id in a deal is :func:`auditor.llm_cache.unit_key`: its repo, its path in the repo, its symbol and its
+normalised code. Not the model, the effort or the prompt, so a prompt change doesn't move a unit to another model, nor
+where the repo is checked out, so another host or a moved mirror deals it the same.
 """
 from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from auditor import hash_deal, model_registry
@@ -27,6 +33,7 @@ from auditor.model_registry import Mix
 
 CONFIG = "config/models.yaml"
 REDEAL = "may-see"  # the second deal's salt is "<salt>:may-see"
+DELEGATE = "delegate"
 NOT_OPTED_IN = "not_opted_in"
 
 
@@ -43,6 +50,7 @@ class Plan:
     mix: Mix | None
     effort: str
     source: str
+    pinned_by: str = ""  # the flag or env var that names one model for the job, if one does
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -60,11 +68,22 @@ def plan(job: str, *, model: str | None = None, effort: str | None = None, flag:
     env_model = os.getenv(model_env, "").strip()
     effort = effort or os.getenv(effort_env, "").strip() or entry.effort
     if pinned := model or env_model:
-        source = flag if model else model_env
+        source = pin = flag if model else model_env
         if entry.mix:
             source += f" (the {entry.mix.name} mix is off)"
-        return Plan(job, pinned, None, effort, source)
+        return Plan(job, pinned, None, effort, source, pin)
     return Plan(job, entry.model, entry.mix, effort, f"{CONFIG}: jobs.{job}")
+
+
+def batch_refusal(p: Plan, scan_provider: str) -> str:
+    """Why ``repo-run --batch`` can't run *p*, or "": it needs the scan's provider to be Anthropic and a Claude model."""
+    from auditor import model_scope
+
+    if scan_provider != "anthropic":
+        return f"the scan provider is {scan_provider}, so nothing is batched"
+    if not any(model_scope.provider_class(m) == model_scope.ANTHROPIC for m in p.models):
+        return f"{p.model} can't run the batch review alone; it needs a Claude model"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -77,6 +96,17 @@ class Dealt:
     second_point: float | None = None
 
 
+def _among(mix: Mix, key: str, salt: str, may: Callable[[str], bool]) -> tuple[str, float] | None:
+    """The model that *key*'s point under *salt* gives it between those that *may* take it, by their relative shares, and
+    the point. None when none may."""
+    able = [a for a in mix.arms if may(a.model)]
+    if not able:
+        return None
+    p = hash_deal.point(salt, key)
+    i = hash_deal.band([a.share_pct for a in able], p / 100 * sum(a.share_pct for a in able))
+    return able[-1 if i is None else i].model, p
+
+
 def deal(mix: Mix, key: str, blocked: Callable[[str], str] | None = None) -> Dealt:
     """The model of *mix* that takes *key*. *blocked* says why a model may never see this item, or ""."""
     p = hash_deal.point(mix.salt, key)
@@ -86,12 +116,36 @@ def deal(mix: Mix, key: str, blocked: Callable[[str], str] | None = None) -> Dea
     why = blocked(first) if blocked else ""
     if not why or blocked is None:
         return Dealt(first, first, p)
-    able = [a for a in mix.arms if not blocked(a.model)]
-    if not able:
+    second = _among(mix, key, f"{mix.salt}:{REDEAL}", lambda m: not blocked(m))
+    if second is None:
         raise ValueError(f"no model of the {mix.name} mix may see this item ({why})")
-    p2 = hash_deal.point(f"{mix.salt}:{REDEAL}", key)
-    j = hash_deal.band([a.share_pct for a in able], p2 / 100 * sum(a.share_pct for a in able))
-    return Dealt(able[-1 if j is None else j].model, first, p, why, p2)
+    return Dealt(second[0], first, p, why, second[1])
+
+
+def delegate(mix: Mix, key: str, usable: Callable[[str], bool]) -> str | None:
+    """The model that takes *key* over from one that is out. *usable*: it is not out, and may see the item. None: nobody
+    is left."""
+    got = _among(mix, key, f"{mix.salt}:{DELEGATE}", usable)
+    return got[0] if got else None
+
+
+def deal_in_turn(mix: Mix, keys: list[tuple[str, Callable[[str], str]]], turns: dict[str, int]) -> list[Dealt]:
+    """Deal a job of few items, where a deal by hash alone would give one model three of six and most none. Each
+    ``(id, blocked)`` goes to a model that has had the fewest *turns* of those that may see it, picked between them by
+    the item's hash in proportion to their shares. The items that the fewest models may see are dealt first: a model given
+    an open one could have been the only one left behind for a closed one. The answer is in the order of *keys*. *turns*
+    counts the ones before; it is not changed."""
+    had = {m: turns.get(m, 0) for m in mix.models}
+    out: dict[int, Dealt] = {}
+    for i, (key, blocked) in sorted(enumerate(keys), key=lambda k: sum(not k[1][1](m) for m in mix.models)):
+        least = min((had[m] for m in mix.models if not blocked(m)), default=0)
+        got = _among(mix, key, mix.salt, lambda m: had[m] == least and not blocked(m))
+        if got is None:
+            raise ValueError(f"no model of the {mix.name} mix may see {key}")
+        model, p = got
+        had[model] += 1
+        out[i] = Dealt(model, model, p)
+    return [out[i] for i in range(len(keys))]
 
 
 def repo_block(repo: str) -> Callable[[str], str]:
@@ -114,21 +168,25 @@ def bands(mix: Mix) -> list[tuple[str, float, float]]:
 
 
 def show() -> dict[str, Any]:
+    from auditor.config import load_model_provider_config
+
     reg = model_registry.REGISTRY
+    scan_provider = load_model_provider_config().provider
     plans = [plan(job) for job in reg.jobs]
     return {"jobs": [{"job": p.job, "model": p.model or None, "mix": p.mix.name if p.mix else None,
-                      "effort": p.effort, "source": p.source} for p in plans],
+                      "effort": p.effort, "source": p.source, "runs": str(p),
+                      "refused": batch_refusal(p, scan_provider) if p.job == "batch_review" else ""} for p in plans],
             "mixes": [{"mix": m.name, "salt": m.salt,
                        "arms": [{"model": model, "from": lo, "to": hi} for model, lo, hi in bands(m)]}
                       for m in reg.mixes.values()]}
 
 
-def assign(mix_name: str, units: Iterable[CodeUnit]) -> list[dict[str, Any]]:
-    """Where each of *units* falls in the mix, and why. Raises KeyError on an unknown mix."""
+def assign(mix_name: str, units: Iterable[CodeUnit], root: str | Path) -> list[dict[str, Any]]:
+    """Where each of *units* (of the repo at *root*) falls in the mix, and why. Raises KeyError on an unknown mix."""
     mix = model_registry.REGISTRY.mixes[mix_name]
     out = []
     for u in units:
-        key = unit_key(u)
+        key = unit_key(u, root)
         d = deal(mix, key, repo_block(u.repo))
         band = next((lo, hi) for m, lo, hi in bands(mix) if m == d.first)
         why = f"point {d.point:.2f} is in {d.first}'s band, {band[0]:g} to {band[1]:g}"
@@ -142,7 +200,7 @@ def assign(mix_name: str, units: Iterable[CodeUnit]) -> list[dict[str, Any]]:
 
 def render_show(got: dict[str, Any]) -> str:
     lines = ["Jobs"]
-    lines += [f"  {j['job']}: {'mix ' + j['mix'] if j['mix'] else j['model']}, {j['effort']} effort ({j['source']})"
+    lines += [f"  {j['job']}: {'mix ' + j['mix'] if j['mix'] else j['model']}, {j['effort']} effort ({j['source']})" + (f"; doesn't run: {j['refused']}" if j["refused"] else "")
               for j in got["jobs"]]
     for m in got["mixes"]:
         lines += [f"Mix {m['mix']} (salt {m['salt']})"]

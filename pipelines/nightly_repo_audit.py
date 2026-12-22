@@ -14,6 +14,7 @@ from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
 from auditor.auth import enforce_cli_role
 from auditor.config import load_ecosystem_config
+from auditor.job_models import Plan
 from auditor.llm_client import LLMClient
 from auditor.locks import pipeline_lock
 from auditor.persistence import record_run_finish, record_run_start, store_findings, upsert_repo_run, write_checkpoint
@@ -27,7 +28,8 @@ from auditor.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
-def run() -> None:
+def run(review_plan: Plan | None = None) -> None:
+    """The nightly repo audit. *review_plan*: the model or mix the batch review runs (``repo-run --batch``)."""
     from auditor.db import normalized_database_url
     from auditor.profile import check_db_bound
 
@@ -57,8 +59,13 @@ def run() -> None:
                 # Review all uncached units via the Batches API first (half price); the
                 # per-repo pass below then reads them from the cache and never calls the
                 # model synchronously (misses — oversize / over budget / failed — are skipped).
-                stats = prefetch_reviews(cfg.repos)
+                stats = prefetch_reviews(cfg.repos, **({"plan": review_plan} if review_plan else {}))
                 logger.info("batch prefetch stats: %s", stats)
+                # The pass below reads the cache of every model that may have reviewed a unit, not one model's.
+                llm.reviewers = getattr(stats, "reviewers", ())
+                if review_plan and (arms := getattr(stats, "arms", None)):
+                    meta.extra["review_mix"] = {"mix": review_plan.mix.name if review_plan.mix else "", "arms": arms,
+                                                "unrecorded": list(getattr(stats, "unrecorded", ()))}
                 if oversize := getattr(stats, "oversize_units", None):
                     # No batch will ever take these (scan.max_unit_chars): named in the run's record every night
                     meta.extra["oversize_units"] = list(oversize)
@@ -144,6 +151,7 @@ def run() -> None:
                 # need live calls, and a long-lived caller's next run must not inherit it.
                 if batch_mode:
                     llm.cache_only = prev_llm_cache_only
+                    llm.reviewers = ()
                     if prev_cache_only is None:
                         os.environ.pop("AI_AUDIT_LLM_CACHE_ONLY", None)
                     else:
