@@ -893,7 +893,9 @@ def test_a_grok_reply_without_findings_is_asked_for_once_more(world) -> None:
 
 @pytest.mark.parametrize(("reply", "answered"), [
     ("I'll open items[0] first", False), ("I'd return [] unless the helper checks it.", False),
-    ("[]", True), ("```json\n[]\n```", True), (f"Here is what I found: {REPLY}", True)])
+    ("[]", True), ("```json\n[]\n```", True),
+    ("`load()` checks it, so this is clean.\n```json\n[]\n```", True), ("I'd give ```[]``` once I've read a.py.", False),
+    ("```py\nx[0]\n```\nis next. ```json\n[]\n```", False), (f"Here is what I found: {REPLY}", True)])
 def test_brackets_in_a_sentence_are_no_answer_from_grok(world, reply: str, answered: bool) -> None:
     """The parser reads them as an array with no findings, and the unit would pass for clean."""
     world.w.grok = lambda req: (reply, "stop")
