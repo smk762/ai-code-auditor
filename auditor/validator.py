@@ -1372,7 +1372,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     left as it is and not handed out either: the call returns an error, and a later one checks again.
 
     Where the project pins torch packages exactly and ``validate.torch_cpu`` is on, their CPU builds go in first
-    (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was."""
+    (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was. When a
+    companion from the usual index would not import beside that CPU torch, the env is built again without the CPU
+    step and stored under the key of that build, not the CPU one."""
     import fcntl
     import hashlib
     import sys
@@ -1490,18 +1492,51 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # import beside a CPU torch. The env is built again as it was before the CPU step existed.
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
+                cpu_venv = venv
                 shutil.rmtree(venv)
-                # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
-                # cache). The second install, and the unconfined step that makes its venv, start from an empty one.
-                if not validate_cache.remove_scratch(scratch):
-                    raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
-                scratch.mkdir(mode=0o700)
-                if build_wire:
-                    build_wire.plant()
-                new_venv()
-                proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
-                         env=pip_env)
-            validate_cache.mark_ready(venv, key)
+                # That rebuild has no CPU step, so it is the env the same lines build with no torch-cpu line.
+                # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
+                validate_cache._building(cpu_venv).unlink(missing_ok=True)
+                key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
+                venv = cache_dir / f"{root.name or 'repo'}-{key}"
+                python = venv / "bin" / "python"
+                # cpu_pins is non-empty on this path, so this lock is not the one already held.
+                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
+                    fcntl.flock(plain_lock, fcntl.LOCK_EX)
+                    starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
+                    if starts:
+                        pass  # already the env these lines build without the CPU step
+                    elif starts is None:
+                        return None, (
+                            f"the cached test env {venv.name} could not be checked on this host just now, so it was "
+                            "neither used nor removed; try again")
+                    else:
+                        # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
+                        # cache). The second install, and the unconfined step that makes its venv, start from an
+                        # empty one.
+                        if not validate_cache.remove_scratch(scratch):
+                            raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
+                        scratch.mkdir(mode=0o700)
+                        if build_wire:
+                            build_wire.plant()
+                        validate_cache.begin_build(venv)
+                        shutil.rmtree(venv, ignore_errors=True)
+                        if os.path.lexists(venv):
+                            return None, (
+                                f"the test env {venv.name} left by an earlier build could not be removed, so no env "
+                                "was built over it; remove it by hand")
+                        new_venv()
+                        pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+                        install, why = netns.install_wrap(
+                            [*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
+                        if not install:
+                            shutil.rmtree(venv, ignore_errors=True)
+                            return None, why
+                        proc_run(install, check=True, capture_output=True, text=True,
+                                 timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
+                        validate_cache.mark_ready(venv, key)
+            else:
+                validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
