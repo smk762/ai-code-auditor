@@ -740,8 +740,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     prus = sub.add_parser("pr-usage", help="Tokens, billed dollars and a list-price estimate per merged PR, from "
                           "interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py)")
-    prus.add_argument("--since", default=None, help="ISO date or time (default: 30 days before --until)")
-    prus.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
+    prus.add_argument("--since", default=None, help="First UTC day, a date (default: 30 days before --until)")
+    prus.add_argument("--until", default=None, help="Last UTC day, a date (default: today)")
+    prus.add_argument("--all-repos", action="store_true", help="Name PRs of repos outside the auditor too; without it "
+                      "they are one line")
     prus.add_argument("--refresh", action="store_true", help="First read from GitHub when PRs were made and merged "
                       "(read-only; the nightly step does this)")
     prus.add_argument("--top", type=int, default=20, help="Merged PRs listed, costliest first (--json has every PR)")
@@ -4367,7 +4369,7 @@ def main() -> None:
             pr_usage.refresh_facts(out)
         try:
             rep = pr_usage.report(out, since=cost_efficiency.parse_when(args.since),
-                                  until=cost_efficiency.parse_when(args.until, end=True))
+                                  until=cost_efficiency.parse_when(args.until, end=True), all_repos=args.all_repos)
         except ValueError as exc:
             sys.exit(f"ai-audit pr-usage: {exc}")
         print(json.dumps(rep, indent=2) if args.json else "\n".join(pr_usage.lines(rep, args.top)))

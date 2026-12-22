@@ -703,6 +703,20 @@ class PrUsage(PrSpend):
     sources: dict[Literal["interactive", "loop"], PrSpend]
 
 
+class PrOutside(PrSpend):
+    """The PRs of every repo the auditor doesn't cover, in one line and never named."""
+    label: str
+    prs: int
+    shared_usd: float
+    shared_est_usd: float
+
+
+class PrFactsProblem(Shape):
+    repo: str | None  # None: repos the auditor doesn't cover
+    problem: str
+    count: int
+
+
 class PrUsageRecords(Shape):
     interactive: Literal["read", "missing", "unreadable"]
     ledger: Literal["read", "unreadable"]
@@ -711,7 +725,7 @@ class PrUsageRecords(Shape):
     credits_refused: int
     unpriced_models: list[str]
     facts_at: str | None
-    facts_problems: list[str]
+    facts_problems: list[PrFactsProblem]
 
 
 class PrUsageReport(Shape):
@@ -727,6 +741,7 @@ class PrUsageReport(Shape):
     unmatched: PrUnmatched
     merged_in_window: int
     merged_without_usage: int
+    outside: PrOutside
     prs_total: int
     prs: list[PrUsage]
 

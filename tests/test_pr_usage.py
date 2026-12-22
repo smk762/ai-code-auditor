@@ -15,7 +15,7 @@ from auditor import audit_api, pr_usage, profile, session_usage
 from auditor.spend_ledger import SpendLedger
 from tests.test_session_usage import LOOP, NOW, OPUS, A, B, Host, M, ran, said
 
-SINCE = datetime(2026, 12, 1, tzinfo=UTC)
+SINCE, UNTIL = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 23, tzinfo=UTC)
 URL = "https://github.com/me/demo/pull/"
 C, D = (f"{c * 8}-0000-4000-8000-000000000000" for c in "ef")
 AT = "2026-12-20T10:00:00Z"
@@ -48,18 +48,19 @@ class Records(Host):
                       (usd, datetime.fromisoformat(at).timestamp()))
 
     def report(self, **kw: Any) -> dict[str, Any]:
-        rep = pr_usage.report(self.out, store=self.db, ledger_path=self.ledger, **{"since": SINCE, "until": NOW, **kw})
+        rep = pr_usage.report(self.out, store=self.db, ledger_path=self.ledger, **{"since": SINCE, "until": UNTIL, **kw})
         for key in ("usd", "est_usd"):  # nothing is lost or counted twice, whatever the case
             assert sum(s[key] for s in rep["by_state"]) + rep["unmatched"][key] == pytest.approx(rep["total"][key], abs=1e-4)
             assert sum(r[key] for r in rep["unmatched"]["reasons"]) == pytest.approx(rep["unmatched"][key], abs=1e-4)
-            assert sum(p[key] for p in rep["prs"]) == pytest.approx(rep["matched"][key], abs=1e-4)
+            assert sum(p[key] for p in [*rep["prs"], rep["outside"]]) == pytest.approx(rep["matched"][key], abs=1e-4)
         for k in pr_usage.TOKENS:
-            assert (sum(p["tokens"][k] for p in rep["prs"]) + rep["unmatched"]["tokens"][k]) == rep["total"]["tokens"][k]
+            assert (sum(p["tokens"][k] for p in [*rep["prs"], rep["outside"]]) + rep["unmatched"]["tokens"][k]) == rep["total"]["tokens"][k]
         return rep
 
 
 @pytest.fixture()
-def rec(tmp_path: Path) -> Records:
+def rec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Records:
+    monkeypatch.setattr(pr_usage, "covered_repos", lambda: {"me/demo"})
     return Records(tmp_path)
 
 
@@ -168,7 +169,88 @@ def test_windows_side_by_side_count_a_session_once(rec: Records) -> None:
     before, after = rec.report(until=cut), rec.report(since=cut)
     assert [(r["total"]["usd"], r["total"]["est_usd"]) for r in (before, after)] == [(0.5, 20.0), (0, 20.0)]
     with pytest.raises(ValueError, match="not before"):
-        rec.report(since=NOW)
+        rec.report(since=UNTIL)
+
+
+def test_a_window_cut_mid_day_is_refused(rec: Records) -> None:
+    """The store knows days only: two windows meeting at noon would both count that day's interactive usage."""
+    rec.write(A, said("m1", "2026-12-11T09:00:00Z", o=M))
+    rec.collect()
+    noon = datetime(2026, 12, 11, 12, tzinfo=UTC)
+    for bound in ({"until": noon}, {"since": noon}):
+        with pytest.raises(ValueError, match="whole UTC days"):
+            rec.report(**bound)
+
+
+def test_a_ledger_row_joins_its_sessions_line_that_has_no_id(rec: Records) -> None:
+    rec.ran_loop(pick={"id": "pack-demo-1"}, pr_url=URL + "1", cost_usd=0.4)
+    rec.charge(0.5, f"pack_loop:{LOOP}:{OPUS}", note="pack:pack-demo-1", at="2026-12-20T10:19:00Z")
+    rec.ran_loop(session_id=B, pick={"id": "pack-demo-2"}, pr_url=URL + "2", cost_usd=0.1)
+    rec.charge(0.7, f"pack_loop:{A}:{OPUS}", note="pack:pack-demo-2", at="2026-12-20T10:19:00Z")  # not B's
+    rep = rec.report()
+    assert {n: p["usd"] for n, p in by_url(rep).items()} == {"1": 0.5, "2": 0.1}
+    assert rep["total"]["usd"] == pytest.approx(1.3) and rep["total"]["sessions"] == 3
+
+
+def _with_an_outside_repo(rec: Records) -> None:
+    rec.write(A, said("m1", o=M), *made(1))
+    rec.write(B, said("b1", o=M), *ran("u", "gh pr create", "https://github.com/me/hush/pull/5\n"
+                                                            "https://github.com/other/demo/pull/6"))
+    rec.collect()
+    rec.out.mkdir(exist_ok=True)
+    (rec.out / pr_usage.FACTS_NAME).write_text(json.dumps({"at": AT, "prs": {URL + "1": fact()}, "problems": [
+        {"repo": r, "problem": "403", "count": 1} for r in ("me/hush", "other/demo", "me/demo")]}))
+
+
+def test_only_the_auditors_repos_are_named_and_the_totals_hold(rec: Records) -> None:
+    _with_an_outside_repo(rec)
+    rep = rec.report()  # Records.report holds the sums to the totals
+    text = json.dumps(rep) + "\n".join(pr_usage.lines(rep))
+    assert "hush" not in text and "other/demo" not in text  # nor another owner's repo of a covered name
+    assert list(by_url(rep)) == ["1"] and rep["total"]["est_usd"] == 40
+    assert (rep["outside"]["label"], rep["outside"]["prs"], rep["outside"]["est_usd"]) == (
+        "repos outside the auditor", 2, 20)
+    assert rep["records"]["facts_problems"] == [{"repo": "me/demo", "problem": "403", "count": 1},
+                                                {"repo": None, "problem": "not read", "count": 2}]
+    assert pr_usage.hide_outside(rep, {"me/demo"}) == rep
+    named = rec.report(all_repos=True)
+    assert len(named["prs"]) == 3 and named["outside"]["prs"] == 0 and "me/hush" in json.dumps(named)
+
+
+def test_the_covered_repos_are_the_enabled_ones_by_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repo:
+        name = "demo"
+
+    class Config:
+        repos = [Repo]
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: Config)
+    monkeypatch.setattr("auditor.merge_poll.list_poll_targets", lambda: [("demo", "Me/demo"), ("off", "me/off")])
+    assert pr_usage.covered_repos() == {"me/demo"}
+
+    def broken() -> Any:
+        raise ValueError("bad config")
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", broken)
+    assert pr_usage.covered_repos() == set()
+
+
+def test_the_stored_and_served_reports_name_no_outside_repo(rec: Records, monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_an_outside_repo(rec)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(rec.out))
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(rec.ledger))
+    monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(rec.db))
+    build = pr_usage.report
+    monkeypatch.setattr(pr_usage, "report", lambda out: build(out, since=SINCE, until=UNTIL))
+    pr_usage.refresh(rec.out, hub=Hub({}))
+    stored = rec.out / pr_usage.REPORT_NAME
+    assert "hush" not in stored.read_text() and "other/demo" not in stored.read_text()
+    for name in (pr_usage.REPORT_NAME, pr_usage.FACTS_NAME):
+        assert (rec.out / name).stat().st_mode & 0o777 == 0o600
+    api = TestClient(audit_api.app)
+    body = api.get("/audit/cost/prs.json").json()
+    assert (body["prs_total"], body["outside"]["prs"]) == (1, 2)
+    monkeypatch.setattr(pr_usage, "covered_repos", lambda: set())  # disabled since the night
+    r = api.get("/audit/cost/prs.json")
+    assert "me/demo" not in r.text and r.json()["outside"]["prs"] == 3 and r.json()["total"] == body["total"]
 
 
 def test_a_pr_github_was_not_asked_about_is_unknown_not_unmerged(rec: Records) -> None:
@@ -236,7 +318,7 @@ def test_facts_are_read_per_repo_and_a_failed_repo_keeps_what_was_known(rec: Rec
     known = pr_usage.load_facts(rec.out)
     assert {u.rsplit("/", 1)[1]: f["state"] for u, f in known["prs"].items()} == {
         "9": "merged", "8": "open", "7": "closed", "1": "merged", "5": "open"}
-    assert len(got["problems"]) == 1 and "me/shut" in got["problems"][0] == known["problems"][0]
+    assert got["problems"] == 1 and known["problems"] == [{"repo": "me/shut", "problem": "404", "count": 1}]
     again = Hub(hub.answers)
     pr_usage.refresh_facts(rec.out, hub=again, now=NOW, store=rec.db)
     assert "/repos/me/demo/pulls/1" not in again.asked  # merged: it can't change
@@ -247,7 +329,8 @@ def test_facts_stop_when_github_refuses(rec: Records) -> None:
     rec.collect()
     rec.ran_loop(pr_url="https://github.com/me/zoo/pull/5")
     hub = Hub({_list("me/demo"): (429, {})})
-    assert "stopped" in pr_usage.refresh_facts(rec.out, hub=hub, now=NOW, store=rec.db)["problems"][0]
+    pr_usage.refresh_facts(rec.out, hub=hub, now=NOW, store=rec.db)
+    assert pr_usage.load_facts(rec.out)["problems"] == [{"repo": "me/demo", "problem": "429, stopped there", "count": 1}]
     assert len(hub.asked) == 1
 
 
@@ -295,3 +378,9 @@ def test_the_command_prints_the_report(rec: Records, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-usage", "--since", "soon"])
     with pytest.raises(SystemExit, match="ISO date"):
         cli.main()
+    _with_an_outside_repo(rec)
+    for flag, shown in (([], False), (["--all-repos"], True)):
+        monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-usage", "--since", "2026-12-20", "--until", "2026-12-20",
+                                          "--json", *flag])
+        cli.main()
+        assert ("me/hush" in capsys.readouterr().out) is shown

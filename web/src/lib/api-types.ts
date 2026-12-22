@@ -521,8 +521,9 @@ export interface paths {
          * Get Cost Prs Json
          * @description What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the
          *     interactive and loop sessions that worked on it, with what no PR accounts for by reason
-         *     (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``; every total counts all of them.
-         *     Serves the last 30 days as the nightly step wrote them (``generated_at``). Another window is the CLI's:
+         *     (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the
+         *     ecosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.
+         *     Serves the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:
          *     ``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.
          */
         get: operations["get_cost_prs_json_audit_cost_prs_json_get"];
@@ -7038,6 +7039,15 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** PrFactsProblem */
+        PrFactsProblem: {
+            /** Count */
+            count: number;
+            /** Problem */
+            problem: string;
+            /** Repo */
+            repo: string | null;
+        };
         /** PrFix */
         PrFix: {
             /** Agent */
@@ -7138,6 +7148,25 @@ export interface components {
             est_usd: number;
             /** Prs */
             prs: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /**
+         * PrOutside
+         * @description The PRs of every repo the auditor doesn't cover, in one line and never named.
+         */
+        PrOutside: {
+            /** Est Usd */
+            est_usd: number;
+            /** Label */
+            label: string;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
             tokens: components["schemas"]["PrTokens"];
             /** Usd */
             usd: number;
@@ -7317,7 +7346,7 @@ export interface components {
             /** Facts At */
             facts_at: string | null;
             /** Facts Problems */
-            facts_problems: string[];
+            facts_problems: components["schemas"]["PrFactsProblem"][];
             /** In Both Records */
             in_both_records: number;
             /**
@@ -7346,6 +7375,7 @@ export interface components {
             merged_in_window: number;
             /** Merged Without Usage */
             merged_without_usage: number;
+            outside: components["schemas"]["PrOutside"];
             per_merged_pr: components["schemas"]["PrMean"] | null;
             /** Prs */
             prs: components["schemas"]["PrUsage"][];

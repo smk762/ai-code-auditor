@@ -24,8 +24,14 @@ is mostly a split can be told from one that was measured.
 **What no PR gets** is ``unmatched``, by reason (:data:`REASONS`), never spread over the others. The report's parts add
 up: merged + open + closed + unknown PRs + unmatched = total.
 
+**Names.** The interactive store holds this host's sessions in any repo, and the route has no login. So only PRs of the
+enabled repos in ``config/ecosystem.yaml`` are named (:func:`covered_repos`); every other repo's are one line,
+``outside``, with a count and amounts (:func:`hide_outside`). The totals count both. Only the CLI's ``--all-repos`` names
+them, and nothing stores that report.
+
 The window picks usage, not PRs: an interactive session by the UTC day of each answer, a loop session by its start, any
-other call by its time. A PR shows what was spent on it in the window. Not covered, and never shown as zero: other tools
+other call by its time. The store knows days, not hours, so a window is whole UTC days and any other bound is refused:
+two windows that meet never share usage. A PR shows what was spent on it in the window. Not covered, and never shown as zero: other tools
 and other hosts (``merged_without_usage`` counts the merged PRs no record has usage for).
 
 When a PR was made and merged comes from ``pr_facts.json``, which :func:`refresh_facts` reads from GitHub in the nightly
@@ -36,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
@@ -58,6 +65,7 @@ MAX_SINGLE = 200  # older PRs read one by one in a refresh
 TOKENS = ("input", "output", "cache_write", "cache_read")
 INTERACTIVE, LOOP, OTHER = "interactive", "loop", "other"
 STATES = ("merged", "open", "closed", "unknown")
+OUTSIDE = "repos outside the auditor"
 REASONS = {
     "no_pr": "the session made no PR (a loop session: a verdict, a hand-back or a failure)",
     "only_linked": "the session only linked PRs it did not create: a review, a fix or just a look",
@@ -164,6 +172,7 @@ class _Run:
     start: datetime
     end: datetime
     pack: str
+    sid: str
     charged: Usage | None = None
 
 
@@ -185,8 +194,8 @@ def loop(loop_runs: Iterable[Mapping[str, Any]], ci_runs: Iterable[Mapping[str, 
         if start is None:
             continue
         end = action_record._ts(row.get("ended_at")) or start + timedelta(seconds=float(row.get("duration_s") or 0))
-        run = _Run(row, str(url or ""), start, end, str((row.get("pick") or {}).get("id") or row.get("pack_id") or ""))
         sid = str(row.get("session_id") or "")
+        run = _Run(row, str(url or ""), start, end, str((row.get("pick") or {}).get("id") or row.get("pack_id") or ""), sid)
         if sid and sid in by_sid:  # one session logged twice: its cost is once in the ledger
             by_sid[sid].url = by_sid[sid].url or run.url
             continue
@@ -203,8 +212,10 @@ def loop(loop_runs: Iterable[Mapping[str, Any]], ci_runs: Iterable[Mapping[str, 
         if lane in action_record.SESSION_LANES:
             reason, sid = "not_logged", action_record._ledger_key_sid(key)
             pack = action_record._note_pack(str(led.get("note") or ""))[1]
-            hit = by_sid.get(sid) if sid else next(
-                (r for r in runs if r.pack == pack and r.start <= at <= r.end + action_record.SESSION_SLACK), None)
+            # by pack and time where either side lacks the id, never onto a session logged under another one
+            hit = by_sid.get(sid) or next(
+                (r for r in runs if pack and r.pack == pack and not (sid and r.sid)
+                 and r.start <= at <= r.end + action_record.SESSION_SLACK), None)
             if hit is not None:
                 hit.charged = hit.charged or Usage()
                 hit.charged.add(_charge(led))
@@ -302,22 +313,69 @@ def join(sessions: Iterable[Session], facts: Mapping[str, Mapping[str, Any]], *,
     }
 
 
+def covered_repos() -> set[str]:
+    """``owner/name``, lower case, of each enabled repo in the ecosystem config. The owner is the mirror config's: a
+    fork or another owner's repo of the same name isn't covered. Empty, so nothing is named, when either can't be read."""
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
+    from auditor.merge_poll import list_poll_targets
+
+    try:
+        enabled = {r.name for r in load_ecosystem_config().repos}
+        return {slug.lower() for name, slug in list_poll_targets() if name in enabled}
+    except CONFIG_ERRORS as exc:
+        logger.warning("pr usage: no repo is named, the repo config can't be read: %s", type(exc).__name__)
+        return set()
+
+
+def hide_outside(rep: dict[str, Any], covered: set[str]) -> dict[str, Any]:
+    """*rep* with the PRs and problems of every repo not in *covered* folded into ``outside`` and one nameless problem.
+    Doing it again changes nothing, unless a repo has left *covered* since."""
+    named, used, shared = [], Usage(), Usage()
+    old = rep.get("outside") or {"prs": 0, **Usage().as_dict(), "shared_usd": 0.0, "shared_est_usd": 0.0}
+    count = old["prs"]
+    for p in [old, *rep["prs"]]:
+        if p is not old:
+            slug = pr_sizes.parse_url(p["url"])
+            if slug and slug[0].lower() in covered:
+                named.append(p)
+                continue
+            count += 1
+        used.add(Usage(p["tokens"], p["usd"], p["est_usd"]))
+        shared.add(Usage(usd=p["shared_usd"], est_usd=p["shared_est_usd"]))
+    problems = rep["records"]["facts_problems"]
+    kept = [p for p in problems if (p["repo"] or "").lower() in covered]
+    if hidden := sum(p["count"] for p in problems if p not in kept):
+        kept.append({"repo": None, "problem": "not read", "count": hidden})
+    return {**rep, "records": {**rep["records"], "facts_problems": kept}, "prs": named,
+            "outside": {"label": OUTSIDE, "prs": count, **used.as_dict(), "shared_usd": round(shared.usd, 6),
+                        "shared_est_usd": round(shared.est_usd, 6)}}
+
+
+def _whole_days(at: datetime) -> datetime:
+    at = at.astimezone(UTC)
+    if at.time() != time():
+        raise ValueError(f"{at.isoformat()}: the window is whole UTC days, so give a date: interactive usage is kept by day")
+    return at
+
+
 def report(output_dir: str | Path | None = None, *, since: datetime | None = None, until: datetime | None = None,
-           store: str | Path | None = None, ledger_path: str | Path | None = None) -> dict[str, Any]:
-    """The join over ``[since, until)`` (default: the last :data:`WINDOW_DAYS` days, from the start of a UTC day).
-    Read-only. A record that can't be read is named in ``records``, never taken for no usage."""
+           store: str | Path | None = None, ledger_path: str | Path | None = None, all_repos: bool = False
+           ) -> dict[str, Any]:
+    """The join over ``[since, until)``, whole UTC days (default: the last :data:`WINDOW_DAYS` and today). Raises
+    ValueError for any other bound. *all_repos* names every repo: for a person at the CLI, never for a stored or served
+    report. Read-only. A record that can't be read is named in ``records``, never taken for no usage."""
     from auditor import agent_usage
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
-    now = datetime.now(UTC)
-    until = until or now
-    since = since or datetime.combine((until - timedelta(days=WINDOW_DAYS)).date(), time(), UTC)
+    day = timedelta(days=1)
+    today = datetime.combine(datetime.now(UTC).date(), time(), UTC)
+    since = _whole_days(since or (until or today) - timedelta(days=WINDOW_DAYS))
+    until = _whole_days(until or today + day)
     if since >= until:
         raise ValueError("--since is not before --until")
     known = load_facts(out)
     facts = known["prs"]
     loop_runs, ci_runs = agent_usage.load_loop_runs(out), action_record.load_ci_runs(out)
-    day = timedelta(days=1)
     ledger = action_record.load_ledger(since - day, until + day, ledger_path)
     db = session_usage.store_path(store)
     state = "read"
@@ -334,13 +392,15 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
         state = "unreadable"
     joined = join([*people, *loop(loop_runs, ci_runs, ledger or [], since=since, until=until)], facts, since=since,
                   until=until)
-    return {"since": since.isoformat(timespec="seconds"), "until": until.isoformat(timespec="seconds"), "rule": RULE,
+    rep = {"since": since.isoformat(timespec="seconds"), "until": until.isoformat(timespec="seconds"), "rule": RULE,
             "records": {"interactive": state, "ledger": "unreadable" if ledger is None else "read",
                         "interactive_from": about.get("first_day"), "in_both_records": about.get("in_both_records", 0),
                         "credits_refused": about.get("credits_refused", 0),
                         "unpriced_models": about.get("unpriced_models", []),
                         "facts_at": known["at"], "facts_problems": known["problems"]},
-            **joined}
+           **joined}
+    return hide_outside(rep, {p[0].lower() for r in joined["prs"] if (p := pr_sizes.parse_url(r["url"]))}
+                        | {p["repo"].lower() for p in known["problems"]} if all_repos else covered_repos())
 
 
 # ── when PRs were made and merged ────────────────────────────────────────────
@@ -354,6 +414,12 @@ def load_facts(output_dir: str | Path) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("prs"), dict):
         return {"at": None, "problems": [], "prs": {}}
     return {"at": data.get("at"), "problems": data.get("problems") or [], "prs": data["prs"]}
+
+
+def _problem(repo: str, exc: Exception) -> dict[str, Any]:
+    """What went wrong with *repo*: GitHub's status or the error's type, never its text, which holds the path."""
+    status = re.search(r": (\d{3}|unreachable)$", str(exc))
+    return {"repo": repo, "problem": status[1] if status else type(exc).__name__, "count": 1}
 
 
 def _fact(pr: Mapping[str, Any]) -> dict[str, Any]:
@@ -390,7 +456,8 @@ def refresh_facts(output_dir: str | Path, *, hub: Any = None, now: datetime | No
     prs: dict[str, Any] = dict(load_facts(out)["prs"])
     cut = (now - timedelta(days=WINDOW_DAYS) - LIST_MARGIN).isoformat()[:19]
     named = _named(out, store)
-    problems: list[str] = []
+    problems: list[dict[str, Any]] = []
+    repo = ""
     listed: set[str] = set()
     try:
         for repo in sorted({p[0] for u in named if (p := pr_sizes.parse_url(u))}):
@@ -405,8 +472,8 @@ def refresh_facts(output_dir: str | Path, *, hub: Any = None, now: datetime | No
             except pr_sizes.Refused:
                 raise
             except (LookupError, TypeError, ValueError) as exc:
-                problems.append(f"{repo}: {exc}")
-        broken = {p.split(":")[0] for p in problems}
+                problems.append(_problem(repo, exc))
+        broken = {p["repo"] for p in problems}
         older = [u for u in sorted(named - listed, reverse=True) if (prs.get(u) or {}).get("state") not in ("merged", "closed")]
         for url in older[:MAX_SINGLE]:
             repo, number = pr_sizes.parse_url(url) or ("", 0)
@@ -417,12 +484,13 @@ def refresh_facts(output_dir: str | Path, *, hub: Any = None, now: datetime | No
             except pr_sizes.Refused:
                 raise
             except (LookupError, TypeError, ValueError) as exc:
-                problems.append(f"{url}: {exc}")
+                problems.append(_problem(repo, exc))
     except pr_sizes.Refused as exc:  # every later read would fail the same way
-        problems.append(f"stopped: {exc}")
+        problems.append({**_problem(repo, exc), "problem": f"{_problem(repo, exc)['problem']}, stopped there"})
     atomic_write_text(out / FACTS_NAME, json.dumps(
-        {"at": now.isoformat(timespec="seconds"), "problems": problems, "prs": prs}, sort_keys=True) + "\n")
-    return {"prs": len(prs), "read": len(listed), "problems": problems}
+        {"at": now.isoformat(timespec="seconds"), "problems": problems, "prs": prs}, sort_keys=True) + "\n",
+        mode=0o600)
+    return {"prs": len(prs), "read": len(listed), "problems": len(problems)}
 
 
 # ── the stored report: what the API serves ───────────────────────────────────
@@ -432,7 +500,7 @@ def refresh(output_dir: str | Path, *, hub: Any = None) -> dict[str, Any]:
     out = Path(output_dir)
     facts = refresh_facts(out, hub=hub)
     rep = {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), **report(out)}
-    atomic_write_text(out / REPORT_NAME, json.dumps(rep) + "\n")
+    atomic_write_text(out / REPORT_NAME, json.dumps(rep) + "\n", mode=0o600)
     return {"merged_prs": rep["by_state"][0]["prs"], "unmatched_sessions": rep["unmatched"]["sessions"], "facts": facts}
 
 
@@ -479,6 +547,8 @@ def lines(rep: Mapping[str, Any], top: int = 20) -> list[str]:
     out += [row(f"{s['prs']} {s['state']} PRs", s) for s in rep["by_state"] if s["prs"]]
     out.append(row("no PR (unmatched)", unmatched))
     out += [row(f"  {r['source']}: {r['reason']}", r) for r in unmatched["reasons"]]
+    if (away := rep["outside"])["prs"]:
+        out.append(row(f"of these, {away['prs']} PRs of {OUTSIDE}", away) + "; --all-repos names them")
     if per := rep["per_merged_pr"]:
         out.append(f"Per merged PR with usage ({per['prs']}): ${per['usd']:,.2f} billed, ${per['est_usd']:,.2f} estimated, "
                    f"{sum(per['tokens'].values()):,} tokens")
@@ -491,7 +561,7 @@ def lines(rep: Mapping[str, Any], top: int = 20) -> list[str]:
             out.append(f"NOT COUNTED: the {name} record is {rec[name]}")
     if not rec["facts_at"]:
         out.append("No PR is known as merged: run with --refresh to read GitHub")
-    out += [f"NOT READ {p}" for p in rec["facts_problems"]]
+    out += [f"NOT READ {p['repo'] or OUTSIDE}: {p['problem']} ({p['count']})" for p in rec["facts_problems"]]
     out += [f"NO PRICE {m}: its tokens count, its estimate is missing" for m in rec["unpriced_models"]]
     out += [f"  {p['url']}  ${p['usd']:,.2f} billed, ${p['est_usd']:,.2f} estimated"
             f"{' (partly split)' if p['shared_sessions'] else ''}, {p['sessions']} sessions"

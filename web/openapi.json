@@ -15498,6 +15498,37 @@
         "title": "PrDep",
         "type": "object"
       },
+      "PrFactsProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "problem": {
+            "title": "Problem",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          }
+        },
+        "required": [
+          "repo",
+          "problem",
+          "count"
+        ],
+        "title": "PrFactsProblem",
+        "type": "object"
+      },
       "PrFix": {
         "additionalProperties": false,
         "properties": {
@@ -15792,6 +15823,50 @@
           "prs"
         ],
         "title": "PrMean",
+        "type": "object"
+      },
+      "PrOutside": {
+        "additionalProperties": false,
+        "description": "The PRs of every repo the auditor doesn't cover, in one line and never named.",
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "label",
+          "prs",
+          "shared_usd",
+          "shared_est_usd"
+        ],
+        "title": "PrOutside",
         "type": "object"
       },
       "PrReport": {
@@ -16318,7 +16393,7 @@
           },
           "facts_problems": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/PrFactsProblem"
             },
             "title": "Facts Problems",
             "type": "array"
@@ -16401,6 +16476,9 @@
             "title": "Merged Without Usage",
             "type": "integer"
           },
+          "outside": {
+            "$ref": "#/components/schemas/PrOutside"
+          },
           "per_merged_pr": {
             "anyOf": [
               {
@@ -16457,6 +16535,7 @@
           "unmatched",
           "merged_in_window",
           "merged_without_usage",
+          "outside",
           "prs_total",
           "prs"
         ],
@@ -30241,7 +30320,7 @@
     },
     "/audit/cost/prs.json": {
       "get": {
-        "description": "What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the\ninteractive and loop sessions that worked on it, with what no PR accounts for by reason\n(``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``; every total counts all of them.\nServes the last 30 days as the nightly step wrote them (``generated_at``). Another window is the CLI's:\n``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.",
+        "description": "What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the\ninteractive and loop sessions that worked on it, with what no PR accounts for by reason\n(``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the\necosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.\nServes the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:\n``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.",
         "operationId": "get_cost_prs_json_audit_cost_prs_json_get",
         "parameters": [
           {

@@ -115,8 +115,9 @@ def get_cost_efficiency_json(since: str | None = None, until: str | None = None,
 def get_cost_prs_json(limit: int = Query(200, ge=0, le=5000), out_dir: str = Depends(output_dir)) -> JSONResponse:
     """What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the
     interactive and loop sessions that worked on it, with what no PR accounts for by reason
-    (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``; every total counts all of them.
-    Serves the last 30 days as the nightly step wrote them (``generated_at``). Another window is the CLI's:
+    (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the
+    ecosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.
+    Serves the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:
     ``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it."""
     from auditor import pr_usage
 
@@ -124,6 +125,7 @@ def get_cost_prs_json(limit: int = Query(200, ge=0, le=5000), out_dir: str = Dep
     if rep is None:
         raise HTTPException(status_code=404, detail=(
             "No usage per PR yet: it is written after each nightly audit. `ai-audit pr-usage` builds one on the host."))
+    rep = pr_usage.hide_outside(rep, pr_usage.covered_repos())  # a repo may have been disabled since the night
     return JSONResponse({**rep, "prs_total": len(rep["prs"]), "prs": rep["prs"][:limit]})
 
 
