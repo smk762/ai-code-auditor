@@ -145,7 +145,7 @@ def test_a_model_taken_off_the_list_keeps_its_live_token(
     agent_tokens.revoke(sha_prefix=agent_tokens.digest(session))
     again = agent_tokens.resolve(agent_tokens.session_token(agent))
     assert again is not None and again.agent == agent
-    assert "It doesn't stop the pack loop either" in text and "take the model out of those too" in text
+    assert "It doesn't stop the pack loop either" in text and "such an arm a `stop` date" in text
 
 
 @pytest.mark.parametrize("severity", FROZEN_ROUTES)
