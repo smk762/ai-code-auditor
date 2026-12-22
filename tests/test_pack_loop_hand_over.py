@@ -815,16 +815,21 @@ def test_the_night_budget_stops_the_room_too(night):
 
 
 def test_sessions_side_by_side_never_pass_the_room(night):
+    """Three in flight at once, and still only the cap plus the room."""
     import threading
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    # A short sleep misses the overlap when the runner is slow to schedule the third thread.
+    release = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
-        threading.Event().wait(0.02)
+            if most[0] >= 3:
+                release.set()
+        release.wait(5)  # the loop has already started several: this only waits for them to enter
         o = pack_loop.work_one(pick, **kw)
         with lock:
             now[0] -= 1
