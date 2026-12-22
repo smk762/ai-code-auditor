@@ -1,0 +1,173 @@
+"""PRs parked until dev is fixed (auditor/dev_blocked.py): who lets them go, when, and that no session is paid for
+while they wait."""
+from __future__ import annotations
+
+import functools
+import json
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from auditor import dev_blocked, dev_moved, pack_loop, pr_labels, pr_scanner, unblock
+
+SLUG = "acme/demo"
+URL = f"https://github.com/{SLUG}/pull/1"
+NOW = datetime(2026, 12, 22, 12, tzinfo=UTC)
+PARKED = {"state": "OPEN", "headRefName": "fix/x", "headRefOid": "h1", "labels": [{"name": "blocked-by-dev"}],
+          "statusCheckRollup": [{"name": "bake", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+RED = {**PARKED, "labels": []}
+
+
+def _run(name: str, conclusion: str, at: str, status: str = "completed") -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion, "started_at": f"2026-12-22T{at}:00Z",
+            "completed_at": f"2026-12-22T{at}:30Z" if status == "completed" else None}
+
+
+def _api(pr: list[dict], dev: list[dict], behind: int = 27):
+    def api(path: str, _jq: str) -> list[dict]:
+        if "/compare/" in path:
+            return [{"behind_by": behind}]
+        return dev if "/commits/dev/" in path else pr
+    return api
+
+
+FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
+
+
+@pytest.mark.parametrize(("pr", "dev", "behind", "want"), [
+    # the incident: dev's last run was green, but from before the release that broke the check
+    (FAILED, [_run("bake", "success", "05:00")], 27, "wait"),
+    (FAILED, [_run("bake", "success", "07:57")], 27, "merge"),
+    (FAILED, [_run("bake", "failure", "07:57")], 27, "wait"),
+    (FAILED, [_run("bake", "", "07:57", "in_progress")], 27, "wait"),
+    (FAILED, [_run("web", "success", "07:57")], 27, "wait"),  # dev never ran the red check
+    (FAILED, [_run("bake", "success", "07:57"), _run("bake", "failure", "08:30")], 27, "wait"),  # its newest run counts
+    ([*FAILED, _run("lint", "failure", "06:46")], [_run("bake", "success", "07:57")], 27, "wait"),  # one of two
+    (FAILED, [_run("bake", "success", "07:57")], 0, "clear"),  # it holds all of dev and is red: its own failure
+    ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
+    ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
+])
+def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
+    assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
+
+
+def test_one_still_blocked_after_the_wait_goes_to_a_person() -> None:
+    api = _api(FAILED, [_run("bake", "failure", "07:57")])
+    failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT - timedelta(minutes=1))[0] == "wait"
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
+
+
+@pytest.fixture
+def out(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / "prs.json").write_text(json.dumps({URL: {
+        "pack_id": "p-1", "repo": "demo", "checkout": "/x/demo", "branch": "fix/x", "model": "claude-haiku-5-5",
+        "fixes": 0, "state": "", "needs_human": False}}))
+    return tmp_path
+
+
+def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
+    did: list[str] = []
+
+    def unlabel(url: str) -> None:
+        assert did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        did.append("unlabel")
+
+    got = dev_blocked.release(out, view=lambda _u: PARKED, now=NOW, api=api, unlabel=unlabel,
+                              hand_over=lambda _u, _w: did.append("person"))
+    return got, did
+
+
+def test_a_fixed_dev_sends_the_pr_to_the_conflict_bot(out: Path) -> None:
+    got, did = _release(out, _api(FAILED, [_run("bake", "success", "07:57")]))
+    assert got[URL].startswith("merge") and did == ["unlabel"]
+    # with its label off, the red PR is the conflict bot's until its head moves, then its own CI's again
+    assert unblock.selection(out, view=lambda _u: RED, max_age_s=0, now=NOW)[0]["state"] == "conflict"
+    assert dev_moved.problem(out, URL, "h1") == dev_moved.FIXED_PROBLEM
+    moved = {**RED, "headRefOid": "h2"}
+    assert unblock.selection(out, view=lambda _u: moved, max_age_s=0, now=NOW)[0]["state"] == "red"
+    assert dev_moved.due(out, URL, "h2") == "h1"  # and the merge bot validates the new diff
+
+
+def test_a_waiting_or_unreadable_pr_keeps_its_label(out: Path) -> None:
+    got, did = _release(out, _api(FAILED, [_run("bake", "failure", "07:57")]))
+    assert got[URL].startswith("wait") and did == []
+
+    def down(_path: str, _jq: str):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    got, did = _release(out, down)
+    assert got[URL].startswith("wait") and did == [] and dev_moved.load(out) == {}
+
+
+def test_one_nobody_fixed_reaches_a_person_before_its_label_comes_off(out: Path) -> None:
+    old = [{**_run("bake", "failure", "06:46"), "completed_at": "2026-12-19T06:46:30Z"}]
+    assert _release(out, _api(old, []))[1] == ["person", "unlabel"]
+
+
+def test_a_refused_green_pr_that_went_red_is_still_red(out: Path) -> None:
+    dev_moved.mark(out, URL, "h1", "dev_moved_here", now=NOW)
+    assert dev_moved.shown(out, URL, "h1", "green") == "conflict" and dev_moved.shown(out, URL, "h1", "red") == "red"
+
+
+def _never(*_a, **_k):
+    raise AssertionError("a parked PR got a session")
+
+
+def test_no_session_runs_on_a_parked_pr(out: Path, monkeypatch) -> None:
+    assert unblock.state_of(PARKED) == dev_blocked.STATE and dev_blocked.STATE not in unblock.STATES
+    assert unblock.state_of({**PARKED, "labels": [{"name": n} for n in ("blocked-by-dev", "human-only")]}) == "needs_human"
+    r = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: PARKED,
+                          fixer=_never, sync=lambda _r: "")[0]
+    assert r.action == "left" and "blocked-by-dev" in r.error
+    monkeypatch.setattr(dev_blocked, "gh_api", _never)
+    red_bot = pr_scanner.Bot("red_ci_bot", "red")
+    rep = pr_scanner.scan(out, red_bot, binary="claude", day_usd=10, per_session_usd=3, view=lambda _u: PARKED,
+                          ci=_never, spent=_never, now=NOW)
+    assert rep.todo == []
+
+
+def test_the_conflict_bots_pass_asks_about_parked_prs_and_a_dry_run_does_not(out: Path, monkeypatch) -> None:
+    asked: list[Path] = []
+    monkeypatch.setattr(dev_blocked, "release", lambda o, **_k: asked.append(o) or {URL: "wait: x"})
+    bot = pr_scanner.Bot("conflict_resolution_bot", "conflict")
+    scan = functools.partial(pr_scanner.scan, out, bot, binary="claude", day_usd=10, per_session_usd=3,
+                             view=lambda _u: PARKED, ci=_never, spent=_never, now=NOW)
+    assert scan(dry_run=True).left == {} and asked == []
+    assert scan().left == {URL: "blocked-by-dev: wait: x"} and asked == [out]
+
+
+@pytest.mark.parametrize(("labelled", "fixes"), [(True, 0), (False, 1)])
+def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypatch, labelled, fixes) -> None:
+    """The attempt is given back only when the label went on: without it the next pass would pay again, for ever."""
+    parked: list[str] = []
+    monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why: parked.append(why) or labelled)
+    monkeypatch.setattr(pack_loop, "needs_human", _never)
+
+    def fixer(r, p, v, **_kw):
+        r.action, r.result_line = "fix", "RESULT: blocked_by_dev bake: argus-lens 0.20.0 changed the fixture"
+        return r
+
+    pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: RED,
+                      fixer=fixer, sync=lambda _r: "")
+    entry = json.loads((out / "pack_loop" / "prs.json").read_text())[URL]
+    assert parked == ["bake: argus-lens 0.20.0 changed the fixture"]
+    assert entry["fixes"] == fixes and not entry["needs_human"]
+
+
+def test_parking_labels_through_rest_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:
+    ran: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: ran.append(cmd))
+    assert dev_blocked.park(URL, tmp_path, "bake fails on dev") is True
+    assert ["gh", "api", "--method", "POST", f"repos/{SLUG}/issues/1/labels", "-f", "labels[]=blocked-by-dev"] in ran
+    assert ran[-1][:3] == ["gh", "pr", "comment"] and not any(pr_labels.NEEDS_HUMAN in " ".join(c) for c in ran)
+
+    def fails(cmd, **_k):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(subprocess, "run", fails)
+    assert dev_blocked.park(URL, tmp_path, "x") is False

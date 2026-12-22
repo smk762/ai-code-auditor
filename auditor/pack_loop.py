@@ -127,6 +127,7 @@ from auditor import (
     agent_box,
     agent_tokens,
     comparisons,
+    dev_blocked,
     dev_moved,
     error_signatures,
     http_open,
@@ -306,13 +307,16 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 - Red CI: read the failure below. If you need more, `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`
   (both are in the check's URL; `gh run view --log-failed` prints nothing for many runs), never the whole log
   uncapped (grep it for a name first if the tail misses it). If it looks unrelated or intermittent, rerun it once
-  (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
+  (`gh run rerun <run> --failed`) and stop. If its cause is outside this PR (the same check fails on dev or on PRs
+  that share nothing with this one, or a dependency's new release broke it), change nothing and end with
+  blocked_by_dev, the check and the cause: the loop merges dev in once dev passes that check. If it's real, fix it on
+  this branch, commit (TZ=UTC), push.
 - Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), resolve it keeping
   both sides' intent, commit, push.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard seed,
   or --no-verify. If that's the only way, don't push.
 - Don't watch CI: the loop checks it again.
-- End with one line: RESULT: pushed|rerun|cant_fix, then why in one sentence.
+- End with one line: RESULT: pushed|rerun|blocked_by_dev|cant_fix, then why in one sentence.
 
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
@@ -1955,8 +1959,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 if st == "red" and review_only(v):
                     # the review waits for the other checks: a fix after it moves the head and voids its marker
                     st = "pending" if any(_pending(c) for c in v.get("statusCheckRollup") or []) else "review"
-                elif st == "green" and dev_moved.blocks(out, url, str(v.get("headRefOid") or "")):
-                    st = "conflict"  # the merge route refused it until dev is merged in
+                else:  # conflict: the merge route refused it until dev is merged in, or dev has its fix
+                    st = dev_moved.shown(out, url, str(v.get("headRefOid") or ""), st)
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
@@ -1981,6 +1985,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # stays. Read again each pass, not kept: a person who takes the label off hands the PR back. A touches-*
             # hold alone holds only the merge (pr_labels.handed_off).
             r.action = "needs_human"
+        elif pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}:
+            r.action, r.error = "left", f"{pr_labels.BLOCKED_BY_DEV}: it waits for a fix on dev (auditor/dev_blocked.py)"
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():
@@ -2063,6 +2069,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         box_down = r.error or "no reason given"
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
+                    if r.result_line.startswith("RESULT: blocked_by_dev"):
+                        if dev_blocked.park(url, Path(str(p.get("checkout"))),
+                                            r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]):
+                            _give_back(out, url, p, counter)  # nothing in the PR was tried
                     if r.result_line.startswith("RESULT: cant_fix"):
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
                         p["needs_human"] = True
@@ -2165,8 +2175,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
         else:
-            problem = ((dev_moved.PROBLEM if output_dir is not None and dev_moved.blocks(output_dir, r.url, str(v.get("headRefOid") or ""))
-                        else "it conflicts with dev.") if r.state == "conflict"
+            marked = "" if output_dir is None else dev_moved.problem(output_dir, r.url, str(v.get("headRefOid") or ""))
+            problem = ((marked or "it conflicts with dev.") if r.state == "conflict"
                        else "CI is red. The failed checks and logs:")
             detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
             counter = COUNTERS.get(r.state, "fixes")

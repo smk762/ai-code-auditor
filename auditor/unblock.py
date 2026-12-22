@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import pr_fixes, pr_labels, pre_merge_review, untrusted, work
+from auditor import dev_blocked, pr_fixes, pr_labels, pre_merge_review, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -181,6 +181,8 @@ def state_of(view: Mapping[str, Any]) -> str:
         return st
     if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in view.get("labels") or []):
         return "needs_human"  # a touches-* hold alone holds the merge, not the crew (#1456)
+    if pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in view.get("labels") or []}:
+        return dev_blocked.STATE
     if view.get("isDraft"):
         return "draft"
     if st == "red" and pack_loop.review_only(dict(view)):
@@ -338,7 +340,8 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
               states: Sequence[str] = STATES, with_head: bool = False) -> list[dict[str, Any]]:
     """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
     should take it and why, and its live lease (or None); with *with_head*, its head commit too. A green PR the merge
-    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`)."""
+    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one dev has the
+    fix for."""
     from auditor import dev_moved
 
     out = Path(output_dir)
@@ -350,8 +353,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     for url, p in prs.items():
         st = shown.get(url) or {}
         state = st.get("state")
-        if state == "green" and dev_moved.blocks(out, url, str(st.get("head") or "")):
-            state = "conflict"  # the merge route refused it until dev is merged in (auditor/dev_moved.py)
+        state = dev_moved.shown(out, url, str(st.get("head") or ""), str(state or ""))
         if state not in states or not _authored(p, st):
             continue
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": state,
@@ -395,7 +397,11 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     fix = ("Red CI: read the failed checks (`gh pr checks " + url + "`, then "
            "`gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL, "
            "never a whole log uncapped). If the failure is unrelated or intermittent, rerun it once "
-           "(`gh run rerun <run> --failed`) and stop. If it is real, fix it on the branch.")
+           "(`gh run rerun <run> --failed`) and stop. If its cause is outside the PR (the same check fails on dev or on "
+           "PRs that share nothing with this one, or a dependency's new release broke it), change nothing: add "
+           f"{pr_labels.BLOCKED_BY_DEV} through REST (`gh api repos/<owner>/<repo>/issues/{number}/labels "
+           f"-f 'labels[]={pr_labels.BLOCKED_BY_DEV}'`) with a comment naming the check and the cause, and release "
+           "(house rules §3). If it is real, fix it on the branch.")
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
     review = ("Review: review the PR's diff against dev as its reviewer, not its author: don't take its description's "

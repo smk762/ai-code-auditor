@@ -53,7 +53,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
+from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -316,6 +316,9 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
         rep.requested_by = take_request(out, who.name)
 
+    if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed. One let go is worked next pass
+        for url, came in dev_blocked.release(out, view=view, now=now).items():
+            rep.left[url] = f"blocked-by-dev: {came}"
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
