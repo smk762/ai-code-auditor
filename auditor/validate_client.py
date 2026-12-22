@@ -31,6 +31,18 @@ def request_timeout_s(per_run_s: int | None = None) -> int:
     return 3 * (per_run_s or test_timeout_s()) + 600
 
 
+def _token(origin: str) -> str:
+    """What a job's requests are sent with. ``ai-audit revalidate`` run in an agent session sends that session's own
+    token, alone: if the server refuses it, the run fails instead of going out as someone else. Everything else sends
+    the host jobs' token (#310). ``awaiting-evidence`` always does: it validates other agents' open PRs, and a run is
+    credited to its token's agent (``merge_trust.credited_agent``), so a session's token there would take or cancel
+    the credit of the agent that wrote the fix. A revalidation credits nobody whatever token sends it."""
+    from auditor.agent_tokens import ENV_VAR, job_token
+
+    own = os.getenv(ENV_VAR, "").strip() if origin == "revalidate" else ""
+    return own or job_token()
+
+
 def api_poster(api_base: str = "", timeout_s: int | None = None, busy_wait_s: float | None = None,
                sleep: Callable[[float], None] = time.sleep, origin: str = "revalidate") -> Poster:
     """POST to validate_patch. When every validation slot is taken (429), wait as long as the API's
@@ -48,9 +60,7 @@ def api_poster(api_base: str = "", timeout_s: int | None = None, busy_wait_s: fl
     # *origin* and one session id per run, so the action log tells this job's validations from agents'
     run = f"{origin}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
     headers = {"Content-Type": "application/json", **action_log.origin_headers(origin, run)}
-    from auditor.agent_tokens import job_token
-
-    if tok := job_token():  # the host jobs' own token, never an agent's (#310)
+    if tok := _token(origin):
         headers["X-API-Token"] = tok
 
     def post(body: dict[str, Any]) -> dict[str, Any]:
