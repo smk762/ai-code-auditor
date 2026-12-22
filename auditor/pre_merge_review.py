@@ -21,7 +21,8 @@ CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` co
 post the marker (INVARIANTS.md). A marker quoted, fenced or buried in the comment is not that author's review
 and does not count.
 
-The review tool reports at most a set number of findings. A review that hit that cap says how many it left out, in
+The review tool reports at most a set number of findings. A review whose list is as long as that cap (or whose report
+says it left some out) says how many it left out, or ``unknown``, in
 the marker comment's summary (:data:`CAP_RE`), and the status repeats it (:func:`cap_dropped`), so a capped review
 isn't read as a clean one (#1451). The count is the reviewer's word, like the marker: it changes the status's text,
 never its state.

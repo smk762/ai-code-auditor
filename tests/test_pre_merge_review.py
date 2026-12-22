@@ -301,9 +301,19 @@ def test_the_reviewers_instructions_ask_for_the_caps_count_in_the_form_the_statu
     from auditor import pack_loop, unblock
 
     line = "; dropped by the review's cap: <n>."
-    assert line in " ".join((ROOT / "auditor/house_rules.md").read_text().split())
-    assert line in " ".join(pack_loop.REVIEW.split())
     # the unblock hand-off words the marker comment itself, so it asks too
     item = {"repo": "demo", "number": 3, "url": "https://github.com/o/demo/pull/3", "branch": "fix/x", "state": "review"}
-    assert line in " ".join(unblock.steps("https://a", item))
+    sites = {"house rules": (ROOT / "auditor/house_rules.md").read_text(), "pack_loop.REVIEW": pack_loop.REVIEW,
+             "unblock.steps": " ".join(unblock.steps("https://a", item))}
+    for name, text in sites.items():
+        text = " ".join(text.split())
+        assert line in text, name
+        # it fires on what the reviewer can see: a list as long as the cap, not only a report that owns up to a cut
+        # (the skill may never say it left any out); exactly as long counts, and over-reporting is accepted
+        for said in ("list of findings is as long as that cap, or the report says it left some out",
+                     "is the number the report gives, else `unknown`",
+                     "A list exactly as long as the cap counts as capped, even when nothing was left out",
+                     "If you can't tell the cap and the review listed any finding, count it as capped",
+                     "the `--max-findings` you passed, else the limit the skill or its report states"):
+            assert said in text, (name, said)
     assert pmr.CAP_RE.search(line.replace("<n>", "3")).group(1) == "3"
