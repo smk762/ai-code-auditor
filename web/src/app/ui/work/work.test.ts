@@ -71,6 +71,15 @@ describe("the pack loop's nights", () => {
     expect(days.map((d) => !!d.night)).toEqual([true, false, true]);
     expect(nightsInOrder([])).toEqual([]);
   });
+  it("keep the newest nights when history spans more than 400 days", () => {
+    const days = nightsInOrder([night("2026-02-10"), night("2025-01-01")]);
+    expect(days).toHaveLength(406);
+    expect(days[0]?.date).toBe("2025-01-01");
+    expect(days[0]?.night).toBeDefined();
+    expect(days.at(-1)?.date).toBe("2026-02-10");
+    expect(days.at(-1)?.night).toBeDefined();
+    expect(days.filter((d) => d.night)).toHaveLength(2);
+  });
   it("give every stacked model a colour of its own", () => {
     const own = (m: string) => (m.startsWith("gemini-") ? "--series-5" : m.startsWith("opus") ? "--series-1" : "--neutral");
     // two of one family, and one the app doesn't know: the first by name keeps the family's colour, the others take free ones

@@ -8,7 +8,6 @@ auditor/git_ops.py: r = subprocess.run(
 auditor/gpu_lease.py: raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 auditor/guard_hook.py: data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
 auditor/impact_analyzer.py: result = subprocess.run(
-auditor/merge_poll.py: payload = json.loads(resp.read().decode("utf-8"))
 auditor/outcome_causes.py: data = json.loads(target.read_text(encoding="utf-8"))
 auditor/recurrence_labels.py: data = json.loads(target.read_text(encoding="utf-8"))
 auditor/repo_resolver.py: out = subprocess.run(["git", "-C", str(repo_path), "log", "-1", "--format=%H%x1f%cI"],
