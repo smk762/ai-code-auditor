@@ -23,6 +23,8 @@ Evidence kind      Resolves when
                    would let a test-side change manufacture the dev failure, so that case needs a
                    waiver (a test-only patch resolves as ``test_only`` without this run, unless the pack
                    cites code).
+                   A source file named ``test_*.py`` is code, not one of those test files, when dev's own copy
+                   holds no test and other source imports it (``structure.sources_named_as_tests``, #1649).
 ``tests``          Other packs that change code: the project's tests (or npm checks) ran and
                    passed. Lint alone is not enough, and neither is a run where every
                    test was skipped (the same goes for ``test_only`` and ``structure``).
@@ -367,9 +369,9 @@ _KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected
 _ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
 
 
-def _py_sources(root: Path) -> list[tuple[str, str]]:
-    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it but with no
-    file cap: an owner defined in a file left out would read as not defined, or as lacking the name."""
+def _py_sources(root: Path, sources: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
+    """``(relative path, source)`` of *root*'s non-test Python (*sources* as in ``is_test_file``), as
+    :func:`code_vocabulary` walks it but with no file cap: an owner defined in a file left out would read as not defined, or as lacking the name."""
     out: list[tuple[str, str]] = []
     root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
@@ -377,7 +379,7 @@ def _py_sources(root: Path) -> list[tuple[str, str]]:
         rel_dir = Path(dirpath).relative_to(root)
         for name in filenames:
             rel = (rel_dir / name).as_posix()
-            if not name.endswith(".py") or is_test_file(rel):
+            if not name.endswith(".py") or is_test_file(rel, sources):
                 continue
             try:
                 out.append((rel, (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
@@ -505,7 +507,8 @@ class VocabularyIncomplete(Exception):
     """
 
 
-def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = None) -> set[str]:
+def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = None,
+                    sources: frozenset[str] = frozenset()) -> set[str]:
     """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
     Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
     use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283).
@@ -525,7 +528,7 @@ def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = Non
         rel_dir = Path(dirpath).relative_to(root)
         for name in filenames:
             rel = (rel_dir / name).as_posix()
-            if not name.endswith(suffixes) or is_test_file(rel):
+            if not name.endswith(suffixes) or is_test_file(rel, sources):
                 continue
             n += 1
             if only is None and n > _VOCAB_FILE_CAP:
@@ -544,12 +547,13 @@ def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = Non
 
 
 def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path, *,
-                     js: bool = False) -> dict[str, str]:
+                     js: bool = False, sources: frozenset[str] = frozenset()) -> dict[str, str]:
     """Tests whose dev failure only says a name is missing, where the name is in the patched code and nowhere
     in dev's: test id -> that name. Such a test fails on dev because it calls something the patch adds, the
     same as one that can't be collected there, so it shows a new API, not a fixed bug. A missing name that dev's
     code already uses (a fix that adds a function its callers already call, or ``None`` lacking an attribute)
-    is a real failure and stays."""
+    is a real failure and stays. *sources* (relative to the roots) as in ``is_test_file``: without them a name
+    the patch adds to such a file would read as nowhere in the code, and its missing on dev as a bug."""
     namer = js_missing_name if js else missing_name
     wanted = {tid: name for tid, msg in messages.items() if (name := namer(msg))}
     if not wanted:
@@ -567,7 +571,7 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
                 continue
             kind = "kw" if m.re is _KW_OWNER_RE else "attr"
             if dev_src is None or patched_src is None:
-                dev_src, patched_src = _py_sources(dev_root), _py_sources(patched_root)
+                dev_src, patched_src = _py_sources(dev_root, sources), _py_sources(patched_root, sources)
             on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
             if on_dev is None or patched_has is None:
                 continue  # the owner isn't in the code: judged on the vocabulary below
@@ -576,14 +580,15 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
                 out[tid] = name
     if rest:
         try:
-            dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+            dev_words = code_vocabulary(dev_root, js=js, sources=sources)
+            patched_words = code_vocabulary(patched_root, js=js, sources=sources)
         except VocabularyIncomplete:
             # A capped walk proves nothing either way: calling the names new would excuse one dev uses in an unread
             # file, and calling the failures real would count a test of the patch's own API as a repro. Look the
             # names themselves up in the whole tree.
             names = set(rest.values())
-            dev_words = code_vocabulary(dev_root, js=js, only=names)
-            patched_words = code_vocabulary(patched_root, js=js, only=names)
+            dev_words = code_vocabulary(dev_root, js=js, only=names, sources=sources)
+            patched_words = code_vocabulary(patched_root, js=js, only=names, sources=sources)
         out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
     return out
 
@@ -630,7 +635,8 @@ def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple
 
 
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
-                 timeout_s: int = 120, changed: list[str] | None = None) -> ReproResult:
+                 timeout_s: int = 120, changed: list[str] | None = None,
+                 sources: frozenset[str] = frozenset()) -> ReproResult:
     """Run the patch's Python test files on the patched tree, then on dev with those files copied in."""
     from auditor.validator import (
         _has_project,
@@ -759,7 +765,8 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             res.base.update({prefix + k: v for k, v in base_out.items()})
             dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
                             if base_out.get(k) == "failed" and compared.get(k) == "passed"}
-            _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
+            own = frozenset(s.removeprefix(prefix) for s in sources if s.startswith(prefix))
+            _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root, sources=own))
     return res
 
 
@@ -1314,9 +1321,11 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
 
 
 def run_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, venv_cache: Path,
-              node_cache: Path, timeout_s: int = 120, changed: list[str] | None = None) -> ReproResult:
+              node_cache: Path, timeout_s: int = 120, changed: list[str] | None = None,
+              sources: frozenset[str] = frozenset()) -> ReproResult:
     t0 = time.monotonic()
-    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s, changed=changed)
+    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s, changed=changed,
+                       sources=sources)
     res.merge(node_repro(tree, fresh_base, tests, cache_dir=node_cache, timeout_s=timeout_s))
     logger.info("repro run: %d test(s), %d repro, %.1fs", len(res.patched), len(res.repro), time.monotonic() - t0)
     return res
@@ -1410,6 +1419,12 @@ def cites_a_file(pack: dict[str, Any]) -> bool:
 
 def cited_path(pack: dict[str, Any]) -> str:
     return str((pack.get("location") or {}).get("file_path") or "").replace("\\", "/")
+
+
+def cited_in_patch(pack: dict[str, Any], changed: list[str]) -> str:
+    """The pack's cited path as the patch spells it, or as the scan did when the patch doesn't change it."""
+    cited = cited_path(pack)
+    return max((c for c in changed if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
 
 def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
@@ -1506,14 +1521,15 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
            relands_check: str = "", reland_reviewed: str = "",
-           lint_only_why: list[str] | None = None) -> Decision:
+           lint_only_why: list[str] | None = None, sources: frozenset[str] = frozenset()) -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
     ``structure.judge``'s verdict; a structural pack without one is never resolved.
     *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run.
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
-    why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason."""
-    ch = classify_changes(changed)
+    why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason.
+    *sources* are the changed files that only look like a test, read from the base (``is_test_file``)."""
+    ch = classify_changes(changed, sources)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
         "changed_paths": {k: v[:CHANGED_PATHS] for k, v in ch.items()},
@@ -1552,7 +1568,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         # the test-only and docs-only ones included (about four in ten of the waivers counted on 2026-12-12).
         shown = decide(pack, tool=tool, changed=changed, repro=repro, base_sha=base_sha, structure=structure,
                        tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed,
-                       lint_only_why=lint_only_why)
+                       lint_only_why=lint_only_why, sources=sources)
         if shown.status == "resolved":
             shown.evidence["waiver_unused"] = waiver.strip()[:1000]
             return shown
@@ -1575,7 +1591,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, "
                     f"{'a test' if what == 'tests' else 'code'}, but the patch changes only docs or config: change "
                     "what it cites, or pass evidence_waiver")
-    if is_test_file(cited_path(pack)):
+    if is_test_file(cited_in_patch(pack, changed), sources):
         # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
         # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited
         # with three code fixes' tests).
@@ -1587,7 +1603,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", "the cited test is changed, but " + _no_tests(tests, lint_only_why))
     if not ch["code"]:
         cited = cited_path(pack)
-        cites_code = bool(cited and classify_changes([cited])["code"])
+        cites_code = bool(cited and classify_changes([cited_in_patch(pack, changed)], sources)["code"])
         if ev["needs_repro"] and cites_code:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.
