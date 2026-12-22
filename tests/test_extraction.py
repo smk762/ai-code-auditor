@@ -325,3 +325,79 @@ def test_a_copy_the_target_already_has_is_flagged_and_is_never_a_copy_to_replace
     (world["mirrors"] / WIRE[1][0] / WIRE[1][1]).write_text("from argus_cortex.wire import Coverage\n")
     assert ex.sync_packs(world["out"], world["paths"], path=world["decisions"])["resolved"] == 1
     assert (world["mirrors"] / WIRE[0][0] / WIRE[0][1]).read_text().startswith("class Coverage")  # read, never written
+
+
+def test_a_member_decided_alone_stays_apart_once_the_rest_is_decided_as_a_group(tmp_path: Path) -> None:
+    def reported() -> list[dict]:
+        return [_cand(f"x-{s}", [(*FORK[0], s), (*FORK[1], s)]) for s in ("a", "b", "c", "d", "e")]
+
+    decisions = {"ext-own": {"status": "dismissed", "all_units": ex.units_of(reported()[0])}}
+    first = ex.stabilize_ids(ex.group_candidates(reported(), tmp_path, decisions), tmp_path, decisions)
+    group = next(c for c in first if c["id"] != "ext-own")
+    assert len(group["grouped"]) == 4
+    decisions[group["id"]] = {"status": "approved", "all_units": ex.units_of(group)}
+    # the group's decision covers nearly every copy in these files, and still not the one dismissed alone
+    second = ex.stabilize_ids(ex.group_candidates(reported(), tmp_path, decisions), tmp_path, decisions)
+    assert {c["id"]: _keys(c) for c in second} == {c["id"]: _keys(c) for c in first}
+    assert _keys(next(c for c in second if c["id"] == "ext-own")) == _keys(reported()[0])
+
+
+def test_a_candidate_the_proposer_cut_short_is_never_dropped_as_test_only(tmp_path: Path) -> None:
+    from auditor.contracts import CodeUnit
+    from patterns.pattern_proposer import propose_extraction_candidates
+
+    def cluster(symbol: str, paths: list[tuple[str, str]]) -> dict:
+        units = [CodeUnit(id=f"{r}:{p}:{symbol}", repo=r, file_path=f"/home/smk/mirrors/{r}/{p}", symbol=symbol,
+                          kind="function", language="python", start_line=1, end_line=3) for r, p in paths]
+        return {"symbol": symbol, "domain": "shared-logic", "repos": sorted({r for r, _ in paths}), "units": units,
+                "signals": {"ast_similarity_score": 0.9, "embedding_similarity_score": 0.9,
+                            "signature_compatibility_score": 0.9, "similarity_score": 1.0}}
+
+    tests = [(f"argus-r{i}", "tests/test_schema_compat.py") for i in range(10)]
+    # the eleventh copy is the one a service runs, and the proposer lists ten
+    cut = cluster("_minor", [*tests, ("argus-cortex", "src/argus_cortex/schema.py")])
+    whole = cluster("_major", tests)
+    out = ex.group_candidates(propose_extraction_candidates([cut, whole], None, [], {}), tmp_path)
+    assert [ex.units_of(c)[0]["symbol"] for c in out] == ["_minor"]
+    assert all(ex.only_tests({**c, "units_total": 0}) for c in out)  # going by the listed copies alone, a test helper
+    dropped = json.loads((tmp_path / ex.DROPPED_FILE).read_text())["test_only"]
+    assert [d["title"] for d in dropped] == ["Extract _major (10 repos)"]
+
+
+def test_an_import_brief_keeps_the_module_the_approver_named() -> None:
+    copies = [{"repo": "argus-puppet", "path": "src/argus_puppet/models.py", "symbol": "Coverage", "state": "left"}]
+    decision = {"title": "Extract Coverage", "symbol": "Coverage", "target_repo": "argus-cortex",
+                "target_has": [{"repo": "argus-cortex", "path": "src/argus_cortex/wire.py", "symbol": "Coverage"}]}
+    plain = ex.build_pack("ext-w", decision, copies).narrative
+    assert "Replace each copy below with an import from it." in plain["description"]
+    assert plain["recommendation"].startswith("Import it from `argus-cortex/src/argus_cortex/wire.py`")
+    named = ex.build_pack("ext-w", {**decision, "target_module": "argus_cortex.geometry"}, copies).narrative
+    assert "already has this logic in `argus-cortex/src/argus_cortex/wire.py`" in named["description"]
+    assert "Replace each copy below with an import from `argus_cortex.geometry`." in named["description"]
+    assert "make it importable from `argus_cortex.geometry`" in named["description"]
+    assert named["recommendation"].startswith("Import it from `argus_cortex.geometry`")
+
+
+def test_a_ticked_test_helper_in_the_target_is_still_a_copy_to_replace(world: dict) -> None:
+    units = [("argus-cortex", "src/argus_cortex/hashing.py", "_sha"), ("argus-cortex", "tests/helpers.py", "_sha"),
+             ("argus-mint", "src/argus_mint/cards.py", "_sha")]
+    for repo, path, sym in units:
+        f = world["mirrors"] / repo / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f"def {sym}(b):\n    return b\n")
+    world["paths"].update({r: str(world["mirrors"] / r) for r, _, _ in units})
+    (world["out"] / "extraction_candidates.yaml").write_text(yaml.safe_dump({"candidates": [_cand("ext-t", units)]}))
+    res = _approve(world, "ext-t", units=[ex.unit_key({"repo": r, "path": p, "symbol": s}) for r, p, s in units])
+    pack = load_pack(world["out"], res["pack_id"])
+    # the copy to keep is left out; the helper a person ticked is not dropped with it
+    assert {f"{c['repo']}/{c['path']}" for c in pack["governance"]["extraction"]["copies"]} == {
+        "argus-cortex/tests/helpers.py", "argus-mint/src/argus_mint/cards.py"}
+    assert pack["location"]["file_path"] == "src/argus_cortex/hashing.py"
+    assert "already has this logic in `argus-cortex/src/argus_cortex/hashing.py`" in pack["narrative"]["description"]
+
+
+def test_candidates_with_no_readable_copy_are_kept_as_they_are(tmp_path: Path) -> None:
+    bare = [{"id": "x-1", "title": "Extract a", "source_units": []}, {"id": "x-2", "title": "Extract b"}]
+    out = ex.group_candidates(bare + _marked()[:1], tmp_path)
+    assert [c["title"] for c in out] == ["Extract a", "Extract b", "Extract Coverage"]
+    assert json.loads((tmp_path / ex.DROPPED_FILE).read_text())["test_only"] == []
