@@ -33,6 +33,7 @@ import threading
 import time
 import tokenize
 from pathlib import Path
+from typing import Any
 
 from auditor.contracts import CodeUnit
 
@@ -83,9 +84,11 @@ def _key(material: list[str]) -> str:
     return hashlib.sha256(json.dumps(material).encode("utf-8")).hexdigest()
 
 
-def review_key(*, provider: str, model: str, effort: str, instructions: str, unit: CodeUnit) -> str:
+def review_key(*, provider: str, model: str, effort: str, instructions: str, unit: CodeUnit,
+               code: str | None = None) -> str:
+    """*code* is the unit's code already normalised, for a caller that builds several models' keys of one unit."""
     return _key(["v2", provider, model, effort, instructions, unit.repo, unit.file_path, unit.symbol,
-                 normalise_code(unit.raw_text, unit.language)])
+                 normalise_code(unit.raw_text, unit.language) if code is None else code])
 
 
 def unit_key(unit: CodeUnit) -> str:
@@ -135,6 +138,18 @@ class ReviewCache:
                 PRIMARY KEY (batch_id, custom_id)
             );
             CREATE INDEX IF NOT EXISTS batch_keys_custom_id ON batch_keys (custom_id);
+            CREATE TABLE IF NOT EXISTS deals (
+                key TEXT PRIMARY KEY,
+                unit TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                mix TEXT NOT NULL,
+                model TEXT NOT NULL,
+                effort TEXT NOT NULL,
+                first TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                opted_in INTEGER NOT NULL,
+                dealt_at REAL NOT NULL
+            );
             """
         )
         # The spend lane a batch is charged to: the nightly prefetch's (audit_batch, every batch before this
@@ -208,6 +223,26 @@ class ReviewCache:
                 return hit[0]
         return None
 
+    def entry(self, key: str, *legacy: str) -> tuple[str, str, float] | None:
+        """(response, model, created_at) of the fresh review :meth:`get` finds, or None."""
+        return self._fresh(key) if self.get(key, *legacy) is not None else None
+
+    # ── how a mix dealt a unit (auditor/job_models.py) ───────────────────────
+    def add_deal(self, key: str, *, unit: str, repo: str, mix: str, model: str, effort: str, first: str, reason: str,
+                 opted_in: bool) -> None:
+        """Record the deal a review was sent for, under its review key. *first* is the model the hash gave the unit,
+        *reason* why it isn't *model* (""), *opted_in* whether every model of the mix may see the repo: a comparison
+        between the models counts only units where it is true."""
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO deals VALUES (?,?,?,?,?,?,?,?,?,?)",
+                               (key, unit, repo, mix, model, effort, first, reason, int(opted_in), time.time()))
+            self._conn.commit()
+
+    def deal(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT mix, first, reason, opted_in FROM deals WHERE key = ?", (key,)).fetchone()
+        return {"mix": row[0], "first": row[1], "reason": row[2], "opted_in": bool(row[3])} if row else None
+
     def has(self, key: str, *legacy: str) -> bool:
         return self.get(key, *legacy) is not None
 
@@ -254,6 +289,11 @@ class ReviewCache:
                 (lane, lane),
             ).fetchall()
         return [r[0] for r in rows]
+
+    def batch_model(self, batch_id: str) -> str:
+        with self._lock:
+            row = self._conn.execute("SELECT model FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+        return str(row[0]) if row else ""
 
     def batch_lane(self, batch_id: str) -> str:
         with self._lock:

@@ -18,6 +18,15 @@ the next night as before. A file is deferred for at most ``MAX_DEFER_DAYS`` from
 ``churn_deferred.json`` beside the review cache), so code that never settles is still reviewed. A deferred unit is a
 cache miss in the cache-only pass that follows, so its file counts as unreviewed, never as clean.
 ``AI_AUDIT_BATCH_DEFER_CHURN=0`` turns this off.
+
+The review may be shared between the models of a mix (``jobs.batch_review`` in ``config/models.yaml``, #1636). Each
+uncached unit is dealt to one of them (``auditor/job_models.py``) and the deal is recorded with its review key
+(``ReviewCache.add_deal``). Claude models get a Message Batch each, Google's a Gemini batch each, xAI's one call per
+unit (``auditor/review_arms.py``). A model that is out of budget, has no key or fails leaves its units for a later
+night, and no other model takes them: that would pick the comparison's units by which model was down. Security-relevant
+units still go first, then the order is the unit's hash, and each budget is cut at the first unit that doesn't fit, so
+no model gets the cheap ones. An outside batch still running after ``scan.outside_batch_max_wait_s`` is read the next
+night, and its units are not sent again while it runs.
 """
 from __future__ import annotations
 
@@ -27,35 +36,49 @@ import os
 import re
 import subprocess
 import sqlite3
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import limits
+from auditor import job_models, limits, review_arms
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
-from auditor.llm_cache import ReviewCache
-from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json
+from auditor.job_models import Plan
+from auditor.llm_cache import ReviewCache, unit_key
+from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, claude_params
 from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
+from auditor.providers import api_key
 from auditor.repo_scanner import scan_repo
-from auditor.spend_ledger import PRICES, cost_usd, get_ledger
+from auditor.review_arms import GeminiBatches, Reviewer
+from auditor.spend_ledger import PRICES, BudgetExceeded, cost_usd, get_ledger
 from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
 LANE = "audit_batch"
+# Gemini batches are kept apart from Anthropic's in the cache's batch table (their ids mean nothing to the other API)
+# but are charged to the same lane: the part before the colon.
+GEMINI_LANE = f"{LANE}:gemini"
+IN_FLIGHT_S = 48 * 3600  # a Gemini batch expires after 48 h, a Message Batch after 24 h
+XAI_WORKERS = 8
+XAI_MAX_FAILURES = 5  # in a row: xAI is down, so its other units wait
 MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finish sooner
 # Output tokens per review (incl. thinking) when the ledger has too few calls to measure them. The Opus figure is
 # the nightly scan's mean over 2026-11-13..12-03 (38,650 calls); the 11-13 eval's 700 made every prefetch estimate
 # about twice its real cost, so units were deferred "for budget" with money left.
 # The 5.6 figures are their predecessors', until the ledger has measured calls of their own.
 EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-sonnet-5-6": 800,
-                     "claude-opus-5-5": 240, "claude-opus-5-6": 240}
+                     "claude-opus-5-5": 240, "claude-opus-5-6": 240,
+                     # Outside models, from the one review-like trial on record (2026-11-30, at their default effort):
+                     # Grok 5,720 and Gemini Flash 3,598. High on purpose until the lane has 200 calls of each.
+                     "grok-4.7": 5700, "gemini-4-neon": 3600, "gemini-helium": 3600}
 CHARS_PER_TOKEN = 3.5
 CHURN_WINDOW_H = 72
 CHURN_RECENT_H = 24
@@ -87,6 +110,29 @@ class BatchStats:
     errored: int = 0
     cost_usd: float = 0.0
     batch_ids: list[str] = field(default_factory=list)
+    in_flight: int = 0  # uncached units an earlier batch, still running, already holds
+    reviewers: tuple[Reviewer, ...] = ()  # whose cached reviews the pass that follows may read
+    arms: dict[str, dict[str, Any]] = field(default_factory=dict)  # with a mix: what each model got (ArmStats)
+
+
+@dataclass
+class ArmStats:
+    """One model's night in a mix. ``dealt`` = ``sent`` + ``deferred``; ``sent`` = ``reviewed`` + ``failed`` +
+    ``running`` (a batch read the next night)."""
+    effort: str = ""
+    dealt: int = 0
+    repos: int = 0
+    closed: int = 0  # of dealt: units of repos that outside models may not see (left out of a comparison)
+    redealt: int = 0  # of closed: units an outside model was dealt first
+    sent: int = 0
+    deferred: int = 0
+    reviewed: int = 0
+    failed: int = 0
+    running: int = 0
+    estimated_usd: float = 0.0
+    dealt_usd: float = 0.0  # the estimate for every unit dealt, whatever the budget sent
+    cost_usd: float = 0.0
+    why: str = ""  # why units were deferred, or what failed
 
 
 def output_tokens(model: str, ledger: Any = None, *, lane: str = LANE) -> float:
@@ -105,7 +151,7 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
              model: str, stats: BatchStats, poll_s: int, max_wait_s: int, *, quiet: bool = False) -> bool:
     """Wait for a batch, write parseable results to the cache. False if it didn't finish in time. Charged to the
     lane the batch was submitted for (the nightly prefetch's, or the merge refresh's ``audit``)."""
-    lane = cache.batch_lane(batch_id)
+    lane = cache.batch_lane(batch_id).partition(":")[0]
     notes = cache.batch_notes(batch_id)  # the repo per request, for a batch harvested without its units
     deadline = time.monotonic() + max_wait_s
     while True:
@@ -151,8 +197,9 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
                                               key=f"batch:{batch_id}:{result.custom_id}")
         cache.mark_result_harvested(batch_id, result.custom_id)
     cache.mark_harvested(batch_id)
-    if lane == AUDIT_LANE:  # the reservations made at submit (an unanswered request's lapse on their own too)
-        ledger.release([_hold_key(batch_id, k) for k in cache.batch_request_keys(batch_id)])
+    # the reservations made at submit, if any (an unanswered request's lapse on their own too)
+    if keys := cache.batch_request_keys(batch_id):
+        ledger.release([_hold_key(batch_id, k) for k in keys])
     return True
 
 
@@ -198,8 +245,9 @@ def _load_defer_state(path: Path) -> dict[str, float]:
 
 
 def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: int | None = None,
-                     dry_run: bool = False) -> BatchStats:
-    """Review every uncached unit via the Batches API. No-op unless the provider is anthropic."""
+                     dry_run: bool = False, plan: Plan | None = None) -> BatchStats:
+    """Review every uncached unit via the Batches API. No-op unless the provider is anthropic. *plan*: the model or
+    mix that reviews (``job_models.plan("batch_review")``); without one, the configured scan model alone."""
     stats = BatchStats()
     probe = LLMClient()
     if probe.provider != "anthropic":
@@ -209,9 +257,16 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     if cache is None:
         logger.info("batch prefetch skipped: review cache disabled")
         return stats
-    model = probe.model
-    if model not in PRICES:
-        raise ValueError(f"no price for {model}; add it to config/models.yaml")
+    mix = plan.mix if plan else None
+    model = plan.model if plan and not mix else probe.model
+    if plan:
+        stats.reviewers = review_arms.accepted(plan)
+    reviewers = stats.reviewers or (Reviewer(model, probe.effort),)
+    for m in mix.models if mix else (model,):
+        if m not in PRICES:
+            raise ValueError(f"no price for {m}; add it to config/models.yaml")
+    night_left = {p: review_arms.night_left(p, LANE) for p in {Reviewer(m, "").provider for m in mix.models}
+                  if p != "anthropic"} if mix else {}  # before the harvest below: last night's batch isn't tonight's spend
     max_wait_s = max_wait_s or limits.count("scan.batch_max_wait_s")
     max_chars = limits.count("scan.max_unit_chars")
 
@@ -224,6 +279,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         for batch_id in cache.pending_batches(lane=LANE):
             logger.info("harvesting batch %s from an earlier run", batch_id)
             _harvest(client, cache, batch_id, {}, model, stats, poll_s, max_wait_s)
+        for batch_id in cache.pending_batches(lane=GEMINI_LANE):  # one look each: a running one is read another night
+            try:
+                _harvest(GeminiBatches(), cache, batch_id, {}, cache.batch_model(batch_id), stats, 0, 0, quiet=True)
+            except Exception as exc:
+                logger.warning("gemini batch %s not harvested now: %s", batch_id, exc, exc_info=True)
         # The merge refresh's batches (lane audit) are harvested by the next background audit; this nightly
         # look collects any that ended with none since (batching switched off, a quiet repo), so their spend is
         # always recorded. It never waits on one still running.
@@ -233,8 +293,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             except Exception as exc:  # read again by the next refresh or night
                 logger.warning("audit batch %s not harvested now: %s", batch_id, exc, exc_info=True)
 
-    candidates: list[tuple[bool, float, str, list[dict[str, Any]], CodeUnit]] = []
-    out_per_review = output_tokens(model)
+    in_flight: set[str] = set()
+    for lane in (LANE, GEMINI_LANE):
+        in_flight |= set(cache.batch_keys(lane, stale_after_s=IN_FLIGHT_S)[0])
+    candidates: list[_Candidate] = []
+    out_tokens = {m: output_tokens(m) for m in (mix.models if mix else (model,))}
     seen: set[str] = set()
     defer_churn = os.getenv("AI_AUDIT_BATCH_DEFER_CHURN", "1").strip().lower() not in {"0", "false", "no", "off"}
     state_path = _defer_state_path(cache)
@@ -258,6 +321,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             continue
         llm = LLMClient(provider_config=probe.provider_config,
                         repo_briefing=build_repo_briefing(repo.name, root))
+        blocked = job_models.repo_block(repo.name)
         churn = churning_files(root, now=now) if defer_churn else set()
         scanned.add(repo.name)
         for f in files:
@@ -265,11 +329,14 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             state_key = f"{repo.name}::{resolved}"
             for unit in extract_code_units(repo.name, f):
                 stats.units += 1
-                key = llm.cache_key(unit)
-                if key in seen or cache.has(key, *llm.legacy_cache_keys(unit)):
+                unit_id = unit_key(unit)
+                if unit_id in seen or review_arms.find(cache, unit, reviewers, llm.instructions):
                     stats.already_cached += 1
                     continue
-                seen.add(key)
+                seen.add(unit_id)
+                if in_flight and any(r.key(unit, llm.instructions) in in_flight for r in reviewers):
+                    stats.in_flight += 1
+                    continue
                 if len(unit.raw_text) > max_chars:
                     stats.skipped_oversize += 1
                     stats.oversize_units.append(f"{repo.name}:{rel_path(repo.name, unit.file_path)}::{unit.symbol}")
@@ -282,14 +349,21 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                             stats.deferred_churn_files.append(f"{repo.name}:{resolved}")
                         stats.deferred_churn += 1
                         continue
+                dealt = job_models.deal(mix, unit_id, blocked) if mix else None
+                arm = Reviewer(dealt.model if dealt else model, reviewers[0].effort)
+                key = arm.key(unit, llm.instructions)
+                if resolved in churn:
                     overdue.setdefault(state_key, first)
                     overdue_units.setdefault(state_key, set()).add(key)
                 # 1-hour breakpoints: batch requests run in parallel and in no set order, so a
                 # 5-minute entry can expire before the rest of the repo reaches it.
                 blocks = llm.build_prompt_blocks(unit, repo_path=str(root), ttl="1h")
                 prompt = "".join(b["text"] for b in blocks)
-                candidates.append((bool(RISKY.search(unit.raw_text)), estimate_usd(model, prompt, out_per_review),
-                                   key, blocks, unit))
+                usd = estimate_usd(arm.model, prompt, out_tokens[arm.model])
+                if arm.provider == "xai":  # sent as single calls, at the full price
+                    usd *= 2
+                candidates.append(_Candidate(bool(RISKY.search(unit.raw_text)), usd, key, blocks, unit, arm, unit_id,
+                                             dealt, any(blocked(m) for m in mix.models) if mix else False))
     stats.candidates = len(candidates)
     # A scanned repo's files reviewed (or settled, or gone) tonight drop out; the rest keep their first date.
     # Repos not scanned tonight (not in *repos*, disabled, unreadable) keep their entries as they were.
@@ -307,21 +381,26 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
 
     write_state(set())  # nothing is sent yet: a crash from here on keeps every overdue file's date
 
-    # Fit to the lane budget: security-relevant units first, then smallest first.
     budget = get_ledger().remaining(LANE)
-    candidates.sort(key=lambda c: (not c[0], c[1]))
+    if mix:
+        _mix_night(mix, candidates, stats, cache, client, write_state, night_left=night_left, dry_run=dry_run,
+                   poll_s=poll_s, max_wait_s=max_wait_s)
+        return stats
+
+    # Fit to the lane budget: security-relevant units first, then smallest first.
+    candidates.sort(key=lambda c: (not c.risky, c.usd))
     chosen, spend = [], 0.0
     for c in candidates:
-        if spend + c[1] > budget:
+        if spend + c.usd > budget:
             stats.deferred_for_budget += 1
             continue
         chosen.append(c)
-        spend += c[1]
+        spend += c.usd
     stats.estimated_usd = spend
     logger.info(
         "batch prefetch (%s, effort=%s): %d units, %d cached, %d oversize skipped, %d to review "
         "(~$%.2f est.), %d deferred for budget ($%.2f left in lane), %d deferred while their %d file(s) churn",
-        model, probe.effort, stats.units, stats.already_cached, stats.skipped_oversize,
+        model, reviewers[0].effort, stats.units, stats.already_cached, stats.skipped_oversize,
         len(chosen), spend, stats.deferred_for_budget, budget, stats.deferred_churn,
         len(stats.deferred_churn_files),
     )
@@ -330,16 +409,16 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
 
     # Submit each repo's units together (then by file), so a batch holds runs of requests that
     # share the cached overview + repo briefing rather than the budget-fit order's mix.
-    chosen.sort(key=lambda c: (c[4].repo, c[4].file_path, c[4].start_line))
-    units_by_id = {c[2]: c[4] for c in chosen}
+    chosen.sort(key=_Candidate.place)
+    units_by_id = {c.key: c.unit for c in chosen}
     # the sync call's request (same model and effort for every repo), credentials screened: built only now, so a
     # dry run never needs the detector
-    requests = [{"custom_id": c[2], "params": probe.request_params(c[3])} for c in chosen]
+    requests = [{"custom_id": c.key, "params": _claude_params(c)} for c in chosen]
     stats.submitted = len(requests)
     for i in range(0, len(requests), MAX_REQUESTS_PER_BATCH):
         chunk = requests[i : i + MAX_REQUESTS_PER_BATCH]
         batch = client.messages.batches.create(requests=chunk)
-        cache.add_batch(batch.id, model, lane=LANE)
+        cache.add_batch(batch.id, model, lane=LANE, keys=[r["custom_id"] for r in chunk])
         stats.batch_ids.append(batch.id)
         logger.info("submitted batch %s (%d requests)", batch.id, len(chunk))
         write_state({r["custom_id"] for r in requests[: i + len(chunk)]})
@@ -349,6 +428,252 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     logger.info("batch prefetch done: %d new reviews cached, %d parse failures, %d errored, $%.2f actual",
                 stats.cached_new, stats.parse_failed, stats.errored, stats.cost_usd)
     return stats
+
+
+# ── The review shared between the models of a mix ────────────────────────────
+
+@dataclass
+class _Candidate:
+    """An uncached unit with the model that reviews it. *dealt* and *closed* (an outside model of the mix may not see
+    its repo) only with a mix."""
+    risky: bool
+    usd: float
+    key: str
+    blocks: list[dict[str, Any]]
+    unit: CodeUnit
+    arm: Reviewer
+    unit_id: str
+    dealt: job_models.Dealt | None = None
+    closed: bool = False
+
+    def place(self) -> tuple[str, str, int]:
+        return self.unit.repo, self.unit.file_path, self.unit.start_line
+
+    @property
+    def prompt(self) -> str:
+        return "".join(b["text"] for b in self.blocks)
+
+
+def _claude_params(c: _Candidate) -> dict[str, Any]:
+    return claude_params(c.arm.model, c.arm.effort, c.blocks, where=c.unit.repo)
+
+
+def _fit(candidates: list[_Candidate], night_left: dict[str, float], arms: dict[str, ArmStats]) -> list[_Candidate]:
+    """The candidates tonight's budgets cover, in the order to send them. A budget that a unit doesn't fit is closed
+    for the night: letting later, smaller units through would give the model it belongs to the easy ones."""
+    ledger = get_ledger()
+    lane_cap = ledger.caps().get(LANE)
+    scope = ledger.scope()
+    left = {"lane": float("inf") if lane_cap is None
+            else lane_cap - ledger.spent(LANE, profile=scope) - ledger.reserved(LANE, profile=scope)}
+    names = {"lane": "the batch review's monthly budget", "anthropic": "Anthropic's monthly budget"}
+    closed: dict[str, str] = {}
+    for provider in {c.arm.provider for c in candidates}:
+        model = next(c.arm.model for c in candidates if c.arm.provider == provider)
+        left[provider] = ledger.remaining(LANE, model)
+        if provider == "anthropic":
+            continue
+        names[provider] = f"{provider}'s monthly budget"
+        if night_left[provider] < left[provider]:
+            left[provider] = night_left[provider]
+            names[provider] = f"{provider}'s share of the night (spend.finder_night_usd.{provider})"
+        if not api_key(provider):
+            closed[provider] = f"no API key for {provider}"
+    chosen = []
+    for c in sorted(candidates, key=lambda c: (not c.risky, c.unit_id)):
+        arm = arms[c.arm.model]
+        for pool in ("lane", c.arm.provider):
+            if pool not in closed and c.usd > left[pool]:
+                closed[pool] = f"{names[pool]} is used up"
+        if why := closed.get("lane") or closed.get(c.arm.provider):
+            arm.deferred += 1
+            arm.why = why
+            continue
+        left["lane"] -= c.usd
+        left[c.arm.provider] -= c.usd
+        arm.estimated_usd += c.usd
+        chosen.append(c)
+    return chosen
+
+
+def _mix_night(mix: Any, candidates: list[_Candidate], stats: BatchStats, cache: ReviewCache, client: Any,
+               write_state: Any, *, night_left: dict[str, float], dry_run: bool, poll_s: int, max_wait_s: int) -> None:
+    """Send each candidate to its own model and read back what answers. One model's failure defers its units only."""
+    arms = {m: ArmStats() for m in mix.models}
+    repos: dict[str, set[str]] = {m: set() for m in arms}
+    for c in candidates:
+        a = arms[c.arm.model]
+        a.effort = c.arm.effort
+        a.dealt += 1
+        a.dealt_usd += c.usd
+        a.closed += c.closed
+        a.redealt += bool(c.dealt and c.dealt.reason)
+        repos[c.arm.model].add(c.unit.repo)
+    for m, a in arms.items():
+        a.repos = len(repos[m])
+    chosen = _fit(candidates, night_left, arms)
+    stats.deferred_for_budget = len(candidates) - len(chosen)
+    stats.estimated_usd = sum(c.usd for c in chosen)
+    logger.info("batch prefetch (mix %s): %d units, %d cached, %d in flight, %d oversize skipped, %d to review (~$%.2f "
+                "est.), %d deferred for budget, %d deferred while their %d file(s) churn", mix.name, stats.units,
+                stats.already_cached, stats.in_flight, stats.skipped_oversize, len(chosen), stats.estimated_usd,
+                stats.deferred_for_budget, stats.deferred_churn, len(stats.deferred_churn_files))
+    if not dry_run:
+        _send_mix(mix.name, chosen, arms, stats, cache, client, write_state, poll_s=poll_s, max_wait_s=max_wait_s)
+    stats.arms = {m: {k: round(v, 4) if isinstance(v, float) else v for k, v in vars(a).items()}
+                  for m, a in arms.items()}
+    for m, row in stats.arms.items():
+        logger.info("batch prefetch arm %s: %s", m, row)
+
+
+def _send_mix(mix_name: str, chosen: list[_Candidate], arms: dict[str, ArmStats], stats: BatchStats,
+              cache: ReviewCache, client: Any, write_state: Any, *, poll_s: int, max_wait_s: int) -> None:
+    by_model: dict[str, list[_Candidate]] = {}
+    for c in chosen:
+        assert c.dealt is not None
+        cache.add_deal(c.key, unit=c.unit_id, repo=c.unit.repo, mix=mix_name, model=c.arm.model, effort=c.arm.effort,
+                       first=c.dealt.first, reason=c.dealt.reason, opted_in=not c.closed)
+        by_model.setdefault(c.arm.model, []).append(c)
+    units = {c.key: c.unit for c in chosen}
+    gemini = GeminiBatches()
+    sent: set[str] = set()
+    batches: list[tuple[Any, str, str, bool]] = []  # client, batch id, model, outside
+
+    def failed(model: str, what: str, exc: Exception) -> None:
+        arms[model].why = f"{what}: {type(exc).__name__}: {str(exc)[:200]}"
+        logger.warning("batch prefetch: %s %s, its units wait: %s", model, what, exc, exc_info=True)
+
+    def submitted(model: str, batch_id: str, keys: list[str], lane: str) -> None:
+        cache.add_batch(batch_id, model, lane=lane, keys=keys, notes={k: units[k].repo for k in keys})
+        stats.batch_ids.append(batch_id)
+        stats.submitted += len(keys)
+        arms[model].sent += len(keys)
+        sent.update(keys)
+        write_state(sent)
+        logger.info("submitted %s batch %s (%d requests)", model, batch_id, len(keys))
+
+    xai: list[_Candidate] = []
+    for model, mine in by_model.items():
+        mine.sort(key=_Candidate.place)  # a repo's units together, to share the cached prompt prefix
+        provider = mine[0].arm.provider
+        if provider == "xai":
+            xai += mine
+            continue
+        try:
+            if provider == "gemini":
+                for part in _gemini_parts(mine):
+                    keys = [r["metadata"]["key"] for r in part]
+                    batch_id = gemini.create(model, part, f"batch-review-{uuid.uuid4().hex[:8]}")
+                    submitted(model, batch_id, keys, GEMINI_LANE)
+                    batches.append((gemini, batch_id, model, True))
+                    held = {_hold_key(batch_id, c.key): c.usd for c in mine if c.key in set(keys)}
+                    try:  # the money is owed from here on, whichever night the batch is read
+                        get_ledger().reserve(LANE, held, model=model, ttl_s=IN_FLIGHT_S)
+                    except BudgetExceeded as exc:  # another process spent it since; the batch is sent all the same
+                        logger.warning("gemini batch %s: its cost is not reserved: %s", batch_id, exc)
+            else:
+                for i in range(0, len(mine), MAX_REQUESTS_PER_BATCH):
+                    chunk = mine[i : i + MAX_REQUESTS_PER_BATCH]
+                    batch = client.messages.batches.create(
+                        requests=[{"custom_id": c.key, "params": _claude_params(c)} for c in chunk])
+                    submitted(model, batch.id, [c.key for c in chunk], LANE)
+                    batches.append((client, batch.id, model, False))
+        except Exception as exc:
+            failed(model, "could not be sent its units", exc)
+    if xai:
+        _review_xai(xai, arms, stats, cache, sent)
+        write_state(sent)
+
+    outside_until = time.monotonic() + limits.count("scan.outside_batch_max_wait_s")
+    for api, batch_id, model, outside in sorted(batches, key=lambda b: b[3]):  # Claude's first: they end sooner
+        got = BatchStats()
+        wait = max(0, int(outside_until - time.monotonic())) if outside else max_wait_s
+        try:
+            ended = _harvest(api, cache, batch_id, units, model, got, poll_s, wait)
+        except Exception as exc:
+            ended = False
+            failed(model, "could not be read back", exc)
+        arm = arms[model]
+        arm.cost_usd += got.cost_usd
+        arm.reviewed += got.cached_new
+        n = len(cache.batch_request_keys(batch_id))
+        if ended:
+            arm.failed += n - got.cached_new
+        else:
+            arm.running += n - got.cached_new
+        for name in ("cached_new", "parse_failed", "errored", "cost_usd"):
+            setattr(stats, name, getattr(stats, name) + getattr(got, name))
+    for arm in arms.values():
+        arm.deferred = arm.dealt - arm.sent
+
+
+def _gemini_parts(mine: list[_Candidate]) -> list[list[dict[str, Any]]]:
+    """The requests of one model, split so each batch stays under the API's size limit."""
+    from auditor import model_scope
+
+    parts: list[list[dict[str, Any]]] = [[]]
+    size = 0
+    for c in mine:
+        model_scope.check(c.unit.repo, c.arm.model)
+        r = GeminiBatches.request(c.key, c.prompt, c.arm.effort)
+        n = len(json.dumps(r).encode())
+        if parts[-1] and size + n > review_arms.GEMINI_MAX_BYTES:
+            parts.append([])
+            size = 0
+        parts[-1].append(r)
+        size += n
+    return [p for p in parts if p]
+
+
+def _review_xai(mine: list[_Candidate], arms: dict[str, ArmStats], stats: BatchStats, cache: ReviewCache,
+                sent: set[str]) -> None:
+    """Review *mine* with single calls, :data:`XAI_WORKERS` at a time, until they are done, the night's share is spent
+    or xAI keeps failing. What is not sent stays uncached, for a later night."""
+    lock = threading.Lock()
+    failures = 0
+    stop = ""
+
+    def one(c: _Candidate) -> None:
+        nonlocal failures, stop
+        arm = arms[c.arm.model]
+        with lock:
+            if stop:
+                return
+            if review_arms.night_left("xai", LANE) <= 0:  # what the calls cost, not what they were estimated at
+                stop = arm.why = "xai's share of the night (spend.finder_night_usd.xai) is used up"
+                return
+            arm.sent += 1
+            stats.submitted += 1
+            sent.add(c.key)
+        try:
+            text, usd = review_arms.xai_review(c.arm, c.unit.repo, c.prompt, lane=LANE, note=c.unit.repo)
+        except Exception as exc:
+            with lock:
+                arm.failed += 1
+                stats.errored += 1
+                failures += 1
+                sent.discard(c.key)
+                arm.why = f"{type(exc).__name__}: {str(exc)[:200]}"
+                if (failures >= XAI_MAX_FAILURES or isinstance(exc, BudgetExceeded)) and not stop:
+                    stop = arm.why
+                    logger.warning("batch prefetch: %s stopped, its other units wait: %s", c.arm.model, arm.why)
+            return
+        ok = _parse_findings_json(text, c.unit) is not None
+        if ok:
+            cache.put(c.key, c.arm.model, text)
+        with lock:
+            failures = 0
+            arm.cost_usd += usd
+            stats.cost_usd += usd
+            if ok:
+                arm.reviewed += 1
+                stats.cached_new += 1
+            else:
+                arm.failed += 1
+                stats.parse_failed += 1
+
+    with ThreadPoolExecutor(max_workers=XAI_WORKERS) as pool:
+        list(pool.map(one, mine))
 
 
 # ── The merge refresh's audit on Message Batches (lane ``audit``) ─────────────────────────────────────────────

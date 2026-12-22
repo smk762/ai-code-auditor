@@ -41,9 +41,11 @@ def _build_parser() -> argparse.ArgumentParser:
     repo.add_argument(
         "--batch",
         action="store_true",
-        help="Review uncached units via the Anthropic Batches API first (half price, slower)",
+        help="Review uncached units first, in batches where the provider has them (half price, slower), with "
+             "the model or mix of jobs.batch_review in config/models.yaml",
     )
-    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5)")
+    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5); with "
+                      "--batch it goes before jobs.batch_review in config/models.yaml")
     repo.add_argument("--effort", default="", help="Override AI_AUDIT_LLM_EFFORT (low|medium|high|xhigh|max)")
     repo.add_argument(
         "--estimate",
@@ -2315,6 +2317,25 @@ def _run_mix(args: argparse.Namespace) -> None:
     print(json.dumps(rows, indent=2) if args.json else job_models.render_assign(rows))
 
 
+def _batch_review_plan(args: argparse.Namespace):
+    """What ``repo-run --batch`` reviews with (jobs.batch_review), also set as the scan's model for the steps that use
+    one; None when the scan provider isn't Anthropic, where nothing is batched."""
+    from auditor import job_models, model_scope
+    from auditor.config import load_model_provider_config
+
+    if load_model_provider_config().provider != "anthropic":
+        return None
+    plan = job_models.plan("batch_review", model=args.model or None, effort=args.effort or None)
+    print(plan, file=sys.stderr)
+    if os.getenv("AI_AUDIT_LLM_MODEL") and not args.model:
+        print("  AI_AUDIT_LLM_MODEL doesn't set this job's model", file=sys.stderr)
+    claude = next((m for m in plan.models if model_scope.provider_class(m) == model_scope.ANTHROPIC), None)
+    if claude is None:
+        sys.exit(f"ai-audit repo-run --batch: {plan.model} can't run the batch review alone; it needs a Claude model")
+    os.environ["AI_AUDIT_LLM_MODEL"], os.environ["AI_AUDIT_LLM_EFFORT"] = claude, plan.effort
+    return plan
+
+
 def _compare_deadline(args: argparse.Namespace, now=None):
     """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
     ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
@@ -3692,6 +3713,7 @@ def main() -> None:
         if token:
             os.environ["AI_AUDIT_AUTH_TOKEN"] = token
     if args.command == "repo-run":
+        review_plan = _batch_review_plan(args) if args.batch or args.estimate else None
         if args.model:
             os.environ["AI_AUDIT_LLM_MODEL"] = args.model
         if args.effort:
@@ -3702,15 +3724,15 @@ def main() -> None:
         if args.estimate:
             from auditor.batch_review import prefetch_reviews
 
-            stats = prefetch_reviews(cfg.repos, dry_run=True)
-            print(json.dumps(stats.__dict__, indent=2, default=str))
+            stats = prefetch_reviews(cfg.repos, dry_run=True, plan=review_plan)
+            print(json.dumps({"runs": str(review_plan or ""), **stats.__dict__}, indent=2, default=str))
             return
         if args.sync_mirrors:
             from conductor.mirrors import sync_mirrors
 
             for r in sync_mirrors():
                 print(f"mirror {r.name}: {'ok' if r.ok else 'FAILED'} {r.action} {r.branch or ''} {r.error}".rstrip())
-        run_repo_audit()
+        run_repo_audit(**({"review_plan": review_plan} if review_plan else {}))
     elif args.command == "ecosystem-run":
         run_ecosystem_audit()
     elif args.command == "rest-run":

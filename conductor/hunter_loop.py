@@ -36,7 +36,10 @@ from typing import Any
 
 import yaml
 
+from auditor import model_scope
+from auditor.providers import is_outside
 from auditor.spend_ledger import BudgetExceeded
+from conductor.chat_messages import ChatMessages
 from conductor.hunter_tools import TOOLS, RepoReader, ToolError
 from conductor.llm import anthropic_client, tool_turn
 from conductor.missions import WorkerResult, WorkerTask, parse_worker_json, system_for
@@ -147,7 +150,11 @@ def run_tool_loop(
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=f"repo unreadable: {exc}",
                                  escalate_reason=str(exc)))
     trace["sha"] = reader.sha
-    client = client or anthropic_client()
+    try:  # the loop sends the repo's code: a model from outside sees it only where the repo opted in
+        model_scope.check(task.repo, model)
+        client = client or (ChatMessages(model) if is_outside(model) else anthropic_client())
+    except (model_scope.OutsideModelRefused, ValueError) as exc:
+        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
     system = system_for(task.mission) + LOOP_GUIDE.format(max_turns=budget.max_turns,
                                                           max_kb=budget.max_tool_bytes // 1000)
     messages: list[dict[str, Any]] = [{"role": "user", "content": (

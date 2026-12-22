@@ -94,6 +94,25 @@ def deal(mix: Mix, key: str, blocked: Callable[[str], str] | None = None) -> Dea
     return Dealt(able[-1 if j is None else j].model, first, p, why, p2)
 
 
+def deal_in_turn(mix: Mix, keys: list[tuple[str, Callable[[str], str]]], turns: dict[str, int]) -> list[Dealt]:
+    """Deal a job of few items, where a deal by hash alone would give one model three of six and most none. Each
+    ``(id, blocked)`` goes to a model that has had the fewest *turns* of those that may see it, picked between them by
+    the item's hash in proportion to their shares. *turns* counts the ones before; it is not changed."""
+    had = {m: turns.get(m, 0) for m in mix.models}
+    out = []
+    for key, blocked in keys:
+        least = min((had[m] for m in mix.models if not blocked(m)), default=0)
+        waiting = Mix(mix.name, mix.salt, tuple(a for a in mix.arms if had[a.model] == least and not blocked(a.model)))
+        if not waiting.arms:
+            raise ValueError(f"no model of the {mix.name} mix may see {key}")
+        p = hash_deal.point(mix.salt, key)
+        i = hash_deal.band([a.share_pct for a in waiting.arms], p / 100 * sum(a.share_pct for a in waiting.arms))
+        model = waiting.arms[-1 if i is None else i].model
+        had[model] += 1
+        out.append(Dealt(model, model, p))
+    return out
+
+
 def repo_block(repo: str) -> Callable[[str], str]:
     """*blocked* for *repo*'s code: an outside model may see it only when the repo opted in."""
     from auditor import model_scope

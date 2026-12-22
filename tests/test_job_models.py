@@ -112,13 +112,15 @@ def _no_env(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(var, raising=False)
 
 
-def test_the_jobs_run_the_one_model_each_ran_before_the_mix() -> None:
-    assert {j: (p := job_models.plan(j)).models + (p.effort,) for j in model_registry.JOB_SPECS} == {
-        "batch_review": (O55, "medium"), "weekly_hunt": (O56, "medium")}
-    # and the batch review's timers still say so themselves
-    for unit in ("ai-audit-batch-review.service", "ai-audit-profile@.service"):
-        text = (Path(__file__).parents[1] / "contrib/systemd/user" / unit).read_text(encoding="utf-8")
-        assert f"--batch --model {O55} --effort medium" in text, unit
+def test_both_jobs_run_the_finders_mix_and_no_timer_pins_one_model() -> None:
+    for job in model_registry.JOB_SPECS:
+        assert (p := job_models.plan(job)).mix is FINDERS and p.effort == "medium", job
+    units = Path(__file__).parents[1] / "contrib/systemd/user"
+    for unit in ("ai-audit-batch-review.service", "ai-audit-hunt-weekly.service"):
+        run = [x for x in (units / unit).read_text(encoding="utf-8").splitlines() if x.startswith("ExecStart=")]
+        assert len(run) == 1 and "--model" not in run[0] and "--effort" not in run[0], unit
+    # another profile's repos aren't part of the comparison: its timer keeps its one model
+    assert f"--batch --model {O55} --effort medium" in (units / "ai-audit-profile@.service").read_text(encoding="utf-8")
 
 
 def test_the_callers_model_then_the_env_then_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,14 +128,13 @@ def test_the_callers_model_then_the_env_then_the_file(monkeypatch: pytest.Monkey
     monkeypatch.setenv("AI_AUDIT_WEEKLY_HUNT_MODEL", O55)
     monkeypatch.setenv("AI_AUDIT_WEEKLY_HUNT_EFFORT", "high")
     p = job_models.plan("weekly_hunt")
-    assert (p.models, p.effort, p.source) == ((O55,), "high", "AI_AUDIT_WEEKLY_HUNT_MODEL")
+    off = " (the finders mix is off)"
+    assert (p.models, p.effort, p.source) == ((O55,), "high", "AI_AUDIT_WEEKLY_HUNT_MODEL" + off)
     p = job_models.plan("weekly_hunt", model=S55, effort="low")
-    assert (p.models, p.effort, p.source) == ((S55,), "low", "--model")
+    assert (p.models, p.effort, p.source) == ((S55,), "low", "--model" + off)
 
 
 def test_an_env_var_that_pins_one_model_switches_the_mix_off_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    reg = model_registry.REGISTRY
-    monkeypatch.setitem(reg.jobs, "batch_review", model_registry.Job("batch_review", "", FINDERS, "medium"))
     p = job_models.plan("batch_review")
     assert p.mix is FINDERS and p.models == tuple(SHARES) and p.model == ""
     monkeypatch.setenv("AI_AUDIT_BATCH_REVIEW_MODEL", O56)
@@ -159,12 +160,13 @@ def test_an_env_var_that_pins_one_model_switches_the_mix_off_and_says_so(monkeyp
     (lambda d: d["jobs"]["weekly_hunt"].update(mix="finders"), "must name either a model or a mix"),
     (lambda d: d["jobs"]["weekly_hunt"].pop("model"), "must name either a model or a mix"),
     (lambda d: d["jobs"]["weekly_hunt"].update(model="claude-opus-9"), "'claude-opus-9' has no entry under prices"),
-    (lambda d: d["jobs"]["weekly_hunt"].update(model=GROK), "this job can't run 'grok-4.7'"),
+    (lambda d: d["jobs"]["weekly_hunt"].update(model=GROK), "needs a Claude model for the repos"),
+    (lambda d: d["jobs"]["weekly_hunt"].update(keep_reviews_by=["claude-opus-9"]), "keep_reviews_by: must be a list of"),
     (lambda d: d["jobs"].update(weekly_hunt={"mix": "finder", "effort": "low"}), "no mix 'finder' under mixes"),
-    (lambda d: d["jobs"].update(weekly_hunt={"mix": "finders", "effort": "low"}), "it can't deal a mix"),
 ])
 def test_a_bad_mix_or_job_is_refused_by_name(tmp_path: Path, edit, names: str) -> None:
     doc = yaml.safe_load(model_registry.PATH.read_text(encoding="utf-8"))
+    doc["jobs"]["weekly_hunt"] = {"model": O56, "effort": "medium"}
     edit(doc)
     path = tmp_path / "models.yaml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
@@ -180,7 +182,7 @@ def test_a_mix_is_checked_against_what_its_job_can_call(monkeypatch: pytest.Monk
 
     def tried(doc: dict, *providers: str) -> model_registry.Registry:
         path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-        monkeypatch.setitem(model_registry.JOB_SPECS, "weekly_hunt", model_registry.JobSpec(providers, mixes=True))
+        monkeypatch.setitem(model_registry.JOB_SPECS, "weekly_hunt", model_registry.JobSpec(providers))
         return load(path)
 
     assert tried(doc, "anthropic", "xai", "gemini").jobs["weekly_hunt"].mix == FINDERS
@@ -209,7 +211,7 @@ def test_the_cli_shows_where_each_unit_falls_and_why(tmp_path: Path, monkeypatch
     assert "'s band, " in out and "has not opted in to outside models" in out and "gemini-helium's band, 75 to 90" in out
     assert not any(line.endswith((GROK, NEON, HELIUM)) for line in out.splitlines() if not line.startswith(" "))
     run("show")
-    assert "batch_review: claude-opus-5-5, medium effort (config/models.yaml: jobs.batch_review)" in capsys.readouterr().out
+    assert "batch_review: mix finders, medium effort (config/models.yaml: jobs.batch_review)" in capsys.readouterr().out
     for bad in (("assign", "nope", "r", "a.py"), ("assign", "finders", "x", "a.py"), ("assign", "finders", "r", "../x")):
         with pytest.raises(SystemExit, match="ai-audit mix assign: no "):
             run(*bad)

@@ -6,6 +6,7 @@ The main model is refused when it is neither Anthropic nor local and the call's 
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -16,7 +17,8 @@ import yaml
 
 from auditor import model_scope, secret_screen
 from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
-from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
+from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, cost_usd, get_ledger
+from conductor.chat_messages import ChatMessages
 
 logger = logging.getLogger(__name__)
 
@@ -333,13 +335,15 @@ def tool_turn(
     """One Messages API turn of a tool-use loop: checked against *lane*'s budget before, recorded in the ledger
     after (refusals included: they are billed). Returns (response, cost in USD).
 
-    Anthropic only (the loop speaks the Messages API's tool_use / tool_result). ``tool_choice`` is ``auto``
+    The loop speaks the Messages API's tool_use / tool_result; an outside model's *client* is a
+    ``conductor.chat_messages.ChatMessages``, which translates them. ``tool_choice`` is ``auto``
     unless given: forced ``any``/``tool`` is a 400 on current models, ``none`` is how a loop asks for its final
     answer. Thinking is left at the model's default (it can't be disabled on Claude 5.5); effort goes in
     ``output_config``. The prompt is auto-cached, so each turn re-reads the conversation at the cache rate.
     """
-    if not _is_anthropic(model):
-        raise ValueError(f"the tool loop runs on Anthropic models only, not {model}")
+    outside = not _is_anthropic(model)
+    if outside and not isinstance(client, ChatMessages):
+        raise ValueError(f"the tool loop runs {model} through conductor.chat_messages only")
     name = model.split("/", 1)[-1]
     ledger = get_ledger()
     ledger.check(lane, name)
@@ -354,6 +358,11 @@ def tool_turn(
     }
     if effort:
         kwargs["output_config"] = {"effort": effort}
+    if outside:  # its worst case is held while it runs, as for every outside call (auditor/outside_models.py)
+        chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
+        with ledger.hold(lane, cost_usd(name, int(chars / 3.5), max_tokens), model=name):
+            resp = client.messages.create(**kwargs)
+            return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
     resp = client.messages.create(**kwargs)
     cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
     return resp, cost

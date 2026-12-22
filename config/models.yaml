@@ -93,6 +93,7 @@ mixes:
 # What runs each job: `model: <one model>` or `mix: <a name above>`, and the reasoning effort every model of it uses.
 # An env var (auditor/job_models.py) goes before this file and gives the job one model, which switches its mix off.
 jobs:
-  # The nightly batch review. Its timer still passes --model, which goes before this entry.
-  batch_review: {model: claude-opus-5-5, effort: medium}
-  weekly_hunt: {model: claude-opus-5-6, effort: medium}
+  # The nightly batch review (`ai-audit repo-run --batch` without --model). A unit with a fresh review by any model of
+  # the mix isn't sent again. `keep_reviews_by: [models]` does the same for models a later entry no longer names.
+  batch_review: {mix: finders, effort: medium}
+  weekly_hunt: {mix: finders, effort: medium}

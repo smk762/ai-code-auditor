@@ -1,8 +1,8 @@
-"""Weekly Opus bughunt pass (``ai-audit hunt-weekly``, the ``ai-audit-hunt-weekly`` timer).
+"""Weekly bughunt pass (``ai-audit hunt-weekly``, the ``ai-audit-hunt-weekly`` timer).
 
 The nightly conductor runs the bughunt tool loop on Sonnet over the rotation (``conductor/rotation.py``). The
 2026-12-04 trial found the loop on Opus 5.5 finds about 4.6x as many real bugs per task at about 5.7x the cost.
-So once a week, this pass runs it on Opus over the repos that changed most.
+So once a week, this pass runs a stronger model, or a mix of them, over the repos that changed most.
 
 Repos: the ``repos`` with the most commits on ``origin/dev`` in the last ``days``. Ties, and repos with no change,
 go to the one this pass reached longest ago (``<output_dir>/conductor/weekly_rotation.json``). A repo the
@@ -10,7 +10,11 @@ autonomy kill switch suspends is skipped, as in the nightly session.
 
 Each task is ``conductor.missions.bughunt_task`` run through ``conductor.hunter_loop.run_tool_loop`` with:
 - the weekly model and effort (``jobs.weekly_hunt`` in ``config/models.yaml``; ``AI_AUDIT_WEEKLY_HUNT_MODEL`` /
-  ``_EFFORT`` go before it);
+  ``_EFFORT`` go before it). With a mix, each task goes to one model: one that has had the fewest tasks so far
+  (``job_models.deal_in_turn``, counted from this pass's own log), so every model hunts once before any hunts twice. A
+  repo that hasn't opted in to outside models goes to a Claude model. A task whose model fails or is out of budget
+  stays failed: its repo keeps its place for the next week, and no other model takes it. Six tasks a week rank
+  nothing for months;
 - a larger turn budget, because Opus ran out of turns on 4 of 7 trial tasks;
 - its own ledger lane, ``hunter_weekly``, so it can't eat the nightly loop's budget.
 
@@ -103,6 +107,26 @@ def _index(output_dir: Path) -> list[dict[str, Any]]:
     return [e for e in items if isinstance(e, dict)]
 
 
+def _turns(output_dir: Path, mix: str) -> dict[str, int]:
+    """How many tasks each model of *mix* was dealt, from the pass's log. A failed one counts: a model that is down
+    would otherwise fall behind and be dealt most of a later week."""
+    turns: dict[str, int] = {}
+    try:
+        lines = (output_dir / "conductor" / LOG).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return turns
+    for line in lines:
+        try:
+            run = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(run, dict) or run.get("mix") != mix:
+            continue
+        for d in run.get("deals") or []:
+            turns[d["model"]] = turns.get(d["model"], 0) + 1
+    return turns
+
+
 def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, repos: int = DEFAULT_REPOS,
                days: int = DEFAULT_DAYS, run_task: Any = None, emit: Any = None) -> dict[str, Any]:
     """One weekly pass. *run_task* and *emit* replace the loop and pack writing (tests)."""
@@ -117,7 +141,6 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     out = Path(output_dir or cfg.output_dir)
     run_id = f"weekly-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
     runs = job_models.plan("weekly_hunt")
-    model, effort = runs.model, runs.effort
     budget = hunter_loop.LoopBudget(max_turns=MAX_TURNS, max_tool_bytes=MAX_TOOL_BYTES)
 
     try:
@@ -135,14 +158,24 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     changes = {r.name: commits_since(r.path, days) for r in live}
     chosen = pick(live, changes, rotation.load(out, ROTATION), repos)
     tasks: list[WorkerTask] = [bughunt_task(repo=r.name, repo_path=Path(r.path)) for r in chosen]
-    summary: dict[str, Any] = {"run_id": run_id, "model": model.split("/", 1)[-1], "effort": effort,
+    if runs.mix:
+        blocks = {t.id: job_models.repo_block(t.repo) for t in tasks}
+        dealt = job_models.deal_in_turn(runs.mix, [(f"{run_id}:{t.id}", blocks[t.id]) for t in tasks],
+                                        _turns(out, runs.mix.name))
+        model_of = {t.id: d.model for t, d in zip(tasks, dealt, strict=True)}
+        deals = [{"task": t.id, "repo": t.repo, "model": model_of[t.id],
+                  "opted_in": not any(blocks[t.id](m) for m in runs.models)} for t in tasks]
+    else:
+        model_of, deals = {t.id: runs.model for t in tasks}, []
+    summary: dict[str, Any] = {"run_id": run_id, "model": runs.model.split("/", 1)[-1], "effort": runs.effort,
+                               "source": runs.source, "mix": runs.mix.name if runs.mix else "", "deals": deals,
                                "dry_run": dry_run, "repos": [r.name for r in chosen],
                                "changes": {r.name: changes.get(r.name, 0) for r in chosen}}
     if dry_run:
         return summary
 
     def _loop(task: WorkerTask) -> WorkerResult:
-        return hunter_loop.run_tool_loop(task, model=model, effort=effort, budget=budget, lane=LANE,
+        return hunter_loop.run_tool_loop(task, model=model_of[task.id], effort=runs.effort, budget=budget, lane=LANE,
                                          note=f"weekly:{run_id}:{task.id}")
 
     run_task = run_task or _loop
@@ -159,6 +192,10 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
             logger.warning("weekly hunt: task %s failed: %s", task.id, exc, exc_info=True)
             res = WorkerResult(task_id=task.id, status="FAILED", summary=str(exc)[:500])
         results[task.id] = res
+        for d in deals:
+            if d["task"] == task.id and res.trace is not None:  # the packs name the model that found them, and its deal
+                res.trace.update(mix=summary["mix"], opted_in=d["opted_in"])
+                d["cost_usd"] = res.trace.get("cost_usd")
         write_worker_handoff(task, res, handoffs)
         cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0)
         for f in res.findings or []:
