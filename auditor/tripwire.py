@@ -20,7 +20,7 @@ configuration, and an install that prints a decoy fails the run as a test does.
 The decoys are files no library reads on its own (not ``~/.netrc`` or ``~/.aws/credentials``, which
 ``requests`` and ``boto3`` would pick up and change a test's behaviour), so only code that goes
 looking finds them. Only what reaches the output is seen: a test that reads a decoy and keeps quiet
-isn't caught here, which is why it is a tripwire, not the sandbox. Stdlib only.
+isn't caught here, which is why it is a tripwire, not the sandbox.
 """
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from argus_cortex.fs import safe_join
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +127,7 @@ class Tripwire:
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.tmp.mkdir(mode=0o700, exist_ok=True)
         for rel, text in self.decoys.items():
-            path = self.home / rel
+            path = safe_join(self.home, rel, label="decoy path")
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
             path.chmod(0o600)
