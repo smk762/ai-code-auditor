@@ -224,10 +224,10 @@ def record(output_dir: str | Path, *, agent: str, repo: str, pr: int, head: str,
     if _same(agent, author):
         raise Refused("self_review", SELF_REVIEW.format(agent=agent, repo=repo, pr=pr))
     marker = None if forge.comments is None else review_marker(head, forge.comments)
-    for row in review_findings.history(output_dir, repo, pr):
-        if (row.get("source") == SOURCE and row.get("head") == head and str(row.get("fix_head") or "") == fix_head
-                and _same(str(row.get("reviewer") or ""), agent)):
-            return {"recorded": False, "record": view(row, author),
+    for old in review_findings.history(output_dir, repo, pr):
+        if (old.get("source") == SOURCE and old.get("head") == head and str(old.get("fix_head") or "") == fix_head
+                and _same(str(old.get("reviewer") or ""), agent)):
+            return {"recorded": False, "record": view(old, author),
                     "note": "already recorded; the first record stands"}
     row = review_findings.record(
         output_dir, repo=repo, pr_url=forge.url, head=head, reviewer=agent, source=SOURCE, findings=findings,
