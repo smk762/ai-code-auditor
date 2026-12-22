@@ -28,6 +28,16 @@ test("shows what runs now, what is due in the next day, and what just finished",
   await expect(done.locator(".feed > li").first()).toContainText("watchdog");
 });
 
+test("a running run says how far along it is, and a job how long against its usual time", async ({ page }) => {
+  await page.goto("/ui/live");
+  const now = card(page, /^Running now/);
+  await expect(now.locator(".feed > li").filter({ hasText: "repo-audit-0101" }).getByRole("img", { name: "1 of 4 repos done" })).toBeVisible();
+  await expect(now.locator(".feed > li").filter({ hasText: "merge-poll" }).getByRole("img")).toHaveAccessibleName(/so far, longer than the usual|of the usual/);
+  await expect(now.locator(".feed > li").filter({ hasText: "ecosystem-audit-0099" }).getByRole("img")).toHaveCount(0); // no repo count: nothing to draw
+  await now.getByRole("button", { name: /^About running now/ }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: /^Jobs are the host's scheduled services/ })).toBeVisible();
+});
+
 test("reads again while in view, and a failed read leaves the rest", async ({ page, api }) => {
   api.answer("/audit/standing-agents.json", { status: 500, json: { detail: "registry unreadable" } });
   await page.goto("/ui/live");

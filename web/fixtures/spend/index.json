@@ -6,6 +6,7 @@
   "models.json": "/audit/usage/models.json",
   "models-7d.json": "/audit/usage/models.json?range=7d",
   "google.json": "/audit/usage/google.json",
+  "windows.json": "/audit/usage/windows.json",
   "forecast.json": "/audit/usage/forecast.json",
   "cost.json": "/audit/cost/efficiency.json",
   "pack-savings.json": "/audit/pack-savings.json",

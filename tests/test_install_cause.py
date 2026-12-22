@@ -44,6 +44,8 @@ HOST = "npm.private.example"
      "ERROR: No matching distribution found for x", ": the package index could not be reached"),
     ("x.c:3: error: implicit declaration of function 'getaddrinfo'", ""),
     (f"something else at https://{HOST}", ""),
+    ("the cached test env svc-0123 could not be checked on this host just now, so it was neither used nor removed; try "
+     "again", ": the cached test env could not be checked just now; validate again"),
 ])
 def test_only_fixed_words_come_out(err: str, cause: str) -> None:
     assert public_cause(err) == cause

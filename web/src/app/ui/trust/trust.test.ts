@@ -1,3 +1,4 @@
+import { along, scaleTop } from "./gates/bullet";
 import { describe, expect, it } from "vitest";
 import { STATIC } from "../../../../routes.mjs";
 import { agentLine, cameBackAs, daysAhead, epicNeeds, gateNumber, pct, pct1, personLine, prName, reading, signed, usd, waitingFor } from "./fmt";
@@ -78,5 +79,23 @@ describe("links", () => {
       expect(movedTo(POLICY_SECTIONS, stays)).toBeNull();
     }
     expect(unitHash("claude-code:opus/LOW")).toBe("#unit-claude-code_opus_LOW");
+  });
+});
+
+describe("a gate's scale", () => {
+  it("ends at a round number past everything drawn, and at 100% at most for a share", () => {
+    expect(scaleTop({ value: 0.054, threshold: 0.05, interval: [0.0327, 0.0839] })).toBe(0.15);
+    expect(scaleTop({ value: 0.8, threshold: 0.9, interval: [0.56, 0.94] })).toBe(1);
+    expect(scaleTop({ value: 0, threshold: 0, interval: null })).toBe(0.02);
+    expect(scaleTop({ value: 12, threshold: 40 })).toBe(50);
+    expect(scaleTop({ value: null, threshold: 40 })).toBe(50);
+    expect(scaleTop({ value: 900, threshold: 40 })).toBe(2000);
+  });
+
+  it("keeps every mark on the scale", () => {
+    expect(along(0.05, 0.1)).toBe(50);
+    expect(along(5, 0.1)).toBe(100);
+    expect(along(-1, 0.1)).toBe(0);
+    expect(along(1, 0)).toBe(0);
   });
 });

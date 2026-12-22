@@ -3,11 +3,11 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AppLink } from "@/components/AppLink";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Card, Empty, InfoTip, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { epicNeeds, pct1 } from "./fmt";
-import { Bar, Code, Issue, RankBadges, Verdict } from "./parts";
+import { Bar, BoundsBar, Code, Issue, RankBadges, Verdict } from "./parts";
 import { TRUST_SECTIONS, unitHash, useMovedSections } from "./sections";
 import { UnitDetail } from "./UnitDetail";
 
@@ -95,19 +95,24 @@ export function RanksPage() {
       )} />
       <div className="grid">
         <div className="span-12"><Standing units={data} gates={gates.data} gatesError={gates.error} /></div>
-        <Card title="Where each agent stands" hint={p && (
-          <>
-            An agent has a rank in each risk tier: <Code>report</Code> (findings only), <Code>pr</Code> (opens PRs a person merges) or
-            {" "}<Code>merge</Code> (the server merges on green CI); the ceiling now is <Code>{p.ceiling}</Code>. Merge needs a harm run
-            of {Object.entries(p.earn).map(([t, n]) => `${t} ${int(n)}`).join(", ")} and effectiveness on {int(p.effectiveness.min_sample)}+
-            packs. Open a row for the reason, what is left and what broke the last run.
-          </>
-        )}>
+        <Card title="Where each agent stands" term="rank"
+          info={p && (
+            <>
+              An agent has a rank in each risk tier: <Code>report</Code> (findings only), <Code>pr</Code> (opens PRs a person merges) or
+              {" "}<Code>merge</Code> (the server merges on green CI). The ceiling now is <Code>{p.ceiling}</Code>. Merge needs a harm run
+              of {Object.entries(p.earn).map(([t, n]) => `${t} ${int(n)}`).join(", ")} and effectiveness on {int(p.effectiveness.min_sample)}+ packs.
+            </>
+          )}
+          hint={p && <>One row per agent and risk tier; the ceiling<InfoTip term="ceiling" /> now is <Code>{p.ceiling}</Code>. Open a row for the reason, what is left and what broke the last run.</>}>
           {data && <StaleNote error={error} />}
           {!data ? <Waiting error={error} /> : !data.units.length ? <Empty>No unit has a history, a grant, a pin or a suspension yet.</Empty> : (
             <div className="table-wrap">
               <table className="rows" id="units">
-                <thead><tr><th>Agent</th><th>Tier</th><th>Rank</th><th>Harm run</th><th className="num">Harms</th><th className="num">Waiting labels</th><th>Effectiveness</th><th>Next</th></tr></thead>
+                <thead><tr>
+                  <Th>Agent</Th><Th term="tier">Tier</Th><Th term="rank">Rank</Th><Th term="harm_run">Harm run</Th><Th num term="harm">Harms</Th>
+                  <Th num term="waiting_labels">Waiting labels</Th><Th term="effectiveness">Effectiveness</Th>
+                  <Th info="What still stands between the unit and the next rank, in the server's words.">Next</Th>
+                </tr></thead>
                 <tbody>
                   {data.units.map((u) => (
                     <tr key={u.unit} {...rowProps(panel, u.unit)}>
@@ -118,10 +123,12 @@ export function RanksPage() {
                       <td className="num">{int(u.harms)}</td>
                       <td className="num">{int(u.waiting_labels)}</td>
                       <td>
-                        {EFFECT[u.verdict] ?? u.verdict}
-                        <div className="muted">{u.verdict === "short" ? `${int(u.packs)} / ${int(u.min_sample)} packs`
-                          : `${int(u.came_back)} of ${int(u.packs)} came back`}</div>
-                        {!!u.packs && <div className="muted nowrap" title="95% bounds against the tolerance">{pct1(u.lower)}–{pct1(u.upper)} vs {pct1(u.tolerance)}</div>}
+                        <div className="effect">
+                          {EFFECT[u.verdict] ?? u.verdict}
+                          <span className="muted"> · {u.verdict === "short" ? `${int(u.packs)} / ${int(u.min_sample)} packs` : `${int(u.came_back)} of ${int(u.packs)} came back`}</span>
+                          {!!u.packs && <BoundsBar mini of={u} />}
+                          {!!u.packs && <div className="muted nowrap" title="95% bounds against the tolerance">{pct1(u.lower)}–{pct1(u.upper)} vs {pct1(u.tolerance)}</div>}
+                        </div>
                       </td>
                       <td><div className="next">
                         {!u.next_rank ? <span className="muted">nothing higher</span>

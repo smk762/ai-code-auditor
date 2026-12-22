@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { fileName, MIME, saveFile, toCsv, toJson } from "@/lib/export";
 import { plural } from "@/lib/format";
-import { useUrlState } from "@/lib/location";
+import { back, useUrlState } from "@/lib/location";
 import type { Column } from "@/lib/table";
 import { DataTable } from "./DataTable";
 
@@ -31,9 +31,13 @@ export function ViewData<T>({ id, title = "Data", columns, rows, keyOf, note, la
   const pushed = useRef(false); // this page added the history entry, so Back is the way to close
   const heading = useId();
   const shown = state.data === id;
-  const open = () => { pushed.current = true; push({ data: id }); };
+  const open = () => {
+    if (new URLSearchParams(window.location.search).get("data") === id) return; // a second click of a double-click
+    pushed.current = true;
+    push({ data: id });
+  };
   const close = () => {
-    if (pushed.current) { pushed.current = false; window.history.back(); } else set({ data: "" }); // opened from a link: nothing to go back to
+    if (pushed.current) { pushed.current = false; back(); } else set({ data: "" }); // opened from a link: nothing to go back to
   };
   useEffect(() => {
     const d = dialog.current;

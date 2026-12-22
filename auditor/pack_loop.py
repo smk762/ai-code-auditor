@@ -30,8 +30,8 @@ the night (pre-flight ``rule_held``) and lists the pack on the rule's one ``rule
 
 **Model tiers** (:func:`route`): Opus for CRITICAL and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
-tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today Gemini 10% of HIGH, the outside models' shares
-of MEDIUM and of LOW, so agents can be compared on like work; what no comparison deals goes to the tier's model
+tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outside models'
+shares of HIGH, MEDIUM and LOW, and Opus 5.6's 20% of each, so agents can be compared on like work; what no comparison deals goes to the tier's model
 (:data:`TIER_MODEL`: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW). Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
@@ -102,7 +102,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -129,12 +128,15 @@ from auditor import (
     agent_tokens,
     comparisons,
     dev_moved,
+    error_signatures,
     http_open,
     limits,
     pack_feedback,
     pack_preflight,
     pr_labels,
     pr_lease,
+    pre_merge_review,
+    review_findings,
     risk,
     rule_hold,
     session_archive,
@@ -142,9 +144,11 @@ from auditor import (
     untrusted,
     work,
 )
+from auditor import proc as procs
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
+from auditor.model_registry import REGISTRY
 from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
     OUTSIDE_TOOL,
@@ -164,11 +168,15 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-# the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
-MODEL = "claude-opus-5-5"
-SONNET = "claude-sonnet-5-5"
-HAIKU = "claude-haiku-5-5"
-AGENT = "claude-code:claude-opus-5.5"
+# The tiers' models, from config/models.yaml (pack_loop_tiers). MODEL is the most capable: CRITICAL, security packs, and
+# a HIGH pack no comparison deals
+MODEL = REGISTRY.pack_loop_tiers["HIGH"]
+SONNET = REGISTRY.pack_loop_tiers["MEDIUM"]
+HAIKU = REGISTRY.pack_loop_tiers["LOW"]
+AGENT = session_agent(MODEL)
+# What a run line or a PR with no model recorded ran on: every session before the tiers (2026-12-06) was this one.
+# It stays when MODEL moves on, so a new model is never credited the old one's sessions or handed its PRs.
+UNRECORDED_MODEL = "claude-opus-5-5"
 # Billing trial (2026-12): a session bills the API key from .env ("api") or the Claude Code login's plan ("plan",
 # the key dropped from its env). "trial" splits packs 50/50 by BILLING_TRIAL_SALT until BILLING_UNTIL_VAR's date,
 # then falls back to "api". Only API sessions are money, so only they go in the ledger.
@@ -320,21 +328,26 @@ head before it merges (it touches a sensitive path, the merge policy or the work
 {attempt} of at most {max_reviews} for this PR.
 
 1. `git fetch origin`, then run the code-review skill on this PR, at high with --fix, naming the PR as its target
-   (`/code-review high --fix {pr_url}`, through the Skill tool), so it reviews the PR's diff against its base (dev),
-   not against whatever origin/HEAD names.
+   (`""" + pre_merge_review.review_command("{pr_url}") + """`, through the Skill tool), so it
+   reviews the PR's diff against its base (dev), not against whatever origin/HEAD names.
 2. Before fixing, re-check each finding's severity against the code: the review over-grades. Fix what stays MEDIUM
-   or above on this branch; leave LOWs to the nightly scan. Run only the tests of the files you changed, once.
-   Commit (TZ=UTC) and push.
+   or above on this branch; leave LOWs to the nightly scan. """ + pre_merge_review.NIT_RULE + """
+   Run only the tests of the files you changed, once. Commit (TZ=UTC) and push.
 3. Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record
    the marker on that new head: those commits have not been reviewed. Say so in the result and stop; a second
    reviewer records the marker. If you changed nothing, record it on the head you reviewed, from this worktree (its
    own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
    gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
    Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
+   """ + pre_merge_review.CAP_RULE + """
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
   seed, or --no-verify. Don't watch CI: the loop checks it again.
+- Before the last line, one line with every finding as JSON, for the loop's own record (it stays on the audit host,
+  never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
+  after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
+  there are none), all on that one line.
 - End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
 
 
@@ -469,6 +482,7 @@ class Outcome:
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
+    box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -538,6 +552,7 @@ class CiResult:
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
     refused: bool = False  # its provider turned it away (provider_refused)
+    box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -556,8 +571,9 @@ class CiResult:
 
     @property
     def untried(self) -> bool:
-        """The provider turned the session away before it cost anything, so nobody worked on the PR."""
-        return (self.refused or self.limited) and not self.cost_usd
+        """The provider, or the agent box, turned the session away before it cost anything, so nobody worked on the
+        PR."""
+        return (self.refused or self.limited or self.box_refused) and not self.cost_usd
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1071,8 +1087,9 @@ def provider_refused(res: dict[str, Any]) -> bool:
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
-    without the shared API secrets (people and the CLI only) or the outside providers' keys (a Claude session never
-    calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
+    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
@@ -1081,6 +1098,8 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
+    for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
+        env.pop(var)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
     if billing == "plan":  # with a key in its env, a headless session bills the key, not the login's plan
@@ -1135,18 +1154,16 @@ def lane_left() -> float:
 def _run_group(cmd: list[str], *, cwd: Path, timeout_s: float, env: dict[str, str]) -> subprocess.CompletedProcess:
     """``subprocess.run`` in a session of its own: on timeout the whole process group is killed, not only the
     direct child, so a session's tool processes (a test run, a validate_patch curl) don't outlive it."""
-    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
-                          start_new_session=True) as proc:
-        try:
-            out, err = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
-            raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    child = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
+                             start_new_session=True)
+    try:
+        out, err = child.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        procs.stop(child)  # bounded: a tool process that left the group still holds the pipes
+        raise
+    finally:
+        procs.release(child)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
 def session_settings(agent: str) -> tuple[str, Path]:
@@ -1223,7 +1240,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
             # nothing has started yet, whatever went wrong: the caller may discard the clone
             why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
             return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
-                                billing=billing, agent=agent), **sha, "box_refused": True}
+                                billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
     try:
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
@@ -1514,6 +1531,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                               billing=o.billing, **({"box": box} if box is not None else {}))
             if res.get("box_refused"):
                 box_ran = False
+            o.box_refused = bool(res.get("box_fault"))
         o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
@@ -1539,6 +1557,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.error = str(res.get("result") or "")[:500]
     except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
+        o.box_refused = isinstance(exc, agent_box.BoxRefused)
     finally:
         freed = True
         if handed and not o.pr_url:
@@ -1762,7 +1781,7 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
 
 
 def _give_back(out: Path, url: str, entry: dict[str, Any], counter: str) -> None:
-    """Take back the attempt *entry*'s session took: the provider refused it, so nobody tried. When it was taken stays
+    """Take back the attempt *entry*'s session took: the provider or the agent box refused it, so nobody tried. When it was taken stays
     (``attempts_at``), so the next one still waits its turn."""
     with _prs_locked(out):
         prs = _load_prs(out)
@@ -1900,13 +1919,16 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     packs are skipped.
 
     Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
-    that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
+    that opened the PR, on its recorded model (else :data:`UNRECORDED_MODEL`), never another. Where the loop has no unattended
     harness for a fix-loop agent, no interactive agent can take its PR
     either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
     only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
     agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
     it. A ``needs-human`` label on the forge stops sessions while it stays on the PR.
+
+    A session the agent box refuses to start takes no attempt, and no other boxed session is tried in this pass
+    (``action`` ``left``): what refuses one is nearly always the host. ``watchdog.check_refusals`` tells a person.
 
     Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
@@ -1940,6 +1962,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     classes = {str(e.get("id")): str(e.get("finding_class") or "") for e in work._index_entries(out)}
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
     synced = sync if sync is not None else MirrorSync()
+    box_down = ""  # why the agent box refused a session in this pass
 
     def room(*provider: str) -> float:
         return budget_left(*provider) - paid.get(provider[0] if provider else ANTHROPIC, 0.0)
@@ -1964,9 +1987,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # reviews, conflicts and CI fixes count apart; both run as the PR's author (auditor/unblock.py)
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
-            recorded = str(p.get("model") or "") or MODEL
-            # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
-            author = str(p.get("author") or "") or session_agent(recorded)
+            recorded = str(p.get("model") or "") or UNRECORDED_MODEL
+            author = pr_author(p)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
@@ -1988,6 +2010,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
+            elif box_down and _boxable(want, r.pack_id):
+                r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
@@ -2028,6 +2052,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
                     elif r.untried:
                         _give_back(out, url, p, counter)
+                    if r.box_refused:
+                        box_down = r.error or "no reason given"
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):
@@ -2039,6 +2065,24 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     return results
 
 
+def pr_author(p: dict[str, Any]) -> str:
+    """The agent that opened the PR *p* (an entry of ``prs.json``): a registered PR the scanner took on names its
+    author; the loop's own PRs are their recorded model's agent (else :data:`UNRECORDED_MODEL`'s)."""
+    return str(p.get("author") or "") or session_agent(str(p.get("model") or "") or UNRECORDED_MODEL)
+
+
+def recorded_author(p: dict[str, Any]) -> str:
+    """:func:`pr_author` for a record of who opened *p*: "" where the entry holds neither an
+    author nor a model that names an agent, never the guess a session is launched on."""
+    if not (p.get("author") or p.get("model")):
+        return ""
+    try:
+        return pr_author(p)
+    except ValueError:
+        logger.warning("%s PR on %s records a model that names no agent", p.get("repo"), p.get("branch"))
+        return ""
+
+
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
     """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
     has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
@@ -2048,6 +2092,11 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     else:
         left, floor = min(per_pack_usd, budget_left(provider_of(model))), OUTSIDE_MIN_SESSION_USD
     return left if left >= floor else None
+
+
+def _boxable(model: str, pack_id: str) -> bool:
+    """Whether a session on *model* for *pack_id* can run in the agent box: the fix loop and plan billing can't."""
+    return harness_for(model) != OUTSIDE_TOOL and billing_for(pack_id) == "api"
 
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
@@ -2068,7 +2117,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         harness = harness_for(model)
         outside = harness == OUTSIDE_TOOL
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
-        boxable = not outside and r.billing == "api"
+        boxable = _boxable(model, r.pack_id)
         if p.get("box") and not (boxable and agent_box.wanted()):
             # a box opened it: its next session runs in a box too, or not at all (#954). cant_fix sends it to a
             # person (ci_pass labels it needs-human) and costs nothing.
@@ -2085,8 +2134,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 {"detached": True} if p.get("source") == "registered" else {}))
             detached = wt if p.get("source") == "registered" else None
         logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
+        reviewed_head = ""
         if r.state == "review":
             r.action = "review"
+            # the commit the reviewer starts on, read before the session: afterwards a boxed clone is the session's
+            try:
+                reviewed_head = _git(wt, "rev-parse", "HEAD").strip()
+            except (subprocess.SubprocessError, OSError):
+                reviewed_head = ""  # no row is recorded without it
             prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
@@ -2112,7 +2167,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 "output_dir": output_dir,
                 # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
                 "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
-            res = (fix_loop.run_review(**args) if r.state == "review"
+            res = (fix_loop.run_review(**args, author=recorded_author(p)) if r.state == "review"
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
@@ -2124,6 +2179,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                               **({"box": box} if box is not None else {}))
             if res.get("box_refused"):
                 ran = False
+            r.box_refused = bool(res.get("box_fault"))
         r.limited = r.billing == "plan" and usage_limited(res)
         r.refused = provider_refused(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
@@ -2132,6 +2188,11 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")
+        if r.state == "review" and not outside and r.result_line.startswith("RESULT: reviewed"):
+            # the fix loop records its own (fix_loop.run_review); information only, and it never raises
+            review_findings.record(output_dir, repo=r.repo, pr_url=r.url, head=reviewed_head, reviewer=r.agent,
+                                   source="pack-loop", findings=review_findings.parse(str(res.get("result") or "")),
+                                   session=r.session_id, author=recorded_author(p))
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
@@ -2148,6 +2209,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         finished = True
     except (subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         r.error = f"{type(exc).__name__}: {exc}"[:500]
+        r.box_refused = isinstance(exc, agent_box.BoxRefused)
         finished = True
     finally:
         if box is not None and ran and not finished and not r.error:
@@ -2172,9 +2234,19 @@ _LOG_LOCK = threading.Lock()
 def _append(output_dir: Path, o: Outcome) -> None:
     d = output_dir / REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({**asdict(o), "hit": o.hit}) + "\n"
+    row = {**asdict(o), "hit": o.hit}
     with _LOG_LOCK, (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(line)
+        fh.write(json.dumps(row) + "\n")
+    _error_signatures(output_dir, row)
+
+
+def _error_signatures(output_dir: Path, row: dict[str, Any]) -> None:
+    """Log the session's error signatures and tell the status webhooks of a new one
+    (:mod:`auditor.error_signatures`). Never stops the loop."""
+    try:
+        error_signatures.observe(output_dir, row)
+    except Exception:  # a signature not logged costs a notice, never the run
+        logger.exception("pack-loop: couldn't log a session's error signatures")
 
 
 def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
@@ -2187,8 +2259,10 @@ def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for r in ran:
         day = (r.started_at or datetime.now(UTC).isoformat())[:10]
+        row = asdict(r)
         with _LOG_LOCK, (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(asdict(r)) + "\n")
+            fh.write(json.dumps(row) + "\n")
+        _error_signatures(output_dir, {**row, "started_at": row["started_at"] or day})
 
 
 SKIPS_PREFIX = "skips-"
@@ -2728,8 +2802,8 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
                 rows.append(row)
         ran = [r for r in rows if r.get("cost_usd")]
         per_day.append({**_tally(ran), "date": day, "preflight_skipped": preflight,
-                        "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
-                                     for m in sorted({r.get("model") or MODEL for r in ran})},
+                        "by_model": {m: _tally([r for r in ran if (r.get("model") or UNRECORDED_MODEL) == m])
+                                     for m in sorted({r.get("model") or UNRECORDED_MODEL for r in ran})},
                         "by_billing": {b: _billing_tally([r for r in rows if (r.get("billing") or "api") == b])
                                        for b in sorted({r.get("billing") or "api" for r in rows})}})
     return {"last": last, "days": per_day}

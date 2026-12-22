@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { nextUnit, sitePath, type Unit, untilRun } from "./timers";
+import { durations, nextUnit, readSchedule, sitePath, type Unit, untilRun } from "./timers";
 
 const NOW = Date.parse("2026-11-20T14:00:00Z");
 
@@ -15,4 +15,21 @@ test("the next run is the soonest still to come, in hours and minutes", () => {
 test("a job's link is followed only within this site", () => {
   expect(sitePath("/ui/night")).toBe("/ui/night");
   for (const bad of ["//elsewhere.example/x", "https://elsewhere.example", "javascript:alert(1)", "", null]) expect(sitePath(bad)).toBeNull();
+});
+
+test("a schedule is put in words only for the plain forms, and left as written for any other", () => {
+  expect(readSchedule("*-*-* 05:00")).toBe("every day at 05:00");
+  expect(readSchedule("*-*-* 09:30:00")).toBe("every day at 09:30");
+  expect(readSchedule("Sun *-*-* 06:00")).toBe("every Sunday at 06:00");
+  expect(readSchedule("hourly")).toBe("every hour, on the hour");
+  expect(readSchedule("*:0/5")).toBe("every 5 minutes");
+  // the snapshot holds the line as systemd prints it: "hourly" and "*:0/5" come back written out in full
+  expect(readSchedule("*-*-* *:00:00")).toBe("every hour, on the hour");
+  expect(readSchedule("*-*-* *:00/5:00")).toBe("every 5 minutes");
+  for (const other of ["", "Mon..Fri *-*-* 05:00", "*-*-01 05:00", "*-*-* 05:00:30", "*-*-* 25:00", "*:0/0", "*:0/45", "*-*-* *:00/5:30", "*-*-* *:15:00", "Mon,Thu *-*-* 05:00", "*-*-* 05:00 UTC"]) expect(readSchedule(other)).toBeNull();
+});
+
+test("a job's trend is its finished runs' durations, oldest first", () => {
+  const u = { runs: [{ result: "running", duration_s: null }, { result: "success", duration_s: 30 }, { result: "failed", duration_s: 12 }, { result: "skipped" }] } as unknown as Unit;
+  expect(durations(u)).toEqual([12, 30]);
 });

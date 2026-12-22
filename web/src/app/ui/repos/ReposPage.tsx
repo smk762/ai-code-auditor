@@ -2,7 +2,6 @@
 import { AppLink } from "@/components/AppLink";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { SearchBox } from "@/components/SearchBox";
-import { SEVERITY_PARTS } from "@/components/StackBar";
 import { Empty, FoldCard, Grid, InfoTip, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
@@ -10,9 +9,9 @@ import { ago, int, pct, plural, SEVERITIES } from "@/lib/format";
 import { define } from "@/lib/glossary";
 import { findingsUrl, openPacksUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { series } from "@/lib/palette";
+import { packStatus, series } from "@/lib/palette";
 import type { Column } from "@/lib/table";
-import { Key, RateRows, scaleFor, WORK_PARTS } from "./marks";
+import { HIGH_PARTS, Key, RateRows, scaleFor, WORK_PARTS } from "./marks";
 import { AuditLine, FindingsCell, GithubLine, highFindings, openWork, PacksCell, ReadinessLine, type Repo, RepoFacts, RepoHead, TestEnvLine, TipLine, workOf } from "./RepoDetail";
 import { shown, SORT_OPTIONS } from "./sort";
 
@@ -78,7 +77,7 @@ function ReadinessOutcomes({ rd }: { rd: Data["readiness"] }) {
         </section>
         <section>
           <h3>Unverified<InfoTip term="unverified_share" /></h3>
-          <RateRows max={max} label="Share of judged packs left unverified, per readiness level" token={series(4)}
+          <RateRows max={max} label="Share of judged packs left unverified, per readiness level" token={packStatus("unverified")}
             rows={levels.map((g) => ({ key: g.level, label: name(g), rate: g.unverified_rate, n: g.unverified_n, few: g.insufficient }))} />
         </section>
       </div>
@@ -171,7 +170,7 @@ export function ReposPage() {
           <>
             <p className="keys">
               <Key parts={WORK_PARTS} label="Open packs bar" />
-              <Key parts={SEVERITY_PARTS} label="Findings bar" />
+              <Key parts={HIGH_PARTS} label="Findings bar" />
               <span className="muted">Bars share one scale down each column.</span>
             </p>
             <div className="table-wrap">

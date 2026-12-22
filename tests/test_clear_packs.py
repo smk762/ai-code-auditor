@@ -215,3 +215,36 @@ def test_instructions_accept_a_repo_name_github_allows(repo) -> None:
     got = clear_packs.instructions("https://audit.example", repo=repo)
     assert f"../{repo}-<id>" in got["prompt"]
     assert repo in got["slash"]
+
+
+def test_work_next_refuses_a_repo_whose_mirror_leaves_the_mirrors_root(tmp_path, monkeypatch) -> None:
+    """pack-ai-code-auditor-cce950df42: a repo name of '.'/'..', or a mirror path with a '..' segment,
+    must not be used as a checkout. The name arrives as GET /audit/work/next?repo= and is joined under
+    the mirrors directory; an unanchored pattern would accept the prefix of '../../somewhere'."""
+    _no_samples(monkeypatch)
+    write_pack(_mk_pack("pack-escape", repo="..", kind="nightly", severity="HIGH"), tmp_path)
+    write_pack(_mk_pack("pack-demo", repo=REPO, kind="nightly", severity="HIGH"), tmp_path)
+    rebuild_index(tmp_path)
+    root = tmp_path / "mirrors"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "pyproject.toml").write_text("[project]\nname='x'\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='dot'\n")
+    # '..' joined under mirrors resolves to tmp_path; 'demo' via mirrors/../outside leaves the root too.
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {
+        "..": root / "..",
+        REPO: root / ".." / "outside",
+    })
+    c = _client(tmp_path, monkeypatch)
+    assert c.get("/audit/work/next", params={"repo": ".."}).json()["pack"] is None
+    assert c.get("/audit/work/next", params={"repo": REPO}).json()["pack"] is None
+    with pytest.raises(ValueError, match="not a repo name"):
+        clear_packs.instructions("https://audit.example", repo="../../somewhere")
+    with pytest.raises(ValueError, match="not a repo name"):
+        clear_packs.instructions("https://audit.example", repo=".")
+    real = root / REPO
+    real.mkdir()
+    (real / "pyproject.toml").write_text("[project]\nname='demo'\n")
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {REPO: real})
+    assert c.get("/audit/work/next", params={"repo": REPO}).json()["pack"]["id"] == "pack-demo"

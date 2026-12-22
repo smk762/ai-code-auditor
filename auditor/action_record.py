@@ -76,6 +76,8 @@ ActionType = Literal[
     "tag",
     # an agent registering the PR it opened (#1022); the record is information only
     "pr_open",
+    # an agent recording the review it gave a PR (#713); the record is information only
+    "pr_review",
     # an agent taking or dropping the lease on its own blocked PR (auditor/unblock.py), or asking for a cleanup pass
     "unblock",
     # model sessions: a pack-loop session, a CI fix session
@@ -132,6 +134,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
     "POST /audit/autonomy/tag": "tag",
     "POST /audit/prs/opened": "pr_open",
+    "POST /audit/prs/reviewed": "pr_review",
     "POST /audit/pr-body": "pr_open",
     "POST /audit/issue-body": "pr_open",
     "POST /audit/work/unblock/{repo}/{pr}/claim": "unblock",
@@ -458,7 +461,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
     """The records with ``since <= at < until``, oldest first, from already-loaded sources, and the count of lines
     that couldn't be typed (``{"route POST /x": n}``): shown, never dropped silently."""
     from auditor import agent_usage
-    from auditor.pack_loop import MODEL, agent_for
+    from auditor.pack_loop import UNRECORDED_MODEL, agent_for
 
     def inside(at: datetime | None) -> bool:
         return at is not None and since <= at < until
@@ -480,12 +483,13 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
     sessions: list[_Session] = []
     for row, kind in [*((r, "session") for r in loop_runs if not r.get("preflight")),
                       *((r, "ci_fix") for r in ci_runs
-                        # a session its provider turned away before it cost anything did nothing to the PR, and is
-                        # retried for as long as the provider refuses (pack_loop.CiResult.untried): not an action
-                        if not ((r.get("refused") or r.get("limited")) and not r.get("cost_usd")))]:
+                        # a session its provider or the agent box turned away before it cost anything did nothing to
+                        # the PR, and is retried for as long as it is refused (pack_loop.CiResult.untried): not an action
+                        if not ((r.get("refused") or r.get("limited") or r.get("box_refused")) and not r.get("cost_usd")))]:
         # a pick the pre-flight skipped ran no session and spent nothing (pack_preflight): not an action
         pick: dict[str, Any] = row["pick"] if isinstance(row.get("pick"), dict) else {}
-        model = str(row.get("model") or "") or (MODEL if kind == "session" else "")
+        # a line from before the tiers names no model: the one that ran it, never the loop's model of today
+        model = str(row.get("model") or "") or (UNRECORDED_MODEL if kind == "session" else "")
         start = _ts(row.get("started_at"))
         dur = float(row.get("duration_s") or 0)
         end = _ts(row.get("ended_at")) or (start + timedelta(seconds=dur) if start else None)
@@ -677,7 +681,7 @@ def matching(recs: Iterable[ActionRecord], **filters: str | None) -> Iterator[Ac
     if (t := want.get("tier")) and t not in TIERS:
         raise ValueError(f"unknown tier {t!r}; one of {', '.join(TIERS)}")
     for r in recs:
-        if all(str(getattr(r, k)) == v for k, v in want.items()):
+        if all(getattr(r, k) == v for k, v in want.items()):
             yield r
 
 

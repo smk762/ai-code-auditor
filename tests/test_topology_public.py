@@ -189,3 +189,10 @@ def test_a_rate_limited_lookup_stops_the_export_and_writes_nothing(tmp_path: Pat
     with pytest.raises(RuntimeError, match="not exporting.*argus-quarry"):
         tp.export(tmp_path / "map.json", denylist_path=tmp_path / "deny.txt")
     assert not (tmp_path / "map.json").exists()
+
+
+def test_github_info_refuses_oversized_response(monkeypatch) -> None:
+    oversized = b'{"visibility":"public","description":"' + b"a" * (2 * 1024 * 1024) + b'"}'
+    _github_answers(monkeypatch, None, oversized)
+    with pytest.raises(tp.LookupFailed, match="argus-lens"):
+        tp.github_info("argus-lens")

@@ -21,7 +21,7 @@ export const WORK = {
   evidence_structure: "For a module cycle or a private import: the scan finds the violation on the dev tree and not on the patched one, and the tests ran.",
   direct_resolve: "Marking a pack resolved by a person's override instead of through the server's patch check. It needs a reason, and a trust gate counts how often it happens.",
   // auditor/area_recurrence.py, auditor/finding_embeddings.py
-  cosine_distance: "How far apart two findings are in meaning, measured between their embeddings. Smaller is closer.",
+  cosine_distance: "How far apart two texts are in meaning, such as two findings or two packs, measured between their embeddings. Smaller is closer.",
   // auditor/pack_loop.py, auditor/provider_errors.py
   loop_eligible: "Packs the loop could take: open or unverified work left after its free selection drops what an agent can't resolve, before any session runs.",
   ci_fix_session: "A session the pack loop starts on an agent's pull request whose checks are red or which conflicts with dev. It runs on that pull request's branch, with the failure log.",

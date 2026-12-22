@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import "./trust.css";
 import { ExtLink } from "@/components/AppLink";
-import { Empty, Waiting } from "@/components/ui";
+import { Empty, Th, type TipProps, Waiting } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { until } from "@/lib/format";
 import { safeUrl } from "@/lib/links";
@@ -42,32 +42,36 @@ export function Bar({ fraction, label }: { fraction: number; label: string }) {
 }
 
 type Bounds = { lower: number; upper: number; tolerance: number; rate?: number | null };
-/** The 95% bounds drawn against the tolerance. The scale runs from 0 to a little past the larger of the two. */
-export function BoundsBar({ of }: { of: Bounds }) {
+/** The 95% bounds drawn against the tolerance. The scale runs from 0 to a little past the larger of the two. `mini`
+ *  is the bar alone, for a table cell that prints the numbers beside it. */
+export function BoundsBar({ of, mini = false }: { of: Bounds; mini?: boolean }) {
   const top = Math.min(1, Math.max(of.upper || 0, (of.tolerance || 0) * 2, 0.1));
   const at = (x: number) => (Math.min(top, x || 0) / top) * 100;
   return (
     <>
-      <div className="bounds" role="img" aria-label={`95% bounds ${pct1(of.lower)} to ${pct1(of.upper)} against the tolerance ${pct1(of.tolerance)}`}>
+      <div className={`bounds${mini ? " mini" : ""}`} role="img" aria-label={`95% bounds ${pct1(of.lower)} to ${pct1(of.upper)} against the tolerance ${pct1(of.tolerance)}`}>
         <i className="span" style={{ left: `${at(of.lower)}%`, width: `${at(of.upper) - at(of.lower)}%` }} />
         {of.rate != null && <i className="rate" style={{ left: `${at(of.rate)}%` }} />}
         <i className="tolerance" style={{ left: `${at(of.tolerance)}%` }} />
       </div>
-      <div className="muted">0 to {pct1(top)} · the line is the tolerance {pct1(of.tolerance)}</div>
+      {!mini && <div className="muted">0 to {pct1(top)} · the line is the tolerance {pct1(of.tolerance)}</div>}
     </>
   );
 }
 
-type Head = string | { num: string };
-/** A plain table. A head given as `{num}` is a number column. */
+type Head = string | { num: string } | ({ label: string; num?: boolean } & TipProps);
+const headOf = (h: Head) => (typeof h === "string" ? { label: h, num: false } : "label" in h ? h : { label: h.num, num: true });
+/** A plain table. A head given as `{num}` is a number column; one given as `{label, term}` or `{label, info}` has an
+ *  info tip. New tables use the kit's `DataTable`, which also feeds "View data". */
 export function Table<T>({ id, heads, rows, cells, keyOf, empty }: {
   id?: string; heads: readonly Head[]; rows: readonly T[]; cells: (row: T) => ReactNode[]; keyOf?: (row: T) => string; empty: ReactNode;
 }) {
-  const num = (i: number) => (typeof heads[i] === "object" ? "num" : undefined);
+  const cols = heads.map(headOf);
+  const num = (i: number) => (cols[i]?.num ? "num" : undefined);
   return (
     <div className="table-wrap" id={id}>
       <table>
-        <thead><tr>{heads.map((h, i) => <th key={i} className={num(i)}>{typeof h === "object" ? h.num : h}</th>)}</tr></thead>
+        <thead><tr>{cols.map((h, i) => <Th key={i} num={h.num} term={"term" in h ? h.term : undefined} info={"info" in h ? h.info : undefined}>{h.label}</Th>)}</tr></thead>
         <tbody>
           {rows.map((r, n) => <tr key={keyOf?.(r) ?? n}>{cells(r).map((c, i) => <td key={i} className={num(i)}>{c}</td>)}</tr>)}
           {!rows.length && <tr><td colSpan={heads.length} className="muted">{empty}</td></tr>}

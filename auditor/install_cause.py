@@ -20,6 +20,9 @@ _OWN_RE = re.compile(rf"no {_MANIFEST}(?: \(yarn and pnpm lockfiles aren't suppo
 # version, a hash or a compiler's line number can hold 403. The network first: pip that can't reach its index goes on
 # to say it could not find a version.
 _CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNORECASE), cause) for p, cause in (
+    # ensure_test_venv's own: nothing is wrong with the env or the patch, and the next run checks again
+    (r"^the cached test env \S+ could not be checked on this host just now, ",
+     "the cached test env could not be checked just now; validate again"),
     # Any "timeout" but a package's name (pytest-timeout, timeout==1): a missed one is never tried again, and npm has
     # many (idle, response, transfer, "Timeout connecting to host").
     (r"\btimed out\b|\bE[A-Z_]*TIMED?OUT\b|(?<![\w'\"./@-])time-?out\b(?!\S{0,80}[=@<>~])|Timeout(?:Error|Expired)\b",

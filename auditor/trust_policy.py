@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 # What each rank lets an agent do (autonomy.RANKS). The policy page shows these beside the rank.
 RANK_PERMITS = {
@@ -464,6 +465,11 @@ def _tag_route(cfg: Any, path: str) -> dict[str, Any]:
             "source": f"auditor/server_tag.py; {path}: tag"}
 
 
+def _is_finite_number(value: Any) -> TypeGuard[int | float]:
+    return (isinstance(value, int) and not isinstance(value, bool)) or (
+        isinstance(value, float) and math.isfinite(value))
+
+
 def gates(output_dir: str | Path) -> dict[str, Any]:
     from auditor import suspension, trust_eval
 
@@ -485,11 +491,18 @@ def gates(output_dir: str | Path) -> dict[str, Any]:
         # Absent from the latest report, or present with no status: not a measurement. A null status is
         # falsy, so a consumer can read it as acceptable; insufficient is never a pass.
         recorded = m.get("status") if m else None
-        # Only a recorded verdict on a sample at or above the gate's minimum stands. A stale, hand-edited or
-        # lax report can say pass with n below min_n (or no n at all); the rule says that is insufficient.
+        # Only a recorded verdict on a sample at or above the gate's minimum whose numeric value agrees
+        # with the gate definition stands. A stale, hand-edited or lax report can say pass with n below
+        # min_n, no numeric value, or a value outside the threshold; the rule says that is insufficient.
         n = m.get("n")
-        sampled = isinstance(n, int | float) and not isinstance(n, bool) and n >= g.min_n
-        status = recorded if recorded in ("pass", "fail") and sampled else "insufficient"
+        value = m.get("value")
+        sampled = _is_finite_number(n) and n >= g.min_n
+        if _is_finite_number(value):
+            ok = value <= g.threshold if g.op == "<=" else value >= g.threshold
+            derived = "pass" if ok else "fail"
+        else:
+            derived = None
+        status = recorded if recorded in ("pass", "fail") and sampled and derived == recorded else "insufficient"
         rows.append({"id": g.id, "component": g.component, "issue": g.issue, "description": g.description,
                      "op": g.op, "threshold": g.threshold, "min_n": g.min_n, "informational": info,
                      "suspends_on_fail": suspends, "status": status,

@@ -978,6 +978,8 @@ POLICY_PATHS: tuple[str, ...] = (
     # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
     "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
     "auditor/merge_enforcement.py",
+    # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
+    "config/models.yaml", "auditor/model_registry.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
     # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and

@@ -483,3 +483,10 @@ def test_an_example_value_must_match_the_whole_route_template() -> None:
     # and ``/audit/packs/{pack_id}/guard`` does not match a shorter path.
     assert _dead("```bash\ncurl -X GET /audit/packs/pack-123\n```", files=routes) == [
         "GET /audit/packs/pack-123"]
+
+
+def test_a_non_numeric_example_value_still_matches_a_route_parameter() -> None:
+    routes = {"auditor/api.py": '@app.get("/audit/runs/{run_id}")\n'}
+    assert _dead("```bash\ncurl -X GET /audit/runs/latest\n```", files=routes) == []
+    assert _dead("```bash\ncurl -X GET /audit/runs/latest/missing\n```", files=routes) == [
+        "GET /audit/runs/latest/missing"]

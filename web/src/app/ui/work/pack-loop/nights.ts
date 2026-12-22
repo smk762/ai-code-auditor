@@ -10,8 +10,9 @@ export function nightsInOrder(days: readonly Day[]): { date: string; night?: Day
   const dates = [...by.keys()].sort();
   const first = dates[0], last = dates.at(-1);
   if (!first || !last) return [];
+  const end = Date.parse(`${last}T00:00:00Z`);
   const out: { date: string; night?: Day }[] = [];
-  for (let t = Date.parse(`${first}T00:00:00Z`); t <= Date.parse(`${last}T00:00:00Z`) && out.length < 400; t += 86_400_000) {
+  for (let t = Date.parse(`${first}T00:00:00Z`); t <= end; t += 86_400_000) {
     const date = new Date(t).toISOString().slice(0, 10);
     out.push({ date, night: by.get(date) });
   }

@@ -30,7 +30,10 @@ describe("a heading's info tip", () => {
     expect(renderToStaticMarkup(<Card title="Open packs" term="pack" />)).toContain('aria-label="About open packs"');
     expect(renderToStaticMarkup(<Card title="Open packs" />)).not.toContain("infotip");
     expect(renderToStaticMarkup(<Kpi label="Findings" value="3" info="One problem." />)).toContain('aria-label="About findings"');
-    expect(renderToStaticMarkup(<table><thead><tr><Th num term="in_flight"><b>Busy</b></Th></tr></thead></table>)).toContain('aria-label="About in flight"');
+    expect(renderToStaticMarkup(<table><thead><tr><Th num term="in_flight"><b>Busy</b></Th></tr></thead></table>)).toContain('aria-label="About busy"');
+    // a heading made of pieces still names its tip by its words, with a term or with words of the page's own
+    expect(renderToStaticMarkup(<table><thead><tr><Th info="Spend divided by calls.">$ per <abbr title="call">c.</abbr></Th></tr></thead></table>)).toContain('aria-label="About $ per c."');
+    expect(renderToStaticMarkup(<table><thead><tr><Th term="in_flight"><i aria-hidden="true" /></Th></tr></thead></table>)).toContain('aria-label="About in flight"');
   });
 });
 
@@ -60,8 +63,24 @@ describe("marks", () => {
     expect(html.match(/<i/g)).toHaveLength(4);
     expect(html.match(/data-on/g)).toHaveLength(3);
   });
+  it("steps only when both ends are whole; a fraction is the continuous share", () => {
+    // 2.5 of 5 used to light 3 of 5 blocks (i < 2.5) instead of half.
+    const half = renderToStaticMarkup(<Meter value={2.5} of={5} steps label="2.5 of 5" />);
+    expect(half).not.toContain("steps");
+    expect(half).toContain("width:50%");
+    expect(half.match(/<i/g)).toHaveLength(1);
+    // 5 of 5.5 used to draw floor(5.5) blocks and light every one, so the bar looked full.
+    const odd = renderToStaticMarkup(<Meter value={5} of={5.5} steps label="5 of 5.5" />);
+    expect(odd).not.toContain("steps");
+    expect(odd).not.toContain("width:100%");
+    expect(odd.match(/<i/g)).toHaveLength(1);
+  });
   it("a sparkline reads its values, and draws nothing for one point", () => {
     expect(renderToStaticMarkup(<Sparkline values={[1, 2, 3]} />)).toContain('aria-label="Trend: 1, 2, 3"');
     expect(renderToStaticMarkup(<Sparkline values={[1]} />)).toBe("");
+    // shares between 0 and 1 use the height as counts do: the line is not flattened by a span of at least 1
+    const ys = (values: number[]) => [...renderToStaticMarkup(<Sparkline values={values} />).matchAll(/[\d.]+,([\d.]+)/g)].map((m) => Number(m[1]));
+    expect(ys([0.1, 0.2, 0.4])).toEqual(ys([10, 20, 40]));
+    expect(new Set(ys([0, 0, 0])).size).toBe(1);
   });
 });

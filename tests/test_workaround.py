@@ -32,7 +32,15 @@ NOT_FLAGGED = [
     "# stub via monkeypatch of loaders",                              # the pytest fixture
     "# Workaround: retries the upload once.  workaround: ok — the API is documented as at-least-once",
     "# a hack in prose, lower case, is not a marker",
+    "# a copy of a description, not a workaround an agent should copy",
+    '# direct changes"; those comments are the source description copied into JSDoc, not a workaround.',
+    "# generated comments are a copied description, not a new workaround",
 ]
+
+
+def test_workaround_and_fixer_quality_have_no_self_hits() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    assert w.scan("ai-code-auditor", repo_root, ["auditor/workaround.py", "auditor/fixer_quality.py"]) == []
 
 
 @pytest.mark.parametrize("line", FLAGGED)

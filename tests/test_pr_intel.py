@@ -220,18 +220,28 @@ def test_fetch_pages_every_open_pr_and_issue() -> None:
 
 def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     # pack-ai-code-auditor-13d47e7f97: HTTP 200 with data and errors used to keep the data
-    class _Resp:
-        def read(self):
-            return json.dumps({"data": {"repository": {}}, "errors": [{"message": "rate limited"}]}).encode()
+    import io
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(pr_intel.http_open, "urlopen", lambda *a, **k: _Resp())
+    body = json.dumps({"data": {"repository": {}}, "errors": [{"message": "rate limited"}]}).encode()
+    monkeypatch.setattr(pr_intel.http_open, "urlopen", lambda *a, **k: io.BytesIO(body))
     with pytest.raises(RuntimeError, match="rate limited"):
+        pr_intel.github_graphql("t")("query { x }", {})
+
+
+def test_github_graphql_refuses_oversized_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from argus_cortex.limits import TooLarge
+
+    class _OversizedResp(io.BytesIO):
+        headers = {"content-length": str(15 * 1024 * 1024)}
+
+    monkeypatch.setattr(
+        pr_intel.http_open,
+        "urlopen",
+        lambda *a, **k: _OversizedResp(b'{"data": {"ok": true}}'),
+    )
+    with pytest.raises(TooLarge):
         pr_intel.github_graphql("t")("query { x }", {})
 
 

@@ -1,8 +1,10 @@
 "use client";
 import { AppLink } from "@/components/AppLink";
-import { Card, Empty, PageHead, StaleNote } from "@/components/ui";
+import { Card, Empty, InfoTip, PageHead, StaleNote } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { int, plural } from "@/lib/format";
+import type { Column } from "@/lib/table";
 import { NotYet } from "../../parts";
 import { Logo } from "../FlowPage";
 import { harnessOf, modelOf, providerOf, TIERS } from "../layout-flow";
@@ -48,24 +50,18 @@ function Tier({ tier, units, days }: { tier: string; units: Unit[]; days: number
   );
 }
 
-function Numbers({ units, days }: { units: Unit[]; days: number }) {
-  return (
-    <div className="table-wrap">
-      <table className="rows" id="earned-rows">
-        <thead><tr><th>Agent</th><th>Tier</th><th>Rank</th><th className="num">Merged PRs</th><th className="num">Clean run</th><th className="num">Run asked</th><th className="num">Merged in last {days} days (maturing)</th><th className="num">Unproven</th><th className="num">Before last harm</th><th className="num">Harmful</th></tr></thead>
-        <tbody>
-          {units.map((u) => (
-            <tr key={`${u.agent}/${u.tier}`}>
-              <td className="mono">{u.agent}</td><td>{u.tier}</td><td>{u.rank}</td>
-              <td className="num">{int(u.prs)}</td><td className="num">{int(u.run)}</td><td className="num">{int(u.needs)}</td>
-              <td className="num">{int(u.pending)}</td><td className="num">{int(u.unproven)}</td><td className="num">{int(u.earlier)}</td><td className="num">{int(u.harms)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+const COLUMNS = (days: number): Column<Unit>[] => [
+  { key: "agent", label: "Agent", render: (u) => <span className="mono">{u.agent}</span> },
+  { key: "tier", label: "Tier", term: "tier" },
+  { key: "rank", label: "Rank", term: "rank" },
+  { key: "prs", label: "Merged PRs", num: true, info: "Every merged pull request on record that names this agent in this tier." },
+  { key: "run", label: "Clean run", num: true, term: "harm_run" },
+  { key: "needs", label: "Run asked", num: true, term: "run_asked" },
+  { key: "pending", label: `Merged in last ${days} days (maturing)`, num: true, term: "maturing" },
+  { key: "unproven", label: "Unproven", num: true, term: "unproven" },
+  { key: "earlier", label: "Before last harm", num: true, term: "before_last_harm" },
+  { key: "harms", label: "Harmful", num: true, term: "harm" },
+];
 
 export function EarnedPage() {
   const { data: d, error } = useApi("/audit/trust/earned.json");
@@ -86,7 +82,7 @@ export function EarnedPage() {
           </div>
           <p className="hint">The two tabs span different time: a short range of claims against every merged PR on record. A PR merged in the last {d ? d.mature_days : 7} days is still maturing, so those PRs are the same week the Flow tab shows (“this week” on each row). A model that took a burst of work this week can lead the Flow tab and still hold a short clean run here. The rank follows this tab.</p>
         </Card>
-        <Card title="Merged PRs by what they count for" hint="Solid is the clean run that earns rank. Striped PRs are still maturing and will count if they stay clean. Grey ones are unproven or came before a harm and no longer count. Red ones did harm.">
+        <Card title="Merged PRs by what they count for" term="verified_pr" hint="Solid is the clean run that earns rank; striped is still maturing; grey no longer counts; red did harm.">
           {d && <StaleNote error={error} />}
           {!d ? <NotYet error={error} /> : !d.units.length ? <Empty>No agent has a merged PR on record.</Empty> : (
             <>
@@ -94,15 +90,19 @@ export function EarnedPage() {
                 const rows = d.units.filter((u) => u.tier === t).sort((a, b) => b.run - a.run || b.prs - a.prs);
                 return rows.length ? <Tier key={t} tier={t} units={rows} days={d.mature_days} /> : null;
               })}
-              <p className="hint flow-key">
-                <span><i className="e-run" />clean run</span><span><i className="e-pending" />merged this week, maturing</span><span><i className="e-unproven" />unproven</span>
-                <span><i className="e-earlier" />before the last harm</span><span><i className="e-harm" />harmful</span>
-              </p>
+              <div className="hint flow-key" id="earned-key">
+                <div><i className="e-run" />clean run<InfoTip term="harm_run" /></div><div><i className="e-pending" />merged this week, maturing<InfoTip term="maturing" /></div>
+                <div><i className="e-unproven" />unproven<InfoTip term="unproven" /></div><div><i className="e-earlier" />before the last harm<InfoTip term="before_last_harm" /></div>
+                <div><i className="e-harm" />harmful<InfoTip term="harm" /></div><div><b className="e-need" />the run merge asks for<InfoTip term="run_asked" /></div>
+              </div>
+              <div className="chart-foot" id="earned-rows">
+                <div>{plural(d.units.length, "agent")} in a tier</div>
+                <ViewData id="earned" title="Merged PRs by what they count for" columns={COLUMNS(d.mature_days)} rows={d.units} keyOf={(u) => `${u.agent}/${u.tier}`} note="One row per agent and tier: the numbers the bars draw" />
+              </div>
               {!!d.unnamed_prs && <p className="hint">Not drawn: {plural(d.unnamed_prs, "merged PR")} no agent token named.</p>}
             </>
           )}
         </Card>
-        {d && !!d.units.length && <Card title="The same numbers"><Numbers units={d.units} days={d.mature_days} /></Card>}
       </div>
     </div>
   );

@@ -423,12 +423,26 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
         v = inputs.get(name, _UNKNOWN)
         return None if v is _UNKNOWN else _shell_value(v)
 
-    text = _INPUT_REF_RE.sub(lambda m: known(m.group(1)) if known(m.group(1)) is not None else m.group(0), text)
+    env_vals: dict[str, str] = {}
     for var, val in env.items():
         m = _INPUT_REF_RE.fullmatch(val.strip()) if isinstance(val, str) else None
         if m and (got := known(m.group(1))) is not None and re.fullmatch(r"[A-Za-z_]\w*", str(var)):
-            text = re.sub(rf"\$\{{{var}\}}|\${var}\b", lambda _: got, text)
-    return text
+            env_vals[str(var)] = got
+    parts = [f"(?P<inp>{_INPUT_REF_RE.pattern})"]
+    if env_vals:
+        names = "|".join(re.escape(v) for v in sorted(env_vals, key=len, reverse=True))
+        parts.append(rf"\$\{{(?P<eb>{names})\}}|\$(?P<eu>{names})\b")
+    pattern = re.compile("|".join(parts))
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group("inp") is not None:
+            inner = _INPUT_REF_RE.fullmatch(m.group("inp"))
+            got = known(inner.group(1)) if inner else None
+            return got if got is not None else m.group(0)
+        var = m.group("eb") or m.group("eu")
+        return env_vals[var]
+
+    return pattern.sub(repl, text)
 
 
 _KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")

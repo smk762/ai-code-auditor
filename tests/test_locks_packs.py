@@ -93,3 +93,14 @@ def test_lock_ttl_is_renewed_while_the_body_runs(fake):
     with locks.pipeline_lock("nightly", ttl_s=0.15):
         time.sleep(0.4)
     assert fake.extends >= 1
+
+
+def test_a_killed_runs_lock_is_freed_by_its_token_and_no_other_is(fake):
+    held = locks.pipeline_lock("nightly", token="run-1")
+    held.__enter__()  # never exited: what a killed run leaves
+    locks.release_lock("nightly", "run-2")
+    assert fake.store["ai_audit_lock:nightly"] == b"run-1"
+    locks.release_lock("nightly", "run-1")
+    assert "ai_audit_lock:nightly" not in fake.store
+    fake.fail_release = True
+    locks.release_lock("nightly", "run-1")  # Redis down: logged, never raised

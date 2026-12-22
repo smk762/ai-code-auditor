@@ -40,6 +40,7 @@ from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_cache import ReviewCache
 from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json
+from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import PRICES, cost_usd, get_ledger
@@ -52,7 +53,9 @@ MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finis
 # Output tokens per review (incl. thinking) when the ledger has too few calls to measure them. The Opus figure is
 # the nightly scan's mean over 2026-11-13..12-03 (38,650 calls); the 11-13 eval's 700 made every prefetch estimate
 # about twice its real cost, so units were deferred "for budget" with money left.
-EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-opus-5-5": 240}
+# The 5.6 figures are their predecessors', until the ledger has measured calls of their own.
+EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-sonnet-5-6": 800,
+                     "claude-opus-5-5": 240, "claude-opus-5-6": 240}
 CHARS_PER_TOKEN = 3.5
 CHURN_WINDOW_H = 72
 CHURN_RECENT_H = 24
@@ -72,6 +75,7 @@ class BatchStats:
     units: int = 0
     already_cached: int = 0
     skipped_oversize: int = 0
+    oversize_units: list[str] = field(default_factory=list)  # which: over scan.max_unit_chars, so never reviewed
     candidates: int = 0
     submitted: int = 0
     deferred_for_budget: int = 0
@@ -207,7 +211,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         return stats
     model = probe.model
     if model not in PRICES:
-        raise ValueError(f"no price for {model}; add it to auditor/spend_ledger.PRICES")
+        raise ValueError(f"no price for {model}; add it to config/models.yaml")
     max_wait_s = max_wait_s or limits.count("scan.batch_max_wait_s")
     max_chars = limits.count("scan.max_unit_chars")
 
@@ -268,6 +272,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 seen.add(key)
                 if len(unit.raw_text) > max_chars:
                     stats.skipped_oversize += 1
+                    stats.oversize_units.append(f"{repo.name}:{rel_path(repo.name, unit.file_path)}::{unit.symbol}")
                     continue
                 if resolved in churn:
                     first = prior.get(state_key, now)
@@ -477,6 +482,10 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
                              "(batch_review._harvest) or its spend goes unrecorded", bid, exc)
             else:
                 time.sleep(1)
+        except Exception as exc:  # the batch is sent; a non-sqlite failure must not escape as "not sent"
+            logger.error("audit batch %s was sent but could not be recorded (%s): harvest it by hand "
+                         "(batch_review._harvest) or its spend goes unrecorded", bid, exc, exc_info=True)
+            break
     try:  # the holds move atomically to the batch's own keys, which its harvest releases
         ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
                        ttl_s=BATCH_STALE_S + 3600, replace=list(held))

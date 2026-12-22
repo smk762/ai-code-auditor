@@ -209,8 +209,10 @@ test.describe("notes", () => {
     await expect.poll(index).toBeGreaterThan(before);
     expect(api.calls.filter((c) => c.includes("introduced-labels.json")).every((c) => c.includes("size=80"))).toBe(true);
     await expect(page.getByText("95% Wilson")).toBeHidden(); // no running score beside the question
-    await page.getByRole("button", { name: "Precision so far" }).click();
-    await expect(page.getByRole("row", { name: /PR unknown/ })).toContainText("100%");
+    await page.getByRole("button", { name: "Precision so far", exact: true }).click();
+    await expect(page.getByRole("img", { name: /^Precision of introduced findings with its 95% interval/ })).toBeVisible();
+    await page.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").getByRole("row", { name: /PR unknown/ })).toContainText("100%");
   });
 });
 
@@ -340,6 +342,13 @@ test.describe("class relabel", () => {
   });
 });
 
+test("a desk shows how far the labels are toward what is needed, and explains its words", async ({ page }) => {
+  await page.goto("/ui/outcome-labels");
+  await expect(page.locator("header.page").getByRole("img", { name: "1 of the 50 labels needed" })).toBeVisible();
+  await page.getByRole("button", { name: "About outcome cause" }).focus();
+  await expect(page.getByRole("tooltip").filter({ hasText: "pack ended unverified" })).toBeVisible();
+});
+
 test("harm: waiting ones first, labelled ones on request, and a PR link only when it is https", async ({ page }) => {
   await page.goto("/ui/harm-labels");
   await expect(item(page).getByRole("link", { name: "PR #3" })).toHaveAttribute("href", "https://github.com/example/forge/pull/3");
@@ -355,12 +364,27 @@ test("harm: waiting ones first, labelled ones on request, and a PR link only whe
   await expect(answer(page)).toContainText("Labelled false match by a person");
 });
 
+test("a skipped item is not counted as still needing a label", async ({ page, api }) => {
+  const queue = { id: "outcome", total: 80, answered: 30, counted: 24, needed: 80, generated_at: null, missing: "" };
+  api.answer("/audit/labelling.json", { json: { queues: [queue] } });
+  await page.goto("/ui/labelling");
+  const tile = (name: string) => page.locator(".kpi").filter({ hasText: name });
+  await expect(tile("Labels still needed").locator(".value, strong, b").first()).toHaveText("50"); // 80 − 30 with a label; the 6 skips wait for nobody
+  await expect(tile("Labels given")).toContainText("6 of them skips");
+});
+
 test("the queues page puts what waits first and links every round", async ({ page }) => {
   await page.goto("/ui/labelling");
   const card = (name: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name }) });
   await expect(card("Waiting for labels").getByRole("listitem")).toHaveCount(5);
   await expect(card("Waiting for labels")).toContainText("10 of 50 needed");
   await expect(card("Done, or not started")).toContainText("No matched round yet: run ai-audit embeddings matched.");
+  const tile = (name: string) => page.locator(".kpi").filter({ hasText: name });
+  await expect(tile("Queues waiting")).toContainText("5");
+  await expect(tile("Labels still needed")).toContainText("121"); // 40 + 2 + 18 + 50 + 11
+  await expect(card("Waiting for labels").getByRole("img", { name: "10 counted, 2 skipped, 108 without a label, of 120; 50 needed" })).toBeVisible();
+  await page.getByRole("button", { name: "About outcomes" }).focus();
+  await expect(page.getByRole("tooltip").filter({ hasText: "Measures the rules that name the cause." })).toBeVisible();
   await page.getByRole("link", { name: "Recurrence: blind recheck" }).click();
   await expect(page.getByRole("heading", { name: "Recheck: the same defect, or not?" })).toBeVisible();
 });
@@ -368,13 +392,41 @@ test("the queues page puts what waits first and links every round", async ({ pag
 test("class review lists the four kinds of evidence", async ({ page, api }) => {
   await page.goto("/ui/class-review");
   for (const h of ["Suggestions (1)", "New class candidates (2)", "Split candidates (1)", "Boundary candidates (1)"]) {
-    await expect(page.getByRole("button", { name: h })).toBeVisible();
+    await expect(page.getByRole("button", { name: h, exact: true })).toBeVisible();
   }
-  await expect(page.getByText("9 times of 10 (90%)")).toBeVisible();
+  const tile = (name: string) => page.locator(".kpi").filter({ hasText: name });
+  await expect(tile("Vote precision")).toContainText("90%");
+  await expect(tile("Vote precision")).toContainText("9 right of 10 predictions");
+  await expect(tile("Vote coverage")).toContainText("10 of 40 classed packs");
+  await expect(page.locator(".kpi").first()).toContainText("40 classed (33%) · 80 unclassed");
+  const overlap = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Classes that overlap" }) });
+  await overlap.getByRole("button", { name: "View data" }).click();
+  await expect(page).toHaveURL(/data=boundary/);
+  await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("img", { name: "missing_timeout 2" })).toBeVisible();
+  await page.getByRole("button", { name: "About vote precision" }).focus();
+  await expect(page.getByRole("tooltip").filter({ hasText: "how far to trust a suggestion" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Registry call waits for ever" })).toHaveAttribute("href", "/ui/packs/pack-forge-00000000a1");
   api.answer("/audit/class-review.json", { status: 404, json: { detail: "none" } });
   await page.reload();
   await expect(page.getByText("No report yet.")).toBeVisible();
+});
+
+test("class review: a pack close to no other of its class is not counted as one of the class's groups", async ({ page, api }) => {
+  // the report puts every pack of a class in one group, so a pack alone is a group of one (auditor/class_review.py)
+  type Group = { size: number; packs: object[] };
+  type Report = { split: { finding_class: string; packs: number; groups: Group[] }[] };
+  const report = fixture<Report>("labelling/class-review.json");
+  const [first, second, pair] = report.split[0]?.groups ?? [];
+  const alone = (pair?.packs ?? []).map((p) => ({ size: 1, packs: [p] }));
+  api.answer("/audit/class-review.json", { json: { ...report, split: [{ ...report.split[0], groups: [first, second, ...alone] }] } });
+  await page.goto("/ui/class-review");
+  const apart = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Classes that fall apart" }) });
+  await apart.getByRole("button", { name: "View data" }).click();
+  const row = page.getByRole("dialog").getByRole("row").nth(1);
+  await expect(page.getByRole("dialog").getByRole("columnheader")).toHaveText([/^Class/, /^Packs/, /^Groups/, /^Group sizes/, /^On their own/]);
+  await expect(row.getByRole("cell")).toHaveText(["resource_leak", "9", "2", "4 + 3", "2"]);
 });
 
 test("every labelling page fits a phone", async ({ page }) => {
