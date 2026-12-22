@@ -12,8 +12,8 @@
 .agents-page .new-token { border-color: var(--warn); margin-bottom: 12px; }
 .agents-page .flash { margin: 0 0 8px; font-size: 13px; }
 .agents-page .flash:empty { margin: 0; }
-dialog.ui-auth.confirm { width: min(560px, calc(100vw - 32px)); }
-dialog.ui-auth.confirm code { display: block; font-size: 11px; padding: 8px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
+dialog.agents-confirm { width: min(560px, calc(100vw - 32px)); }
+dialog.agents-confirm code { display: block; font-size: 11px; padding: 8px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
 /* activity: one panel per agent, stepped bars on one scale */
 .agents-page .steps-key { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 0 12px; padding: 0; font-size: 12px; color: var(--text-secondary); }
 .agents-page .steps-key li { display: inline-flex; align-items: center; }
@@ -34,4 +34,4 @@ dialog.ui-auth.confirm code { display: block; font-size: 11px; padding: 8px; bac
 .agents-page .writes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px 28px; margin-bottom: 14px; }
 .agents-page .writes h3, .agents-page h3.refused { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
 /* The write requests sit in their own wrapper, which the grid-after-grid gap does not reach. */
-.agents-page .grid + .trust { margin-top: 12px; }
+.agents-page .grid + .agents-writes { margin-top: 12px; }

@@ -167,7 +167,7 @@ export function TrendsPage() {
     { key: "total", label: "Total", num: true, value: ({ p }) => p.total, render: ({ p }) => <b>{int(p.total)}</b> },
     { key: "change", label: "Change", num: true, info: "Against the run before, without the repos this run counts for the first time: scanning more repos isn't findings appearing.",
       value: ({ p, q }) => (q ? change(p, q) : null), render: ({ p, q }) => (q ? <Delta n={change(p, q)} /> : "—") },
-    { key: "first_scan", label: "From first scans", num: true, term: "first_scan", value: ({ p, q }) => (q ? p.added : 0),
+    { key: "first_scan", label: "From first scans", num: true, info: "Findings of repos this run counts for the first time in the runs shown: more scanned, not more found.", value: ({ p, q }) => (q ? p.added : 0),
       render: ({ p, q }) => (q && p.fresh.length ? <span className="nowrap" title={p.fresh.join(", ")}>+{int(p.added)} from {plural(p.fresh.length, "repo")}</span> : "—") },
     { key: "not_reviewed", label: "Files not reviewed", num: true, term: "not_reviewed", value: ({ p }) => p.blind,
       render: ({ p }) => (p.blind ? int(p.blind) : "—") },

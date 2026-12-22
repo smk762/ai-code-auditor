@@ -111,8 +111,28 @@ ships without its table. The chart is a preset from `src/lib/charts.ts`: give it
   data={{ id: "daily", columns: COLUMNS, rows: days }} empty="No spend yet." />
 ```
 
-`label` says what the picture shows for a screen reader. `children` go under the chart (a total, a caveat). A chart no
-preset fits still goes through `Chart make={…}`; put a `ViewData` beside it. `usage/LanesPage.tsx` is the worked page.
+`label` says what the picture shows for a screen reader. `children` go under the chart (a total, a caveat), `above`
+over it (a key, a switch), and `id` is the card's own, for a link to it. `stackedBars` takes `top` to keep the first
+rows of a ranked list and add the rest up as "Other (n)"; the table keeps every row. A chart no preset fits still goes
+through `Chart make={…}`. `usage/LanesPage.tsx` is the worked page.
+
+Adding a chart, in order:
+
+1. **The form.** One number is a `Kpi`, a trend in a cell a `Sparkline`, a level a `Meter`. A chart is for a comparison
+   the eye should make. Two measures never share an axis: give each its own chart, one under the other, with
+   `ChartRows` (one table behind both, the value axes lined up).
+2. **The data.** `ChartCard` and `ChartRows` take the table as a required prop. A bare `<Chart>` needs a `<ViewData>`
+   in the same component, or a note of which table on the page has its numbers
+   (`{/* table on the page: … */}`); `source.test.ts` fails otherwise.
+3. **The words.** A term a reader may not know gets `term=` from the glossary; a new term used on more than one page
+   goes in `src/lib/glossary/`, checked against the Python module that owns it.
+4. **The colours.** From the palette, below. Then look at it, light and dark: `node scripts/shot.mjs`.
+
+```tsx
+<ChartRows rows={[{ title: "Missions", chart: stackedBars({ … }), label: "Missions per night", height: 170 },
+                  { title: "Spend", chart: stackedBars({ … }), label: "Spend per night", height: 110 }]}
+  data={{ id: "nights", title: "Recent nights", columns: NIGHT, rows: nights }}><p>The oldest on the left.</p></ChartRows>
+```
 
 ### Colours: ask the palette
 
@@ -125,11 +145,22 @@ severity("HIGH")     // the severity scale
 status("warn")       // ok, warn, critical: a state, never a series, and always with its word
 sequential(v / max)  // how much, one hue; undefined for nothing
 diverging(v / max)   // −1…1 around grey; DIVERGING.positive / .negative for the two sides of a bar
+packStatus("todo")   // where a pack stands: the one map, the same on every page (a stored status works too)
 css(token)           // for a style: background: css(series(0))
 ```
 
 A thing keeps its colour on every chart of a page (a lane, a model): map it to an index once, as `usage/format.ts`
 does, and pass `colour` in the series. Colour is never the only sign: a legend, a label or a word says it too.
+
+- **A pack's state has one colour everywhere**: to do blue, in flight pink, unverified amber, resolved green, wontfix
+  orange, duplicates purple, obsolete grey. Ask `packStatus()`; never map a state to `series(i)` yourself
+  (`source.test.ts` refuses it). Draw states in `PACK_STATES`' order. Amber and orange are too close to stand side by
+  side for any reader, so an order of your own keeps unverified and wontfix apart.
+- **One colour, one meaning, in one row or chart.** The severity scale repeats three of the state colours (low is the
+  to-do blue, medium the unverified amber, high the wontfix orange). Where one row draws both, one of them gives up its
+  hues: the Repos list draws findings as "high+" against the rest (`repos/marks.tsx`).
+- **Check a new set of colours, don't eyeball it**: neighbours must be told apart with and without colour vision, in
+  both themes. `palette.test.ts` holds what is checked today.
 
 ### Small marks (`src/components/marks.tsx`)
 
@@ -139,4 +170,30 @@ does, and pass `colour` in the series. Colour is never the only sign: a legend, 
 <Meter value={3} of={5} steps label="Level 3 of 5" /> 3 of 5    // a level; print the words beside it
 <Meter value={spent} of={cap} tone="warn" label="82% of the cap" />
 <Dot token={laneToken(lane)} />{laneLabel(lane)}
+<Axis ticks={[0, 0.5, 1]} max={1} format={pct} />         // over a column of interval marks
+<IntervalMark value={rate} lower={lo} upper={hi} max={1} label="64% resolved, 47% to 78%" />   // a rate in a list's row
+<MeterRow name="Requests today" value={used} of={limit} said="640 of 1,000" label="640 of 1,000 used" />
+<MeterRow name="Tokens today" value={null} of={null} said="not read yet" label="Token use was not read" />   // hatched: never read is not zero
 ```
+
+A mark two areas need goes in the kit, with an entry on `/ui/kit`; one only your area draws stays in your area.
+
+### Styles: an area's rules start from its own class
+
+Moving between pages keeps every stylesheet the session has loaded. A bare rule in your area's CSS (`.axis span`,
+`.split .track`) therefore restyles every page visited after yours. So:
+
+- Every rule in `src/app/**/<area>.css` starts from a class only your area puts on the page: its root (`.repos …`) or
+  a prefix it owns (`.repo-rates`). `styles.test.ts` lists each area's roots and refuses a loose rule, a rule that
+  names another area's class, and a root two areas share. A new area adds its roots there.
+- Only `globals.css`, the kit's sheet, styles bare names. A class there is part of the kit: don't reuse its name for
+  something else inside an area.
+- `e2e/crossing.spec.ts` walks the whole menu in one session and compares each page's marks with a load of its own.
+
+### The server decides, the page shows
+
+The app reads JSON and draws it. It never works out a rank, a gate's verdict, a threshold or a policy number: if a
+page needs one, the route sends it (`reference` on a chart, a `few` flag on a rate, a level's name). Adding up or
+grouping counts for a picture is fine; deciding what they mean is not. Nothing was read is `null` and is drawn as
+"not read" (a hatched meter, a dash), never as 0. A blind labelling round shows nothing its round hides, and the agent
+token page has no export. Text for an agent comes from its route, never from the page.

@@ -28,6 +28,24 @@ const SEVERITY: Record<string, Token> = {
 /** A severity's colour, any case; one it doesn't know is the "info" grey. */
 export const severity = (name: string | null | undefined): Token => SEVERITY[String(name ?? "").toLowerCase()] ?? "--sev-info";
 
+/** Where a pack stands, in the order they are drawn in: the open ones, then the ways a pack closes. */
+export const PACK_STATES = ["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"] as const;
+export type PackState = (typeof PACK_STATES)[number];
+const PACK: Record<PackState, Token> = {
+  todo: series(0), in_flight: series(4), unverified: series(3), resolved: series(2), wontfix: series(1), duplicate: series(6), obsolete: NEUTRAL,
+};
+const PACK_OF: Record<string, PackState> = { open: "todo", claimed: "in_flight", in_progress: "in_flight" };
+/** The state a pack status belongs to: a state's own name, or a stored status (`open`, `claimed`, `in_progress`). */
+export const packState = (status: string | null | undefined): PackState | undefined => {
+  const s = String(status ?? "");
+  return (PACK_STATES as readonly string[]).includes(s) ? (s as PackState) : Object.hasOwn(PACK_OF, s) ? PACK_OF[s] : undefined;
+};
+/** A pack state's colour, the same on every page: to do blue, in flight pink, unverified amber, resolved green,
+ *  wontfix orange, duplicates purple, obsolete grey. Draw them in PACK_STATES' order, which keeps neighbours apart
+ *  for colour-blind readers in both themes; amber and orange side by side are too close for anyone, so an order of
+ *  your own keeps unverified and wontfix apart. One it doesn't know is grey. Always with its word: a key or a label. */
+export const packStatus = (status: string | null | undefined): Token => PACK[packState(status) ?? "obsolete"];
+
 export type Status = "ok" | "warn" | "critical";
 /** A state's colour. Kept for states: never a series, and never the only sign (say the state in words too). */
 export const status = (s: Status): Token => `--${s}`;

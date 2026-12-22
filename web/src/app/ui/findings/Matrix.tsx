@@ -69,7 +69,7 @@ export function SeverityByRepo({ data, repo, severity, pick }: { data: List; rep
       </div>
       <StackBar parts={SEVERITY_PARTS} counts={all} legend />
 
-      <ul className="repos" aria-label="Severity by repo">
+      <ul className="by-repo" aria-label="Severity by repo">
         {rows.map((r) => (
           <li key={r.repo} data-on={repo === r.repo || undefined} data-dim={(repo && repo !== r.repo) || undefined}>
             <button type="button" className="name" aria-pressed={repo === r.repo && !severity} title={r.repo}

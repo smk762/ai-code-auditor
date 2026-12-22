@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DIVERGING, diverging, SEQUENTIAL, sequential, series, severity, status, token } from "./palette";
+import { HIGH_PARTS, WORK_PARTS } from "@/app/ui/repos/marks";
+import { DIVERGING, diverging, PACK_STATES, packState, packStatus, SEQUENTIAL, sequential, series, severity, status, token } from "./palette";
 
 const CSS = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
 /** The three places a colour token is given a value: light, dark by the system, dark by the switch. */
@@ -79,3 +80,25 @@ describe("the diverging ramp", () => {
     });
   }
 });
+
+describe("a pack's state", () => {
+  it("has one colour on every page, by its own name or a stored status's, and grey for one it doesn't know", () => {
+    expect(PACK_STATES.map(packStatus)).toEqual(["--series-1", "--series-5", "--series-4", "--series-3", "--series-2", "--series-7", "--neutral"]);
+    expect(["open", "claimed", "in_progress"].map(packState)).toEqual(["todo", "in_flight", "in_flight"]);
+    expect(packStatus("claimed")).toBe(packStatus("in_flight"));
+    expect([packStatus("constructor"), packStatus(null), packStatus("all")]).toEqual(["--neutral", "--neutral", "--neutral"]);
+    expect(packState("toString")).toBeUndefined();
+  });
+  it("is told from every other state by colour in each theme, and keeps amber and orange apart in the drawing order", () => {
+    for (const block of blocks) expect(new Set(PACK_STATES.map((s) => valueOf(block, packStatus(s)))).size).toBe(PACK_STATES.length);
+    expect(Math.abs(PACK_STATES.indexOf("unverified") - PACK_STATES.indexOf("wontfix"))).toBeGreaterThan(1);
+  });
+  it("shares no colour with a severity drawn in the same row of the Repos list, in any theme", () => {
+    for (const block of blocks) {
+      const work = WORK_PARTS.map((p) => valueOf(block, p.color)), findings = HIGH_PARTS.map((p) => valueOf(block, p.color));
+      expect(work.filter((c) => findings.includes(c))).toEqual([]);
+      expect(new Set([...work, ...findings]).size).toBe(work.length + findings.length);
+    }
+  });
+});
+
