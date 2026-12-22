@@ -455,6 +455,88 @@ def test_an_installs_temp_leaves_room_for_a_unix_socket(tmp_path, fs_isolate, mo
     assert len(temps) == 1 and 50 + len(str(temps[0])) - len(str((tmp_path / "cache").resolve())) + 32 <= 107
 
 
+def _svc_with_install(tmp_path: Path, monkeypatch, install) -> Path:
+    """A project whose env's install is *install*, called with the env's directory."""
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            install(Path(cmd[cmd.index("--") + 1]).parent.parent)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "requirements.txt").write_text("six\n")
+    return tmp_path / "svc"
+
+
+def test_the_ready_marker_is_a_file_of_its_own_whatever_the_install_left_there(tmp_path, fs_isolate, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    svc = _svc_with_install(tmp_path, monkeypatch, lambda venv: (venv / ".ready").symlink_to(outside))
+    python, err = validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert err == "" and outside.read_text() == "kept"
+    ready = python.parent.parent / ".ready"
+    assert ready.is_file() and not ready.is_symlink()
+    assert not list((tmp_path / "cache").glob(".*.building"))
+
+
+def test_a_marker_that_cannot_be_written_fails_the_build(tmp_path, fs_isolate, monkeypatch):
+    svc = _svc_with_install(tmp_path, monkeypatch, lambda venv: (venv / ".ready").mkdir())
+    python, err = validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert python is None and err
+    assert not [e for e in (tmp_path / "cache").iterdir() if e.is_dir()]
+
+
+@pytest.mark.parametrize("ends", [subprocess.CalledProcessError(1, "pip", "", "the build failed"), KeyboardInterrupt()])
+def test_a_build_that_did_not_finish_is_never_handed_out(tmp_path, fs_isolate, monkeypatch, ends):
+    """Whatever the env holds, a marker included: one build fails and its env can't be all removed, one is killed."""
+    installs: list[Path] = []
+
+    def install(venv: Path) -> None:
+        installs.append(venv)
+        (venv / ".ready").write_text("x")
+        (venv / "lib").mkdir()
+        (venv / "lib" / "left").write_text("x")
+        if isinstance(ends, subprocess.CalledProcessError):
+            (venv / "lib").chmod(0o555)
+            venv.chmod(0o555)
+        raise ends
+
+    svc = _svc_with_install(tmp_path, monkeypatch, install)
+    for _ in range(2):
+        with contextlib.suppress(KeyboardInterrupt):
+            python, err = validator.ensure_test_venv(svc, tmp_path / "cache")
+            assert python is None and err
+    if isinstance(ends, KeyboardInterrupt):
+        assert len(installs) == 2   # built again
+    installs[0].chmod(0o700)
+    (installs[0] / "lib").chmod(0o700)
+
+
+def test_an_env_whose_removal_was_killed_is_never_handed_out(tmp_path, fs_isolate, monkeypatch):
+    """A rebuild removes the env first. Killed part way, it leaves .ready beside half an env, whose interpreter may
+    start again by the next call."""
+    installs: list[Path] = []
+    svc = _svc_with_install(tmp_path, monkeypatch, lambda venv: (installs.append(venv), (venv / "pkg").write_text("x")))
+    assert validator.ensure_test_venv(svc, tmp_path / "cache")[1] == ""
+
+    def killed_part_way(path, ignore_errors=False):
+        (Path(path) / "pkg").unlink()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(validator, "_interpreter_starts", lambda python: False)
+        m.setattr(validator.shutil, "rmtree", killed_part_way)
+        with pytest.raises(KeyboardInterrupt):
+            validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert (installs[0] / ".ready").exists()
+    python, err = validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert err == "" and (python.parent.parent / "pkg").exists() and len(installs) == 2
+
+
 def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
     """A build that is killed leaves its scratch directory, which holds its pip cache, beside the unfinished env.
     Nothing else trims it, so eviction takes it with the env; the scratch of an env in use stays."""

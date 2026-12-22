@@ -1204,8 +1204,8 @@ def _uv() -> str:
 def venv_python_version(python: Path) -> str:
     """The ``major.minor.patch`` a venv's interpreter is, from its ``pyvenv.cfg``, or ""."""
     try:
-        text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
-    except OSError:
+        text = validate_cache.read_venv_config(python.parent.parent)
+    except (OSError, UnicodeDecodeError):
         return ""
     m = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)", text, re.M)
     return m.group(1) if m else ""
@@ -1354,7 +1354,7 @@ def ephemeral_venv_cache() -> Iterator[Path]:
         yield tmp
     finally:
         _EPHEMERAL_CACHES.discard(tmp)
-        shutil.rmtree(tmp, ignore_errors=True)
+        validate_cache.remove_scratch(tmp)  # whatever modes build code left: nothing evicts it later
 
 
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
@@ -1397,7 +1397,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
-        if (venv / ".ready").exists():
+        if validate_cache.is_ready(venv):
             starts = _interpreter_starts(python)
             if starts:
                 validate_cache.touch(venv)  # last use, for eviction
@@ -1410,6 +1410,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 return None, (f"the cached test env {venv.name} could not be checked on this host just now, so it was "
                               "neither used nor removed; try again")
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
+        validate_cache.begin_build(venv)  # before the removal: one killed part way can leave .ready beside half an env
         shutil.rmtree(venv, ignore_errors=True)
         if os.path.lexists(venv):
             # What is left is what an earlier install's build code kept from being removed (a directory it made
@@ -1500,6 +1501,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 new_venv()
                 proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                          env=pip_env)
+            validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
@@ -1509,7 +1511,6 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         finally:
             tripwire.reset_active(wire_token)
             validate_cache.remove_scratch(scratch)
-        (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         if ephemeral:
             validate_result_cache.note_ephemeral_env()
