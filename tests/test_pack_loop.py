@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import limits, pack_feedback, pack_loop, pre_merge_review
+from auditor import limits, pack_feedback, pack_loop, pre_merge_review, session_archive
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -1586,6 +1586,7 @@ def _job(n: int, name: str, conclusion: str = "FAILURE") -> dict:
 
 def _gh_logs(monkeypatch, logs: dict[int, str]) -> list[int]:
     """gh answering each job's log; a job without one gets what gh gives: the API's error on stdout, exit 1."""
+    session_archive.harness_commit()  # a session's log asks git for it once per process: before the fake, not of it
     asked: list[int] = []
 
     def run(cmd, **_kw):
