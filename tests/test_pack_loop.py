@@ -675,6 +675,42 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
 
 
+def test_a_claude_reviews_findings_are_kept_against_the_commit_it_started_on(tmp_path, monkeypatch):
+    """#1451: the session's FINDINGS line, recorded by the loop beside the worktree's commit as it was before the
+    session. A session that didn't end as reviewed, or a worktree with no commit to name, records nothing."""
+    from auditor import review_findings
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+                                  "--allow-empty", "-m", "the PR"]):
+        subprocess.run(["git", "-C", str(wt), *args], check=True)
+    head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    monkeypatch.setattr(pack_loop, "transcript_path", lambda _sid: tmp_path / "none.jsonl")
+    found = [{"file": "a.py", "lines": "3-9", "severity": "MEDIUM", "status": "fixed", "what": "off by one"}]
+    out = tmp_path / "out"
+
+    def review(result, worktree=wt):
+        monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: worktree)
+        monkeypatch.setattr(pack_loop, "run_session", lambda *a, **kw: {"result": result, "session_id": "s1"})
+        r = pack_loop.CiResult(url="https://github.com/o/r/pull/7", pack_id="p", repo="r", state="review")
+        return pack_loop.fix_pr(r, {"branch": "fix/pack-loop-r-p", "checkout": str(tmp_path / "co"), "reviews": 1},
+                                {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
+                                model=pack_loop.MODEL, max_fixes=3, output_dir=out)
+
+    review(f"FINDINGS: {json.dumps(found)}\nRESULT: cant_fix a HIGH it can't fix here")
+    review(f"FINDINGS: {json.dumps(found)}\nRESULT: reviewed 1 findings", worktree=tmp_path / "gone")
+    assert review_findings.history(out, "r", 7) == []
+    r = review(f"FINDINGS: {json.dumps(found)}\nRESULT: reviewed 1 findings; fixed 1")
+    assert r.result_line == "RESULT: reviewed 1 findings; fixed 1"  # the result line is read as before
+    review("RESULT: reviewed 0 findings")  # no FINDINGS line: a review ran, its findings unknown
+    first, second = review_findings.history(out, "r", 7)
+    assert (first["head"], first["findings"], first["source"], first["session"]) == (head, found, "pack-loop", "s1")
+    assert first["reviewer"] == r.agent and first["marked"] is None and second["findings"] is None
+    assert "FINDINGS: [" in pack_loop.REVIEW and "never on the PR" in pack_loop.REVIEW
+
+
 def test_ci_pass_respects_the_budget(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}})

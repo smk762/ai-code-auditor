@@ -13220,6 +13220,35 @@
         "title": "NoHistory",
         "type": "object"
       },
+      "NoProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "no_reading",
+              "not_reported",
+              "reset_since_reading",
+              "stale",
+              "no_reset_time",
+              "too_few_readings",
+              "span_too_short",
+              "spent"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "text"
+        ],
+        "title": "NoProjection",
+        "type": "object"
+      },
       "NotCounted": {
         "additionalProperties": false,
         "properties": {
@@ -14829,6 +14858,212 @@
           "score"
         ],
         "title": "PlanStep",
+        "type": "object"
+      },
+      "PlanWindow": {
+        "additionalProperties": false,
+        "description": "A figure that was never read, or that a reset has made meaningless, is null, never 0.",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "left_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Pct"
+          },
+          "no_projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NoProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowRecent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "resets_in_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets In Hours"
+          },
+          "so_far": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowSoFar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "used_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Pct"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "spare",
+                  "on_track",
+                  "running_out",
+                  "spent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          },
+          "window_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Hours"
+          },
+          "window_left_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Left Pct"
+          }
+        },
+        "required": [
+          "provider",
+          "group",
+          "window",
+          "window_hours",
+          "used_pct",
+          "left_pct",
+          "resets_at",
+          "resets_in_hours",
+          "window_left_pct",
+          "stale",
+          "reading",
+          "so_far",
+          "recent",
+          "projection",
+          "no_projection",
+          "verdict",
+          "summary"
+        ],
+        "title": "PlanWindow",
+        "type": "object"
+      },
+      "PlanWindows": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/WindowRules"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/PlanWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "rules",
+          "windows"
+        ],
+        "title": "PlanWindows",
         "type": "object"
       },
       "PolicyMerge": {
@@ -25925,6 +26160,288 @@
         "title": "WikiSearch",
         "type": "object"
       },
+      "WindowProjection": {
+        "additionalProperties": false,
+        "description": "The recent rate carried from the last reading to the reset.",
+        "properties": {
+          "basis": {
+            "const": "recent",
+            "title": "Basis",
+            "type": "string"
+          },
+          "hours_to_reset": {
+            "title": "Hours To Reset",
+            "type": "number"
+          },
+          "projected_used_pct": {
+            "title": "Projected Used Pct",
+            "type": "number"
+          },
+          "runs_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out At"
+          },
+          "runs_out_hours_before_reset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out Hours Before Reset"
+          },
+          "spare_pct": {
+            "title": "Spare Pct",
+            "type": "number"
+          },
+          "use_all_pct_per_hour": {
+            "title": "Use All Pct Per Hour",
+            "type": "number"
+          }
+        },
+        "required": [
+          "basis",
+          "hours_to_reset",
+          "projected_used_pct",
+          "spare_pct",
+          "use_all_pct_per_hour",
+          "runs_out_at",
+          "runs_out_hours_before_reset"
+        ],
+        "title": "WindowProjection",
+        "type": "object"
+      },
+      "WindowReading": {
+        "additionalProperties": false,
+        "properties": {
+          "age_minutes": {
+            "title": "Age Minutes",
+            "type": "number"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "source": {
+            "enum": [
+              "collector",
+              "person"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "used_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Pct"
+          }
+        },
+        "required": [
+          "used_pct",
+          "resets_at",
+          "read_at",
+          "age_minutes",
+          "source",
+          "note"
+        ],
+        "title": "WindowReading",
+        "type": "object"
+      },
+      "WindowRecent": {
+        "additionalProperties": false,
+        "description": "The rate between the first and last reading of the period, and what it was worked out from. ``pct_per_hour``\nis null, with ``reason``, below ``min_readings`` readings or ``min_span_hours`` between them.",
+        "properties": {
+          "min_readings": {
+            "title": "Min Readings",
+            "type": "integer"
+          },
+          "min_span_hours": {
+            "title": "Min Span Hours",
+            "type": "number"
+          },
+          "pct_per_hour": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pct Per Hour"
+          },
+          "period_hours": {
+            "title": "Period Hours",
+            "type": "number"
+          },
+          "readings": {
+            "title": "Readings",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "span_hours": {
+            "title": "Span Hours",
+            "type": "number"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          },
+          "used_from_pct": {
+            "title": "Used From Pct",
+            "type": "number"
+          },
+          "used_to_pct": {
+            "title": "Used To Pct",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pct_per_hour",
+          "readings",
+          "span_hours",
+          "since",
+          "until",
+          "used_from_pct",
+          "used_to_pct",
+          "period_hours",
+          "min_readings",
+          "min_span_hours",
+          "reason"
+        ],
+        "title": "WindowRecent",
+        "type": "object"
+      },
+      "WindowRules": {
+        "additionalProperties": false,
+        "properties": {
+          "min_readings": {
+            "title": "Min Readings",
+            "type": "integer"
+          },
+          "min_span_hours": {
+            "title": "Min Span Hours",
+            "type": "number"
+          },
+          "min_span_share": {
+            "title": "Min Span Share",
+            "type": "number"
+          },
+          "recent_hours": {
+            "title": "Recent Hours",
+            "type": "number"
+          },
+          "spare_below_pct": {
+            "title": "Spare Below Pct",
+            "type": "number"
+          },
+          "stale_after_minutes": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Stale After Minutes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "min_readings",
+          "min_span_share",
+          "min_span_hours",
+          "recent_hours",
+          "spare_below_pct",
+          "stale_after_minutes"
+        ],
+        "title": "WindowRules",
+        "type": "object"
+      },
+      "WindowSoFar": {
+        "additionalProperties": false,
+        "description": "Used % per hour since the window began (its reset time minus its length), up to the reading.",
+        "properties": {
+          "elapsed_hours": {
+            "title": "Elapsed Hours",
+            "type": "number"
+          },
+          "pct_per_hour": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pct Per Hour"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pct_per_hour",
+          "started_at",
+          "elapsed_hours",
+          "reason"
+        ],
+        "title": "WindowSoFar",
+        "type": "object"
+      },
       "WorkHistory": {
         "additionalProperties": false,
         "properties": {
@@ -32700,6 +33217,28 @@
           }
         },
         "summary": "Get Usage Models",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/windows.json": {
+      "get": {
+        "description": "Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the\nrecent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,\nor why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything.",
+        "operationId": "get_usage_windows_audit_usage_windows_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanWindows"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Windows",
         "tags": [
           "ui"
         ]

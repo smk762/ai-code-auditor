@@ -21,9 +21,15 @@ def test_commands_page_matches_the_cli() -> None:
 
 def test_a_missing_or_stale_command_is_noticed() -> None:
     row = next(line for line in COMMANDS.splitlines() if line.startswith("| `ai-audit trust`"))
-    for changed in (COMMANDS.replace(row + "\n", ""), COMMANDS.replace(row, row + "\n| `ai-audit gone` | removed |")):
-        assert changed != COMMANDS
-        assert gen.render(changed) != changed
+    removed = COMMANDS.replace(row + "\n", "")
+    added = COMMANDS.replace(row, row + "\n| `ai-audit gone` | removed |")
+    assert row not in removed.splitlines() and "| `ai-audit gone`" in added
+    for changed in (removed, added):
+        rendered = gen.render(changed)
+        assert rendered != changed  # secondary: any difference is not enough on its own
+        # The regenerated table is the CLI's command set: a removed row comes back, an extra one is dropped.
+        assert row in rendered.splitlines()
+        assert "| `ai-audit gone`" not in rendered
 
 
 def test_the_table_lists_nested_commands() -> None:

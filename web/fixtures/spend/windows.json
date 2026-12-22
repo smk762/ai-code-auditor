@@ -1,0 +1,302 @@
+{
+  "generated_at": "2026-11-20T11:00:00Z",
+  "rules": {
+    "min_readings": 3,
+    "min_span_share": 0.25,
+    "min_span_hours": 0.5,
+    "recent_hours": 24.0,
+    "spare_below_pct": 80.0,
+    "stale_after_minutes": {
+      "collector": 60.0,
+      "person": 1440.0
+    }
+  },
+  "windows": [
+    {
+      "provider": "anthropic",
+      "group": "Claude plan",
+      "window": "5h",
+      "window_hours": 5.0,
+      "used_pct": null,
+      "left_pct": null,
+      "resets_at": null,
+      "resets_in_hours": null,
+      "window_left_pct": null,
+      "stale": false,
+      "reading": null,
+      "so_far": null,
+      "recent": null,
+      "projection": null,
+      "no_projection": {
+        "code": "no_reading",
+        "text": "no reading yet"
+      },
+      "verdict": null,
+      "summary": "Unknown: no reading yet."
+    },
+    {
+      "provider": "anthropic",
+      "group": "Claude plan",
+      "window": "weekly",
+      "window_hours": 168.0,
+      "used_pct": 37.0,
+      "left_pct": 63.0,
+      "resets_at": "2026-11-23T11:00:00Z",
+      "resets_in_hours": 72.0,
+      "window_left_pct": 42.9,
+      "stale": false,
+      "reading": {
+        "used_pct": 37.0,
+        "resets_at": "2026-11-23T11:00:00Z",
+        "read_at": "2026-11-20T06:00:00Z",
+        "age_minutes": 300.0,
+        "source": "person",
+        "note": "claude.ai settings"
+      },
+      "so_far": {
+        "pct_per_hour": 0.4066,
+        "started_at": "2026-11-16T11:00:00Z",
+        "elapsed_hours": 91.0,
+        "reason": null
+      },
+      "recent": {
+        "pct_per_hour": null,
+        "readings": 1,
+        "span_hours": 0.0,
+        "since": "2026-11-20T06:00:00Z",
+        "until": "2026-11-20T06:00:00Z",
+        "used_from_pct": 37.0,
+        "used_to_pct": 37.0,
+        "period_hours": 168.0,
+        "min_readings": 3,
+        "min_span_hours": 42.0,
+        "reason": "1 reading of this window, 3 needed"
+      },
+      "projection": null,
+      "no_projection": {
+        "code": "too_few_readings",
+        "text": "1 reading of this window, 3 needed"
+      },
+      "verdict": null,
+      "summary": "63% left with 42.9% of the window to go; no projection: 1 reading of this window, 3 needed."
+    },
+    {
+      "provider": "antigravity",
+      "group": "Claude and GPT models",
+      "window": "5h",
+      "window_hours": 5.0,
+      "used_pct": 0.0,
+      "left_pct": 100.0,
+      "resets_at": null,
+      "resets_in_hours": null,
+      "window_left_pct": null,
+      "stale": false,
+      "reading": {
+        "used_pct": 0.0,
+        "resets_at": null,
+        "read_at": "2026-11-20T11:00:00Z",
+        "age_minutes": 0.0,
+        "source": "collector",
+        "note": ""
+      },
+      "so_far": null,
+      "recent": {
+        "pct_per_hour": 0.0,
+        "readings": 3,
+        "span_hours": 2.0,
+        "since": "2026-11-20T09:00:00Z",
+        "until": "2026-11-20T11:00:00Z",
+        "used_from_pct": 0.0,
+        "used_to_pct": 0.0,
+        "period_hours": 5.0,
+        "min_readings": 3,
+        "min_span_hours": 1.25,
+        "reason": null
+      },
+      "projection": null,
+      "no_projection": {
+        "code": "no_reset_time",
+        "text": "no reset time: the window hasn't started, or the provider didn't give one"
+      },
+      "verdict": null,
+      "summary": "100% left; no projection: no reset time: the window hasn't started, or the provider didn't give one."
+    },
+    {
+      "provider": "antigravity",
+      "group": "Claude and GPT models",
+      "window": "weekly",
+      "window_hours": 168.0,
+      "used_pct": 11.0,
+      "left_pct": 89.0,
+      "resets_at": "2026-11-24T11:00:00Z",
+      "resets_in_hours": 96.0,
+      "window_left_pct": 57.1,
+      "stale": false,
+      "reading": {
+        "used_pct": 11.0,
+        "resets_at": "2026-11-24T11:00:00Z",
+        "read_at": "2026-11-20T11:00:00Z",
+        "age_minutes": 0.0,
+        "source": "collector",
+        "note": ""
+      },
+      "so_far": {
+        "pct_per_hour": 0.1528,
+        "started_at": "2026-11-17T11:00:00Z",
+        "elapsed_hours": 72.0,
+        "reason": null
+      },
+      "recent": {
+        "pct_per_hour": 0.1364,
+        "readings": 3,
+        "span_hours": 22.0,
+        "since": "2026-11-19T13:00:00Z",
+        "until": "2026-11-20T11:00:00Z",
+        "used_from_pct": 8.0,
+        "used_to_pct": 11.0,
+        "period_hours": 24.0,
+        "min_readings": 3,
+        "min_span_hours": 6.0,
+        "reason": null
+      },
+      "projection": {
+        "basis": "recent",
+        "hours_to_reset": 96.0,
+        "projected_used_pct": 24.09,
+        "spare_pct": 75.91,
+        "use_all_pct_per_hour": 0.9271,
+        "runs_out_at": null,
+        "runs_out_hours_before_reset": null
+      },
+      "no_projection": null,
+      "verdict": "spare",
+      "summary": "At the recent rate 75.9% is left unused at the reset; 0.93% an hour would use it all (3 readings over 22.0 h)."
+    },
+    {
+      "provider": "antigravity",
+      "group": "Gemini Models",
+      "window": "5h",
+      "window_hours": 5.0,
+      "used_pct": 6.5,
+      "left_pct": 93.5,
+      "resets_at": "2026-11-20T13:00:00Z",
+      "resets_in_hours": 2.0,
+      "window_left_pct": 40.0,
+      "stale": false,
+      "reading": {
+        "used_pct": 6.5,
+        "resets_at": "2026-11-20T13:00:00Z",
+        "read_at": "2026-11-20T11:00:00Z",
+        "age_minutes": 0.0,
+        "source": "collector",
+        "note": ""
+      },
+      "so_far": {
+        "pct_per_hour": 2.1667,
+        "started_at": "2026-11-20T08:00:00Z",
+        "elapsed_hours": 3.0,
+        "reason": null
+      },
+      "recent": {
+        "pct_per_hour": null,
+        "readings": 3,
+        "span_hours": 0.4,
+        "since": "2026-11-20T10:36:00Z",
+        "until": "2026-11-20T11:00:00Z",
+        "used_from_pct": 3.0,
+        "used_to_pct": 6.5,
+        "period_hours": 5.0,
+        "min_readings": 3,
+        "min_span_hours": 1.25,
+        "reason": "the readings cover 0.4 h, 1.2 h needed"
+      },
+      "projection": null,
+      "no_projection": {
+        "code": "span_too_short",
+        "text": "the readings cover 0.4 h, 1.2 h needed"
+      },
+      "verdict": null,
+      "summary": "93.5% left with 40% of the window to go; no projection: the readings cover 0.4 h, 1.2 h needed."
+    },
+    {
+      "provider": "antigravity",
+      "group": "Gemini Models",
+      "window": "weekly",
+      "window_hours": 168.0,
+      "used_pct": 90.8,
+      "left_pct": 9.2,
+      "resets_at": "2026-11-23T10:54:00Z",
+      "resets_in_hours": 71.9,
+      "window_left_pct": 42.8,
+      "stale": false,
+      "reading": {
+        "used_pct": 90.8,
+        "resets_at": "2026-11-23T10:54:00Z",
+        "read_at": "2026-11-20T11:00:00Z",
+        "age_minutes": 0.0,
+        "source": "collector",
+        "note": ""
+      },
+      "so_far": {
+        "pct_per_hour": 0.9448,
+        "started_at": "2026-11-16T10:54:00Z",
+        "elapsed_hours": 96.1,
+        "reason": null
+      },
+      "recent": {
+        "pct_per_hour": 1.94,
+        "readings": 5,
+        "span_hours": 20.0,
+        "since": "2026-11-19T15:00:00Z",
+        "until": "2026-11-20T11:00:00Z",
+        "used_from_pct": 52.0,
+        "used_to_pct": 90.8,
+        "period_hours": 24.0,
+        "min_readings": 3,
+        "min_span_hours": 6.0,
+        "reason": null
+      },
+      "projection": {
+        "basis": "recent",
+        "hours_to_reset": 71.9,
+        "projected_used_pct": 230.29,
+        "spare_pct": 0.0,
+        "use_all_pct_per_hour": 0.128,
+        "runs_out_at": "2026-11-20T15:44:32Z",
+        "runs_out_hours_before_reset": 67.16
+      },
+      "no_projection": null,
+      "verdict": "running_out",
+      "summary": "At the recent rate this window runs out 2.8 days before it resets (5 readings over 20.0 h)."
+    },
+    {
+      "provider": "xai",
+      "group": "Grok plan",
+      "window": "weekly",
+      "window_hours": 168.0,
+      "used_pct": null,
+      "left_pct": null,
+      "resets_at": null,
+      "resets_in_hours": null,
+      "window_left_pct": null,
+      "stale": true,
+      "reading": {
+        "used_pct": 64.0,
+        "resets_at": "2026-11-20T07:00:00Z",
+        "read_at": "2026-11-19T05:00:00Z",
+        "age_minutes": 1800.0,
+        "source": "person",
+        "note": "grok.com usage page"
+      },
+      "so_far": null,
+      "recent": null,
+      "projection": null,
+      "no_projection": {
+        "code": "reset_since_reading",
+        "text": "the window has reset since it was read"
+      },
+      "verdict": null,
+      "summary": "Unknown; no projection: the window has reset since it was read."
+    }
+  ]
+}

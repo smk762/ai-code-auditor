@@ -113,7 +113,7 @@ test.describe("flow", () => {
       results: agents.map((agent) => ({ agent, tier: "LOW", resolved: 1, unverified: 0, wontfix: 0, returned: 0, none: 0 })) } });
     await page.goto("/ui/trust/flow");
     await expect(page.locator('[data-node^="agent:"]')).toHaveCount(9);
-    await expect(node(page, "agent:other")).toContainText("3 other models");
+    await expect(node(page, "agent:*folded")).toContainText("3 other models");
     await expect(rows(page)).toHaveCount(11);
   });
 
