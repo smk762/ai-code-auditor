@@ -33,7 +33,6 @@ auditor/validate_base.py: c = subprocess.run(["git", "-C", str(dest), "commit-tr
 auditor/validate_base.py: w = subprocess.run(["git", "-C", str(dest), "update-ref", "--stdin"], input=stdin, capture_output=True,
 auditor/validate_node.py: return subprocess.run(["node", "--version"], check=False, capture_output=True, text=True, timeout=10).stdout.strip()
 auditor/validate_node.py: subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
-auditor/validator.py: text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
 conductor/draft_pr.py: r = subprocess.run(
 conductor/draft_pr.py: r = subprocess.run(
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
