@@ -296,6 +296,15 @@ class WindowRecent(Shape):
     reason: str | None
 
 
+class WindowCheck(Shape):
+    """The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against."""
+
+    projected_used_pct: float
+    runs_out_at: str | None
+    verdict: Literal["spare", "on_track", "running_out"]
+    agrees: bool  # it gives the same verdict as the recent rate
+
+
 class WindowProjection(Shape):
     """The recent rate carried from the last reading to the reset."""
 
@@ -306,6 +315,7 @@ class WindowProjection(Shape):
     use_all_pct_per_hour: float  # the rate that would use all of it by the reset
     runs_out_at: str | None
     runs_out_hours_before_reset: float | None
+    at_so_far_rate: WindowCheck | None  # null when that rate is unknown
 
 
 class NoProjection(Shape):
