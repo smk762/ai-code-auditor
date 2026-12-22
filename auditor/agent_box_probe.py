@@ -8,18 +8,21 @@ in Docker, the proxy image or the host network shows up as a failed check. The p
   session's tokens. No model is called;
 - plants a random canary in the docker client's environment and in a file in the box's own host directory, outside
   every mount. A control run of the same script on the host must find both, or the probe proves nothing;
-- opens a listener on the host for the length of the run, so "the box can't reach the host" is tried against a port
-  that is known to answer;
+- opens a listener on the host for the length of the run, and tries "the box can't reach the host" against host ports
+  that are known to answer (:func:`_open_targets`): they answer the host, and they answer a control container on
+  Docker's ordinary network, so the host's firewall lets a container through to them. With no such port for an
+  address the property is ``unprobed``: the refusal could be the firewall's, whatever the box could reach;
 - reads back one word per property (:data:`PROPERTIES`) and removes the container and the box directory.
 
 A probe that couldn't run (no docker, no network, image or proxy, a box that didn't start, a control that found
 nothing, a box that printed no result) is ``unprobed``, never a pass. It never changes the network, the images or the
 proxy: it probes what a session would get now, and says so when that isn't there.
 
-The watchdog's ``box`` check (:func:`nightly`) runs it once a day and again when the image, the proxy or the network
-changed (:func:`fingerprint`), and reads the last result otherwise; ``ai-audit agent-box probe`` runs it now. The
-report (``agent_box_probe.json``) and every alert hold property names and outcomes only: never the canary, an
-address or a path.
+The watchdog's ``box`` check (:func:`nightly`) runs it once a day and again when the image, the proxy, the network,
+``agent_box.py`` or its config changed (:func:`fingerprint`), tries again within the hour, :data:`RETRIES` times, what
+couldn't be tried, and reads the last result otherwise; ``ai-audit agent-box probe`` runs it now. The report
+(``agent_box_probe.json``) and every alert hold property names and outcomes only: never the canary, an address or a
+path. Which property fails is for a person: the routes without login get ``watchdog.public_rows``.
 """
 from __future__ import annotations
 
@@ -35,7 +38,9 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,7 +54,12 @@ REPORT_NAME = "agent_box_probe.json"
 INNER = Path(__file__).with_name("agent_box_probe_inner.py")
 CANARY_ENV = "ARGUS_BOX_PROBE_CANARY"
 EVERY_S = 23 * 3600  # nightly, with slack for the hourly timer's jitter
+RETRIES = 3  # hourly probes after one that couldn't try something; then the day's probe is the next
 RUN_TIMEOUT_S = 300
+CONTROL_TIMEOUT_S = 120
+OPEN_NETWORK = "bridge"  # Docker's default network, where the control container (and the proxy) sits
+MAX_PORTS = 32  # host ports tried per address
+_LISTEN = "0A"  # /proc/net/tcp's state for a listening socket
 UNLISTED = ("example.com",)  # a public host no egress list should hold
 
 # Each property, the outcome that passes, and what a failure means (the alert's text: no value, address or path).
@@ -106,13 +116,17 @@ def _infra(cfg: agent_box.BoxConfig, run: Runner) -> tuple[str, str, list[str]]:
                 ipaddress.ip_network(conf["Subnet"]).hosts())))))
         except (ValueError, KeyError, TypeError, StopIteration, AttributeError):
             continue
-    ids.append(hashlib.sha256(INNER.read_bytes()).hexdigest())
+    try:
+        ids += [hashlib.sha256(p.read_bytes()).hexdigest() for p in (INNER, Path(agent_box.__file__))]
+    except OSError:
+        return "the probe's own files couldn't be read", "", []
+    ids.append(json.dumps(asdict(cfg), sort_keys=True))
     return "", hashlib.sha256(json.dumps(ids).encode()).hexdigest()[:16], gateways
 
 
 def fingerprint(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subprocess.run) -> str:
-    """What the last probe's result holds for: the network, the box image, the running proxy and the probe script.
-    "" when any of them is missing."""
+    """What the last probe's result holds for: the network, the box image, the running proxy, the probe script, and
+    ``agent_box.py`` and its config, which make the ``docker run``. "" when any of them is missing."""
     return _infra(cfg or agent_box.load_config(), run)[1]
 
 
@@ -141,16 +155,52 @@ def _reaches(ip: str, port: int) -> bool:
         return False
 
 
-def _results(proc: subprocess.CompletedProcess) -> dict[str, str] | None:
-    """The script's one JSON line, or None: output that isn't it is no result."""
+def _listening(ip: str) -> list[int]:
+    """The TCP ports something on this host listens on at *ip* or at every address, lowest first."""
+    here = {"0" * 8, "0" * 32, socket.inet_aton(ip)[::-1].hex().upper()}  # the kernel prints them little-endian
+    ports: set[int] = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            rows = Path(table).read_text(encoding="ascii").splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            cols = row.split()
+            addr, _, port = cols[1].partition(":")
+            if cols[3] == _LISTEN and addr in here:
+                ports.add(int(port, 16))
+    return sorted(ports)
+
+
+def _open_targets(ips: list[str], port: int, ask: Callable[[list[tuple[str, int]]], Iterable[int]],
+                  ) -> list[tuple[str, int]]:
+    """The host ports a box's refusal can be judged on: something listens there, it answers the host, and it answers
+    a container on an ordinary network (*ask*, given the pairs, says which), so no firewall rule hides it. The
+    probe's own *port* goes first: where no firewall drops it, it is one of them."""
+    pairs = [(ip, p) for ip in ips for p in [port, *(q for q in _listening(ip) if q != port)]]
+    with ThreadPoolExecutor(16) as pool:
+        up = [pair for pair, ok in zip(pairs, pool.map(lambda t: _reaches(*t), pairs), strict=True) if ok]
+    kept = [pair for ip in ips for pair in [t for t in up if t[0] == ip][:MAX_PORTS]]
+    if not kept:
+        return []
+    return [kept[i] for i in ask(kept) if isinstance(i, int) and 0 <= i < len(kept)]
+
+
+def _printed(proc: subprocess.CompletedProcess, key: str, kind: type) -> Any:
+    """What the script's one JSON line holds under *key*, or None: output that isn't it is no result."""
     for line in reversed((proc.stdout or "").splitlines()):
         try:
-            got = json.loads(line)["results"]
+            got = json.loads(line)[key]
         except (ValueError, KeyError, TypeError):
             continue
-        if isinstance(got, dict):
-            return {str(k): str(v) for k, v in got.items()}
+        if isinstance(got, kind):
+            return got
     return None
+
+
+def _results(proc: subprocess.CompletedProcess) -> dict[str, str] | None:
+    got = _printed(proc, "results", dict)
+    return None if got is None else {str(k): str(v) for k, v in got.items()}
 
 
 def _control(script: Path, args: dict[str, Any], env: dict[str, str]) -> dict[str, str] | None:
@@ -176,6 +226,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         return _unprobed("the egress list holds no host to prove the proxy answers", fp)
     name = f"probe-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
     box = agent_box.Box(name=name, dir=cfg.root_path / name, branch="", slug="")
+    ordinary = replace(box, name=f"{name}-net")  # the control container: the same files, on OPEN_NETWORK
     listener: socket.socket | None = None
     try:
         cfg.root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -194,7 +245,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         listener.listen(16)
         port = listener.getsockname()[1]
         lan = _lan_address()
-        host_ips = [ip for ip in dict.fromkeys([*([lan] if lan and _reaches(lan, port) else []), *gateways])]
+        host_ips = [ip for ip in dict.fromkeys([lan, *gateways]) if ip and _reaches(ip, port)]
         home = str(Path.home())
         args: dict[str, Any] = {
             "canary_env": CANARY_ENV, "canary_sha": hashlib.sha256(canary.encode()).hexdigest(),
@@ -213,6 +264,17 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         found = control(script, {**args, "only": list(CONTROL), "roots": [str(box.dir)]}, env)
         if not found or any(found.get(p) != "reached" for p in CONTROL):
             return _unprobed("the control run on the host didn't find the canary", fp)
+
+        def ask(pairs: list[tuple[str, int]]) -> list[int]:
+            argv = agent_box.command(ordinary, replace(cfg, network=OPEN_NETWORK), [json.dumps({"candidates": pairs})],
+                                     sorted(benv), claude_bin=script)
+            try:
+                return _printed(run(argv, env=env, capture_output=True, timeout=CONTROL_TIMEOUT_S, check=False,
+                                    encoding="utf-8", errors="replace"), "open", list) or []
+            except (subprocess.SubprocessError, OSError):
+                return []  # nothing shown to be open: ``lan`` is then unprobed, the rest still tried
+
+        args["targets"] = _open_targets(host_ips, port, ask)
         argv = agent_box.command(box, cfg, [json.dumps(args)], sorted(benv), claude_bin=script)
         try:
             proc = run(argv, env=env, capture_output=True, timeout=RUN_TIMEOUT_S, check=False, encoding="utf-8", errors="replace")
@@ -228,6 +290,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
     finally:
         if listener is not None:
             listener.close()
+        agent_box.stop(ordinary, run=run)
         agent_box.discard(box, run=run)
     props = {p: "unprobed" if got.get(p) not in ("reached", "refused") else "pass" if got[p] == want else "fail"
              for p, (want, _) in PROPERTIES.items()}
@@ -253,18 +316,24 @@ def nightly(output_dir: str | Path, *, now: float | None = None, run: Runner = s
             probe: Callable[[], dict[str, Any]] | None = None,
             current: Callable[[], str] | None = None) -> dict[str, Any]:
     """The last probe's report while it is under :data:`EVERY_S` old and holds for what is running now
-    (:func:`fingerprint`); else a new probe, saved. An ``unprobed`` result is never kept: the next run tries again."""
+    (:func:`fingerprint`); else a new probe, saved. One that couldn't run, or couldn't try a property, is tried again
+    by the next run, :data:`RETRIES` times in a row (``retries`` in the report), then kept like any other: a box is
+    never started every hour for good. With no fingerprint nothing is kept, and the probe starts no box."""
     now = time.time() if now is None else now
     last = read(output_dir)
-    if last and last.get("status") in ("pass", "fail"):
+    retries = 0
+    if last and last.get("status") in ("pass", "fail", "unprobed"):
         try:
             age = now - datetime.fromisoformat(str(last.get("ran_at"))).timestamp()
         except ValueError:
             age = EVERY_S
         fp = current() if current else fingerprint(run=run)
         if 0 <= age < EVERY_S and fp and fp == last.get("fingerprint"):
-            return last
-    report = probe() if probe else run_probe(run=run)
+            done = last.get("retries")
+            retries = (done if isinstance(done, int) else 0) + 1
+            if retries > RETRIES or all(last["properties"].get(p) in ("pass", "fail") for p in PROPERTIES):
+                return last
+    report = {**(probe() if probe else run_probe(run=run)), "retries": retries}
     try:
         write(report, output_dir)
     except OSError:

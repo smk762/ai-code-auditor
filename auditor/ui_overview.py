@@ -69,12 +69,13 @@ def _alert_text(a: dict[str, Any]) -> str:
     return f"{a['text']}{hit}" + (f". Next: {step}" if step else "")
 
 
-def _alerts(out: Path, failed: list[str]) -> list[dict[str, Any]]:
+def _alerts(out: Path, failed: list[str], *, detail: bool = False) -> list[dict[str, Any]]:
     """The watchdog's failures this page doesn't already list from their own source."""
     from auditor.alerts import open_alerts
 
     said = {f"jobs:{u}" for u in failed}
-    return [a for a in open_alerts(out)["alerts"] if a["name"] not in said and not a["name"].startswith("suspension:")]
+    return [a for a in open_alerts(out, detail=detail)["alerts"]
+            if a["name"] not in said and not a["name"].startswith("suspension:")]
 
 
 def _open_high(out: Path) -> Counter:
@@ -222,7 +223,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
     return sorted(out, key=lambda a: a["level"] != "critical")  # stable: the suspension stays first
 
 
-def overview_data(output_dir: str | Path) -> dict[str, Any]:
+def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:
+    """The Overview. *detail* is for a person's credential only (``watchdog.read_report``)."""
     out = Path(output_dir)
     d = ui.summary_data(out)
     errors = d["errors"]
@@ -234,6 +236,6 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     no_merges: tuple[list[dict[str, str]], tuple[list[str], str]] = ([], ([], ""))
     unread, unproven = section("merge check", lambda: (_merges_unread(out), _merges_unproven(out)), no_merges, errors,
                                page="summary")
-    alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs), [], errors, page="summary")
+    alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs, detail=detail), [], errors, page="summary")
     d["attention"] = _attention(d, jobs, high, held, unread, alerts, unproven)
     return d

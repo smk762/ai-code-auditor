@@ -215,7 +215,7 @@ function Packs({ d, nights }: { d: Data; nights?: Nights }) {
 }
 
 export function OverviewPage() {
-  const { data: d, error } = useApi("/audit/summary.json", {}, { poll: 60_000 });
+  const { data: d, error } = useApi("/audit/summary.json", {}, { poll: 60_000, mine: true });
   // the two trends are extras: a failed read leaves its card without the chart, and nothing else changes
   const { data: trends } = useApi("/audit/findings/trends.json");
   const { data: nights } = useApi("/audit/trust/history.json");

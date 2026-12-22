@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
   list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
   that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
+  Which property fails is told only to a person's credential, the CLI and the alert: `GET /audit/watchdog.json`,
+  `/audit/alerts.json` and `/audit/summary.json` say without one only that the check is failing and since when.
+  The host is tried on ports an ordinary container was seen to reach, a property that couldn't be tried is tried
+  again the next hour (three times), and a change to `agent_box.py` or its config is probed at once.
 - **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
   report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
   <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are

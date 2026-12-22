@@ -200,7 +200,9 @@ def _stat_pack_loop(out: Path) -> dict[str, str]:
 
 
 def _stat_watchdog(out: Path) -> dict[str, str]:
-    w = _json(out / "watchdog.json")
+    from auditor.watchdog import read_report
+
+    w = read_report(out)  # the public form: the snapshot is served without login
     c = Counter(ch.get("status") for ch in w.get("checks") or [])
     bad = [ch["name"] for ch in w.get("checks") or [] if ch.get("status") == "fail"]
     return {"summary": f"{c['ok']} ok, {c['warn']} warn, {c['fail']} fail" + (f": {', '.join(bad[:3])}" if bad else ""),

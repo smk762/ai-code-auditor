@@ -19,7 +19,7 @@ from auditor.api_models.ops import (
     StandingHandoff,
     Timers,
 )
-from auditor.routes import UI_TAG, output_dir
+from auditor.routes import UI_TAG, output_dir, person
 
 logger = logging.getLogger(__name__)
 
@@ -68,13 +68,14 @@ def get_timers(out_dir: str = Depends(output_dir)) -> JSONResponse:
 
 
 @router.get("/audit/alerts.json", responses=answers(Alerts))
-def get_alerts(out_dir: str = Depends(output_dir)) -> JSONResponse:
+def get_alerts(out_dir: str = Depends(output_dir), detail: bool = Depends(person)) -> JSONResponse:
     """Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
-    and the next step (``auditor/alerts.py``). Read-only, no auth."""
+    and the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only
+    to a person's credential."""
     from auditor.alerts import open_alerts
 
     try:
-        return JSONResponse(open_alerts(out_dir))
+        return JSONResponse(open_alerts(out_dir, detail=detail), headers={"Cache-Control": "no-store"})
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # no auth here: the exception's text (paths, report keys) stays in the log
         logger.exception("the watchdog's report can't be read")
