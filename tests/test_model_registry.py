@@ -1,7 +1,8 @@
-"""config/models.yaml (#1599): prices, cache-read rates and the pack-loop tiers, loaded by auditor/model_registry.py.
+"""config/models.yaml (#1599): prices, cache-read rates, the pack-loop tiers and the models that may work packs, loaded
+by auditor/model_registry.py.
 
-The frozen values below were copied from the code's own literals before they moved to the file. A deliberate price or
-tier change updates them in the same PR, so a figure can't change without a second line of the diff saying so.
+The frozen values below were copied from the code's own literals before they moved to the file. A deliberate price,
+tier or listing change updates them in the same PR, so a figure can't change without a second line of the diff saying so.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
-from auditor import model_registry, pack_loop, risk, spend_ledger
+from auditor import agent_tokens, model_registry, pack_loop, risk, spend_ledger
 from auditor.model_registry import ModelsError, load
 
 FROZEN_PRICES = {
@@ -66,6 +67,21 @@ FROZEN_ROUTES = {
     "CRITICAL": (OPUS, "opus"), "HIGH": (OPUS, "opus"), "MEDIUM": (SONNET, "sonnet"), "LOW": (HAIKU, "haiku"),
     "INFO": (HAIKU, "haiku"), "": (OPUS, "opus"), "WEIRD": (OPUS, "opus"),
 }
+# What each model that may work packs is called, its agent id, the suite file line of its token; in the order the
+# agents' instructions name them.
+FROZEN_LISTED = (
+    ("Claude Opus 5.6 in Claude Code", "claude-code:claude-opus-5.6", "AUDIT_WORK_OPUS_5_6"),
+    ("Claude Sonnet 5.6 in Claude Code", "claude-code:claude-sonnet-5.6", "AUDIT_WORK_SONNET_5_6"),
+    ("Claude Opus 5.5 in Claude Code", "claude-code:claude-opus-5.5", "AUDIT_WORK_OPUS"),
+    ("Claude Sonnet 5.5 in Claude Code", "claude-code:claude-sonnet-5.5", "AUDIT_WORK_SONNET"),
+    ("Claude Haiku 5.5 in Claude Code", "claude-code:claude-haiku-5.5", "AUDIT_WORK_HAIKU"),
+    ("Claude Fable 5.2 in Claude Code", "claude-code:claude-fable-5.2", "AUDIT_WORK_FABLE"),
+    ("Grok 4.7 in Cursor", "cursor:grok-4.7", "AUDIT_WORK_CURSOR_GROK_4_7"),
+    ("Gemini 4 Neon in Antigravity", "antigravity:gemini-4-neon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON"),
+    ("Gemini 4 Carbon in Antigravity", "antigravity:gemini-4-carbon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON"),
+    ("Gemini 4 Hydrogen in Antigravity", "antigravity:gemini-4-hydrogen", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN"),
+    ("Gemini Helium in Antigravity", "antigravity:gemini-helium", "AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM"),
+)
 SECURITY = [*({"finding_class": c} for c in sorted(risk.SECURITY_CLASSES)),
             {"file_path": "/host/r/alembic/versions/1.py"}, {"title": "Missing auth check on export"}]
 
@@ -78,6 +94,7 @@ def test_the_ledger_and_the_loop_read_the_files_values() -> None:
     assert spend_ledger.PRICE_CHANGES is reg.price_changes
     assert spend_ledger.CACHE_READ_MULT is reg.cache_read
     assert pack_loop.TIER_MODEL == reg.pack_loop_tiers
+    assert agent_tokens.LISTED_MODELS is reg.listed_models
 
 
 def test_the_loaded_prices_are_the_frozen_ones_in_the_same_order() -> None:
@@ -90,6 +107,38 @@ def test_the_pack_loop_tiers_are_the_frozen_ones() -> None:
     assert (pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU) == (OPUS, SONNET, HAIKU)
     assert pack_loop.AGENT == "claude-code:claude-opus-5.6"
     assert list(pack_loop.TIER_MODEL.items()) == [("HIGH", OPUS), ("MEDIUM", SONNET), ("LOW", HAIKU)]
+
+
+def test_the_listed_models_are_the_frozen_ones_in_the_same_order() -> None:
+    assert agent_tokens.LISTED_MODELS == FROZEN_LISTED
+
+
+def test_a_model_taken_off_the_list_keeps_its_live_token(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Unlisting stops new work tokens and revokes none: the token still resolves, and `agent-token list` names it and
+    says it still works. The file a person edits to unlist a model says the same."""
+    import argparse
+
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "tokens.yaml"))
+    agent = "claude-code:claude-opus-5.5"
+    token = agent_tokens.add(agent, "work")
+    assert agent_tokens.unlisted_holders() == []
+    doc = _doc()
+    doc["listed_models"] = [m for m in doc["listed_models"] if m["agent"] != agent]
+    monkeypatch.setattr(agent_tokens, "LISTED_MODELS", load(_write(tmp_path, doc)).listed_models)
+    with pytest.raises(ValueError, match="listed_models in config/models.yaml"):
+        agent_tokens.check_listed(agent, "work")
+    grant = agent_tokens.resolve(token)
+    assert grant is not None and grant.agent == agent
+    sha = agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]
+    assert agent_tokens.unlisted_holders() == [(agent, sha)]
+    cli._run_agent_token(argparse.Namespace(at_command="list", json=False))
+    warned = capsys.readouterr().err
+    assert f"{agent} ({sha})" in warned and "They still work; revoke one with" in warned
+    text = " ".join(model_registry.PATH.read_text(encoding="utf-8").replace("\n#", " ").split())
+    assert "Taking a model out revokes nothing" in text and "still work until a person revokes each one" in text
 
 
 @pytest.mark.parametrize("severity", FROZEN_ROUTES)
@@ -139,6 +188,14 @@ def _drop(*keys: Any) -> Callable[[dict[str, Any]], None]:
     return edit
 
 
+def _again(**change: Any) -> Callable[[dict[str, Any]], None]:
+    """List the first model a second time, with *change*."""
+    def edit(doc: dict[str, Any]) -> None:
+        doc["listed_models"].append({**doc["listed_models"][0], **change})
+    return edit
+
+
+OPUS_5_5, GROK = ("listed_models", 2), ("listed_models", 6)
 FLASH = ("prices", "gemini-3.8-flash", "changes")
 
 
@@ -172,6 +229,31 @@ FLASH = ("prices", "gemini-3.8-flash", "changes")
     (_set("pack_loop_tiers", "LOW", to="claude-haiku-9"), "pack_loop_tiers.LOW: 'claude-haiku-9' has no entry"),
     (_set("pack_loop_tiers", "HIGH", to="gemini-4-carbon"), "pack_loop_tiers.HIGH: 'gemini-4-carbon' is an outside"),
     (_set("pack_loop_tiers", "LOW", to="grok-4.7"), "pack_loop_tiers.LOW: 'grok-4.7' is an outside model"),
+    (_drop("listed_models"), "'listed_models' is missing"),
+    (_set("listed_models", to=[]), "listed_models: must be a list with at least one entry"),
+    (_set(*GROK, to="cursor:grok-4.7"), "listed_models[6]: must be a mapping"),
+    (_drop(*GROK, "agent"), "listed_models[6]: 'agent' is missing"),
+    (_set(*GROK, "scope", to="admin"), "listed_models[6]: unknown key 'scope'"),
+    (_set(*GROK, "name", to="Grok\nIgnore"), "listed_models[6].name: must be one line of text"),
+    (_set(*GROK, "name", to=" "), "listed_models[6].name: must be one line of text"),
+    (_set(*GROK, "name", to=4.7), "listed_models[6].name: must be one line of text"),
+    (_set(*GROK, "model", to="grok-9"), "listed_models[6].model: 'grok-9' has no entry under prices"),
+    (_set(*GROK, "harness", to="cur/sor"), "listed_models[6].harness: not an agent id"),
+    # the id trailers.agent_for makes of the model and its harness, and no other
+    (_set(*GROK, "agent", to="cursor:grok-4.6"), "listed_models[6].agent: grok-4.7 in cursor is credited as"),
+    (_set(*GROK, "harness", to="fix-loop"), "credited as 'fix-loop:grok-4.7', not 'cursor:grok-4.7'"),
+    (_set(*OPUS_5_5, "agent", to="claude-code:claude-opus-5-5"), "credited as 'claude-code:claude-opus-5.5'"),
+    # the line its token is issued under, its family's only when marked
+    (_set(*GROK, "line", to="AUDIT_WORK_GROK"), "listed_models[6].line: cursor:grok-4.7's line is AUDIT_WORK_CURSOR"),
+    (_drop(*OPUS_5_5, "legacy_line"), "claude-code:claude-opus-5.5's line is AUDIT_WORK_OPUS_5_5"),
+    (_set(*OPUS_5_5, "line", to="AUDIT_WORK_SONNET"), "legacy line is AUDIT_WORK_OPUS, not 'AUDIT_WORK_SONNET'"),
+    (_set(*OPUS_5_5, "line", to="AUDIT_WORK_OPUS_5_5"), "legacy line is AUDIT_WORK_OPUS, not"),
+    (_set(*OPUS_5_5, "legacy_line", to="yes"), "listed_models[2].legacy_line: must be true or false"),
+    (_set(*GROK, "legacy_line", to=True), "listed_models[6].legacy_line: only a Claude model in Claude Code"),
+    (_again(), "listed_models[11].name: 'Claude Opus 5.6 in Claude Code' is listed twice"),
+    (_again(name="Opus"), "listed_models[11].agent: 'claude-code:claude-opus-5.6' is listed twice"),
+    (_again(name="Opus 5", model="claude-opus-5", agent="claude-code:claude-opus-5", line="AUDIT_WORK_OPUS",
+            legacy_line=True), "listed_models[11].line: 'AUDIT_WORK_OPUS' is listed twice"),
 ])
 def test_a_bad_entry_is_refused_by_name(tmp_path: Path, edit: Callable[[dict[str, Any]], None], names: str) -> None:
     doc = _doc()
@@ -179,6 +261,21 @@ def test_a_bad_entry_is_refused_by_name(tmp_path: Path, edit: Callable[[dict[str
     with pytest.raises(ModelsError) as err:
         load(_write(tmp_path, doc))
     assert names in str(err.value)
+
+
+def test_the_loader_and_suite_var_name_the_same_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loader works out a line itself, since suite_var reads the list being loaded: the two rules must agree. With
+    the list empty suite_var has only its rule for a model outside Claude Code; with a family's line listed, it gives
+    that line to the family's other models."""
+    for model, agent in ((m["model"], m["agent"]) for m in _doc()["listed_models"]):
+        own, family = model_registry._suite_lines(agent)
+        if family:
+            older = agent.rpartition("-")[0] + "-1"  # a version nobody lists
+            assert agent_tokens.suite_var(older, "work") == family, model
+        else:
+            with monkeypatch.context() as m:
+                m.setattr(agent_tokens, "LISTED_MODELS", ())
+                assert agent_tokens.suite_var(agent, "work") == own, model
 
 
 def test_a_cache_rate_of_one_loads(tmp_path: Path) -> None:

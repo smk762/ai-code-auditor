@@ -785,6 +785,7 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
 
 @pytest.mark.parametrize("path", ["auditor/server_merge.py", "auditor/merge_grants.py", "auditor/repo_readiness.py",
                                   "auditor/agent_tokens.py", "auditor/github_auth.py",
+                                  "config/models.yaml", "auditor/model_registry.py",
                                   "auditor/merge_app.py", "auditor/merge_enforcement.py"])
 def test_policy_paths_cover_the_merge_route_and_the_grants_store(path: str) -> None:
     assert autonomy.policy_reason([path])
