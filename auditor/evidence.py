@@ -634,15 +634,16 @@ def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple
     return outcomes, tail
 
 
-def _inside_tree(tree: Path, tests: list[str]) -> tuple[list[str], list[str]]:
-    """The patch's *tests* that are files under *tree*, and those refused because they lead out of it (an absolute or
-    ``..`` path, a link the patch adds): never copied or run."""
-    files, refused = [], []
+def _inside_tree(tree: Path, tests: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The patch's *tests* that are files under *tree*, and those ``safe_join`` refuses with its reason (an absolute
+    or ``..`` path, a link the patch adds that leads out, a name with a backslash): never copied or run."""
+    files: list[str] = []
+    refused: dict[str, str] = {}
     for t in tests:
         try:
             path = safe_join(tree, t, label="test path")
-        except PathRefused:
-            refused.append(t)
+        except PathRefused as exc:
+            refused[t] = str(exc)
             continue
         if path.is_file():
             files.append(t)
@@ -666,10 +667,10 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
 
     res = ReproResult(tool="pytest")
     material, refused = _inside_tree(tree, tests)
-    res.notes += [f"{t}: resolves outside the tree, not run" for t in refused if t.endswith(".py")]
+    res.notes += [f"{t}: {why}, not run" for t, why in refused.items() if t.endswith(".py")]
     py_tests = [t for t in material if t.endswith(".py")]
     if not py_tests:
-        return res if res.notes else ReproResult()
+        return ReproResult(notes=res.notes)  # no tool: pytest never ran
     tree_r = tree.resolve()
     by_root: dict[Path, list[str]] = {}
     for t in py_tests:
@@ -1233,10 +1234,10 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
 
     res = ReproResult(tool="vitest")
     material, refused = _inside_tree(tree, tests)
-    res.notes += [f"{t}: resolves outside the tree, not run" for t in refused if runs(t)]
+    res.notes += [f"{t}: {why}, not run" for t, why in refused.items() if runs(t)]
     js_tests = [t for t in material if runs(t)]
     if not js_tests:
-        return res if res.notes else ReproResult()
+        return ReproResult(notes=res.notes)  # no tool: no runner ran
     if shutil.which("node") is None:
         res.notes.append("node not installed: TS/JS tests not run")
         return res

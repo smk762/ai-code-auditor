@@ -177,9 +177,10 @@ def _quoted_line(quote: str, lines: list[str]) -> int | None:
 
 
 def _follows(parts: list[str], text: str) -> bool:
-    """Whether each of *parts* is in *text*, each one after the last."""
+    """Whether each of *parts* is in *text*, each one after the last. The punctuation or backtick a quote closes a
+    part with isn't the code's."""
     pos = 0
-    for part in (p.strip() for p in parts):
+    for part in (p.strip().rstrip("`;,. ") for p in parts):
         found = text.find(part, pos)
         if found < 0:
             return False
