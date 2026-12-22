@@ -12,7 +12,8 @@ import { useUrlState } from "@/lib/location";
 import { token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { builtAt, day, laneLabel, left, ofCap } from "./format";
-import { Unread } from "./marks";
+import { Unread } from "@/components/marks";
+import { PlanWindows } from "./PlanWindows";
 
 type Budget = Json<"/audit/usage/budget.json">;
 type Burn = Json<"/audit/usage/burn.json">;
@@ -256,13 +257,16 @@ export function BudgetPage() {
               <Accounts rows={data.accounts} />
               <CreditForm done={reload} />
             </Card>
-            <Card title="Lane budgets this month" term="lane" hint="Spend against each lane's monthly cap, fullest first. A lane at its cap refuses calls until the reset.">
-              <LaneCaps lanes={data.lanes} />
-            </Card>
           </Grid>
         </>
       )}
+      <Grid><PlanWindows /></Grid>
       <Grid>
+        {data && (
+          <Card title="Lane budgets this month" term="lane" hint="Spend against each lane's monthly cap, fullest first. A lane at its cap refuses calls until the reset.">
+            <LaneCaps lanes={data.lanes} />
+          </Card>
+        )}
         <Burn />
         <Scheduled />
       </Grid>

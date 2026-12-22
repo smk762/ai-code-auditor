@@ -91,23 +91,38 @@ def lock_key(lock_name: str) -> str:
     return f"ai_audit_lock:profile:{prof}:{lock_name}" if prof else f"ai_audit_lock:{lock_name}"
 
 
-@contextmanager
-def pipeline_lock(lock_name: str, ttl_s: int = 3600):
-    settings = get_settings()
+def _client():
+    # Avoid multi-minute TCP hangs when Redis host is down or unroutable.
+    return redis.from_url(get_settings().redis_url, socket_connect_timeout=10, socket_timeout=30)
+
+
+def release_lock(lock_name: str, token: str) -> None:
+    """Free the lock taken with *token* by a run that can't do it itself: it was killed, or never learned that it got
+    the lock. Left alone, the key refuses every run until its TTL ends. A lock held with another token is not touched.
+    Never raises."""
     try:
-        # Avoid multi-minute TCP hangs when Redis host is down or unroutable.
-        client = redis.from_url(
-            settings.redis_url,
-            socket_connect_timeout=10,
-            socket_timeout=30,
-        )
-        token = str(uuid.uuid4())
+        if _client().eval(_RELEASE_SCRIPT, 1, lock_key(lock_name), token):
+            logger.info("Pipeline lock %r released for a run that no longer holds it.", lock_name)
+    except (RedisError, ValueError) as exc:  # ValueError: a REDIS_URL that can't be parsed
+        logger.warning("Pipeline lock %r: release failed (%s); TTL will clear it.", lock_name, exc)
+
+
+@contextmanager
+def pipeline_lock(lock_name: str, ttl_s: int = 3600, token: str = ""):
+    """Hold the lock for the body. *token* marks it as this run's (default: a new random one); a caller that may
+    have to kill the run passes one it knows, so it can :func:`release_lock` afterwards."""
+    settings = get_settings()
+    token = token or str(uuid.uuid4())
+    try:
+        client = _client()
         key = lock_key(lock_name)
         acquired = client.set(key, token, nx=True, ex=ttl_s)
         if not acquired:
             raise RuntimeError(f"Another pipeline run holds lock: {lock_name}")
         logger.info("Pipeline lock %r acquired in Redis.", lock_name)
     except RedisError as exc:
+        # Redis may have taken the key and only its reply been lost: nobody would release it before its TTL ends.
+        release_lock(lock_name, token)
         if settings.redis_lock_required:
             raise
         logger.warning(

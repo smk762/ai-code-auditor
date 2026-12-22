@@ -118,6 +118,10 @@ const PROOF_TERM: Record<string, Term> = {
   waiver: "waiver", none: "unverified",
 };
 
+const TESTS_FROM: Record<string, string> = {
+  named: "named by the agent", matched: "matched by module name", whole_run: "the whole run", not_recorded: "not recorded",
+};
+
 /** What validate_patch saw when it last judged this pack: why it resolved, or what's missing. */
 function EvidenceCard({ ev }: { ev: NonNullable<Detail["evidence"]> }) {
   const term = PROOF_TERM[ev.kind];
@@ -128,6 +132,7 @@ function EvidenceCard({ ev }: { ev: NonNullable<Detail["evidence"]> }) {
         <span className="muted" title={ev.at}>{ago(ev.at)}</span></p>
       {ev.reason && <p>{ev.reason}</p>}
       {ev.waiver && <p><b>Waiver:</b> {ev.waiver}</p>}
+      {ev.tests_from && <p className="muted">How the tests were chosen: {TESTS_FROM[ev.tests_from] ?? words(ev.tests_from)}</p>}
       {!!ev.repro.length && <><p><b>Tests that prove it</b></p><ul>{ev.repro.map((t) => <li key={t} className="mono">{t}</li>)}</ul></>}
       {!!ev.others.length && (
         <details><summary>Other tests in the patch ({int(ev.others.length)})</summary>

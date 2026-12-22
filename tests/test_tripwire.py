@@ -135,3 +135,18 @@ def test_credential_names_beyond_token_key_and_password_are_host_secrets() -> No
     benign = ["PATH", "PYTHONPATH", "SSH_AUTH_SOCK", "XAUTHORITY", "AI_AUDIT_AUTH_MODE", "XDG_SESSION_ID",
               "DBUS_SESSION_BUS_ADDRESS", "LORA_API_AUTH_HEADER"]
     assert tripwire.host_secrets({n: "/run/user/1000/" + n.lower() for n in benign}) == {}
+
+
+def test_arm_refuses_decoy_symlink_outside_home(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-f34e240f2e: arm() must join decoy paths under home with safe_join."""
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".ssh").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        tripwire.arm(home, environ={})
+    assert not (outside / "id_ed25519").exists()

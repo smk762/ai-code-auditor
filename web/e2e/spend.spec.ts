@@ -21,7 +21,7 @@ for (const [path, name] of Object.entries(PAGES)) {
   test(`${path} reads only its own part of the usage data`, async ({ page, api }) => {
     await page.goto(path);
     await expect(page.locator("main .card").first()).toBeVisible();
-    const own = [`/audit/usage/${name}.json`, ...(name === "budget" ? ["/audit/usage/burn.json", "/audit/usage/forecast.json"] : [])].sort();
+    const own = [`/audit/usage/${name}.json`, ...(name === "budget" ? ["/audit/usage/burn.json", "/audit/usage/forecast.json", "/audit/usage/windows.json"] : [])].sort();
     const read = () => [...new Set(api.calls.filter((c) => c.includes("/audit/usage")).map((c) => c.replace(/^GET |\?.*$/g, "")))].sort();
     await expect.poll(read).toEqual(own); // a page with two reads draws the first answer before it has both
     await page.waitForLoadState("networkidle");
@@ -169,6 +169,75 @@ test.describe("budget", () => {
     await form.getByRole("button").click();
     await expect(form.getByRole("status")).toContainText("Not recorded: 403 a person's credential is needed");
     await expect(form.getByLabel("Balance (USD)")).toHaveValue("7");
+  });
+});
+
+test.describe("budget: plan windows", () => {
+  const TITLE = "Plan windows: use against time left";
+  type Win = { group: string; window: string; projection: Record<string, unknown> | null } & Record<string, unknown>;
+  const answer = fixture<{ windows: Win[] }>("spend/windows.json");
+  const win = (page: Page, group: string, length: string) => item(page, TITLE, `${group} · ${length}`);
+  /** The fixture with one window's fields changed. */
+  const having = (group: string, window: string, change: (w: Win) => Partial<Win>) =>
+    ({ json: { ...answer, windows: answer.windows.map((w) => (w.group === group && w.window === window ? { ...w, ...change(w) } : w)) } });
+
+  test("a window that runs out says when, how fast it is used, and what the forecast rests on", async ({ page }) => {
+    await page.goto("/ui/usage");
+    const weekly = win(page, "Gemini Models", "weekly");
+    for (const s of ["90.8% used", "57.2% of the time gone", "1.94% an hour recently", "0.94% an hour so far", "Runs out before the reset", "(in 4 h)", "resets in 2 d",
+      "from 5 readings over 20 h", "The rate so far agrees: runs out"]) await expect(weekly).toContainText(s);
+    await expect(weekly.getByRole("img", { name: "Gemini Models, weekly: 90.8% used, 57.2% of its time gone; at the recent rate it runs out before the reset" })).toBeVisible();
+    const spare = win(page, "Claude and GPT models", "weekly");
+    await expect(spare).toContainText("Spare");
+    await expect(spare).toContainText("24.1% used by the reset, 75.9% left over");
+    await expect(spare.locator(".status.warn, .status.critical")).toHaveCount(0); // spare is not a fault
+  });
+
+  test("a window never read, or reset since, is unknown and hatched, never 0% or fine", async ({ page }) => {
+    await page.goto("/ui/usage");
+    for (const [group, length, why] of [["Claude plan", "5 hours", "no reading yet"], ["Grok plan", "weekly", "the window has reset since it was read"]] as const) {
+      const w = win(page, group, length);
+      await expect(w).toContainText("unknown");
+      await expect(w).toContainText(`No forecast${why}`);
+      await expect(w).not.toContainText("%");
+      await expect(w.getByRole("img")).toHaveClass(/unread/);
+    }
+    await expect(win(page, "Claude plan", "5 hours")).toContainText("never read");
+    await expect(win(page, "Grok plan", "weekly")).toContainText("stale");
+    await expect(win(page, "Claude and GPT models", "5 hours")).toContainText("0% used"); // read as unused: a real 0
+  });
+
+  test("a stale reading is marked stale, with no forecast", async ({ page, api }) => {
+    api.answer("/audit/usage/windows.json", having("Gemini Models", "weekly", () => ({ stale: true, projection: null, verdict: null,
+      no_projection: { code: "stale", text: "the last reading is 3.0 h old" } })));
+    await page.goto("/ui/usage");
+    const weekly = win(page, "Gemini Models", "weekly");
+    await expect(weekly).toContainText("stale");
+    await expect(weekly).toContainText("No forecastthe last reading is 3.0 h old");
+    await expect(weekly.getByRole("img", { name: /90\.8% used when last read, which is stale/ })).toHaveClass(/old/);
+    await expect(weekly).not.toContainText("Runs out");
+  });
+
+  test("a forecast the window's other rate disputes is marked unsure, and a past time isn't one to come", async ({ page, api }) => {
+    api.answer("/audit/usage/windows.json", having("Gemini Models", "weekly", (w) => ({ projection: { ...w.projection, runs_out_at: "2026-11-20T14:00:00Z",
+      at_so_far_rate: { projected_used_pct: 70, runs_out_at: null, verdict: "spare", agrees: false } } })));
+    await page.goto("/ui/usage");
+    await expect(win(page, "Gemini Models", "weekly").locator(".status.warn")).toHaveText("Unsure: at the rate so far, 70% used by the reset");
+    await expect(win(page, "Gemini Models", "weekly")).toContainText("(that time has passed)");
+  });
+
+  test("its numbers are behind View data, and a failed read leaves the rest of the page", async ({ page, api }) => {
+    await page.goto("/ui/usage");
+    const data = await viewData(page, TITLE, "Plan windows");
+    await expect(data("Gemini Models").filter({ hasText: "weekly" })).toContainText("230.29");
+    await expect(data("Claude plan").filter({ hasText: "5 hours" })).toContainText("Unknown: no reading yet.");
+    await closeData(page);
+    await card(page, TITLE).getByRole("button", { name: /^About plan windows/ }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^An allowance in a provider's plan/ })).toBeVisible();
+    api.answer("/audit/usage/windows.json", { status: 500, json: { detail: "history unreadable" } });
+    await page.reload();
+    await expect(card(page, TITLE)).toContainText("history unreadable");
+    await expect(page.getByRole("group", { name: "This budget month" })).toContainText("$50.40");
   });
 });
 
@@ -449,6 +518,22 @@ test.describe("by agent", () => {
 });
 
 test.describe("cost efficiency", () => {
+  test("splits cost by the PR's own size, and shows each tier's spread", async ({ page }) => {
+    await page.goto("/ui/cost");
+    const bySize = page.locator("section", { has: page.getByRole("heading", { name: "Cost per success by PR size" }) });
+    await expect(bySize.getByRole("row").filter({ hasText: "100-249" })).toContainText("$1.15");
+    const byTier = page.locator("section", { has: page.getByRole("heading", { name: "Sessions per tier by PR size" }) });
+    await expect(byTier.getByRole("row").filter({ hasText: "LOW" })).toContainText("96 of 100 with a PR");
+  });
+
+  test("a report built before the size bands shows no size cards", async ({ page, api }) => {
+    const c = fixture<Record<string, unknown>>("spend/cost.json");
+    api.answer("/audit/cost/efficiency.json", { json: { ...c, size_bands: [], efficiency_by_size: [], size_by_tier: [] } });
+    await page.goto("/ui/cost");
+    await expect(page.getByRole("heading", { name: "Cost efficiency" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cost per success by PR size" })).toHaveCount(0);
+  });
+
   test("keeps estimates apart from backed money", async ({ page }) => {
     await page.goto("/ui/cost");
     const title = "Cost per successful outcome";

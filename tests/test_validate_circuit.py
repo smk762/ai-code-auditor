@@ -197,8 +197,43 @@ def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran)
 def test_circuit_lock_stays_beside_the_state_file(tmp_path: Path) -> None:
     # pack-ai-code-auditor-bb9e04e161
     validate_circuit.record(tmp_path, "r", SHA, timed_out_run=True, timeout_s=1200)
-    assert (tmp_path / "validate_circuit.json.lock").exists()
+    lock = tmp_path / "validate_circuit.json.lock"
+    assert lock.exists() and not lock.is_symlink()
+    assert lock.resolve().parent == tmp_path.resolve()
     assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
-    from pathlib import Path
-    import auditor.validate_circuit as vc
-    assert "safe_join" in Path(vc.__file__).read_text()
+
+
+def test_circuit_lock_rejects_a_symlink_that_leaves_the_state_dir(tmp_path: Path) -> None:
+    """The lock must not follow a planted symlink out of the state directory.
+
+    A source check for the token "safe_join" passes if that word is only in a comment, and says
+    nothing about where the lock file is opened. The input is the lock path itself: a symlink at
+    ``validate_circuit.json.lock`` pointing outside the state dir. ``record`` (what the
+    validate_patch route calls) must refuse that path or replace it with a regular file inside the
+    state dir, and must not write the target.
+    """
+    from argus_cortex.fs import PathRefused
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "escaped.lock"
+    secret.write_text("untouched")
+    state = tmp_path / "state"
+    state.mkdir()
+    planted = state / "validate_circuit.json.lock"
+    planted.symlink_to(secret)
+    # A cycle id with a parent segment is a key, not a path component of the lock.
+    try:
+        validate_circuit.record(state, "../outside", SHA, timed_out_run=True, timeout_s=1200)
+    except (PathRefused, ValueError, OSError):
+        refused = True
+    else:
+        refused = False
+    assert secret.read_text() == "untouched"
+    assert not (outside / "validate_circuit.json.lock").exists()
+    assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
+    if not refused:
+        assert planted.is_file() and not planted.is_symlink()
+        assert planted.resolve().is_relative_to(state.resolve())
+    else:
+        assert planted.is_symlink()  # refusal happens before the link is replaced

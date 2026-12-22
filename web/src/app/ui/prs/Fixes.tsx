@@ -133,7 +133,7 @@ export function FixesPage() {
   const outcome = Object.hasOwn(OUTCOME, state.outcome) ? (state.outcome as Outcome) : "";
   const { data: d, error } = useApi("/audit/prs/fixes.json", { query: { days, agent: state.agent, outcome, limit: LIMIT, offset } });
   return (
-    <div className="trust" id="pr-fixes">
+    <div className="trust pr-trust" id="pr-fixes">
       <PageHead title="PR fixes" sub="sessions sent to agent PRs with red CI, a merge conflict or no review">
         <Pick label="Period" value={String(days)} onChange={(v) => set({ days: v, offset: "0" })} all={null}
           options={{ 7: null, 30: null, 90: null }} names={{ 7: "7 days", 30: "30 days", 90: "90 days" }} />

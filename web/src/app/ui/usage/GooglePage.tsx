@@ -1,6 +1,7 @@
 "use client";
 import "./usage.css";
 import type { ReactNode } from "react";
+import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
@@ -12,7 +13,7 @@ import { ago, int, money, until, when } from "@/lib/format";
 import { series } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { day, left } from "./format";
-import { MeterRow } from "./marks";
+import { MeterRow } from "@/components/marks";
 
 type Google = Json<"/audit/usage/google.json">;
 type Bill = NonNullable<Google["billing"]>;
@@ -122,7 +123,7 @@ function Limits({ live }: { live: Live }) {
   return (
     <>
       {live.limits.length > 0 && (
-        <ul className="meters" aria-label="Gemini limits">{live.limits.map((l) => {
+        <ul className="mk-meters" aria-label="Gemini limits">{live.limits.map((l) => {
           const read = l.used != null && l.limit != null;
           return (
             <li key={`${l.project}:${l.model}:${l.limit_name}`} title={l.limit_name}>
@@ -146,7 +147,7 @@ const LOW = 10; // percent left under which a window reads as a warning
 function Quotas({ rows }: { rows: Google["quotas"] }) {
   if (!rows.length) return <Empty>No quota read yet.</Empty>;
   return (
-    <ul className="meters" aria-label="Antigravity quotas">{rows.map((q) => {
+    <ul className="mk-meters" aria-label="Antigravity quotas">{rows.map((q) => {
       // what was left before the window started again says nothing about now
       const known = !q.stale && q.remaining_pct != null;
       const window = q.window === "5h" ? "5 hours" : q.window;
@@ -194,7 +195,7 @@ export function GooglePage() {
               <LiveStale g={data} />
               {data.live ? <Limits live={data.live} /> : <NotRead>No live usage read yet.</NotRead>}
             </Card>
-            <Card span={6} title="Antigravity quotas" term="quota_window" hint="What is left of each rolling window, from agy on the host."><Quotas rows={data.quotas} /></Card>
+            <Card span={6} title="Antigravity quotas" term="quota_window" hint={<>What is left of each rolling window, from agy on the host. How fast each is used: <AppLink href="/ui/usage#plan-windows">plan windows</AppLink>.</>}><Quotas rows={data.quotas} /></Card>
             <Card title="Sources" hint="ai-audit provider-usage sync reads each one on the host when it is due. A failed read leaves the last good figures here."><Sources rows={data.sources} /></Card>
           </Grid>
         </>

@@ -12,12 +12,13 @@ import { dotInterval, rankedBars } from "@/lib/charts";
 import { ago, int, money, pct, plural, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { neutral, SEQUENTIAL, status } from "@/lib/palette";
+import { neutral, packStatus, series, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { olderThan } from "../night/age";
 import { modelLabel } from "../usage/format";
-import { Axis, ceilNice, IntervalMark, MeterRow } from "../usage/marks";
+import { Axis, ceilNice, IntervalMark, MeterRow } from "@/components/marks";
 import { Estimates } from "./Estimates";
+import { SizeCards } from "./Sizes";
 import { dash, est, high, type Interval, low, Mono, type Report, usd, work, WORKS } from "./parts";
 
 const dollars = (n: number) => `$${n.toLocaleString()}`;
@@ -50,11 +51,12 @@ function Headline({ r }: { r: Report }) {
 // ── cost per successful outcome ─────────────────────────────────────────
 
 type Cell = Report["efficiency"][number];
-// the two ways to succeed share a hue; only "nothing" is waste, and takes the warning colour wherever it is drawn
+// resolved is the pack state's green, as on every page; only "nothing" is waste, and takes the warning colour wherever
+// it is drawn
 const NOTHING = status("warn");
 const OUTCOMES: Part[] = [
-  { key: "resolved", label: "Resolved", color: SEQUENTIAL[5] ?? neutral() },
-  { key: "correct_verdict", label: "Correct verdict", color: SEQUENTIAL[2] ?? neutral() },
+  { key: "resolved", label: "Resolved", color: packStatus("resolved") },
+  { key: "correct_verdict", label: "Correct verdict", color: series(6) },
   { key: "nothing", label: "Nothing", color: NOTHING },
 ];
 
@@ -411,6 +413,7 @@ export function CostPage() {
           <Headline r={r} />
           <Grid>
             <EfficiencyCard r={r} />
+            <SizeCards r={r} />
             <WasteCard w={r.waste} priced={anyPriced(r)} />
             <CausesCard w={r.waste} />
             <RulesCard rows={r.waste.rule_outcomes} />

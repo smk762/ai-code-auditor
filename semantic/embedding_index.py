@@ -32,10 +32,19 @@ def _unit_text(unit: CodeUnit) -> str:
 
 
 def _transient(exc: Exception) -> bool:
-    """Worth another attempt: no response, a timeout, a 429 or a 5xx (a 4xx would repeat itself)."""
+    """Worth another attempt: a transport/timeout failure, a 429 or a 5xx (a 4xx or local error would repeat)."""
     resp = getattr(exc, "response", None)
     if resp is None:
-        return True
+        return isinstance(
+            exc,
+            (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+                TimeoutError,
+                ConnectionError,
+            ),
+        )
     return resp.status_code == 429 or resp.status_code >= 500
 
 

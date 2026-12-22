@@ -29,7 +29,17 @@ export type Column<T> = {
 export function valueOf<T>(col: Column<T>, row: T): Cell {
   if (col.value) return col.value(row);
   const v = (row as Record<string, unknown>)[col.key];
-  return v == null || typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : String(v);
+  if (v == null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") return v;
+  // A plain object keeps its structure as JSON: String() would write "[object Object]". An array stays a comma-joined
+  // list, as the export tests pin it.
+  if (typeof v === "object" && !Array.isArray(v)) {
+    try {
+      return JSON.stringify(v);
+    } catch {
+      return String(v); // a circular object has no JSON
+    }
+  }
+  return String(v);
 }
 
 /** A cell's data as the screen shows it when the column has no `render`: nothing is a dash, never a 0. */

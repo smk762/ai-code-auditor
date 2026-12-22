@@ -1815,6 +1815,7 @@
               "packs_high",
               "packs_unverified",
               "merges_unread",
+              "merges_unproven",
               "alert"
             ],
             "title": "Kind",
@@ -4208,6 +4209,14 @@
             "title": "Efficiency By Agent",
             "type": "array"
           },
+          "efficiency_by_size": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SizeEfficiency"
+            },
+            "title": "Efficiency By Size",
+            "type": "array"
+          },
           "estimates": {
             "$ref": "#/components/schemas/Estimates"
           },
@@ -4232,6 +4241,22 @@
           "since": {
             "title": "Since",
             "type": "string"
+          },
+          "size_bands": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Size Bands",
+            "type": "array"
+          },
+          "size_by_tier": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SizeTier"
+            },
+            "title": "Size By Tier",
+            "type": "array"
           },
           "unmapped": {
             "additionalProperties": {
@@ -4513,6 +4538,52 @@
           "missing"
         ],
         "title": "CostSource",
+        "type": "object"
+      },
+      "CountedShare": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "k": {
+            "title": "K",
+            "type": "integer"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          }
+        },
+        "required": [
+          "k",
+          "n",
+          "share",
+          "interval"
+        ],
+        "title": "CountedShare",
         "type": "object"
       },
       "Counts": {
@@ -5310,6 +5381,36 @@
         "title": "Decision",
         "type": "object"
       },
+      "DecisionSpeed": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "decided_in_time": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "median_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Days"
+          }
+        },
+        "required": [
+          "days",
+          "decided_in_time",
+          "median_days"
+        ],
+        "title": "DecisionSpeed",
+        "type": "object"
+      },
       "DecisionWithdrawn": {
         "additionalProperties": false,
         "properties": {
@@ -5401,6 +5502,91 @@
           "settings"
         ],
         "title": "Defines",
+        "type": "object"
+      },
+      "DelegatedUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "handed_over": {
+            "title": "Handed Over",
+            "type": "integer"
+          },
+          "taken_confirmed": {
+            "title": "Taken Confirmed",
+            "type": "integer"
+          },
+          "taken_new_packs": {
+            "title": "Taken New Packs",
+            "type": "integer"
+          },
+          "taken_on": {
+            "title": "Taken On",
+            "type": "integer"
+          },
+          "taken_reviewed": {
+            "title": "Taken Reviewed",
+            "type": "integer"
+          },
+          "why": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Why",
+            "type": "object"
+          }
+        },
+        "required": [
+          "handed_over",
+          "why",
+          "taken_on",
+          "taken_reviewed",
+          "taken_new_packs",
+          "taken_confirmed"
+        ],
+        "title": "DelegatedUnits",
+        "type": "object"
+      },
+      "DollarsPer": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "usd",
+          "interval"
+        ],
+        "title": "DollarsPer",
         "type": "object"
       },
       "DraftPr": {
@@ -6288,6 +6474,17 @@
             "title": "Repro",
             "type": "array"
           },
+          "tests_from": {
+            "enum": [
+              "named",
+              "matched",
+              "whole_run",
+              "not_recorded",
+              ""
+            ],
+            "title": "Tests From",
+            "type": "string"
+          },
           "tool": {
             "title": "Tool",
             "type": "string"
@@ -6304,6 +6501,7 @@
           "tool",
           "at",
           "base_sha",
+          "tests_from",
           "repro",
           "others",
           "notes"
@@ -6472,6 +6670,30 @@
         "title": "Facet",
         "type": "object"
       },
+      "FactorBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "difference": {
+            "title": "Difference",
+            "type": "number"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "off": {
+            "title": "Off",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "difference",
+          "group",
+          "off"
+        ],
+        "title": "FactorBalance",
+        "type": "object"
+      },
       "Feedback": {
         "additionalProperties": false,
         "properties": {
@@ -6557,6 +6779,552 @@
           "exercises_rate"
         ],
         "title": "Fidelity",
+        "type": "object"
+      },
+      "FinderArm": {
+        "additionalProperties": false,
+        "properties": {
+          "balance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FactorBalance"
+            },
+            "title": "Balance",
+            "type": "object"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/FinderCost"
+          },
+          "delegated": {
+            "$ref": "#/components/schemas/DelegatedUnits"
+          },
+          "findings": {
+            "$ref": "#/components/schemas/FinderFindings"
+          },
+          "judged_by": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Judged By",
+            "type": "object"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "others": {
+            "$ref": "#/components/schemas/JudgedPacks"
+          },
+          "own": {
+            "$ref": "#/components/schemas/JudgedPacks"
+          },
+          "packs": {
+            "$ref": "#/components/schemas/FinderPacks"
+          },
+          "share_pct": {
+            "title": "Share Pct",
+            "type": "number"
+          },
+          "speed": {
+            "$ref": "#/components/schemas/DecisionSpeed"
+          },
+          "units": {
+            "$ref": "#/components/schemas/FinderUnits"
+          }
+        },
+        "required": [
+          "model",
+          "share_pct",
+          "units",
+          "delegated",
+          "findings",
+          "packs",
+          "cost",
+          "speed",
+          "judged_by",
+          "own",
+          "others",
+          "balance"
+        ],
+        "title": "FinderArm",
+        "type": "object"
+      },
+      "FinderCost": {
+        "additionalProperties": false,
+        "properties": {
+          "per_confirmed": {
+            "$ref": "#/components/schemas/DollarsPer"
+          },
+          "per_finding": {
+            "$ref": "#/components/schemas/DollarsPer"
+          },
+          "per_unit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Unit"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "usd",
+          "per_unit",
+          "per_finding",
+          "per_confirmed"
+        ],
+        "title": "FinderCost",
+        "type": "object"
+      },
+      "FinderFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "per_100_units": {
+            "$ref": "#/components/schemas/PerHundred"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "by_severity",
+          "per_100_units"
+        ],
+        "title": "FinderFindings",
+        "type": "object"
+      },
+      "FinderMeasure": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A"
+          },
+          "b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B"
+          },
+          "covers": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers"
+          },
+          "detectable": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detectable"
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "n_a": {
+            "title": "N A",
+            "type": "integer"
+          },
+          "n_b": {
+            "title": "N B",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "better",
+              "worse",
+              "not_enough_data"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "a",
+          "b",
+          "n_a",
+          "n_b",
+          "gap",
+          "interval",
+          "detectable",
+          "covers",
+          "why"
+        ],
+        "title": "FinderMeasure",
+        "type": "object"
+      },
+      "FinderPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "confirmed_medium_up": {
+            "title": "Confirmed Medium Up",
+            "type": "integer"
+          },
+          "confirmed_per_100_units": {
+            "$ref": "#/components/schemas/PerHundred"
+          },
+          "confirmed_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "decided_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "false_positive": {
+            "title": "False Positive",
+            "type": "integer"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "no_verdict": {
+            "title": "No Verdict",
+            "type": "integer"
+          },
+          "undecided": {
+            "title": "Undecided",
+            "type": "integer"
+          },
+          "wrong": {
+            "title": "Wrong",
+            "type": "integer"
+          },
+          "wrong_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          }
+        },
+        "required": [
+          "new",
+          "confirmed",
+          "fixed",
+          "wrong",
+          "no_verdict",
+          "undecided",
+          "false_positive",
+          "confirmed_medium_up",
+          "decided_share",
+          "confirmed_share",
+          "wrong_share",
+          "confirmed_per_100_units"
+        ],
+        "title": "FinderPacks",
+        "type": "object"
+      },
+      "FinderPair": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "title": "A",
+            "type": "string"
+          },
+          "adjusted_for": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Adjusted For",
+            "type": "array"
+          },
+          "b": {
+            "title": "B",
+            "type": "string"
+          },
+          "measures": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FinderMeasure"
+            },
+            "title": "Measures",
+            "type": "object"
+          },
+          "nights": {
+            "$ref": "#/components/schemas/SharedNights"
+          },
+          "verdict": {
+            "enum": [
+              "better",
+              "worse",
+              "not_enough_data"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "adjusted_for",
+          "nights",
+          "measures",
+          "verdict"
+        ],
+        "title": "FinderPair",
+        "type": "object"
+      },
+      "FinderSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_repos": {
+            "title": "Closed Repos",
+            "type": "number"
+          },
+          "not_matched": {
+            "title": "Not Matched",
+            "type": "number"
+          },
+          "own": {
+            "title": "Own",
+            "type": "number"
+          },
+          "reviewed_again": {
+            "title": "Reviewed Again",
+            "type": "number"
+          },
+          "taken_on": {
+            "title": "Taken On",
+            "type": "number"
+          }
+        },
+        "required": [
+          "own",
+          "taken_on",
+          "closed_repos",
+          "reviewed_again",
+          "not_matched"
+        ],
+        "title": "FinderSpend",
+        "type": "object"
+      },
+      "FinderUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "asked_again": {
+            "title": "Asked Again",
+            "type": "integer"
+          },
+          "closed_left_out": {
+            "title": "Closed Left Out",
+            "type": "integer"
+          },
+          "dealt": {
+            "title": "Dealt",
+            "type": "integer"
+          },
+          "deferred_ever": {
+            "title": "Deferred Ever",
+            "type": "integer"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "nights_deferred": {
+            "title": "Nights Deferred",
+            "type": "integer"
+          },
+          "not_reviewed": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Not Reviewed",
+            "type": "object"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "integer"
+          },
+          "reviewed_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "why": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Why",
+            "type": "object"
+          }
+        },
+        "required": [
+          "dealt",
+          "closed_left_out",
+          "nights",
+          "reviewed",
+          "reviewed_share",
+          "not_reviewed",
+          "deferred_ever",
+          "asked_again",
+          "nights_deferred",
+          "why"
+        ],
+        "title": "FinderUnits",
+        "type": "object"
+      },
+      "Finders": {
+        "additionalProperties": false,
+        "properties": {
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/FinderArm"
+            },
+            "title": "Arms",
+            "type": "array"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "hunt": {
+            "$ref": "#/components/schemas/HuntTurns"
+          },
+          "limits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "measures": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Measures",
+            "type": "object"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "mix": {
+            "title": "Mix",
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/FinderPair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/FinderSpend"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "mix",
+          "from",
+          "to",
+          "missing",
+          "arms",
+          "spend",
+          "pairs",
+          "measures",
+          "hunt",
+          "limits"
+        ],
+        "title": "Finders",
         "type": "object"
       },
       "FindingDetail": {
@@ -9346,6 +10114,28 @@
         "title": "HourSpend",
         "type": "object"
       },
+      "HuntTurns": {
+        "additionalProperties": false,
+        "properties": {
+          "tasks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Tasks",
+            "type": "object"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tasks",
+          "text"
+        ],
+        "title": "HuntTurns",
+        "type": "object"
+      },
       "IdentityRule": {
         "additionalProperties": false,
         "properties": {
@@ -9710,6 +10500,30 @@
           "rotate_grace_hours"
         ],
         "title": "IssueChoices",
+        "type": "object"
+      },
+      "JudgedPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "wrong": {
+            "title": "Wrong",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "confirmed",
+          "fixed",
+          "wrong"
+        ],
+        "title": "JudgedPacks",
         "type": "object"
       },
       "Jump": {
@@ -13196,6 +14010,35 @@
         "title": "NoHistory",
         "type": "object"
       },
+      "NoProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "no_reading",
+              "not_reported",
+              "reset_since_reading",
+              "stale",
+              "no_reset_time",
+              "too_few_readings",
+              "span_too_short",
+              "spent"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "text"
+        ],
+        "title": "NoProjection",
+        "type": "object"
+      },
       "NotCounted": {
         "additionalProperties": false,
         "properties": {
@@ -14640,6 +15483,47 @@
         "title": "Patterns",
         "type": "object"
       },
+      "PerHundred": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          }
+        },
+        "required": [
+          "n",
+          "rate",
+          "interval"
+        ],
+        "title": "PerHundred",
+        "type": "object"
+      },
       "Persistence": {
         "additionalProperties": false,
         "properties": {
@@ -14805,6 +15689,212 @@
           "score"
         ],
         "title": "PlanStep",
+        "type": "object"
+      },
+      "PlanWindow": {
+        "additionalProperties": false,
+        "description": "A figure that was never read, or that a reset has made meaningless, is null, never 0.",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "left_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Pct"
+          },
+          "no_projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NoProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowRecent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "resets_in_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets In Hours"
+          },
+          "so_far": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowSoFar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "used_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Pct"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "spare",
+                  "on_track",
+                  "running_out",
+                  "spent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          },
+          "window_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Hours"
+          },
+          "window_left_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Left Pct"
+          }
+        },
+        "required": [
+          "provider",
+          "group",
+          "window",
+          "window_hours",
+          "used_pct",
+          "left_pct",
+          "resets_at",
+          "resets_in_hours",
+          "window_left_pct",
+          "stale",
+          "reading",
+          "so_far",
+          "recent",
+          "projection",
+          "no_projection",
+          "verdict",
+          "summary"
+        ],
+        "title": "PlanWindow",
+        "type": "object"
+      },
+      "PlanWindows": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/WindowRules"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/PlanWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "rules",
+          "windows"
+        ],
+        "title": "PlanWindows",
         "type": "object"
       },
       "PolicyMerge": {
@@ -15226,6 +16316,37 @@
         "title": "PrDep",
         "type": "object"
       },
+      "PrFactsProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "problem": {
+            "title": "Problem",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          }
+        },
+        "required": [
+          "repo",
+          "problem",
+          "count"
+        ],
+        "title": "PrFactsProblem",
+        "type": "object"
+      },
       "PrFix": {
         "additionalProperties": false,
         "properties": {
@@ -15461,6 +16582,111 @@
         "title": "PrLink",
         "type": "object"
       },
+      "PrMatched": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "shared_sessions": {
+            "title": "Shared Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions",
+          "shared_sessions"
+        ],
+        "title": "PrMatched",
+        "type": "object"
+      },
+      "PrMean": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "prs"
+        ],
+        "title": "PrMean",
+        "type": "object"
+      },
+      "PrOutside": {
+        "additionalProperties": false,
+        "description": "The PRs of every repo the auditor doesn't cover, in one line and never named.",
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "label",
+          "prs",
+          "shared_usd",
+          "shared_est_usd"
+        ],
+        "title": "PrOutside",
+        "type": "object"
+      },
       "PrReport": {
         "additionalProperties": false,
         "properties": {
@@ -15579,6 +16805,107 @@
         "title": "PrReport",
         "type": "object"
       },
+      "PrSpend": {
+        "additionalProperties": false,
+        "description": "``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them.",
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd"
+        ],
+        "title": "PrSpend",
+        "type": "object"
+      },
+      "PrSpendSessions": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions"
+        ],
+        "title": "PrSpendSessions",
+        "type": "object"
+      },
+      "PrSpendState": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "merged",
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "state",
+          "prs",
+          "shared_usd",
+          "shared_est_usd"
+        ],
+        "title": "PrSpendState",
+        "type": "object"
+      },
       "PrStateCounts": {
         "additionalProperties": false,
         "properties": {
@@ -15626,6 +16953,411 @@
           "cycles"
         ],
         "title": "PrStateCounts",
+        "type": "object"
+      },
+      "PrTokens": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_read": {
+            "title": "Cache Read",
+            "type": "integer"
+          },
+          "cache_write": {
+            "title": "Cache Write",
+            "type": "integer"
+          },
+          "input": {
+            "title": "Input",
+            "type": "integer"
+          },
+          "output": {
+            "title": "Output",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cache_write",
+          "cache_read"
+        ],
+        "title": "PrTokens",
+        "type": "object"
+      },
+      "PrUnmatched": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/PrUnmatchedReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions",
+          "reasons"
+        ],
+        "title": "PrUnmatched",
+        "type": "object"
+      },
+      "PrUnmatchedReason": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "reason": {
+            "enum": [
+              "no_pr",
+              "only_linked",
+              "made_elsewhere",
+              "not_logged",
+              "server_job"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "source": {
+            "enum": [
+              "interactive",
+              "loop",
+              "other"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "reason",
+          "source",
+          "why",
+          "sessions"
+        ],
+        "title": "PrUnmatchedReason",
+        "type": "object"
+      },
+      "PrUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_sessions": {
+            "title": "Shared Sessions",
+            "type": "integer"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PrSpend"
+            },
+            "propertyNames": {
+              "enum": [
+                "interactive",
+                "loop"
+              ]
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "state": {
+            "enum": [
+              "merged",
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "url",
+          "state",
+          "base",
+          "created_at",
+          "merged_at",
+          "shared_usd",
+          "shared_est_usd",
+          "sessions",
+          "shared_sessions",
+          "sources"
+        ],
+        "title": "PrUsage",
+        "type": "object"
+      },
+      "PrUsageRecords": {
+        "additionalProperties": false,
+        "properties": {
+          "credits_refused": {
+            "title": "Credits Refused",
+            "type": "integer"
+          },
+          "facts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts At"
+          },
+          "facts_problems": {
+            "items": {
+              "$ref": "#/components/schemas/PrFactsProblem"
+            },
+            "title": "Facts Problems",
+            "type": "array"
+          },
+          "in_both_records": {
+            "title": "In Both Records",
+            "type": "integer"
+          },
+          "interactive": {
+            "enum": [
+              "read",
+              "missing",
+              "unreadable"
+            ],
+            "title": "Interactive",
+            "type": "string"
+          },
+          "interactive_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interactive From"
+          },
+          "ledger": {
+            "enum": [
+              "read",
+              "unreadable"
+            ],
+            "title": "Ledger",
+            "type": "string"
+          },
+          "unpriced_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unpriced Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "interactive",
+          "ledger",
+          "interactive_from",
+          "in_both_records",
+          "credits_refused",
+          "unpriced_models",
+          "facts_at",
+          "facts_problems"
+        ],
+        "title": "PrUsageRecords",
+        "type": "object"
+      },
+      "PrUsageReport": {
+        "additionalProperties": false,
+        "properties": {
+          "by_state": {
+            "items": {
+              "$ref": "#/components/schemas/PrSpendState"
+            },
+            "title": "By State",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "matched": {
+            "$ref": "#/components/schemas/PrMatched"
+          },
+          "merged_in_window": {
+            "title": "Merged In Window",
+            "type": "integer"
+          },
+          "merged_without_usage": {
+            "title": "Merged Without Usage",
+            "type": "integer"
+          },
+          "outside": {
+            "$ref": "#/components/schemas/PrOutside"
+          },
+          "per_merged_pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrMean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/PrUsage"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "prs_total": {
+            "title": "Prs Total",
+            "type": "integer"
+          },
+          "records": {
+            "$ref": "#/components/schemas/PrUsageRecords"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/PrSpendSessions"
+          },
+          "unmatched": {
+            "$ref": "#/components/schemas/PrUnmatched"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "since",
+          "until",
+          "rule",
+          "records",
+          "total",
+          "matched",
+          "by_state",
+          "per_merged_pr",
+          "unmatched",
+          "merged_in_window",
+          "merged_without_usage",
+          "outside",
+          "prs_total",
+          "prs"
+        ],
+        "title": "PrUsageReport",
         "type": "object"
       },
       "Precision": {
@@ -18813,6 +20545,133 @@
         "title": "ReviewPack",
         "type": "object"
       },
+      "ReviewRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "fix_head": {
+            "title": "Fix Head",
+            "type": "string"
+          },
+          "fixed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          },
+          "marked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marked"
+          },
+          "outcome": {
+            "enum": [
+              "corrected",
+              "marked",
+              "reviewed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pr": {
+            "title": "Pr",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          },
+          "same_agent": {
+            "title": "Same Agent",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "repo",
+          "pr",
+          "head",
+          "fix_head",
+          "reviewer",
+          "author",
+          "same_agent",
+          "level",
+          "source",
+          "outcome",
+          "marked",
+          "findings",
+          "fixed"
+        ],
+        "title": "ReviewRecord",
+        "type": "object"
+      },
+      "ReviewRecords": {
+        "additionalProperties": false,
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total"
+        ],
+        "title": "ReviewRecords",
+        "type": "object"
+      },
       "Row": {
         "additionalProperties": false,
         "description": "One queued item without its evidence: what ``?index=1`` lists. ``label`` is \"\" until someone gives one.",
@@ -20369,6 +22228,30 @@
         "title": "Setting",
         "type": "object"
       },
+      "SharedNights": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "title": "A",
+            "type": "integer"
+          },
+          "b": {
+            "title": "B",
+            "type": "integer"
+          },
+          "shared": {
+            "title": "Shared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "shared"
+        ],
+        "title": "SharedNights",
+        "type": "object"
+      },
       "Sighting": {
         "additionalProperties": false,
         "description": "``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone.",
@@ -20730,6 +22613,329 @@
           "k"
         ],
         "title": "SimilarQuery",
+        "type": "object"
+      },
+      "SizeEfficiency": {
+        "additionalProperties": false,
+        "description": "Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band.",
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "correct_verdict": {
+            "title": "Correct Verdict",
+            "type": "integer"
+          },
+          "estimate_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Per Success"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "mean_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Usd"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "nothing": {
+            "title": "Nothing",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "priced_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priced Share"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "resolved_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Share"
+          },
+          "size_band": {
+            "title": "Size Band",
+            "type": "string"
+          },
+          "success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Interval"
+          },
+          "success_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Share"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          },
+          "tokens_per_success": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Per Success"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          },
+          "usd_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success"
+          },
+          "usd_per_success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success Interval"
+          }
+        },
+        "required": [
+          "action_type",
+          "model",
+          "tier",
+          "n",
+          "resolved",
+          "correct_verdict",
+          "nothing",
+          "success_share",
+          "success_interval",
+          "resolved_share",
+          "priced",
+          "priced_share",
+          "usd",
+          "mean_usd",
+          "usd_per_success",
+          "usd_per_success_interval",
+          "tokens_in",
+          "tokens_out",
+          "tokens_per_success",
+          "usd_estimate",
+          "estimated",
+          "estimate_per_success",
+          "size_band"
+        ],
+        "title": "SizeEfficiency",
+        "type": "object"
+      },
+      "SizeTier": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "bands": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Bands",
+            "type": "object"
+          },
+          "median_added": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Added"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "p90_added": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90 Added"
+          },
+          "sized": {
+            "title": "Sized",
+            "type": "integer"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "with_pr": {
+            "title": "With Pr",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action_type",
+          "tier",
+          "n",
+          "with_pr",
+          "sized",
+          "bands",
+          "median_added",
+          "p90_added"
+        ],
+        "title": "SizeTier",
         "type": "object"
       },
       "Skipped": {
@@ -25578,6 +27784,341 @@
         "title": "WikiSearch",
         "type": "object"
       },
+      "WindowCheck": {
+        "additionalProperties": false,
+        "description": "The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against.",
+        "properties": {
+          "agrees": {
+            "title": "Agrees",
+            "type": "boolean"
+          },
+          "projected_used_pct": {
+            "title": "Projected Used Pct",
+            "type": "number"
+          },
+          "runs_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out At"
+          },
+          "verdict": {
+            "enum": [
+              "spare",
+              "on_track",
+              "running_out"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "projected_used_pct",
+          "runs_out_at",
+          "verdict",
+          "agrees"
+        ],
+        "title": "WindowCheck",
+        "type": "object"
+      },
+      "WindowProjection": {
+        "additionalProperties": false,
+        "description": "The recent rate carried from the last reading to the reset.",
+        "properties": {
+          "at_so_far_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "basis": {
+            "const": "recent",
+            "title": "Basis",
+            "type": "string"
+          },
+          "hours_to_reset": {
+            "title": "Hours To Reset",
+            "type": "number"
+          },
+          "projected_used_pct": {
+            "title": "Projected Used Pct",
+            "type": "number"
+          },
+          "runs_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out At"
+          },
+          "runs_out_hours_before_reset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out Hours Before Reset"
+          },
+          "spare_pct": {
+            "title": "Spare Pct",
+            "type": "number"
+          },
+          "use_all_pct_per_hour": {
+            "title": "Use All Pct Per Hour",
+            "type": "number"
+          }
+        },
+        "required": [
+          "basis",
+          "hours_to_reset",
+          "projected_used_pct",
+          "spare_pct",
+          "use_all_pct_per_hour",
+          "runs_out_at",
+          "runs_out_hours_before_reset",
+          "at_so_far_rate"
+        ],
+        "title": "WindowProjection",
+        "type": "object"
+      },
+      "WindowReading": {
+        "additionalProperties": false,
+        "properties": {
+          "age_minutes": {
+            "title": "Age Minutes",
+            "type": "number"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "source": {
+            "enum": [
+              "collector",
+              "person"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "used_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Pct"
+          }
+        },
+        "required": [
+          "used_pct",
+          "resets_at",
+          "read_at",
+          "age_minutes",
+          "source",
+          "note"
+        ],
+        "title": "WindowReading",
+        "type": "object"
+      },
+      "WindowRecent": {
+        "additionalProperties": false,
+        "description": "The rate between the first and last reading of the period, and what it was worked out from. ``pct_per_hour``\nis null, with ``reason``, below ``min_readings`` readings or ``min_span_hours`` between them.",
+        "properties": {
+          "min_readings": {
+            "title": "Min Readings",
+            "type": "integer"
+          },
+          "min_span_hours": {
+            "title": "Min Span Hours",
+            "type": "number"
+          },
+          "pct_per_hour": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pct Per Hour"
+          },
+          "period_hours": {
+            "title": "Period Hours",
+            "type": "number"
+          },
+          "readings": {
+            "title": "Readings",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "span_hours": {
+            "title": "Span Hours",
+            "type": "number"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          },
+          "used_from_pct": {
+            "title": "Used From Pct",
+            "type": "number"
+          },
+          "used_to_pct": {
+            "title": "Used To Pct",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pct_per_hour",
+          "readings",
+          "span_hours",
+          "since",
+          "until",
+          "used_from_pct",
+          "used_to_pct",
+          "period_hours",
+          "min_readings",
+          "min_span_hours",
+          "reason"
+        ],
+        "title": "WindowRecent",
+        "type": "object"
+      },
+      "WindowRules": {
+        "additionalProperties": false,
+        "properties": {
+          "min_readings": {
+            "title": "Min Readings",
+            "type": "integer"
+          },
+          "min_span_hours": {
+            "title": "Min Span Hours",
+            "type": "number"
+          },
+          "min_span_share": {
+            "title": "Min Span Share",
+            "type": "number"
+          },
+          "recent_hours": {
+            "title": "Recent Hours",
+            "type": "number"
+          },
+          "spare_below_pct": {
+            "title": "Spare Below Pct",
+            "type": "number"
+          },
+          "stale_after_minutes": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Stale After Minutes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "min_readings",
+          "min_span_share",
+          "min_span_hours",
+          "recent_hours",
+          "spare_below_pct",
+          "stale_after_minutes"
+        ],
+        "title": "WindowRules",
+        "type": "object"
+      },
+      "WindowSoFar": {
+        "additionalProperties": false,
+        "description": "Used % per hour since the window began (its reset time minus its length), up to the reading.",
+        "properties": {
+          "elapsed_hours": {
+            "title": "Elapsed Hours",
+            "type": "number"
+          },
+          "pct_per_hour": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pct Per Hour"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pct_per_hour",
+          "started_at",
+          "elapsed_hours",
+          "reason"
+        ],
+        "title": "WindowSoFar",
+        "type": "object"
+      },
       "WorkHistory": {
         "additionalProperties": false,
         "properties": {
@@ -27516,7 +30057,7 @@
     },
     "/audit/alerts.json": {
       "get": {
-        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth.",
+        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only\nto a person's credential.",
         "operationId": "get_alerts_audit_alerts_json_get",
         "responses": {
           "200": {
@@ -28614,6 +31155,52 @@
           }
         },
         "summary": "Get Cost Efficiency Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cost/prs.json": {
+      "get": {
+        "description": "What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the\ninteractive and loop sessions that worked on it, with what no PR accounts for by reason\n(``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the\necosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.\nServes the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:\n``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.",
+        "operationId": "get_cost_prs_json_audit_cost_prs_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrUsageReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cost Prs Json",
         "tags": [
           "ui"
         ]
@@ -30622,6 +33209,149 @@
         ]
       }
     },
+    "/audit/prs/reviewed/handoff": {
+      "get": {
+        "description": "The instruction for recording a review of one PR: what a page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the reviewing agent's own token.",
+        "operationId": "get_reviewed_handoff_audit_prs_reviewed_handoff_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pr",
+            "required": true,
+            "schema": {
+              "maximum": 100000000,
+              "minimum": 1,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reviewed Handoff",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/reviews.json": {
+      "get": {
+        "description": "Who reviewed or corrected a PR, newest first: the reviewing agent, the level, the commit it read, the commit\nholding its fixes, and the agent that opened the PR. Counts only, never a finding's words. Read-only, no auth,\nno forge call. Information only: nothing decides by it.",
+        "operationId": "get_review_records_audit_prs_reviews_json_get",
+        "parameters": [
+          {
+            "description": "omit: every repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: every repo",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "0: every PR",
+            "in": "query",
+            "name": "pr",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "0: every PR",
+              "maximum": 100000000,
+              "minimum": 0,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewRecords"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Review Records",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/recurrence-labels": {
       "post": {
         "description": "Save one hand label to ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` (outside git), with its time.",
@@ -31530,6 +34260,28 @@
         ]
       }
     },
+    "/audit/trust/finders.json": {
+      "get": {
+        "description": "What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units\nreviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of\nmodels better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored.",
+        "operationId": "get_trust_finders_json_audit_trust_finders_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finders"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Trust Finders Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/trust/flow.json": {
       "get": {
         "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;\n``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).\n404 before the first stored record; 500 when the autonomy config is invalid.",
@@ -32353,6 +35105,28 @@
           }
         },
         "summary": "Get Usage Models",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/windows.json": {
+      "get": {
+        "description": "Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the\nrecent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,\nor why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything.",
+        "operationId": "get_usage_windows_audit_usage_windows_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanWindows"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Windows",
         "tags": [
           "ui"
         ]

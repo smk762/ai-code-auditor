@@ -10,7 +10,7 @@ export function Confirm({ ask, close }: { ask: Ask | null; close: () => void }) 
   if (!ask) return null;
   const done = (run?: () => void) => { dialog.current?.close(); close(); run?.(); };
   return (
-    <dialog ref={dialog} className="ui-auth confirm" aria-labelledby="confirm-title" onCancel={(e) => { e.preventDefault(); done(); }}>
+    <dialog ref={dialog} className="ui-auth agents-confirm" aria-labelledby="confirm-title" onCancel={(e) => { e.preventDefault(); done(); }}>
       <h2 id="confirm-title">{ask.title}</h2>
       <p>{ask.body}</p>
       <details className="commands"><summary>The same from a shell</summary>{ask.lines.map((l) => <p key={l}><code>{l}</code></p>)}</details>

@@ -109,7 +109,7 @@ def test_cancel_after_clean_exit_still_records_completed(monkeypatch: pytest.Mon
         def terminate(self):  # on a process that already exited: a no-op
             pass
 
-        def communicate(self):
+        def communicate(self, timeout=None):
             self.returncode = 0
             # the operator's cancel lands after the pipeline exited, before the slot is cleared
             audit_api._db_finish_run_cancelled(run_id, "Cancelled by operator.")
@@ -119,7 +119,7 @@ def test_cancel_after_clean_exit_still_records_completed(monkeypatch: pytest.Mon
     monkeypatch.setattr(audit_api.subprocess, "Popen", lambda *a, **k: Proc())
     audit_api._cancel_event.clear()
     try:
-        audit_api._run_pipeline(run_id)
+        audit_api._run_pipeline(run_id, 8.0)
     finally:
         audit_api._cancel_event.clear()
     assert audit_api._db_get_run(run_id)["status"] == "completed"

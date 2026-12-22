@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from auditor.contracts import CodeUnit
-from auditor.outside_models import PublicScope
+from auditor.public_scope import PublicScope
 
 ROOT = Path(__file__).resolve().parents[1]
 

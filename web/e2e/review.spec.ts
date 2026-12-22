@@ -81,7 +81,7 @@ test.describe("Overview", () => {
     api.answer("/audit/trust/history.json", { status: 500, json: { detail: "down" } });
     await page.goto("/");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
-    await expect(page.getByRole("img", { name: /^open 12, claimed 1/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^to do 12, in flight 1, unverified 3/ })).toBeVisible();
     await expect(page.locator("main canvas")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "View data" })).toHaveCount(0);
   });
@@ -147,7 +147,7 @@ test.describe("Repos", () => {
     await expect(card.getByRole("img", { name: /^Share of resolved packs that were waived, per readiness level: 1 · Runnable — of 20 \(too few to read\); 2 · Documented 20\.0% of 20/ })).toBeVisible();
     await expect(card.getByRole("img", { name: /^Share of judged packs left unverified/ })).toContainText("13.0% of 23");
     await expect(card).toContainText("Grey: fewer than 10 judged packs");
-    await expect(card.locator(".rates [data-few]")).toHaveCount(4);
+    await expect(card.locator(".repo-rates [data-few]")).toHaveCount(4);
     await card.getByRole("button", { name: "About waived" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "the share resolved on a waiver" })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -173,7 +173,7 @@ test.describe("Repos", () => {
     await page.goto("/ui/repos?q=forge");
     const row = rows(page).first();
     await expect(row.getByRole("img", { name: "To do 6, In flight 1, Unverified 2" })).toBeVisible();
-    await expect(row.getByRole("img", { name: "Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "High+ 2, Medium and lower 8: Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
     await expect(row.getByRole("img", { name: "Level 3 of 4: Tested" })).toBeVisible();
     await expect(row.getByRole("img", { name: "2 of 2 ready to run tests" })).toBeVisible();
     await expect(row.getByRole("link", { name: "2 high+" })).toHaveAttribute("href", "/ui/work?repo=forge&severity=CRITICAL%2CHIGH&show=todo");

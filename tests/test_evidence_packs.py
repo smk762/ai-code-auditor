@@ -51,6 +51,22 @@ def test_python_repro_through_a_symlinked_tree(tmp_path: Path, host_python) -> N
     assert res.repro == ["svc/tests/test_calc.py::test_add"], res.notes
 
 
+@pytest.mark.parametrize("repro, name", [("python_repro", "test_calc.py"), ("node_repro", "calc.test.ts")])
+def test_a_patch_test_path_that_leads_out_of_the_tree_is_refused(tmp_path: Path, host_python, repro, name) -> None:
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, BASE)
+    _write(patched, {**BASE, f"svc/tests/{name}": "x\n"})
+    _write(tmp_path, {f"outside/{name}": "x\n"})
+    (patched / "svc/tests" / name).unlink()
+    (patched / "svc/tests" / name).symlink_to(tmp_path / "outside" / name)
+    tests = [f"../outside/{name}", str(tmp_path / "outside" / name), f"svc/tests/{name}"]
+    res = getattr(evidence, repro)(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "c")
+    outside, absolute = "test path: is outside its root", "test path: must be relative"
+    assert res.notes == [f"{t}: {why}, not run" for t, why in zip(tests, (outside, absolute, outside), strict=True)]
+    assert not res.repro and not res.patched and not res.tool
+    assert not (tmp_path / "repro_base").exists()  # nothing was copied or run
+
+
 def test_node_repro_skips_a_test_outside_its_project_with_a_note(tmp_path: Path, monkeypatch) -> None:  # 0ce5198c62
     pkg = json.dumps({"name": "w", "version": "1.0.0", "scripts": {"test": "vitest run"}})
     files = {"web/package.json": pkg, "web/package-lock.json": "{}", "web/src/sum.ts": "x\n"}

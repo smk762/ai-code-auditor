@@ -49,7 +49,7 @@ export function Recurrences({ of: d, error, offset, go }: { of: Activity; error:
       <div className="table-wrap" id="recur">
         <table>
           <thead><tr>
-            <Th info="Regressed: a fix that didn't hold. Disputed: the pack was closed without a patch as already handled and the scanner still reports it, or the re-report was itself closed wontfix.">Kind</Th>
+            <Th info="Regressed: a fix that didn't hold. Reverted: the fix was itself reverted, and the issue was reported again after that. Disputed: the pack was closed without a patch as already handled and the scanner still reports it, or the re-report was itself closed wontfix.">Kind</Th>
             <Th>Repo</Th><Th>Resolved pack</Th><Th term="came_back">Came back as</Th><Th>Resolved</Th>
           </tr></thead>
           <tbody>

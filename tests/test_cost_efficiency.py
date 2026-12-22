@@ -19,6 +19,7 @@ from auditor.cost_efficiency import Work
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 SINCE = NOW - timedelta(days=30)
 OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+MEDIUM_MODEL = "claude-sonnet-5-6"  # pack_loop.TIER_MODEL["MEDIUM"]: the model MEDIUM is routed to
 RULE = "trailofbits.python.pickles-in-pytorch.pickles-in-pytorch"
 
 
@@ -208,19 +209,23 @@ def test_an_estimate_is_never_backed_money_and_never_in_a_verdict(monkeypatch) -
 def test_an_underpowered_cell_says_insufficient_with_the_n_it_needs() -> None:
     need = cost_efficiency.n_needed(0.5)
     assert 380 <= need <= 400  # two proportions, 10 points apart around 50%, 5% two-sided, 80% power
-    work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=SONNET) for i in range(20)),
+    work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=MEDIUM_MODEL) for i in range(20)),
                   *(_session(100 + i, pid=f"b{i}", after="open") for i in range(20))],
                  index=_index(**{f"a{i}": "resolved" for i in range(20)}, **{f"b{i}": "open" for i in range(20)}))
-    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"]
-    assert (cell["cheaper"], cell["dearer"], cell["design"]) == (SONNET, OPUS, "observational")
+    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"
+               and (c["cheaper"], c["dearer"]) == (MEDIUM_MODEL, OPUS)]
+    assert cell["design"] == "observational"
     assert cell["cheaper_side"]["success_share"] == 1.0 and cell["dearer_side"]["success_share"] == 0.0
     assert cell["verdict"].startswith("insufficient (n=20 vs 20, need ")  # 100% vs 0% on 20 each is still too few
     assert cell["success_diff_interval"] is None
     # every tier the loop routes to two models has a cell even with no data at all
     low = [c for c in cost_efficiency.cheaper_model_cells([]) if c["tier"] == "LOW"]
-    assert {(c["cheaper"], c["dearer"]) for c in low} == {(HAIKU, SONNET)}
-    assert low[0]["design"] == f"randomised ({TRIAL}, pack-id hash)"
-    assert low[0]["verdict"].startswith("insufficient (n=0 vs 0")
+    by_pair = {(c["cheaper"], c["dearer"]): c for c in low}
+    opus = "claude-opus-5-6"  # its 20% of LOW is a comparison of its own, so its pairs are observational
+    assert set(by_pair) == {(HAIKU, SONNET), (HAIKU, opus), (SONNET, opus)}
+    assert by_pair[HAIKU, SONNET]["design"] == f"randomised ({TRIAL}, pack-id hash)"
+    assert by_pair[HAIKU, opus]["design"] == "observational"
+    assert all(c["verdict"].startswith("insufficient (n=0 vs 0") for c in low)
 
 
 TRIAL = "low-haiku-vs-sonnet-1"
@@ -326,9 +331,9 @@ def test_a_rule_worked_again_after_a_sibling_wontfix_is_listed() -> None:
 # ── isolation, API ───────────────────────────────────────────────────────────
 
 FORBIDDEN_DIRECT = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                    "provider_credit", "harness_spend", "spend_ledger")
+                    "provider_credit", "harness_spend", "spend_ledger", "pr_usage", "session_usage")
 FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                      "provider_credit")
+                      "provider_credit", "pr_usage", "session_usage")
 
 
 def _prefixes(parts: tuple[str, ...]) -> set[str]:
@@ -708,3 +713,52 @@ def test_ci_fix_records_do_not_inherit_loop_session_run_log_cost() -> None:
     assert by["ci_fix:s2"].usd_estimate is None
     assert sum(w.usd or 0 for w in work) == pytest.approx(0.9 + 0.15 + 0.20 + 0.05)
 
+
+
+def test_a_session_carries_its_prs_size_band_and_the_report_splits_cost_by_it(tmp_path: Path) -> None:
+    """A session that names a PR carries the cached own hand-written lines of that PR (auditor/pr_sizes.py) and
+    their band; cost per success is shown per band, tiers pooled, beside how each tier spreads over the bands. A
+    session with no PR, or one not sized yet, has no band."""
+    u1, u2, u3 = (f"https://github.com/o/r/pull/{n}" for n in (1, 2, 3))
+    recs = [_session(1, pid="p1", after="resolved", tier="LOW"), _session(2, pid="p2", after="open", tier="LOW"),
+            _session(3, pid="p3", after="resolved", tier="HIGH"),
+            _rec(id="ci_fix:c1", at=NOW.isoformat(timespec="seconds"), action_type="ci_fix", source="ci_log",
+                 session_id="c1", pack_id="p1", repo="r", tier="LOW", model=OPUS, outcome="pushed", success=True,
+                 usd=0.1, cost_basis="ledger", billing="api")]
+    loop = [_row(1, pid="p1", pr=u1), _row(2, pid="p2"), _row(3, pid="p3", pr=u3)]
+    sizes = {u1: {"added": 12}, u2: {"added": 640}}  # u3 isn't sized yet
+    rep = cost_efficiency.build(recs, loop_runs=loop, index=_index(p1="resolved", p2="open", p3="resolved"),
+                                feedback={}, excluded_rules=[], since=SINCE, until=NOW, ci_urls={"c1": u2},
+                                sizes=sizes)
+    by = {(r["action_type"], r["size_band"]): r for r in rep["efficiency_by_size"]}
+    assert set(by) == {("session", "<20"), ("ci_fix", "500-999")}
+    assert by[("session", "<20")]["tier"] is None and by[("session", "<20")]["n"] == 1
+    tiers = {(r["action_type"], r["tier"]): r for r in rep["size_by_tier"]}
+    low = tiers[("session", "LOW")]
+    assert (low["n"], low["with_pr"], low["sized"], low["bands"]["<20"], low["median_added"]) == (2, 1, 1, 1, 12)
+    assert (tiers[("session", "HIGH")]["with_pr"], tiers[("session", "HIGH")]["sized"]) == (1, 0)
+    assert rep["size_bands"][0] == "<20" and "by the PR's own hand-written added lines" in cost_efficiency.render(rep)
+    from auditor.api_models.spend import CostReport
+
+    CostReport.model_validate({**rep, "generated_at": NOW.isoformat(), "window_days": 30, "ledger_readable": True,
+                               "unmapped": {}})
+    old = {k: v for k, v in rep.items() if k not in ("size_bands", "efficiency_by_size", "size_by_tier")}
+    CostReport.model_validate({**old, "generated_at": NOW.isoformat(), "window_days": 30, "ledger_readable": True,
+                               "unmapped": {}})  # a report stored before the bands still serves
+
+
+def test_the_nightly_sizes_prs_before_the_cost_report() -> None:
+    from auditor import pr_sizes
+
+    assert pr_sizes.WINDOW_DAYS == cost_efficiency.DEFAULT_DAYS  # the cache covers the report's window
+    src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
+    assert src.index("refresh_pr_sizes(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
+
+
+def test_a_report_stored_before_the_size_bands_loads_with_them_empty(tmp_path):
+    """The route serves the stored file as is, and the Cost page reads size_bands: an old report must still have it."""
+    import json
+
+    (tmp_path / cost_efficiency.REPORT_NAME).write_text(json.dumps({"generated_at": "2026-12-21T00:00:00+00:00"}))
+    rep = cost_efficiency.load_report(tmp_path)
+    assert (rep["size_bands"], rep["efficiency_by_size"], rep["size_by_tier"]) == ([], [], [])

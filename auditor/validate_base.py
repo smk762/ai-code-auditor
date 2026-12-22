@@ -171,6 +171,20 @@ def cache_repo(top: Path, output_dir: str | Path | None = None) -> Path:
     return cache_root(output_dir) / f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}.git"
 
 
+def existing_git_dir(repo_path: Path, output_dir: str | Path | None = None) -> Path | None:
+    """Where *repo_path*'s commits can be read with nothing fetched or written: the cache repository when an earlier
+    :func:`resolve_base` made one (it borrows the mirror's objects, so it holds at least as much), else the mirror's
+    own. None for a plain copy. For a dry run: what it finds is as old as the last fetch."""
+    top_r = _git("rev-parse", "--show-toplevel", cwd=Path(repo_path))
+    if top_r.returncode != 0:
+        return None
+    top = Path(top_r.stdout.strip())
+    cache = cache_repo(top, output_dir)
+    if (cache / "HEAD").exists():
+        return cache
+    return Path(_git("rev-parse", "--absolute-git-dir", cwd=top).stdout.strip())
+
+
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
                  fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.
@@ -290,7 +304,8 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
-def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None:
+def already_on_dev(tip: BaseRef, patch: str, when: str,
+                   sources: frozenset[str] = frozenset()) -> dict[str, str] | None:
     """Whether dev already held *patch* at *when* (an ISO time): the last first-parent commit of *tip* at or before
     then, with the whole patch applying to it in reverse. ``{"commit", "at"}`` when it did, else None.
 
@@ -298,7 +313,8 @@ def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None
     before the pack's finding was first reported, the finding was wrong when it was made, and the pack is not
     a bug the agent fixed. Test files are left out of the check (the agent may add its own), and a patch with
     nothing else claims nothing. A fix that differs from what merged doesn't reverse-apply, so it reads as not
-    there: the check can only miss, never claim a fix the code doesn't hold. Never raises."""
+    there: the check can only miss, never claim a fix the code doesn't hold. *sources* as in ``is_test_file``.
+    Never raises."""
     if tip.git_dir is None or not tip.sha or not when or not patch.strip():
         return None
     import tempfile
@@ -308,7 +324,7 @@ def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None
 
     # Only the fix has to have been there: a test the agent adds to prove it is new, wherever the fix came from.
     paths = {f.new_path or f.old_path for f in parse_diff(patch)} - {""}
-    tests = sorted(p for p in paths if is_test_file(p))
+    tests = sorted(p for p in paths if is_test_file(p, sources))
     if not paths - set(tests):
         return None  # a test-only patch claims no fix
     from datetime import datetime, timedelta

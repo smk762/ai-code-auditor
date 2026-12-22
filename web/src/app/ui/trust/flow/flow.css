@@ -1,26 +1,25 @@
-/* Tiers are three categorical slots, in the validated order (orange, blue, green): they must stay apart where ribbons
-   overlap, and their names are always beside them, so the order of risk is read from the labels, not the hue. */
-.trust .flow-graph, .trust .flow-key { --HIGH: var(--series-2); --MEDIUM: var(--series-1); --LOW: var(--series-3); }
+/* Tiers are an ordered scale, so they are one hue that gets stronger with the risk (--tier-*, globals.css): a hue no pack
+   state on these pages has. Ribbons are solid, the key's own colour: seen through, a medium one would look like the key's
+   low. A ring of the card's colour keeps two of one tier apart where they cross. */
 .flow-graph { position: relative; }
 .flow-graph svg { display: block; width: 100%; min-width: 720px; max-width: 1100px; margin: 0 auto; overflow: visible; }
 .flow-graph text { font-size: 12px; fill: var(--text-secondary); }
 .flow-graph .name { fill: var(--text-primary); font-weight: 600; }
 .flow-graph .faint, .flow-graph .heads text { fill: var(--text-muted); font-size: 11px; }
 .flow-graph .heads text { text-transform: uppercase; letter-spacing: .04em; }
-/* A label over ribbons keeps a ring of the card's own colour, so it reads whatever runs beneath it. */
-.flow-graph .ribbon { fill: none; stroke-opacity: .4; transition: stroke-opacity .15s; }
-.flow-graph .ribbon.lit { stroke-opacity: .75; }
-.flow-graph .ribbon.dim { stroke-opacity: .06; }
-.flow-graph .tier-HIGH { stroke: var(--HIGH); } .flow-graph .tier-MEDIUM { stroke: var(--MEDIUM); } .flow-graph .tier-LOW { stroke: var(--LOW); }
+.flow-graph .ribbon, .flow-graph .ring { fill: none; transition: stroke-opacity .15s; }
+.flow-graph .ring { stroke: var(--surface-1); pointer-events: none; }
+.flow-graph .dim .ribbon { stroke-opacity: .12; } .flow-graph .dim .ring { stroke-opacity: 0; }
+.flow-graph .tier-HIGH { stroke: var(--tier-high); } .flow-graph .tier-MEDIUM { stroke: var(--tier-medium); } .flow-graph .tier-LOW { stroke: var(--tier-low); }
 .flow-graph .bar { fill: var(--text-secondary); stroke: none; }
-.flow-graph .bar.tier-HIGH { fill: var(--HIGH); } .flow-graph .bar.tier-MEDIUM { fill: var(--MEDIUM); } .flow-graph .bar.tier-LOW { fill: var(--LOW); }
+.flow-graph .bar.tier-HIGH { fill: var(--tier-high); } .flow-graph .bar.tier-MEDIUM { fill: var(--tier-medium); } .flow-graph .bar.tier-LOW { fill: var(--tier-low); }
 .flow-graph .card-box { fill: var(--surface-2); stroke: var(--border); }
 .flow-graph .node { transition: opacity .15s; }
 .flow-graph .node.dim { opacity: .3; }
 .flow-graph .marks { font-size: 11px; }
-.flow-graph .mark.merge, .flow-graph .mark.grant { fill: var(--ok); font-weight: 600; }
-.flow-graph .mark.report, .flow-graph .mark.suspended { fill: var(--critical); font-weight: 600; }
-.flow-graph .mark.pinned { fill: var(--text-primary); font-weight: 600; }
+.flow-graph .mark.m-merge, .flow-graph .mark.m-grant { fill: var(--ok); font-weight: 600; }
+.flow-graph .mark.m-report, .flow-graph .mark.m-suspended { fill: var(--critical); font-weight: 600; }
+.flow-graph .mark.m-pinned { fill: var(--text-primary); font-weight: 600; }
 .flow-graph .name-link:is(:hover, :focus-visible) text, .flow-graph .name-link[aria-current] text { fill: var(--link); text-decoration: underline; }
 .flow-graph .name-link:focus-visible { outline: none; }
 .flow-tip {
@@ -30,8 +29,8 @@
 .flow-tip b { color: var(--text-primary); }
 .flow-key { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .flow-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
-.flow-key .tier-LOW { background: var(--LOW); } .flow-key .tier-MEDIUM { background: var(--MEDIUM); } .flow-key .tier-HIGH { background: var(--HIGH); }
-/* A model's maker in its own colours; the validated tier colours stay for the ribbons. */
+.flow-key .tier-LOW { background: var(--tier-low); } .flow-key .tier-MEDIUM { background: var(--tier-medium); } .flow-key .tier-HIGH { background: var(--tier-high); }
+/* A model's maker in its own colours; the tier colours stay for the ribbons. */
 .flow-graph .logo { fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .flow-graph .logo.anthropic { stroke: #d97757; }
 .flow-graph .logo.google { fill: url(#gemini-mark); stroke: none; }

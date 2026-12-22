@@ -64,5 +64,5 @@ export const CORE = {
   p0: "The label on a linchpin: other work waits on it, so it goes first.",
   // auditor/dropped_findings.py, auditor/structure.py
   dropped: "A candidate the scan discarded before it became a finding, kept with the stage and the reason, so a filter doing its job can be told from a missed problem.",
-  violation: "A break of a structure rule: a repo importing what its contract forbids, modules that import each other in a circle, or a module using another's private name.",
+  violation: "A place where a repo breaks an architecture rule, such as a service calling one it may not, as the ecosystem run reported it. Each is filed as a pack, which the run closes once it no longer finds the violation.",
 } as const satisfies Terms;

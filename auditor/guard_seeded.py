@@ -59,7 +59,7 @@ from typing import Any
 
 import yaml
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 
 from auditor.fsutil import atomic_write_text
 
@@ -464,7 +464,7 @@ def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str]
             r.rule = "caught" if rule_caught else "missed"
             r.caught_by += [f"{rule.get('tool')}:{c}" for c in on_seed]
 
-    planted = work / f"planted-{seed.id}"
+    planted = work / safe_name(f"planted-{seed.id}", label="seed id")
 
     def fresh() -> Path | None:
         shutil.rmtree(planted, ignore_errors=True)

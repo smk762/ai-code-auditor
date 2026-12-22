@@ -32,7 +32,9 @@ import textwrap
 import threading
 import time
 import tokenize
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from auditor.contracts import CodeUnit
 
@@ -83,9 +85,19 @@ def _key(material: list[str]) -> str:
     return hashlib.sha256(json.dumps(material).encode("utf-8")).hexdigest()
 
 
-def review_key(*, provider: str, model: str, effort: str, instructions: str, unit: CodeUnit) -> str:
+def review_key(*, provider: str, model: str, effort: str, instructions: str, unit: CodeUnit,
+               code: str | None = None) -> str:
+    """*code* is the unit's code already normalised, for a caller that builds several models' keys of one unit."""
     return _key(["v2", provider, model, effort, instructions, unit.repo, unit.file_path, unit.symbol,
-                 normalise_code(unit.raw_text, unit.language)])
+                 normalise_code(unit.raw_text, unit.language) if code is None else code])
+
+
+def unit_key(unit: CodeUnit, root: str | Path) -> str:
+    """The unit alone, whichever model and prompt review it and wherever the repo is checked out: what a mix deals on
+    (``auditor/job_models.py``). *root* is the repo's scan root; the path counts from there. Changing what goes in here
+    deals every unit again."""
+    path = Path(os.path.relpath(unit.file_path, root)).as_posix()
+    return _key(["unit", unit.repo, path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
 
 
 def legacy_review_key(*, provider: str, model: str, effort: str, instructions: str,
@@ -93,6 +105,13 @@ def legacy_review_key(*, provider: str, model: str, effort: str, instructions: s
     """The key before normalisation: exact code. Read-only fallback, see the module docstring."""
     return _key([provider, model, effort, instructions, unit.repo, unit.file_path, unit.symbol,
                  unit.raw_text])
+
+
+# How a night ended for a unit a mix dealt. deferred: not sent (out of budget, no key, a send that failed). sent: sent, but
+# what came of it wasn't read. running: its batch had not ended. A unit read back on a later night gets a row then.
+# delegated: its model was out, so another took it the same night; how that ended is under the other model's key.
+DEAL_STATES = ("deferred", "sent", "reviewed", "failed", "running", "delegated")
+DEAL_NIGHTS_DAYS = 90  # longer than any comparison runs
 
 
 class ReviewCache:
@@ -130,6 +149,27 @@ class ReviewCache:
                 PRIMARY KEY (batch_id, custom_id)
             );
             CREATE INDEX IF NOT EXISTS batch_keys_custom_id ON batch_keys (custom_id);
+            CREATE TABLE IF NOT EXISTS deals (
+                key TEXT PRIMARY KEY,
+                unit TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                mix TEXT NOT NULL,
+                model TEXT NOT NULL,
+                effort TEXT NOT NULL,
+                first TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                opted_in INTEGER NOT NULL,
+                risky INTEGER NOT NULL,
+                chars INTEGER NOT NULL,
+                dealt_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS deal_nights (
+                key TEXT NOT NULL,
+                at REAL NOT NULL,
+                state TEXT NOT NULL,
+                why TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS deal_nights_key ON deal_nights (key);
             """
         )
         # The spend lane a batch is charged to: the nightly prefetch's (audit_batch, every batch before this
@@ -203,6 +243,43 @@ class ReviewCache:
                 return hit[0]
         return None
 
+    def entry(self, key: str, *legacy: str) -> tuple[str, str, float] | None:
+        """(response, model, created_at) of the fresh review :meth:`get` finds, or None."""
+        return self._fresh(key) if self.get(key, *legacy) is not None else None
+
+    # ── how a mix dealt a unit (auditor/job_models.py) ───────────────────────
+    def add_deals(self, rows: Iterable[dict[str, Any]]) -> None:
+        """Record each unit a night dealt, sent or not, under the review key it has with its model: ``key``, ``unit``,
+        ``repo``, ``mix``, ``model``, ``effort``, ``first`` (the model the hash gave it), ``reason`` (why that isn't
+        ``model``: ``not_opted_in``, or ``exhausted`` or ``offline`` when it was handed over, or ""), ``opted_in`` (every model of the mix may see the repo: a comparison between them counts only
+        these), ``risky`` (security-relevant units go first, so a model that runs out reviews more of them) and
+        ``chars``. A unit dealt again keeps the time it was first dealt. A unit handed over has a row under each
+        model's key, with the same ``unit`` and ``first``."""
+        cols = ("key", "unit", "repo", "mix", "model", "effort", "first", "reason", "opted_in", "risky", "chars")
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.executemany(
+                f"INSERT INTO deals ({', '.join(cols)}, dealt_at) VALUES ({', '.join('?' * (len(cols) + 1))}) "
+                f"ON CONFLICT(key) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in cols[1:])}",
+                [(*(r[c] for c in cols), now) for r in rows])
+
+    def add_deal_nights(self, states: dict[str, tuple[str, str]]) -> None:
+        """Append how a night ended for each dealt unit: ``{key: (one of DEAL_STATES, why)}``. A key without a deal (a
+        batch from before the mix) is left out. Rows older than ``DEAL_NIGHTS_DAYS`` are dropped."""
+        if bad := {s for s, _ in states.values()} - set(DEAL_STATES):
+            raise ValueError(f"unknown deal state {sorted(bad)}")
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT INTO deal_nights (key, at, state, why) SELECT ?, ?, ?, ? WHERE EXISTS "
+                "(SELECT 1 FROM deals WHERE key = ?)", [(k, now, s, why[:300], k) for k, (s, why) in states.items()])
+            self._conn.execute("DELETE FROM deal_nights WHERE at < ?", (now - DEAL_NIGHTS_DAYS * 86400,))
+
+    def deal(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT mix, first, reason, opted_in FROM deals WHERE key = ?", (key,)).fetchone()
+        return {"mix": row[0], "first": row[1], "reason": row[2], "opted_in": bool(row[3])} if row else None
+
     def has(self, key: str, *legacy: str) -> bool:
         return self.get(key, *legacy) is not None
 
@@ -230,6 +307,18 @@ class ReviewCache:
                                    [(batch_id, k, notes.get(k, "")) for k in keys])
             self._conn.commit()
 
+    def rename_batch(self, old: str, new: str) -> None:
+        """Give a batch recorded before it was sent the id the provider gave it."""
+        with self._lock, self._conn:
+            for table in ("batches", "batch_keys"):
+                self._conn.execute(f"UPDATE {table} SET batch_id = ? WHERE batch_id = ?", (new, old))
+
+    def drop_batch(self, batch_id: str) -> None:
+        """Forget a batch that was recorded and never made."""
+        with self._lock, self._conn:
+            for table in ("batches", "batch_keys"):
+                self._conn.execute(f"DELETE FROM {table} WHERE batch_id = ?", (batch_id,))
+
     def batch_request_keys(self, batch_id: str) -> list[str]:
         with self._lock:
             rows = self._conn.execute("SELECT custom_id FROM batch_keys WHERE batch_id = ?", (batch_id,)).fetchall()
@@ -241,14 +330,21 @@ class ReviewCache:
                                       (batch_id,)).fetchall()
         return {r[0]: r[1] for r in rows if r[1]}
 
-    def pending_batches(self, lane: str | None = None) -> list[str]:
-        """Batches not harvested yet, oldest first; with *lane*, only that lane's."""
+    def pending_batches(self, lane: str | None = None, *, before: float | None = None) -> list[str]:
+        """Batches not harvested yet, oldest first; with *lane*, only that lane's; with *before*, only those recorded
+        before that time."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT batch_id FROM batches WHERE harvested = 0 AND (? IS NULL OR lane = ?) ORDER BY created_at",
-                (lane, lane),
+                "SELECT batch_id FROM batches WHERE harvested = 0 AND (? IS NULL OR lane = ?) "
+                "AND (? IS NULL OR created_at < ?) ORDER BY created_at",
+                (lane, lane, before, before),
             ).fetchall()
         return [r[0] for r in rows]
+
+    def batch_model(self, batch_id: str) -> str:
+        with self._lock:
+            row = self._conn.execute("SELECT model FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+        return str(row[0]) if row else ""
 
     def batch_lane(self, batch_id: str) -> str:
         with self._lock:

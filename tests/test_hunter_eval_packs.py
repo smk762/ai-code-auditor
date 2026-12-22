@@ -63,3 +63,12 @@ def test_run_spent_does_not_count_other_runs_sharing_an_id_prefix(tmp_path: Path
     other2 = ledger.record("eval", "claude-opus-5-5", 20000, 2000, note="hunter_eval:r1a judge")
     assert arm_usd > 0 and judge_usd > 0 and other1 > 0 and other2 > 0
     assert he.run_spent(db, 0.0, "r1") == pytest.approx(arm_usd + judge_usd)
+
+
+def test_scanner_hits_raises_when_expected_sarif_files_are_missing(tmp_path: Path) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    (tmp_path / "demo").mkdir()
+    with pytest.raises(FileNotFoundError, match="semgrep"):
+        he.scanner_hits("demo", tmp_path)

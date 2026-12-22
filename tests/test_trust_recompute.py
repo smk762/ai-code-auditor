@@ -96,13 +96,14 @@ def test_a_failed_trust_build_fails_the_run_skips_the_ranks_and_the_tag_refuses(
     (local / trust_metrics.REPORT_NAME).write_text(json.dumps(kept))
 
     def lost(*a, **k):
-        raise trust_metrics.LostInputs("trust refresh refused, the last report is kept: no scans")
+        raise trust_metrics.LostInputs("trust refresh refused, the last report is kept: " + "x" * 500 + " WAY OUT")
 
     monkeypatch.setattr(trust_metrics, "refresh", lost)
     ran: list[str] = []
     monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: ran.append("autonomy") or {})
     rep = trust_recompute.run(local)
     assert not rep["ok"] and rep["failed"][:2] == ["trust_metrics", "autonomy"], rep
+    assert rep["steps"]["trust_metrics"]["error"].endswith("WAY OUT")  # the refusal ends with it: never cut off
     assert "LostInputs" in rep["steps"]["trust_metrics"]["error"] and "skipped" in rep["steps"]["autonomy"]
     assert ran == [] and json.loads((local / trust_metrics.REPORT_NAME).read_text()) == kept
     # the CLI exits non-zero, so the tags' unit (ExecStartPre without "-") never reaches its ExecStart
@@ -111,7 +112,8 @@ def test_a_failed_trust_build_fails_the_run_skips_the_ranks_and_the_tag_refuses(
     monkeypatch.setattr(cli, "_enforce_cli_role", lambda *a, **k: None)
     with pytest.raises(SystemExit, match="failed: trust_metrics"):
         cli.main()
-    assert "trust_metrics    FAILED" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "trust_metrics    FAILED" in out and "x WAY OUT\n" in out  # printed whole too, not cut at 300 characters
     # and whatever the timers do, the tag route won't judge harm on the report the failed run left
     o = server_tag.Outcome(repo="demo", level="nightly")
     assert server_tag._fresh(o, kept, datetime.now(UTC)) is False and o.codes == ["harm_record_stale"]

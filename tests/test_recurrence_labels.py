@@ -304,3 +304,18 @@ def test_an_empty_sample_is_not_a_stop(tmp_path: Path) -> None:
     labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(60)}
     r = rl.report(tmp_path, labels)
     assert r["status"] == "insufficient" and r.get("verdict") != "stop"
+
+
+def test_save_label_refuses_symlinked_lock_outside_labels_dir(tmp_path: Path) -> None:
+    from argus_cortex.fs import PathRefused
+
+    _queue(tmp_path, [_item("a>b", d=0.1)])
+    outside = tmp_path / "outside.txt"
+    outside.write_text("untouched", encoding="utf-8")
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    target = labels_dir / "labels.json"
+    (labels_dir / f".{target.name}.lock").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        rl.save_label("a>b", "same_issue", output_dir=tmp_path, path=target)
+    assert outside.read_text(encoding="utf-8") == "untouched"

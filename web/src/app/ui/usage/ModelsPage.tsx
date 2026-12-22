@@ -12,7 +12,7 @@ import { int, money } from "@/lib/format";
 import { token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { day, laneLabel, modelLabel, modelToken, ofCap, RANGES, share } from "./format";
-import { MeterRow } from "./marks";
+import { MeterRow } from "@/components/marks";
 import { RangeHead, useRange } from "./parts";
 
 type Models = Json<"/audit/usage/models.json">;

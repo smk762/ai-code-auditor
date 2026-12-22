@@ -1,15 +1,21 @@
-"""Weekly Opus bughunt pass (``ai-audit hunt-weekly``, the ``ai-audit-hunt-weekly`` timer).
+"""Weekly bughunt pass (``ai-audit hunt-weekly``, the ``ai-audit-hunt-weekly`` timer).
 
 The nightly conductor runs the bughunt tool loop on Sonnet over the rotation (``conductor/rotation.py``). The
 2026-12-04 trial found the loop on Opus 5.5 finds about 4.6x as many real bugs per task at about 5.7x the cost.
-So once a week, this pass runs it on Opus over the repos that changed most.
+So once a week, this pass runs a stronger model, or a mix of them, over the repos that changed most.
 
 Repos: the ``repos`` with the most commits on ``origin/dev`` in the last ``days``. Ties, and repos with no change,
 go to the one this pass reached longest ago (``<output_dir>/conductor/weekly_rotation.json``). A repo the
 autonomy kill switch suspends is skipped, as in the nightly session.
 
 Each task is ``conductor.missions.bughunt_task`` run through ``conductor.hunter_loop.run_tool_loop`` with:
-- the weekly model and effort (``AI_AUDIT_WEEKLY_HUNT_MODEL`` / ``_EFFORT``, default Opus 5.5 @ medium);
+- the weekly model and effort (``jobs.weekly_hunt`` in ``config/models.yaml``; ``AI_AUDIT_WEEKLY_HUNT_MODEL`` /
+  ``_EFFORT`` go before it). With a mix, each task goes to one model: one that has had the fewest tasks so far
+  (``job_models.deal_in_turn``, counted from this pass's own log), so every model hunts once before any hunts twice. A
+  repo that hasn't opted in to outside models goes to a Claude model. A model that is out (budget or credit spent, no
+  key, offline: ``auditor/model_outage.py``) before it answered a turn passes its task to another
+  (``job_models.delegate``), and the log and the packs say so. The turn is still counted as its own. A task that fails
+  any other way stays failed, and its repo keeps its place for the next week. Six tasks a week rank nothing for months;
 - a larger turn budget, because Opus ran out of turns on 4 of 7 trial tasks;
 - its own ledger lane, ``hunter_weekly``, so it can't eat the nightly loop's budget.
 
@@ -24,13 +30,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor.textio import read_text_lenient
 from conductor import hunter_loop, rotation
 from conductor.missions import WorkerResult, WorkerTask, bughunt_task
 
@@ -39,8 +45,6 @@ logger = logging.getLogger(__name__)
 LANE = "hunter_weekly"
 ROTATION = "weekly_rotation.json"
 LOG = "weekly_hunt.jsonl"
-DEFAULT_MODEL = "anthropic/claude-opus-5-5"
-DEFAULT_EFFORT = "medium"
 DEFAULT_REPOS = 6
 DEFAULT_DAYS = 7
 MAX_TURNS = 20
@@ -99,13 +103,36 @@ def _index(output_dir: Path) -> list[dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return []
     items = data.get("packs") if isinstance(data, dict) else data
-    return [e for e in (items or []) if isinstance(e, dict)]
+    # A number, bool, or other non-list (top-level or under "packs") is malformed, not an index.
+    if not isinstance(items, list):
+        return []
+    return [e for e in items if isinstance(e, dict)]
+
+
+def _turns(output_dir: Path, mix: str) -> dict[str, int]:
+    """How many tasks each model of *mix* was dealt, from the pass's log. One that failed or was passed on counts: a
+    model that is down would otherwise fall behind and be dealt most of a later week."""
+    turns: dict[str, int] = {}
+    try:
+        lines = read_text_lenient(output_dir / "conductor" / LOG).splitlines()
+    except FileNotFoundError:
+        return turns
+    for line in lines:
+        try:
+            run = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(run, dict) or run.get("mix") != mix:
+            continue
+        for d in run.get("deals") or []:
+            turns[d["first"]] = turns.get(d["first"], 0) + 1
+    return turns
 
 
 def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, repos: int = DEFAULT_REPOS,
-               days: int = DEFAULT_DAYS, run_task: Any = None, emit: Any = None) -> dict[str, Any]:
-    """One weekly pass. *run_task* and *emit* replace the loop and pack writing (tests)."""
-    from auditor import suspension
+               days: int = DEFAULT_DAYS, emit: Any = None) -> dict[str, Any]:
+    """One weekly pass. *emit* replaces the pack writing (tests)."""
+    from auditor import job_models, suspension
     from auditor.agent_pack import emit_packs_from_worker_results
     from auditor.config import load_ecosystem_config
     from conductor.publish import public_base_url
@@ -115,8 +142,7 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     cfg = load_ecosystem_config()
     out = Path(output_dir or cfg.output_dir)
     run_id = f"weekly-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    model = os.getenv("AI_AUDIT_WEEKLY_HUNT_MODEL") or DEFAULT_MODEL
-    effort = os.getenv("AI_AUDIT_WEEKLY_HUNT_EFFORT") or DEFAULT_EFFORT
+    runs = job_models.plan("weekly_hunt")
     budget = hunter_loop.LoopBudget(max_turns=MAX_TURNS, max_tool_bytes=MAX_TOOL_BYTES)
 
     try:
@@ -134,17 +160,48 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     changes = {r.name: commits_since(r.path, days) for r in live}
     chosen = pick(live, changes, rotation.load(out, ROTATION), repos)
     tasks: list[WorkerTask] = [bughunt_task(repo=r.name, repo_path=Path(r.path)) for r in chosen]
-    summary: dict[str, Any] = {"run_id": run_id, "model": model.split("/", 1)[-1], "effort": effort,
+    blocks: dict[str, Any] = {}
+    deals: list[dict[str, Any]] = []
+    if runs.mix:
+        blocks = {t.id: job_models.repo_block(t.repo) for t in tasks}
+        dealt = job_models.deal_in_turn(runs.mix, [(f"{run_id}:{t.id}", blocks[t.id]) for t in tasks],
+                                        _turns(out, runs.mix.name))
+        model_of = {t.id: d.model for t, d in zip(tasks, dealt, strict=True)}
+        deals = [{"task": t.id, "repo": t.repo, "first": model_of[t.id], "model": model_of[t.id], "reason": "",
+                  "opted_in": not any(blocks[t.id](m) for m in runs.models)} for t in tasks]
+    else:
+        model_of = {t.id: runs.model for t in tasks}
+    summary: dict[str, Any] = {"run_id": run_id, "model": runs.model.split("/", 1)[-1], "effort": runs.effort,
+                               "source": runs.source, "pinned_by": runs.pinned_by,
+                               "mix": runs.mix.name if runs.mix else "", "deals": deals,
                                "dry_run": dry_run, "repos": [r.name for r in chosen],
                                "changes": {r.name: changes.get(r.name, 0) for r in chosen}}
+    if runs.pinned_by:
+        logger.warning("weekly hunt: %s", runs)
     if dry_run:
         return summary
 
-    def _loop(task: WorkerTask) -> WorkerResult:
-        return hunter_loop.run_tool_loop(task, model=model, effort=effort, budget=budget, lane=LANE,
-                                         note=f"weekly:{run_id}:{task.id}")
+    is_out: dict[str, str] = {}  # the models found out during this pass, and why
 
-    run_task = run_task or _loop
+    def hunt(task: WorkerTask) -> WorkerResult:
+        res, first = None, model_of[task.id]
+        while True:
+            model = model_of[task.id]
+            if model not in is_out:
+                res = hunter_loop.run_tool_loop(task, model=model, effort=runs.effort, budget=budget, lane=LANE,
+                                                note=f"weekly:{run_id}:{task.id}")
+                if not runs.mix or not (why := (res.trace or {}).get("out")):
+                    return res
+                is_out[model] = why
+                logger.warning("weekly hunt: %s is %s: %s", model, why, res.summary)
+            taker = job_models.delegate(runs.mix, f"{run_id}:{task.id}",
+                                        lambda m: m not in is_out and not blocks[task.id](m)) if runs.mix else None
+            if taker is None:
+                model_of[task.id] = first
+                return res or WorkerResult(task_id=task.id, status="FAILED", summary=f"{model} is {is_out[model]}, and no "
+                                           "other model is left that may see this repo")
+            model_of[task.id] = taker
+
     index = _index(out)
     results: dict[str, WorkerResult] = {}
     counts = {"findings": 0, "new": 0, "known": 0}
@@ -153,11 +210,20 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     handoffs = out / "conductor" / run_id
     for task in tasks:
         try:
-            res = run_task(task)
+            res = hunt(task)
         except Exception as exc:  # one repo's failure is recorded, the pass goes on
             logger.warning("weekly hunt: task %s failed: %s", task.id, exc, exc_info=True)
             res = WorkerResult(task_id=task.id, status="FAILED", summary=str(exc)[:500])
         results[task.id] = res
+        for d in deals:
+            if d["task"] != task.id:
+                continue
+            d["model"] = model_of[task.id]
+            if d["model"] != d["first"]:
+                d["reason"] = is_out[d["first"]]
+            if res.trace is not None:  # the packs name the model that found them, and its deal
+                res.trace.update({"mix": summary["mix"], **{k: d[k] for k in ("first", "reason", "opted_in")}})
+                d["cost_usd"] = res.trace.get("cost_usd")
         write_worker_handoff(task, res, handoffs)
         cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0)
         for f in res.findings or []:

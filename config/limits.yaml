@@ -16,13 +16,16 @@ spend:
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
   # this is its cap. Default 190.
-  total_usd: 600   # matches the Console limit (2026-12-17); was 400, 305 before 2026-12-10; re-evaluated in January (#501)
+  total_usd: 700   # raised 2026-12-22 for the rest of December, with the Console limit; was 600 from 2026-12-17,
+                   # 400, 305 before 2026-12-10; to be scaled back in January (#501)
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
-    xai_usd: 400     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+    gemini_usd: 150  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
+                     # 2026-12-22 for the finders mix; to be scaled back in January (#501)
+    xai_usd: 750     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
                      # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
-                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share; re-evaluated in January (#501)
+                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share,
+                     # 750 from 2026-12-22 for the finders mix beside the fix loop; to be scaled back in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -37,7 +40,8 @@ spend:
                             # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
                             # 2026-12-20 so one-off Grok bursts leave the nightly its share; re-evaluated in January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
-    audit_batch_usd: 200    # the nightly Opus batch review. Default 100
+    audit_batch_usd: 375    # the nightly batch review. Default 100; was 200, raised 2026-12-22 for the finders mix;
+                            # to be scaled back in January (#501)
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
     classes_usd: 25         # the LLM finding classifier (#53); was 15,
@@ -60,6 +64,14 @@ spend:
                     # for the rest of December, re-evaluated in January (#501)
     gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
+  # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
+  # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
+  # it go to the mix's other models the same night. null = that provider reviews nothing. Default null.
+  # Raised on 2026-12-22 for December (xai was 3, gemini 4); to be scaled back in January (#501).
+  finder_night_usd:
+    xai: 8        # xAI (Grok)
+    gemini: 9     # Google Gemini
+    openai: null  # no OpenAI model reviews
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
   # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
@@ -118,10 +130,25 @@ validate:
   # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,
   # in the API container, it took 281 s on 6 against 989 s in one process. 6 leaves room for other validations.
   test_workers: 6
-  # GB the cached test envs (venvs, node_modules) may hold before the least recently used are evicted.
-  cache_max_gb: 8
+  # GB each cache of test envs (the venvs, and the node_modules) may hold before the least recently used are
+  # evicted. Default 8. 120, from the API's log of 2026-12-21/22 (19.5 h, one night): 53 different venvs were built,
+  # about 120 GB of them, while 8 held 5: one env with torch's CUDA build was 8.0 GB by itself, so every hourly pass
+  # evicted the rest (104 evictions, 130 GB) and 12 builds repeated an env built hours before. An env in use is
+  # never evicted, so the cache already peaked at 85 GB that night. node_modules: 21 entries, 7.8 GB, at the old limit.
+  cache_max_gb: 120
   # Days a cached test env may go unused before it is evicted.
   cache_max_age_days: 7
+  # GB pip's download cache (in the venv cache, not counted above) may hold before its oldest files are deleted.
+  # Default 6. On 2026-12-22 it held 20.5 GB with no limit: 16.6 GB in 48 files of 100 MB or more (CUDA wheels),
+  # 3.9 GB in everything else from 60 days. 6 holds that and the CPU wheels (0.5 GB for one torch, torchaudio and
+  # torchcodec set with their dependencies).
+  # Since then only the CPU torch step uses this cache (auditor/validate_cache.py PIP_CACHE): every other install
+  # has a pip cache of its own for one build.
+  pip_cache_max_gb: 6
+  # Install the CPU builds of torch, torchaudio, torchvision and torchcodec, from PyTorch's own CPU index, where a
+  # project pins one exact version (auditor/validator.py torch_cpu_pins). Default off. PyPI's Linux wheels bring the
+  # CUDA libraries, which no test here uses: one pinned set built 1.9 GB instead of 8.0 GB (2026-12-22).
+  torch_cpu: true
   # Run a project's tests on the one Python its CI workflows pin (#552) instead of the image's own. Off: on 3.12
   # ai-code-auditor's suite passed the 600 s per-run limit and every one of its validations timed out (#545).
   use_ci_python: false
@@ -178,18 +205,27 @@ watchdog:
   jump_floor_usd: 10
   # Flag a provider whose spend by the budget month's reset, at its 7-day burn, comes within this % of its cap.
   cap_margin_pct: 10
-  # Days before a PRICE_CHANGES date (auditor/spend_ledger.py) the watchdog starts reminding of the new rate.
+  # Days before a price change's date (config/models.yaml) the watchdog starts reminding of the new rate.
   price_change_notice_days: 14
 
 scan:
   # Characters in one code unit at most; a bigger unit is never sent for review.
   max_unit_chars: 60000
-  # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
+  # Seconds the nightly batch review waits for its batches, all of them together, before leaving them for the next run.
   batch_max_wait_s: 21600
+  # Seconds it waits, from sending them, for an outside provider's batches. One still running is read the next night, so
+  # a slow provider doesn't hold up the night's packs. Default 3600.
+  outside_batch_max_wait_s: 3600
+  # Hours an audit run started through the API (POST /audit/run) may take. At the cap its pipeline and every process
+  # it started are killed, and the run is recorded as timed_out. More than 0, at most 168; there is no "no limit".
+  # Read as a run starts, so an edit applies to the next one. Default 8.
+  api_run_max_hours: 8
 
 pre_merge_review:
   # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the
   # 2026-11-26..12-09 sample, PRs at 400+ carried 82% of the MEDIUM+ findings their lines later drew; under 100, 1%.
+  # Counted since 2026-12-22 as the PR's own hand-written lines (auditor/diff_size.py): generated files and an open
+  # stack parent's lines left out. The sample counted every line, so the floor now catches somewhat fewer PRs.
   min_added_lines: 400
 
 class_packs:

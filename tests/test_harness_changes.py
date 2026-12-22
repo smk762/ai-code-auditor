@@ -120,6 +120,31 @@ def test_a_gate_metric_never_takes_a_typed_in_value(tmp_path: Path) -> None:
     assert len(hc.load(tmp_path)[0]["observations"]) == 1
 
 
+def test_gate_reading_flag_cannot_bypass_gate_metric_guard(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-70846d78ec: no function in harness_changes may accept a gate_reading bypass flag or
+    let a caller pass an after dict for a gate metric; gate readings always come from after_reading."""
+    import ast
+
+    tree = ast.parse(Path(hc.__file__).read_text(encoding="utf-8"))
+    funcs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    for fn in funcs:
+        params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
+        assert "gate_reading" not in params, f"{fn.name} must not expose a gate_reading bypass flag"
+    assert "_observe_from_nightly" not in {fn.name for fn in funcs}
+
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="), guards__dodge_recall=(0.73, 15, 5, ">="))
+    rolling = _add(tmp_path)
+    point = _add(tmp_path, metric="guards.dodge_recall")
+    with pytest.raises(hc.HarnessChangeError, match="gate metric"):
+        hc.observe(tmp_path, point["id"], after={"value": 0.99, "n": 500, "min_n": 5}, source="nightly")
+    (tmp_path / "guard_seeded.json").write_text(json.dumps({"at": (T0 + timedelta(days=5)).isoformat()}))
+    _gates(tmp_path, scan__persistence=(0.87, 15, 10, ">="), guards__dodge_recall=(0.80, 15, 5, ">="))
+    assert hc.observe_due(tmp_path, now=T0 + timedelta(days=14))["observed"] == 2
+    by_id = {c["id"]: c for c in hc.load(tmp_path)}
+    assert by_id[rolling["id"]]["observations"][-1]["after"]["value"] == 0.87
+    assert by_id[point["id"]]["observations"][-1]["after"]["value"] == 0.80
+
+
 def test_nightly_observes_when_due_retries_thin_samples_weekly_and_stops_once_decided(tmp_path: Path) -> None:
     _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
     c = _add(tmp_path)
@@ -303,8 +328,11 @@ def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate,
     assert hc.verdict(change, a, hc.share_margin(gate, b, a)) == want
 
 
-@pytest.mark.parametrize("after, want", [((0.0623, 2498), "as_expected"), ((0.0832, 2498), "contrary")])
-def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want) -> None:
+@pytest.mark.parametrize("after, want, expected_margin_min, expected_margin_max, expected_share_margin", [
+    ((0.0623, 2498), "as_expected", 0.005, 0.008, 0.0066),
+    ((0.0832, 2498), "contrary", 0.006, 0.015, 0.0071),
+])
+def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want, expected_margin_min, expected_margin_max, expected_share_margin) -> None:
     """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
     _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
     t0 = hc.REDEFINED["gc.reopen_rate"]
@@ -313,9 +341,11 @@ def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: P
     path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
                                            "op": "<=", "threshold": 0.1, "rate": True, "status": "pass"}]}))
     row = hc.observe(tmp_path, c["id"], now=t0 + timedelta(days=15))
-    assert row["verdict"] == want and 0.005 < row["margin"] < 0.0108
+    assert row["verdict"] == want and expected_margin_min < row["margin"] < expected_margin_max
     b, a = ({"value": v, "n": n} for v, n in ((0.0724, 1519), after))
-    assert hc.share_margin({"rate": True, "threshold": 0.1}, b, a) > 0.0108
+    computed_share_margin = hc.share_margin({"rate": True, "threshold": 0.1}, b, a, running=True)
+    assert computed_share_margin == pytest.approx(expected_share_margin, abs=0.001)
+    assert computed_share_margin > 0.001
 
 
 @pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
@@ -335,3 +365,40 @@ def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path:
     rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
     assert "redefined" in rows[old["id"]]["unjudgeable"] and rows[old["id"]]["latest"] is None
     assert rows[new["id"]]["state"] == "as_expected" and not rows[new["id"]]["unjudgeable"]
+
+
+def _share_gate(out: Path, metric: str, value: float, n, *, status: str = "pass") -> None:
+    """A share gate in the scan report (``trust_eval.json``), which the night reads as the after sample."""
+    out.mkdir(parents=True, exist_ok=True)
+    (out / REPORT_NAME).write_text(json.dumps({"gates": [{
+        "id": metric, "value": value, "n": n, "min_n": 5, "op": "<=",
+        "threshold": 0.2, "rate": True, "status": status,
+    }]}))
+
+
+@pytest.mark.parametrize("bad_n", [-5, -10, "5", True])
+def test_a_bad_sample_size_in_the_scan_report_is_no_margin_not_a_night_crash(tmp_path: Path, bad_n) -> None:
+    """A share gate's n comes from the scan report. ``not n`` only drops 0/None, so a negative n divides by
+    zero or takes a square root of a negative spread, a string raises in ``sum``, and ``True`` is counted as
+    one row. Any of those must be no margin, not an abort of the nightly observation."""
+    metric = "gc.other_rate"  # rolling, and not a running total, so a negative n makes the spread negative
+    _share_gate(tmp_path, metric, 0.2, 10)
+    _add(tmp_path, metric=metric, expect="hold")
+    # a string n would also fail the later sample comparison; insufficient skips that, so the crash under
+    # test is the one in share_margin
+    _share_gate(tmp_path, metric, 0.3, bad_n, status="insufficient" if isinstance(bad_n, str) else "pass")
+    assert hc.observe_due(tmp_path, now=T0 + timedelta(days=14))["observed"] == 1
+    obs = hc.load(tmp_path)[0]["observations"][0]
+    assert "margin" not in obs
+    gate = {"rate": True, "threshold": 0.2}
+    good = {"value": 0.2, "n": 10}
+    assert hc.share_margin(gate, good, {"value": 0.3, "n": bad_n}) is None
+
+
+def test_share_margin_accepts_a_positive_float_sample_and_rejects_unusable_ones() -> None:
+    gate = {"rate": True, "threshold": 0.2}
+    good = {"value": 0.2, "n": 10}
+    assert hc.share_margin(gate, good, {"value": 0.3, "n": 12.5}) is not None
+    for bad in (-5, -0.5, "5", True, False, None, 0, 0.0):
+        assert hc.share_margin(gate, good, {"value": 0.3, "n": bad}) is None
+        assert hc.share_margin(gate, {"value": 0.2, "n": bad}, good) is None

@@ -88,10 +88,13 @@ test.describe("flow", () => {
     await expect(rows(page).nth(3)).toContainText("33: Server merges, by grant gr-20260108-aa01");
     await expect(page.getByText("Claimed nothing here in this window: fix-loop:gemini-demo.")).toBeVisible();
     // how a row's packs ended is one bar, with the counts in its label
-    const grok = rows(page).filter({ has: page.getByRole("img", { name: "resolved 14, unverified 5, closed without a fix 0, given back 3, no result yet 2" }) });
+    const grok = rows(page).filter({ has: page.getByRole("img", { name: "resolved 14, unverified 5, given back 3, closed without a fix 0, no result yet 2" }) });
     await expect(grok).toHaveCount(1);
     await expect(grok).toContainText("fix-loop:grok-demo");
     await expect(grok).toContainText("14 of 24 resolved");
+    // the hover text lists the ends in the bar's order
+    await expect(page.getByRole("img", { name: "resolved 15, unverified 0, given back 3, closed without a fix 5, no result yet 1" })).toHaveCount(1);
+    await expect(page.getByTitle("15 resolved, 3 given back, 5 closed without a fix, 1 no result yet", { exact: true })).toHaveCount(1);
     await page.getByRole("button", { name: "About who would merge now" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "Who would merge a pull request for the pack" })).toBeVisible();
   });
@@ -99,7 +102,7 @@ test.describe("flow", () => {
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
     await page.goto("/ui/trust/flow");
     await node(page, "agent:grok-demo").locator("rect").first().hover();
-    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(1);
+    await expect(page.locator(".flow-graph .lit path.ribbon")).toHaveCount(1);
     await expect(node(page, "tier:HIGH")).toHaveClass(/dim/);
     await expect(node(page, "agent:opus-demo")).toHaveClass(/dim/);
     await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
@@ -113,7 +116,7 @@ test.describe("flow", () => {
       results: agents.map((agent) => ({ agent, tier: "LOW", resolved: 1, unverified: 0, wontfix: 0, returned: 0, none: 0 })) } });
     await page.goto("/ui/trust/flow");
     await expect(page.locator('[data-node^="agent:"]')).toHaveCount(9);
-    await expect(node(page, "agent:other")).toContainText("3 other models");
+    await expect(node(page, "agent:*folded")).toContainText("3 other models");
     await expect(rows(page)).toHaveCount(11);
   });
 
@@ -157,12 +160,13 @@ test.describe("flow", () => {
     await expect(page.getByRole("option", { name: /All time/ })).toBeDisabled();
   });
 
-  test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
+  test("when the units ranks fail the flow still shows its own ranks, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
     await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
-    await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
+    // units.json failed, so the flow's own ranks still mark the agent.
+    await expect(node(page, "agent:opus-demo")).toContainText("merge");
   });
 });
 
@@ -440,7 +444,7 @@ test("comparisons name no winner, and look a pack up", async ({ page, api }) => 
   await expect(page.getByText("12% [-5%..28%]")).toBeVisible();
   const low = page.locator("section.card").filter({ hasText: "low-winter" }).first();
   await expect(low.getByRole("img", { name: /^Resolve rate per arm with its interval: claude-code:opus-demo 75% of 44, fix-loop:grok-demo 63% of 38/ })).toBeVisible();
-  await expect(low.getByRole("img", { name: /^Attempted packs by outcome: claude-code:opus-demo 33 resolved, 1 resolved, not credited, 2 wontfix, 3 unverified, 1 error, 0 no verdict/ })).toBeVisible();
+  await expect(low.getByRole("img", { name: /^Attempted packs by outcome: claude-code:opus-demo 33 resolved, 2 wontfix, 1 resolved, not credited, 3 unverified, 0 no verdict, 1 error/ })).toBeVisible();
   await expect(low.getByRole("img", { name: "Gap 12%, interval -5% to 28%; the sample could show a gap of about 24%" })).toBeVisible();
   await expect(low.locator(".pair")).toContainText("no gap shows");
   await expect(low.locator(".bars")).toContainText("$0.38 · $12.50 in all");

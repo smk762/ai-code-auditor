@@ -349,6 +349,23 @@ def test_a_merge_outside_the_route_is_shown_on_the_unit_of_its_pr(tmp_path: Path
     assert row["who"].startswith("someone on GitHub, outside the route") and row["source"] == merge_enforcement.REPORT_NAME
 
 
+def test_a_merge_whose_route_call_errored_says_so_on_its_unit(tmp_path: Path) -> None:
+    from auditor import merge_enforcement
+
+    c = cfg()
+    prs = [_pr(1)]
+    _refresh(tmp_path, _units(prs), c)
+    (tmp_path / au.TRUST_REPORT_NAME).write_text(json.dumps({"by_unit": _units(prs)}))
+    merge = {"pr": 1, "url": prs[0]["url"], "merged_at": prs[0]["merged_at"], "merged_by": "someone",
+             "category": "person_or_unattributed"}
+    said = []
+    for row in (merge, {**merge, "route_call_errored": True}):
+        (tmp_path / merge_enforcement.REPORT_NAME).write_text(json.dumps({"repos": {"a": {"outside_route": [row]}}}))
+        (shown,) = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")["recent"]
+        said.append(merge_enforcement.UNPROVEN_WHY in shown["who"])
+    assert said == [False, True]
+
+
 def test_cost_sits_beside_the_unit_never_in_its_rank(tmp_path: Path) -> None:
     c = cfg()
     _refresh(tmp_path, _units([_pr(1)]), c)

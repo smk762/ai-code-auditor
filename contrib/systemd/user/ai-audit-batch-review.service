@@ -1,5 +1,5 @@
 [Unit]
-Description=AI Code Auditor — nightly Opus batch review of changed code units
+Description=AI Code Auditor — nightly batch review of changed code units
 Documentation=file://%h/ai-code-auditor/CLAUDE.md
 After=network-online.target
 Wants=network-online.target
@@ -17,8 +17,9 @@ WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 Environment=AI_AUDIT_PACKS_READY_UNIT=ai-audit-pack-loop.service
 # Only units whose code changed since their last review are sent (content-hash cache);
-# requests are trimmed to the audit_batch budget lane (see `ai-audit budget`).
-ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit repo-run --batch --model claude-opus-5-5 --effort medium
+# requests are trimmed to the audit_batch budget lane (see `ai-audit budget`). The models are jobs.batch_review in
+# config/models.yaml (`ai-audit mix show`); --model here would pin one.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit repo-run --batch
 TimeoutStartSec=8h
 
 [Install]

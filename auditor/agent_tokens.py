@@ -73,6 +73,7 @@ from typing import Any
 import yaml
 
 from auditor.fsutil import atomic_write_text, host_path
+from auditor.model_registry import REGISTRY
 
 logger = logging.getLogger(__name__)
 
@@ -119,22 +120,22 @@ SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH
 # with it is credited to that model. Every surface that hands agents the loop says this.
 SUITE_FILE = "/etc/argus/suite.env"  # the host-wide copy; a person's own comes first
 USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as the shell command names it
-# The models that may work packs: what each is, its agent id, and the suite file line that holds its token
-# (suite_var of the id; a test holds them equal). An agent running as any other model stops and asks the user to
-# switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named which
-# models were meant). To list a model, a person adds it here and issues its token with `agent-token add --suite-line`.
-LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
-    ("Claude Opus 5.5 in Claude Code", "claude-code:claude-opus-5.5", "AUDIT_WORK_OPUS"),
-    ("Claude Sonnet 5.5 in Claude Code", "claude-code:claude-sonnet-5.5", "AUDIT_WORK_SONNET"),
-    ("Claude Haiku 5.5 in Claude Code", "claude-code:claude-haiku-5.5", "AUDIT_WORK_HAIKU"),
-    ("Claude Fable 5.2 in Claude Code", "claude-code:claude-fable-5.2", "AUDIT_WORK_FABLE"),
-    ("Grok 4.7 in Cursor", "cursor:grok-4.7", "AUDIT_WORK_CURSOR_GROK_4_7"),
-    ("Gemini 4 Neon in Antigravity", "antigravity:gemini-4-neon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON"),
-    ("Gemini 4 Carbon in Antigravity", "antigravity:gemini-4-carbon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON"),
-    ("Gemini 4 Hydrogen in Antigravity", "antigravity:gemini-4-hydrogen", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN"),
-    ("Gemini Helium in Antigravity", "antigravity:gemini-helium", "AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM"),
-)
+# The models that may work packs: what each is, its agent id, and the suite file line that holds its token, from
+# config/models.yaml (listed_models), where a person lists one. An agent running as any other model stops and asks the
+# user to switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named
+# which models were meant). Taking a model out revokes nothing: unlisted_holders names the tokens a person gave it that
+# still work, and session_token goes on minting for it while a pack-loop tier or comparison arm names it.
+LISTED_MODELS: tuple[tuple[str, str, str], ...] = REGISTRY.listed_models
 SUITE_TOKEN_VARS: tuple[str, ...] = tuple(var for _, _, var in LISTED_MODELS)
+
+
+def is_suite_token_var(name: str) -> bool:
+    """Whether env var *name* is a suite file line that holds an agent token (:func:`suite_var`): a listed model's,
+    or any other ``AUDIT_<SCOPE>_…`` line. The suite file is loaded into every entry point's env
+    (``env_loader.load_env_file``), so a session this host launches must not inherit them."""
+    return name in SUITE_TOKEN_VARS or name.startswith(tuple(f"AUDIT_{s.upper()}_" for s in SCOPES))
+
+
 SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # a non-Claude line, so a Grok session finds its own name
 SUITE_OTHER_NOTE = ("the listed models, each with its agent id and line: "
                     + "; ".join(f"{name} ({aid}): {var}" for name, aid, var in LISTED_MODELS))
@@ -180,6 +181,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
+    ("POST", "/audit/prs/reviewed"),  # who reviewed a PR, from this token; information only (#713)
     ("POST", "/audit/work/unblock/{repo}/{pr}/claim"),  # a lease on one's own blocked PR (auditor/unblock.py)
     ("POST", "/audit/work/unblock/{repo}/{pr}/release"),
     ("POST", "/audit/cleanup/{bot}/run"),  # the bot's next pass skips its retry wait; every cap holds (pr_scanner)
@@ -410,9 +412,9 @@ def check_listed(agent: str, scope: str) -> None:
     from auditor.trailers import parse_agent
 
     if scope == "work" and parse_agent(agent) and unlisted(agent) and not is_job(agent):
-        raise ValueError(f"{agent} is not a listed model, and only those may work packs: "
-                         f"{', '.join(aid for _, aid, _ in LISTED_MODELS)}. To list a model, add it to LISTED_MODELS "
-                         "in auditor/agent_tokens.py by a PR")
+        raise ValueError(f"{agent} is not a listed model (LISTED_MODELS), and only those may work packs: "
+                         f"{', '.join(aid for _, aid, _ in LISTED_MODELS)}. To list a model, add it to listed_models "
+                         "in config/models.yaml by a PR")
 
 
 def _new_row(aid: str, scope: str, *, expires_days: float | None, label: str, note: str,
@@ -602,8 +604,17 @@ def suite_var(agent: str, scope: str) -> str:
         return JOB_ENV_VAR
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
+        from auditor.trailers import parse_agent
+
+        own = parse_agent(agent) or agent  # claude-sonnet-5-6 and claude-sonnet-5.6 are one agent
+        for _, aid, var in LISTED_MODELS:  # a listed model's own line first: two Opus versions hold two lines
+            if aid == own:
+                return var
         for _, aid, var in LISTED_MODELS:
-            if aid.startswith("claude-code:") and var.rsplit("_", 1)[1].lower() in model:
+            # an unlisted model falls to its family's line (OPUS), never a version's (OPUS_5_6, whose last word "6"
+            # is in every model id with a 6 in it)
+            family = var.removeprefix("AUDIT_WORK_").lower()
+            if aid.startswith("claude-code:") and family.isalpha() and family in model:
                 return var
     words = [scope, tool, model] if model else [scope, tool]
     return "AUDIT_" + re.sub(r"[^A-Z0-9]+", "_", "_".join(words).upper()).strip("_")

@@ -139,6 +139,8 @@ def test_drain_after_kill_is_bounded(tmp_path: Path, monkeypatch) -> None:  # 9f
             raise validate_node.subprocess.TimeoutExpired("npm", timeout)
 
         def wait(self, timeout=None):
+            if timeout is None:  # #1146
+                raise AssertionError("unbounded wait() would hang on a child the kill didn't end")
             return -9
 
     monkeypatch.setattr(validate_node.subprocess, "Popen", lambda *a, **k: Proc())

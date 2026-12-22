@@ -76,7 +76,12 @@ def test_fetch_branch_tip_wraps_read_timeouts_and_malformed_bodies_as_runtime_er
     from auditor.merge_poll import fetch_branch_tip
 
     class _Resp:
-        def read(self) -> bytes:
+        sent = False
+
+        def read1(self, n: int = -1) -> bytes:
+            if self.sent:
+                return b""
+            self.sent = True
             if behaviour == "timeout":
                 raise TimeoutError("timed out")
             if behaviour == "bad_json":

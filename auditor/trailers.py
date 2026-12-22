@@ -45,8 +45,9 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "not merge the PR and does not change merge trust.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
-           "without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET "
-           "/audit/autonomy/decide answers route.would_merge, never any other way.")
+           "without asking, and once it is green merge only by asking the server (MCP merge_pr, or "
+           "POST /audit/autonomy/merge) where GET /audit/autonomy/decide answers route.would_merge, "
+           "never any other way.")
 # The one statement of how an agent may not merge (#546): the house rules say it, and no agent-facing text names
 # `gh pr merge` anywhere else (test_house_rules::test_no_agent_text_tells_an_agent_to_run_gh_pr_merge).
 # The one statement of how an agent may not tag (#608): the house rules say it, and no agent-facing text names a way to
