@@ -68,6 +68,20 @@ def test_two_pins_of_one_name_or_an_index_of_the_projects_own_leave_it_alone(cpu
         assert validator.torch_cpu_pins([opt, *PINS], "3.12") == sorted(PINS), opt
 
 
+def test_torch_keeps_its_usual_build_unless_every_torch_package_named_takes_the_cpu_one(cpu_on) -> None:
+    """PyPI's torchaudio and torchvision wheels load libtorch_cuda.so, which a CPU torch doesn't have: a CPU torch
+    beside one of them is an env whose native code doesn't load. The other way round works."""
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio>=2.9"], "3.12") == []
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchvision"], "3.12") == []
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio==2.9.1", "torchvision==0.24.1", "torchvision==0.24.0"],
+                                    "3.12") == ["torchaudio==2.9.1"]
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio[opt]==2.9.1", "torchcodec==0.9.1"],
+                                    "3.12") == ["torchcodec==0.9.1"]
+    # one that isn't installed on this interpreter is no part of the env
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchvision>=0.20; python_version < '3.10'"],
+                                    "3.12") == ["torch==2.9.1"]
+
+
 def test_off_unless_the_setting_is_on(set_limits) -> None:
     assert validator.torch_cpu_pins(PINS, "3.12") == []          # the code default
     set_limits({"validate.torch_cpu": True})

@@ -1114,8 +1114,9 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
 
     Only an exact pin: the version installed is then the one the project asked for, in its CPU build, and the
     install that follows keeps it. A range, a URL, extras, a local version (``+cu124``), a marker that is false
-    for Python *minor*, or two different pins of one name leave that name to the usual install. What is returned
-    is built from the parsed name and version, never the line itself."""
+    for Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
+    torch takes its CPU build only when every torch package the project names does. What is returned is built
+    from the parsed name and version, never the line itself."""
     from packaging.requirements import InvalidRequirement, Requirement
 
     from auditor import limits
@@ -1142,7 +1143,13 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
         exact = (not req.url and not req.extras and len(specs) == 1 and specs[0].operator == "=="
                  and _PLAIN_VERSION_RE.fullmatch(specs[0].version))
         pins.setdefault(name, set()).add(specs[0].version if exact else "")
-    return sorted(f"{name}=={next(iter(vs))}" for name, vs in pins.items() if len(vs) == 1 and "" not in vs)
+    exact = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
+    if len(exact) < len(pins):
+        # A torch package the project names is left to the usual install, which takes PyPI's build of it. PyPI's
+        # torchaudio and torchvision load libtorch_cuda.so, which a CPU torch doesn't have, so torch keeps its
+        # usual build beside them. (A CPU torchaudio beside PyPI's torch loads: it needs only libtorch_cpu.so.)
+        exact.pop("torch", None)
+    return sorted(f"{name}=={version}" for name, version in exact.items())
 
 
 def _uv() -> str:
