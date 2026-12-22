@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,8 @@ class _HungChild:
         self.killed = False
         self.communicate_timeouts: list[float | None] = []
         self.wait_timeouts: list[float | None] = []
+        self.poll_calls = 0
+        self._exit_on_poll: int | None = None
         self.stdout = None
         self.stderr = None
         self.stdin = None
@@ -50,6 +55,9 @@ class _HungChild:
         self.killed = True
 
     def poll(self) -> int | None:
+        self.poll_calls += 1
+        if self.returncode is None and self._exit_on_poll is not None:
+            self.returncode = self._exit_on_poll
         return self.returncode
 
     def __enter__(self) -> _HungChild:
@@ -81,6 +89,7 @@ def test_a_hung_gh_clone_does_not_hang_the_migration(monkeypatch, capsys) -> Non
     import auditor.profile as profile
 
     m = _script()
+    monkeypatch.setattr(m, "_REAP_POLL_S", 0.02, raising=False)
     monkeypatch.setattr(profile, "refuse", lambda *_a, **_k: None)
     monkeypatch.setattr(m.drift, "suite_targets", lambda: [m.drift.Target("argus-x", "o/argus-x", "dev")])
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
@@ -96,16 +105,73 @@ def test_a_hung_gh_clone_does_not_hang_the_migration(monkeypatch, capsys) -> Non
 
     monkeypatch.setattr(m.subprocess, "Popen", popen)
     try:
+        try:
+            rc = m.main(["--repo", "argus-x", "--yes"])
+        except _UnboundedWait as exc:
+            raise AssertionError("the migration waited on a hung gh clone with no timeout") from exc
+        except subprocess.TimeoutExpired:
+            rc = 1
+        else:
+            assert rc == 1
+            out = capsys.readouterr().out
+            assert "timed out" in out
+            assert "still alive" in out
+        assert hung.commands and hung.commands[0][:3] == ["gh", "repo", "clone"]
+        assert hung.killed
+        assert hung.communicate_timeouts and all(t is not None for t in hung.communicate_timeouts)
+        assert hung.wait_timeouts and all(t is not None for t in hung.wait_timeouts)
+        assert hung.returncode is None  # not forged while the child is still alive
+    finally:
+        hung._exit_on_poll = -signal.SIGKILL
+        thread = getattr(m, "_REAPER_THREAD", None)
+        if thread is not None:
+            thread.join(timeout=1.0)
+
+
+def test_unreaped_child_keeps_none_returncode_warns_and_is_reaped_later(monkeypatch, caplog, capsys) -> None:
+    """When ``gh repo clone`` ignores SIGKILL long enough for ``_reap``'s wait to time out, its
+    ``returncode`` must not be fabricated; the caller is warned and the background reaper reaps it
+    once it later exits."""
+    import auditor.profile as profile
+
+    m = _script()
+    monkeypatch.setattr(m, "_REAP_POLL_S", 0.02, raising=False)
+    monkeypatch.setattr(profile, "refuse", lambda *_a, **_k: None)
+    monkeypatch.setattr(m.drift, "suite_targets", lambda: [m.drift.Target("argus-x", "o/argus-x", "dev")])
+    monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
+    monkeypatch.setattr(m.drift, "fetch_file", lambda *_a: None)
+    monkeypatch.setattr(m, "_open_pr", lambda _s: "")
+    monkeypatch.setattr(m, "flow_served", lambda _r: "")
+    hung = _HungChild()
+
+    def popen(cmd, *args, **kwargs):
+        hung.args = list(cmd)
+        hung.commands.append(list(cmd))
+        return hung
+
+    monkeypatch.setattr(m.subprocess, "Popen", popen)
+    caplog.set_level(logging.WARNING, logger=m.__name__)
+    try:
         rc = m.main(["--repo", "argus-x", "--yes"])
-    except _UnboundedWait as exc:
-        raise AssertionError("the migration waited on a hung gh clone with no timeout") from exc
-    except subprocess.TimeoutExpired:
-        rc = 1
-    else:
         assert rc == 1
-        assert "timed out" in capsys.readouterr().out
-    assert hung.commands and hung.commands[0][:3] == ["gh", "repo", "clone"]
-    assert hung.killed
-    assert hung.communicate_timeouts and all(t is not None for t in hung.communicate_timeouts)
-    assert hung.wait_timeouts and all(t is not None for t in hung.wait_timeouts)
-    assert hung.returncode is not None  # reaped, so a later context-manager wait cannot hang
+        out = capsys.readouterr().out
+        assert "timed out" in out
+        assert "still alive" in out
+        assert hung.returncode is None, "returncode must not be forged while the child has not exited"
+        assert any("still alive" in rec.message and "SIGKILL" in rec.message for rec in caplog.records)
+        assert hung in m._UNREAPED
+
+        # Once the child finally exits, the background reaper polls and reaps it cleanly.
+        hung._exit_on_poll = -signal.SIGKILL
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and (hung in m._UNREAPED or m._REAPER_THREAD is not None):
+            time.sleep(0.02)
+        assert hung.poll_calls > 0
+        assert hung.returncode == -signal.SIGKILL
+        assert hung not in m._UNREAPED
+        assert m._REAPER_THREAD is None
+    finally:
+        hung._exit_on_poll = -signal.SIGKILL
+        thread = getattr(m, "_REAPER_THREAD", None)
+        if thread is not None:
+            thread.join(timeout=1.0)
