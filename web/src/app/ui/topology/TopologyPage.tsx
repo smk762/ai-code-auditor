@@ -222,7 +222,7 @@ function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[
         <Th info="For a repo, what its code shows it to be (UI, API, CLI, library and so on) and its role in the suite.">What it is</Th>
         <Th term="pipeline_stage">Stage or kind</Th>
         <Th num info="Every connection drawn to or from it, of any kind, whatever is switched off above the map.">Links</Th>
-        <Th num term="architecture_violation">Violations</Th>
+        <Th num term="violation">Violations</Th>
       </tr></thead>
       <tbody>
         {nodes.map((n) => (
