@@ -1022,12 +1022,13 @@ REFUSED_RUN = 2  # refusals in a row before it is an alert: one may be a busy mi
 _REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # for the status, and a line with no ``refused``
 
 
+_MODEL_ENDED = "model_failing"  # pack_loop's code for one model's night: its provider's others may go on
+
+
 def _ended_night(row: dict[str, Any]) -> bool:
     """Whether this session ended its provider's or model's night in the pack loop, for a fault of the provider's or of
     our config: not our own budget, nor three packs that went wrong."""
-    from auditor.model_outage import OUR_BUDGET
-
-    return bool(row.get("ended_night")) and row.get("outage") not in (None, "", OUR_BUDGET)
+    return row.get("ended_night") in ("no_credit", "offline", "provider_failing", _MODEL_ENDED) and bool(row.get("outage"))
 
 
 def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
@@ -1070,8 +1071,8 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
         run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
-        elif row.get("cost_usd"):  # it answered
-            run.clear()
+        elif row.get("cost_usd"):  # it answered: that clears the provider, and of a model that failed only itself
+            run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):
         # one is enough when it ended the provider's night (pack_loop): no second one will come
@@ -1079,8 +1080,11 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
             continue
         code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
         prs = len({r["url"] for r in run if r.get("url")})
+        failed = any(map(_ended_night, run)) and not run[-1].get("refused")
+        one = {str(r.get("model")) for r in run} if all(r.get("ended_night") == _MODEL_ENDED for r in run) else set()
         out.append(Check(f"refusals:{pid}", "fail",
-                         f"{BY_ID[pid].label} {'failed' if any(map(_ended_night, run)) and not run[-1].get('refused') else 'refused'} its last {len(run)} session(s)"
+                         f"{BY_ID[pid].label}{f' ({chr(44).join(sorted(one))} only)' if one else ''} "
+                         f"{'failed' if failed else 'refused'} its last {len(run)} session(s)"
                          f"{f' (HTTP {code.group(1)})' if code else ''}, since {run[0]['started_at']}"
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "

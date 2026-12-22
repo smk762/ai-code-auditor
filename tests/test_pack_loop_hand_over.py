@@ -220,6 +220,22 @@ def test_the_runs_own_security_packs_go_before_every_handed_over_one(night):
     assert [p for p, _m in night.ran] == [*high, *own, "sec1", "sec2"]
 
 
+def test_a_security_pack_waiting_for_a_file_keeps_its_session(night):
+    """Grok holds its file; Claude has money for one session, and must not give it to Gemini's packs meanwhile."""
+    high, grok = _dealt(NEON, 2, "HIGH", "h"), _dealt(GROK, 1)
+    entries = _packs(high, "HIGH") + _packs(grok) + [_e("sec", title="Token check skipped")]
+    entries[2]["file_path"] = entries[3]["file_path"] = "/host/r/pkg/same.py"
+
+    def what(_pid: str, model: str) -> tuple[float, dict[str, Any]]:
+        if model == NEON:
+            return 0.01, {"outage": "no_credit", "is_error": True}
+        return (0.3 if model == GROK else 0.01), {"cost_usd": 0.1 if model == GROK else 1.0}
+
+    # Gemini's packs are looked at once Grok's session runs and the security pack waits for it
+    _side_by_side(night, entries, what, budget_usd=3.5)
+    assert night.by("anthropic") == ["sec"]
+
+
 def test_critical_and_security_packs_wait_for_claude(night):
     night.says["anthropic"] = CLAUDE_NO_CREDIT
     plain = _dealt(OPUS, 3)
@@ -342,18 +358,57 @@ def test_three_rate_limits_or_unknown_models_end_the_night_and_hand_nothing_over
     assert night.skipped() == {(GROK, "provider_failing"): 5}
 
 
-def test_sessions_that_got_no_answer_are_an_outage_only_once_another_provider_answers(night):
-    """Our own network down looks the same from here, whichever provider was asked."""
-    ids, neon = _dealt(GROK, 8), _dealt(NEON, 9)
-    night.says = {"xai": SILENT, "gemini": SILENT, "anthropic": {"is_error": True, "total_cost_usd": 0, "result": "Connection error"}}
-    rep = night.run(_packs(ids + neon), hand_over_room=3, per_severity={"anthropic": 20, "xai": 20, "gemini": 20})
-    assert len(night.by("xai")) == len(night.by("gemini")) == 3 and not rep.room and not any(o.handed for o in rep.outcomes)
+def test_sessions_that_got_no_answer_end_the_night_and_hand_nothing_over(night):
+    """Our own network down looks the same from here, whoever is answered before, meanwhile or after."""
+    ids, neon = _dealt(GROK, 9), _dealt(NEON, 4)
+    kw = {"hand_over_room": 3, "per_severity": {"anthropic": 20, "xai": 20, "gemini": 20}}
     night.says = {"xai": SILENT}
-    rep = night.run(_packs(neon[:2] + ids))  # Gemini was answered, but before Grok went silent
-    assert night.ran == [(p, NEON) for p in neon[:2]] + [(p, GROK) for p in ids[:3]]
-    rep = night.run(_packs(ids + neon[8:]), hand_over_room=3, per_severity={"anthropic": 0, "xai": 20, "gemini": 20})
-    assert night.ran[:4] == [(p, GROK) for p in ids[:3]] + [(neon[8], NEON)]  # answered after: Grok is down
-    assert sorted(night.by("gemini")[1:]) == sorted(ids[3:]) and [r["down"] for r in rep.room] == ["xai"]
+    rep = night.run(_packs([neon[0], ids[0], neon[1], *ids[1:], *neon[2:]]), **kw)
+    assert night.by("xai") == ids[:3] and night.by("gemini") == neon and not rep.room
+    assert night.skipped() == {(GROK, "provider_failing"): 6} and not any(o.handed for o in rep.outcomes)
+    night.says = {"xai": [SILENT] * 3}  # a short drop: it would answer again
+    assert not night.run(_packs(_dealt(GROK, 9, prefix="q")), **kw).room and len(night.ran) == 3
+    night.says = {"xai": [FAILING, SILENT, FAILING]}  # one in the row is enough to doubt it
+    assert not night.run(_packs(_dealt(GROK, 9, prefix="r")), **kw).room and len(night.ran) == 3
+
+
+def _side_by_side(night: Night, entries: list[dict[str, Any]], what: Any, **kw: Any) -> pack_loop.Report:
+    """A run of three sessions at once. *what* says of (pack, model) how long a session takes and how it ends."""
+    import threading
+
+    def worker(pick: pack_loop.Pick, *, handed: pack_loop.Route | None = None, **_k: Any) -> pack_loop.Outcome:
+        r = handed or pack_loop.route(pick)
+        night.ran.append((pick.id, r.model))
+        wait_s, ends = what(pick.id, r.model)
+        threading.Event().wait(wait_s)
+        return replace(pack_loop.Outcome(pick, "2026-12-22T01:00:00+00:00", model=r.model, handed=r.handed,
+                                         comparison=r.comparison, status_after="open"), **ends)
+
+    return night.run(entries, worker=worker, **{"parallel": 3, "per_provider": 2} | kw)
+
+
+def test_our_network_failing_beside_a_session_that_had_paid_turns_opens_no_room(night):
+    """Claude Code ends such a session with a cost, an error and no status."""
+    ids, own = _dealt(GROK, 7), _dealt(SONNET, 1)
+    rep = _side_by_side(night, _packs(own + ids), lambda pid, m: (
+        (0.15, {"cost_usd": 0.4, "is_error": True}) if pid == own[0] else (0.05, {"outage": "no_answer", "is_error": True})),
+        per_severity={"anthropic": 20, "xai": 20, "gemini": 20}, hand_over_room=3)
+    assert not rep.room and not any(o.handed for o in rep.outcomes)
+
+
+def test_an_explicit_refusal_that_lands_after_silence_ended_the_night_is_the_reason(night):
+    ids = _dealt(GROK, 9)
+
+    def what(pid: str, model: str) -> tuple[float, dict[str, Any]]:
+        if model != GROK:
+            return 0.01, {"cost_usd": 0.1}
+        return (0.4, {"outage": "no_credit", "is_error": True}) if pid == ids[0] else (0.01, {"outage": "no_answer", "is_error": True})
+
+    rep = _side_by_side(night, _packs(ids), what)
+    silent = {o.pick.id for o in rep.outcomes if o.outage == "no_answer"}
+    assert len(silent) == 3 and "credit is spent" in rep.stopped
+    assert {o.pick.id for o in rep.outcomes if o.handed} == set(ids) - silent  # those keep their packs
+    assert [o.ended_night for o in rep.outcomes if o.model == GROK] == ["", "", "provider_failing", "no_credit"]
 
 
 def test_a_model_name_the_provider_doesnt_know_is_logged_as_our_config_error(night, caplog):
@@ -404,7 +459,8 @@ def test_one_model_that_keeps_failing_is_down_alone(night, set_comparisons):
     rep = night.run([*entries, *_packs(ids[4:]), *_packs(neon[4:])])
     assert [p for p, m in night.ran if m == flash] == ids[:3]
     assert {(p, NEON) for p in neon} <= set(night.ran) and {p for p, m in night.ran if m != flash} == {*neon, *ids[3:]}
-    assert rep.outcomes[4].ended_night == "offline"
+    assert rep.outcomes[4].ended_night == "model_failing"
+    assert rep.stopped.startswith("no packs left to try; down meanwhile: ") and rep.stopped.count(flash) == 1
     # four failures, but one of its sessions was answered in between: it isn't down
     ids, neon = _dealt(flash, 6, prefix="q"), _dealt(NEON, 6, prefix="q")
     night.says[flash] = [FAILING, FAILING, {"total_cost_usd": 0.1, "result": "RESULT: blocked"}, FAILING, FAILING]
@@ -488,7 +544,12 @@ QUOTA = '{"error":{"code":429,"message":"You exceeded your current quota, please
     (403, "Content violates usage guidelines", ""),
     (400, "insufficient context; credit the author", ""),
     (400, "API key not valid. See the billing page", "key_refused"),
-    (408, "", "unavailable"),
+    (408, "", ""),
+    (503, "", "unavailable"),
+    (403, "Your API key was reported as leaked. Please use another API key.", "key_refused"),
+    (403, "This API key has been revoked", "key_refused"),
+    (403, "Invalid API key", "key_refused"),
+    (403, "Your API key does not have permission to use this model", ""),
 ])
 def test_only_plain_words_say_that_credit_is_spent(status, words, want):
     assert model_outage.session_end(status, words) == want
@@ -526,6 +587,30 @@ def test_what_an_error_without_an_answer_says():
     assert model_outage.session_error(ValueError("ours")) == ""
 
 
+def test_in_a_billing_trial_a_refusal_of_claudes_api_stops_only_its_api_packs(night, monkeypatch):
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "trial")
+    monkeypatch.delenv(pack_loop.BILLING_UNTIL_VAR, raising=False)
+    ids = _dealt(OPUS, 14)
+    api = [p for p in ids if pack_loop.billing_for(p) == "api"]
+    plan = [p for p in ids if p not in api]
+    assert len(api) > 2 and len(plan) > 3
+
+    def session(_b: Any, _p: Any, cwd: Any, *, model: str, billing: str, **_k: Any) -> dict[str, Any]:
+        night.ran.append((Path(cwd).name, model))
+        return dict(CLAUDE_NO_CREDIT if billing == "api" else {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"})
+
+    monkeypatch.setattr(pack_loop, "run_session", session)
+    rep = night.run(_packs([api[0], *plan, *api[1:]]), per_severity={"anthropic": 20, "xai": 20, "gemini": 20}, hand_over_room=3)
+    assert night.by("anthropic") == [api[0], *plan]
+    assert {p for p, m in night.ran if pack_loop.is_outside(m)} == set(api)
+    assert [r["providers"] for r in rep.room] == [["gemini", "xai"]]  # not Claude: its API is what is down
+    # the plan's sessions still end after three misses, though the API was refused first
+    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, billing, **_k: night.ran.append(("x", OPUS)) or dict(
+        CLAUDE_NO_CREDIT if billing == "api" else {"is_error": True, "total_cost_usd": 0.1, "result": "turns"}))
+    night.run(_packs([api[0], *plan]), provider_budgets={})
+    assert len(night.ran) == 1 + 3
+
+
 # ── what never moves ─────────────────────────────────────────────────────────
 
 def test_a_pack_somebody_worked_is_never_handed_over(night):
@@ -556,7 +641,8 @@ def test_what_the_run_log_holds_of_a_pack_counts_unless_the_session_never_worked
     row = {"cost_usd": 0, "model": OPUS, "started_at": "2026-12-20T01:00:00+00:00"}
     log = {"timed out on the plan": {"billing": "plan", "error": "TimeoutExpired"}, "paid": {"cost_usd": 0.1},
            "limited": {"limited": True, "billing": "plan"}, "tokens": {"outage": "unavailable", "tokens": {"in": 5}},
-           "refused": {"refused": True, "outage": "no_credit"}, "box": {"box_refused": True}, "skipped": {"preflight": "gone"}}
+           "refused": {"refused": True, "outage": "no_credit"}, "box": {"box_refused": True}, "skipped": {"preflight": "gone"},
+           "never started": {"started": False, "error": "hand-off skipped it"}}
     _index(night.out, _packs(list(log)))
     (night.out / "pack_loop").mkdir(parents=True)
     (night.out / "pack_loop" / "2026-12-20.jsonl").write_text(
@@ -587,6 +673,18 @@ def test_a_forced_run_hands_nothing_over(night):
     night.says["xai"] = NO_CREDIT
     night.run(_packs(["a", "b"]), model=GROK)
     assert night.ran == [("a", GROK)]
+
+
+def test_a_session_that_never_started_is_no_attempt_and_a_refused_one_did_start(night, monkeypatch):
+    """The hand-off skipped it, or the fix loop never got past its token and its claim: nobody has tried the pack."""
+    ids = _dealt(GROK, 3)
+    night.says["xai"] = [{"is_error": True, "total_cost_usd": 0, "num_turns": 0, "result": "TokenRefused"},
+                         {"is_error": True, "total_cost_usd": 0, "num_turns": 1, "result": "timed out"}]
+    night.run(_packs(ids[:2]))
+    assert [r["started"] for r in night.rows()] == [False, True]
+    night.says["xai"] = NO_CREDIT
+    night.run(_packs(ids))
+    assert {p for p, m in night.ran if m != GROK} == {ids[0], ids[2]}
 
 
 # ── the pack that met the refusal ────────────────────────────────────────────
@@ -844,6 +942,7 @@ def test_sessions_side_by_side_hand_over_inside_every_cap(night):
     ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, ["fail"]),
     ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, []),  # it ended nothing
     ({"error": "BudgetExceeded", "outage": "our_budget", "ended_night": "month_budget"}, []),
+    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "month_budget"}, []),  # ours ended it, not this
     ({"error": "turns", "outage": "", "ended_night": "provider_failing", "cost_usd": 0.4}, []),  # three packs that went wrong
 ])
 def test_the_session_that_ended_a_providers_night_is_an_alert(tmp_path, row, want):
@@ -860,3 +959,20 @@ def test_the_loop_marks_the_one_session_that_ended_the_night(night):
     night.says["xai"] = FAILING
     night.run(_packs(_dealt(GROK, 5)))
     assert [r["ended_night"] for r in night.rows() if r["model"] == GROK] == ["", "", "provider_failing"]
+
+
+def test_a_siblings_answer_doesnt_clear_the_alert_for_a_model_that_is_down(tmp_path):
+    d = tmp_path / "pack_loop"
+    d.mkdir()
+    flash, now = "gemini/gemini-3.8-flash", datetime(2026, 12, 22, 6, 0, tzinfo=UTC)
+    down = {"model": flash, "cost_usd": 0, "outage": "unavailable", "ended_night": "model_failing"}
+
+    def alerts(*rows: dict[str, Any]) -> list[str]:
+        (d / "2026-12-22.jsonl").write_text("".join(
+            json.dumps({"started_at": f"2026-12-22T0{i}:00:00+00:00", **row}) + "\n" for i, row in enumerate(rows)))
+        return [c.detail for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:gemini"]
+
+    (said,) = alerts(down, {"model": NEON, "cost_usd": 0.2})
+    assert flash in said
+    assert alerts(down, {"model": flash, "cost_usd": 0.2}) == []
+    assert alerts({**down, "ended_night": "no_credit", "outage": "no_credit"}, {"model": NEON, "cost_usd": 0.2}) == []

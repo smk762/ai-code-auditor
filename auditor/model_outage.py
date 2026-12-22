@@ -99,12 +99,12 @@ def out(exc: BaseException) -> str:
 # A session's refusal there would end a provider's whole night, so only an answer that plainly says so does.
 
 NO_CREDIT, KEY = "no_credit", "key_refused"  # the provider is down, on the first one
-UNAVAILABLE, NO_ANSWER = "unavailable", "no_answer"  # three sessions in a row: down (a server error; no HTTP answer)
+UNAVAILABLE = "unavailable"  # a server error (5xx): down after three sessions in a row
+NO_ANSWER = "no_answer"  # no HTTP answer: never down, since our own network failing looks the same
 RATE_LIMIT = "rate_limited"  # we are too fast: never down
 UNKNOWN_MODEL = "unknown_model"  # our config names a model the provider doesn't have
 OUR_BUDGET = "our_budget"  # our own ledger said no
 AT_ONCE = frozenset({NO_CREDIT, KEY})
-IN_A_ROW = frozenset({UNAVAILABLE, NO_ANSWER})
 # Not "quota", "billing" or "insufficient" alone: a plain rate limit's words name all three.
 _CREDIT_SPENT = re.compile(
     r"(?i)credit balance is too low|used (?:up )?all (?:of )?(?:its |your |the )?(?:available |remaining |prepaid )?credits"
@@ -112,10 +112,17 @@ _CREDIT_SPENT = re.compile(
     r"|credits (?:are|have been) (?:depleted|exhausted|used up)")
 
 
+# What a 403 must say to be about the key: any other is about what was asked, or what the key may do.
+_KEY_IS_DEAD = re.compile(
+    r"(?i)\b(?:incorrect|invalid|revoked|expired|disabled) API key\b"
+    r"|\bAPI key (?:provided )?(?:is |was |has been |has )?(?:currently )?"
+    r"(?:invalid|not valid|revoked|expired|disabled|blocked|deleted|reported as leaked)\b")
+
+
 def session_end(status: int, words: str) -> str:
     """What the HTTP *status* and *words* that ended a session say of its provider, or "": nothing, the request's own
     fault (a 403 about its content, a 400)."""
-    if status == 401 or status == 400 and dead_key(words):
+    if status == 401 or status == 400 and dead_key(words) or status == 403 and _KEY_IS_DEAD.search(words[:2000]):
         return KEY
     if status == 402 or status in (400, 403, 429) and _CREDIT_SPENT.search(words[:2000]):
         return NO_CREDIT
@@ -123,7 +130,7 @@ def session_end(status: int, words: str) -> str:
         return RATE_LIMIT
     if status == 404:
         return UNKNOWN_MODEL
-    return UNAVAILABLE if status >= 500 or status == 408 else ""
+    return UNAVAILABLE if status >= 500 else ""
 
 
 def session_error(exc: BaseException) -> str:

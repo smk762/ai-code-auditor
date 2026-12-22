@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
-  refused, or three sessions in a row end on its errors, the packs it hasn't started go to the other models of their
+  refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.
   Each provider still running may then work up to 10 of them per severity past its cap
   (`pack_loop.hand_over_packs_per_severity`, 0 = off). Night and month budgets and repo opt-in still bind. Our own
