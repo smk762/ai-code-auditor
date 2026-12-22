@@ -4498,6 +4498,19 @@ export interface components {
              */
             verdict: "better" | "worse" | "not_enough_data";
         };
+        /** FinderSpend */
+        FinderSpend: {
+            /** Closed Repos */
+            closed_repos: number;
+            /** Not Matched */
+            not_matched: number;
+            /** Own */
+            own: number;
+            /** Reviewed Again */
+            reviewed_again: number;
+            /** Taken On */
+            taken_on: number;
+        };
         /** FinderUnits */
         FinderUnits: {
             /** Asked Again */
@@ -4545,6 +4558,7 @@ export interface components {
             mix: string;
             /** Pairs */
             pairs: components["schemas"]["FinderPair"][];
+            spend: components["schemas"]["FinderSpend"];
             /** To */
             to: string;
         };

@@ -29,6 +29,8 @@ silent. Precision (the wrong share) alone would favour that model.
 * **Decision speed.** Undecided packs count as not confirmed *yet*, for every model alike. That is fair only if the
   models' packs are decided equally fast, so a pair whose shares decided within :data:`SPEED_DAYS` days differ, or are
   too few to compare, gets no verdict.
+* **One set of units.** Hits, dollars, decision speed and the :data:`MIN_UNITS` minimum all come from the units left after
+  both steps: the shared nights, and the groups both models reviewed.
 * A model that reviewed under :data:`MIN_REVIEWED_SHARE` of its units of those nights gets no verdict either.
 
 ``deal_nights``, ``deals.risky`` and ``deals.chars`` come from the batch review. Where a cache lacks one, the report names
@@ -81,6 +83,8 @@ LIMITS = (
     "The model that wrote a finding also set its severity, and severity decides which model fixes the pack. So who judges "
     "a finding is not independent of who found it. judged_by shows the split; own is what a model judged itself.",
     "A wrong finding is an agent's judgement, not a proof. A confirmed one is proven by a test.",
+    "Each measure is held to 5% over all pairs, but the three are not corrected together. In simulated reports on equal "
+    "models, 3.5 to 7% gave a false verdict on at least one measure, and 1 to 2.7% on the one that decides the pair.",
     "A call that timed out is charged at an estimate, so the cost of a model that times out often is less certain.",
     "Grok alone is asked a second time when its first reply holds no findings list (asked_again), because it sometimes "
     "stops early. Its numbers are for that treatment, both calls charged; no other model gets a second try the same night.",
@@ -93,7 +97,7 @@ LIMITS = (
 
 @dataclass
 class Unit:
-    key: str
+    key: str  # of its review; of its latest deal while it has none
     unit: str  # the same whichever model reviews it
     repo: str
     model: str  # whose review the key names
@@ -107,6 +111,9 @@ class Unit:
     reply: str | None = None
     reviewed_at: float | None = None
     findings: list[str] = field(default_factory=list)  # their severities
+    keys: set[str] = field(default_factory=set)  # every key whose charges are this unit's
+    again: set[str] = field(default_factory=set)  # keys of later reviews of it, which don't count
+    usd: float | None = None
 
     @property
     def own(self) -> bool:
@@ -140,7 +147,13 @@ WANTED = {"deals": ("risky", "chars"), "deal_nights": ("key", "at", "state", "wh
 def read_units(cache_path: str | Path, mix: str, start: float | None = None,
                end: float | None = None) -> tuple[list[Unit], list[str]]:
     """The units *mix* first dealt in [start, end), as the review cache holds them, and what the cache doesn't record.
-    A review or a night from *end* on is not read."""
+    A review or a night from *end* on is not read.
+
+    A cached review counts only when it is not older than the unit's deal. The cache keeps expired reviews, and the model
+    that reviewed before the mix wrote them under the same keys, so a unit it deferred this week can still have one. The
+    time of the deal is kept when a unit is dealt again and a review is stamped when it is read back, so this holds for a
+    batch that ends on a later night. A ``reviewed`` row in ``deal_nights`` would say the same, but a night that stopped
+    before writing its rows would lose its reviews for good: they are cached, so no later night deals those units."""
     path = Path(cache_path)
     if not path.is_file():
         return [], [f"no review cache at {path.name}"]
@@ -163,9 +176,29 @@ def read_units(cache_path: str | Path, mix: str, start: float | None = None,
                     first[key] = min(first[key], float(at))
         for key, reply, at in db.execute("SELECT r.key, r.response, r.created_at FROM reviews r JOIN deals d "
                                          "ON d.key = r.key WHERE d.mix = ?", (mix,)):
-            if at < end:
+            if units[key].dealt_at <= at < end:
                 units[key].reply, units[key].reviewed_at = reply, float(at)
-    return [u for k, u in units.items() if (start is None or first[k] >= start) and first[k] < end], missing
+    same: dict[tuple[str, str, str], list[Unit]] = defaultdict(list)
+    for u in units.values():
+        same[u.unit, u.model, u.first].append(u)
+    out = []
+    for them in same.values():
+        dealt = min(first[u.key] for u in them)
+        if (start is None or dealt >= start) and dealt < end:
+            out.append(_one(them))
+    return out, missing
+
+
+def _one(them: list[Unit]) -> Unit:
+    """One unit from the rows one model has for it: a changed prompt or effort gives the same code a new review key. Its
+    first review counts, a later one doesn't."""
+    read = sorted((u for u in them if u.reviewed_at is not None), key=lambda u: u.reviewed_at or 0)
+    kept = read[0] if read else max(them, key=lambda u: u.dealt_at)
+    kept.again = {u.key for u in read[1:]}
+    kept.keys = {u.key for u in them} - kept.again
+    kept.dealt_at = min(u.dealt_at for u in them)
+    kept.nights = sorted((n for u in them for n in u.nights), key=lambda n: n[0])
+    return kept
 
 
 def _parse_replies(units: Iterable[Unit]) -> None:
@@ -214,7 +247,8 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
         if key not in units:
             continue
         got = outcome(doc, str(e.get("duplicate_of") or ""))
-        last = (doc.get("status_history") or [{}])[-1]
+        # a finding reported again adds an entry without a status, which decides nothing
+        last: dict[str, Any] = next((h for h in reversed(doc.get("status_history") or []) if h.get("status")), {})
         packs.append(Pack(
             str(e["id"]), key, str(e.get("severity") or "").upper(), got,
             _ts(prov.get("first_detected_at") or prov.get("detected_at")) or since,
@@ -225,16 +259,23 @@ def read_packs(output_dir: str | Path, units: dict[str, Unit]) -> list[Pack]:
     return packs
 
 
-def read_costs(units: dict[str, Unit], start: float, end: float) -> dict[str, float]:
-    """USD per model for *units*: every charge whose ledger key (``...:<review key>``) names one of them, failed calls
-    included. What closed repos and units taken on cost stays out."""
+def read_costs(units: Iterable[Unit], start: float, end: float) -> dict[str, float]:
+    """Sets each unit's ``usd``: every charge whose ledger key (``...:<review key>``) names it, failed calls included.
+    Returns the lane's whole spend in [start, end) by what it went on; only ``own`` is in the models' numbers."""
     from auditor.spend_ledger import get_ledger
 
-    usd: dict[str, float] = defaultdict(float)
-    for key, cost in get_ledger().keyed_costs(LANE, start, end):
-        if unit := units.get(key.rsplit(":", 1)[-1]):
-            usd[unit.model] += cost
-    return dict(usd)
+    by_key = {k: u for u in units for k in u.keys}
+    again = {k for u in units for k in u.again}
+    spend = dict.fromkeys(("own", "taken_on", "closed_repos", "reviewed_again", "not_matched"), 0.0)
+    for request, cost in get_ledger().lane_costs(LANE, start, end):
+        key = (request or "").rsplit(":", 1)[-1]
+        u = by_key.get(key)
+        if u is None:
+            spend["reviewed_again" if key in again else "not_matched"] += cost
+            continue
+        u.usd = (u.usd or 0.0) + cost
+        spend["closed_repos" if not u.opted_in else "own" if u.own else "taken_on"] += cost
+    return spend
 
 
 # ── statistics: one estimate per model, over the groups being compared ───────
@@ -292,9 +333,13 @@ def _factors(units: Sequence[Unit]) -> dict[str, Callable[[Unit], Any]]:
     small, large = chars[len(chars) // 3], chars[2 * len(chars) // 3]
     middle = ages[len(ages) // 2]
     repos = {r for r, n in Counter(u.repo for u in units).items() if n >= MIN_REPO_SHARE * len(units)}
+
+    def age(u: Unit) -> float:
+        return u.reviewed_at or (u.nights[-1][0] if u.nights else u.dealt_at)  # a failed unit has charges, and no review
+
     return {"risk": lambda u: bool(u.risky),
             "size": lambda u: ((u.chars or 0) >= small) + ((u.chars or 0) >= large),
-            "age": lambda u: (u.reviewed_at or 0) >= middle,
+            "age": lambda u: age(u) >= middle,
             "repo": lambda u: u.repo if u.repo in repos else "other"}
 
 
@@ -354,11 +399,12 @@ def _decided_fast(packs: Sequence[Pack], now: float) -> tuple[int, int]:
     return sum(p.decided_at is not None and p.decided_at - p.found_at <= SPEED_DAYS * 86400 for p in old), len(old)
 
 
-def handed_over(model: str, units: Iterable[Unit]) -> dict[str, Unit]:
-    """The units first dealt to *model* that others were given and it never reviewed itself, by unit."""
+def handed_over(model: str, units: Iterable[Unit]) -> dict[str, str]:
+    """The units first dealt to *model* that ended with another, and why. One whose taker was out too went back to its own
+    model: that one waits, and is not handed over."""
     mine = [u for u in units if u.opted_in and u.first == model]
-    done = {u.unit for u in mine if u.own and u.reviewed_at is not None}
-    return {u.unit: u for u in mine if not u.own and u.unit not in done}
+    why = {u.unit: u.reason for u in mine if not u.own}
+    return {u.unit: why[u.unit] for u in mine if u.own and u.state == "delegated" and u.unit in why}
 
 
 def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pack], taken_packs: Sequence[Pack],
@@ -366,7 +412,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
     """*units*: every unit of the mix. *packs* are those of the model's own units, *taken_packs* of units it took on."""
     over = handed_over(model, units)
     open_ = [u for u in units if u.opted_in and u.own and u.model == model and u.unit not in over]
-    taken = [u for u in units if u.opted_in and not u.own and u.model == model and u.state != "delegated"]
+    taken = [u for u in units if u.opted_in and not u.own and u.model == model and u.state not in ("delegated", "unknown")]
     done = [u for u in open_ if u.reviewed_at is not None]
     waited = [n for u in open_ for n in u.nights if n[1] == "deferred"]
     n = len(done)
@@ -392,7 +438,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
                   "deferred_ever": len({u.key for u in open_ if any(s == "deferred" for _, s, _ in u.nights)}),
                   "asked_again": sum(any("asked again" in why for *_, why in u.nights) for u in open_),
                   "nights_deferred": len(waited), "why": dict(Counter(w for *_, w in waited).most_common())},
-        "delegated": {"handed_over": len(over), "why": dict(Counter(u.reason for u in over.values()).most_common()),
+        "delegated": {"handed_over": len(over), "why": dict(Counter(over.values()).most_common()),
                       "taken_on": len(taken), "taken_reviewed": sum(u.reviewed_at is not None for u in taken),
                       "taken_new_packs": len(taken_packs),
                       "taken_confirmed": sum(p.outcome == "confirmed" for p in taken_packs)},
@@ -424,12 +470,18 @@ class Side:
     packs: list[Pack]  # theirs
     nights: Counter[date] = field(default_factory=Counter)  # the units first dealt to it, by night
     fast: tuple[int, int] = (0, 0)  # of its packs old enough, those decided in time
+    failed: list[Unit] = field(default_factory=list)  # its own, charged for and not reviewed
 
-    def over(self, nights: set[date], now: float) -> Side:
-        units = [u for u in self.units if u.night in nights]
+    def only(self, keep: Callable[[Unit], bool], now: float) -> Side:
+        units = [u for u in self.units if keep(u)]
         keys = {u.key for u in units}
         packs = [p for p in self.packs if p.unit in keys]
-        return Side(self.row, units, packs, Counter({n: self.nights[n] for n in nights}), _decided_fast(packs, now))
+        return Side(self.row, units, packs, self.nights, _decided_fast(packs, now), [u for u in self.failed if keep(u)])
+
+    def over(self, nights: set[date], now: float) -> Side:
+        side = self.only(lambda u: u.night in nights, now)
+        side.nights = Counter({n: self.nights[n] for n in nights})
+        return side
 
     @property
     def dealt(self) -> int:
@@ -444,17 +496,27 @@ def _items(side: Side, measure: str, group: Callable[[Unit], tuple[Any, ...]]) -
     return [(group(u), u.key in hit) for u in side.units]
 
 
-def _held(a: Side, b: Side, missing: list[str]) -> str:
-    """Why no measure of this pair can be judged, or ""."""
+def _cost(side: Side, weights: dict[tuple[Any, ...], float], group: Callable[[Unit], tuple[Any, ...]]) -> float:
+    """Dollars per reviewed unit, each group weighted as its hits are. What failed units of the group cost is in it."""
+    n = Counter(map(group, side.units))
+    usd: dict[tuple[Any, ...], float] = defaultdict(float)
+    for u in (*side.units, *side.failed):
+        usd[group(u)] += u.usd or 0.0
+    return sum(w * usd[g] / n[g] for g, w in weights.items()) / sum(weights.values())
+
+
+def _held(shared: tuple[Side, Side], compared: tuple[Side, Side], missing: list[str]) -> str:
+    """Why no measure of this pair can be judged, or "". *shared* is all of both models' units on the shared nights,
+    *compared* those of the groups both reviewed."""
     if missing:
         return f"the review cache doesn't record {', '.join(missing)}"
-    for s in (a, b):
+    for s, c in zip(shared, compared, strict=True):
         name, n = s.row["model"], len(s.units)
         if n < MIN_REVIEWED_SHARE * s.dealt:
             return f"{name} reviewed only {n} of its {s.dealt} units; the rest still wait or went to other models"
-        if n < MIN_UNITS:
-            return f"{name} reviewed {n} units, under {MIN_UNITS}"
-    fast = [s.fast for s in (a, b)]
+        if len(c.units) < MIN_UNITS:
+            return f"{name} has {len(c.units)} reviewed units to compare, under {MIN_UNITS}"
+    fast = [s.fast for s in compared]
     if min(n for _, n in fast) < MIN_PER_ARM:
         return (f"under {MIN_PER_ARM} packs of one model are {SPEED_DAYS} days old, so nobody can tell whether both models' "
                 "packs are decided equally fast")
@@ -475,12 +537,15 @@ def pair(a: Side, b: Side, *, pairs: int, factors: dict[str, Callable[[Unit], An
     a, b = a.over(shared, now), b.over(shared, now)
     off = [f for f in factors if any(s.row["balance"].get(f, {}).get("off") for s in (a, b))
            or f == "risk" and any(len(s.units) < s.dealt for s in (a, b))]
-    held = _held(a, b, missing)
     strict = 1 - ALPHA / 2 / pairs
 
     def group(u: Unit) -> tuple[Any, ...]:
         return tuple(factors[f](u) for f in off)
 
+    common = set(map(group, a.units)) & set(map(group, b.units))
+    whole = a, b
+    a, b = (s.only(lambda u: group(u) in common, now) for s in whole)
+    held = _held(whole, (a, b), missing)
     out: dict[str, Any] = {"a": a.row["model"], "b": b.row["model"], "adjusted_for": off,
                            "nights": {"a": len(mine), "b": len(theirs), "shared": len(shared)}, "measures": {}}
     for measure in MEASURES:
@@ -488,7 +553,6 @@ def pair(a: Side, b: Side, *, pairs: int, factors: dict[str, Callable[[Unit], An
         x, y = _items(a, source, group), _items(b, source, group)
         both = {g for g, _ in x} & {g for g, _ in y}
         weights = {g: float(n) for g, n in Counter(g for g, _ in (*x, *y)).items() if g in both}
-        used = sum(g in both for g, _ in (*x, *y))
         x, y = [i for i in x if i[0] in both], [i for i in y if i[0] in both]
         m: dict[str, Any] = {"state": "not_enough_data", "a": None, "b": None, "n_a": len(x), "n_b": len(y), "gap": None,
                              "interval": None, "detectable": None, "covers": None, "why": ""}
@@ -496,12 +560,12 @@ def pair(a: Side, b: Side, *, pairs: int, factors: dict[str, Callable[[Unit], An
         if not x or not y:
             m["why"] = held or "nothing to compare yet"
             continue
-        m["covers"] = round(used / (len(_items(a, source, group)) + len(_items(b, source, group))), 4)
+        m["covers"] = round((len(x) + len(y)) / sum(len(_items(s, source, group)) for s in whole), 4)
         bounds: list[tuple[float, float] | None] = []
         for conf in (CONF, strict):
             ea, eb = standardised(x, weights, conf), standardised(y, weights, conf)
             if measure == "usd_per_confirmed":
-                ua, ub = a.row["cost"]["per_unit"], b.row["cost"]["per_unit"]
+                ua, ub = _cost(a, weights, group), _cost(b, weights, group)
                 if not ua or not ub:
                     bounds.append(None)
                     continue
@@ -569,23 +633,28 @@ def build(output_dir: str | Path, *, mix: str = "finders", start: date | None = 
     if done and any(u.findings for u in done) and not packs:
         missing = [*missing, "found_by.key (or no finding became a pack)"]
     began = min((u.dealt_at for u in units), default=None)  # before the night's calls; its deal_nights come after them
-    spent = read_costs({u.key: u for u in units if u.opted_in and u.own}, began, until) if began is not None else {}
+    spend = read_costs(units, until if began is None else began, until)
     factors = _factors(done) if done else {}
     sides = []
     for a in arms:
         mine = [u for u in done if u.model == a.model]
         theirs = [p for p in packs if read[p.unit].model == a.model]
         own = [p for p in theirs if read[p.unit].own]
-        row = arm(a.model, a.share_pct, units, own, [p for p in theirs if not read[p.unit].own], spent.get(a.model),
+        charged = [u for u in units if u.opted_in and u.own and u.model == a.model and u.usd is not None]
+        row = arm(a.model, a.share_pct, units, own, [p for p in theirs if not read[p.unit].own],
+                  sum(u.usd or 0.0 for u in charged) if charged else None,
                   now.timestamp(), balance(mine, done, factors) if mine else {})
-        first = {u.unit: u.night for u in units if u.opted_in and u.first == a.model}
-        sides.append(Side(row, mine, own, Counter(first.values())))
+        first: dict[str, date] = {}
+        for u in units:  # a unit handed over on a later night still belongs to the night it was dealt
+            if u.opted_in and u.first == a.model:
+                first[u.unit] = min(u.night, first.get(u.unit, u.night))
+        sides.append(Side(row, mine, own, Counter(first.values()), failed=[u for u in charged if u.reviewed_at is None]))
     n = len(sides) * (len(sides) - 1) // 2
     pairs = [pair(sides[i], sides[j], pairs=n, factors=factors, missing=missing, now=now.timestamp())
              for i in range(len(sides)) for j in range(i + 1, len(sides))]
     return {"generated_at": now.isoformat(timespec="seconds"), "mix": mix, "from": _day(began),
             "to": _day(min(until, now.timestamp())), "missing": missing,
-            "arms": [s.row for s in sides], "pairs": pairs, "measures": MEASURES, "hunt": _hunt(Path(output_dir), [
+            "arms": [s.row for s in sides], "spend": {k: round(v, 4) for k, v in spend.items()}, "pairs": pairs, "measures": MEASURES, "hunt": _hunt(Path(output_dir), [
                 a.model for a in arms], mix), "limits": list(LIMITS)}
 
 
@@ -669,6 +738,11 @@ def render(rep: dict[str, Any]) -> str:
                   f"{sum(a['own'].values())} of {sum(a['own'].values()) + sum(a['others'].values())}"]
         if off := [f"{k} ({v['group']} {v['difference']:+.2f})" for k, v in a["balance"].items() if v["off"]]:
             lines.append(f"  its units differ from the rest in {', '.join(off)}: its pairs are compared within groups")
+    s = rep["spend"]
+    lines += ["", f"The lane's spend: ${s['own']:.2f} is in the numbers above. Not in them: ${s['taken_on']:.2f} for units "
+              f"taken on, ${s['closed_repos']:.2f} for closed repos, ${s['reviewed_again']:.2f} for units reviewed again "
+              "after a prompt or effort change",
+              f"  ${s['not_matched']:.2f} not matched to a unit of this report"]
     lines += ["", "Pairs: is the first model better than the second?"]
     for pr in rep["pairs"]:
         lines.append(f"  {pr['a']} against {pr['b']}: {pr['verdict'].replace('_', ' ')}"

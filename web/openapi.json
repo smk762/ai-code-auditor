@@ -7145,6 +7145,40 @@
         "title": "FinderPair",
         "type": "object"
       },
+      "FinderSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_repos": {
+            "title": "Closed Repos",
+            "type": "number"
+          },
+          "not_matched": {
+            "title": "Not Matched",
+            "type": "number"
+          },
+          "own": {
+            "title": "Own",
+            "type": "number"
+          },
+          "reviewed_again": {
+            "title": "Reviewed Again",
+            "type": "number"
+          },
+          "taken_on": {
+            "title": "Taken On",
+            "type": "number"
+          }
+        },
+        "required": [
+          "own",
+          "taken_on",
+          "closed_repos",
+          "reviewed_again",
+          "not_matched"
+        ],
+        "title": "FinderSpend",
+        "type": "object"
+      },
       "FinderUnits": {
         "additionalProperties": false,
         "properties": {
@@ -7269,6 +7303,9 @@
             "title": "Pairs",
             "type": "array"
           },
+          "spend": {
+            "$ref": "#/components/schemas/FinderSpend"
+          },
           "to": {
             "title": "To",
             "type": "string"
@@ -7281,6 +7318,7 @@
           "to",
           "missing",
           "arms",
+          "spend",
           "pairs",
           "measures",
           "hunt",

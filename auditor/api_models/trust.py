@@ -1151,6 +1151,14 @@ class HuntTurns(Shape):
     text: str
 
 
+class FinderSpend(Shape):
+    own: float
+    taken_on: float
+    closed_repos: float
+    reviewed_again: float
+    not_matched: float
+
+
 class Finders(Shape):
     generated_at: str
     mix: str
@@ -1158,6 +1166,7 @@ class Finders(Shape):
     to: str
     missing: list[str]
     arms: list[FinderArm]
+    spend: FinderSpend
     pairs: list[FinderPair]
     measures: dict[str, str]
     hunt: HuntTurns

@@ -12,11 +12,13 @@ once the split has run:
   as it was reviewed. A model is never scored on a bug it found itself, which is what biased the scan-prompt eval;
 * half are units the mix reviewed with no finding, to see false alarms. New findings there go through the normal packs;
 * every model reviews all of them anew with the same prompt and effort. A match is judged blind to the model;
-* a pair is compared on the units where exactly one of the two found the bug (McNemar), over all pairs together.
+* a pair is compared on the units where exactly one of the two found the bug (McNemar), over all pairs together. The bugs
+  either of the two found itself drop out, so with seven models a pair has about five sevenths of the known bugs.
 
 **The price** is of a stand-in draw, since the confirmed units don't exist yet: units of the repos every model may see,
 half of them security-relevant, taken in the order of a hash. A review's cost depends mostly on the shared briefing, so
-the real draw should cost about the same. Checking the matches is not in it.
+the real draw should cost about the same. Grok's second ask is in it, at
+the rate seen in the trial. Checking the matches is not in it.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
 
 SALT = "finder-paired"
+SECOND_ASK = 12 / 31  # of Grok's trial reviews ended early (2026-12-22, outside_models.py), so were asked twice
 DISCORDANT = (0.2, 0.4, 0.6)  # the share of known bugs that exactly one of two models finds
 
 
@@ -77,15 +80,16 @@ def price(repos: list[RepoConfig], *, mix: str = "finders", units: int = 200) ->
         client, where = clients[repo.name]
         prompt = "".join(b["text"] for b in client.build_prompt_blocks(unit, repo_path=where))
         for m in models:  # xAI is called one unit at a time, at the full price, as the batch review does
-            usd[m] += estimate_usd(m, prompt, out_tokens[m]) * (2 if provider_of(m) == "xai" else 1)
+            usd[m] += estimate_usd(m, prompt, out_tokens[m]) * (2 * (1 + SECOND_ASK) if provider_of(m) == "xai" else 1)
     pairs = len(models) * (len(models) - 1) // 2
     z = statistics.NormalDist()
     reach = z.inv_cdf(1 - 0.025 / pairs) + z.inv_cdf(0.8)
     bugs = len(chosen) // 2
+    scored = bugs * (len(models) - 2) // len(models)  # for one pair: neither of the two found it
     return {"mix": mix, "asked": units, "units": len(chosen), "repos": len(clients), "reviews": len(chosen) * len(models),
             "usd": {m: round(v, 4) for m, v in usd.items()}, "total_usd": round(sum(usd.values()), 4),
-            "known_bugs": bugs,
-            "detectable": {str(d): round(min(1.0, reach * math.sqrt(d / bugs)), 4) if bugs else None
+            "known_bugs": bugs, "known_bugs_per_pair": scored,
+            "detectable": {str(d): round(min(1.0, reach * math.sqrt(d / scored)), 4) if scored else None
                            for d in DISCORDANT}}
 
 
@@ -95,7 +99,8 @@ def render(est: dict[str, Any]) -> str:
              *(f"  {m:<20} ${v:.2f}" for m, v in est["usd"].items()), f"  {'total':<20} ${est['total_usd']:.2f}"]
     if est["units"] < est["asked"]:
         lines.append(f"  only {est['units']} of the {est['asked']} units asked for exist in repos every model may see")
-    lines.append(f"With {est['known_bugs']} known bugs in it, a pair shows a gap in bugs found of at least:")
+    lines.append(f"With {est['known_bugs']} known bugs in it, {est['known_bugs_per_pair']} of them found by neither model "
+                 "of a pair, a pair shows a gap in bugs found of at least:")
     lines += [f"  {v * 100:.0f} points when exactly one of the two finds {float(d):.0%} of them"
               for d, v in est["detectable"].items() if v is not None]
     return "\n".join([*lines, "It answers which bugs a model misses that another finds, which the nightly split can't. "
