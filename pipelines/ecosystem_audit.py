@@ -213,13 +213,20 @@ def run() -> None:
                 audit_findings=findings,
                 git_metrics=git_metrics,
             )
-            from auditor.extraction import load_decisions, stabilize_ids
+            from auditor.extraction import (
+                group_candidates,
+                load_decisions,
+                stabilize_ids,
+            )
 
             try:
                 decisions = load_decisions()
             except (OSError, ValueError) as exc:
                 logger.warning("extraction decisions unreadable, ids matched on the last run only: %s", exc)
                 decisions = {}
+            reported = len(extraction_candidates)
+            extraction_candidates = group_candidates(extraction_candidates, cfg.output_dir, decisions)
+            logger.info("extraction: %d candidates reported, %d left after grouping", reported, len(extraction_candidates))
             stabilize_ids(extraction_candidates, cfg.output_dir, decisions)
             from auditor.extraction import annotate_copy_risk
             from auditor.trust_metrics import load_prs_cache

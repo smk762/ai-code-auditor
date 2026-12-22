@@ -21,6 +21,17 @@ export const SIDES = [
   { label: "ML & geo tooling", x: 0, y: -0.56 * HEIGHT },
 ];
 
+const THIN: Partial<Record<Kind, number>> = { imports: 1.3, uses: 1 };
+const WIDEST = 4.2;
+/** How thick a link is drawn, by `weight` (the files it was read from): each doubling adds the same, up to a limit,
+ *  so one heavy link can't swamp the map. Only links read from the code have a weight worth drawing; a documented
+ *  flow or a violation keeps the width its kind has in the stylesheet (undefined here). */
+export function edgeWidth(e: Pick<Edge, "kind" | "weight">): number | undefined {
+  const thin = THIN[e.kind];
+  if (thin === undefined || !(e.weight > 1)) return undefined;
+  return Math.min(WIDEST, Math.round((thin + 0.8 * Math.log2(e.weight)) * 10) / 10);
+}
+
 export const iconId = (n: MapNode) => n.id.replace(/^svc:/, "");
 
 export function degrees(edges: readonly Edge[]): Map<string, number> {

@@ -458,7 +458,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
     """The records with ``since <= at < until``, oldest first, from already-loaded sources, and the count of lines
     that couldn't be typed (``{"route POST /x": n}``): shown, never dropped silently."""
     from auditor import agent_usage
-    from auditor.pack_loop import MODEL, agent_for
+    from auditor.pack_loop import UNRECORDED_MODEL, agent_for
 
     def inside(at: datetime | None) -> bool:
         return at is not None and since <= at < until
@@ -485,7 +485,8 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
                         if not ((r.get("refused") or r.get("limited")) and not r.get("cost_usd")))]:
         # a pick the pre-flight skipped ran no session and spent nothing (pack_preflight): not an action
         pick: dict[str, Any] = row["pick"] if isinstance(row.get("pick"), dict) else {}
-        model = str(row.get("model") or "") or (MODEL if kind == "session" else "")
+        # a line from before the tiers names no model: the one that ran it, never the loop's model of today
+        model = str(row.get("model") or "") or (UNRECORDED_MODEL if kind == "session" else "")
         start = _ts(row.get("started_at"))
         dur = float(row.get("duration_s") or 0)
         end = _ts(row.get("ended_at")) or (start + timedelta(seconds=dur) if start else None)
@@ -677,7 +678,7 @@ def matching(recs: Iterable[ActionRecord], **filters: str | None) -> Iterator[Ac
     if (t := want.get("tier")) and t not in TIERS:
         raise ValueError(f"unknown tier {t!r}; one of {', '.join(TIERS)}")
     for r in recs:
-        if all(str(getattr(r, k)) == v for k, v in want.items()):
+        if all(getattr(r, k) == v for k, v in want.items()):
             yield r
 
 

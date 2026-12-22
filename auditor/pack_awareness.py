@@ -124,6 +124,7 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
    (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
    Already fixed on `dev`? Validate the fixing commit: its diff as `patch`, its parent as `"base_ref"`.
+   Behaviour that differs by Python version? Add `"python":"3.12"` (a version the repo's CI tests) to run on it.
    Never set `"resolved"` through the status route: it refuses, a pack resolves only with evidence.
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus
    `Evidence: <kind>` (from validate_patch), `Class: <class>` when the pack has one, and

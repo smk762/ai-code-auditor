@@ -2,27 +2,51 @@
 import { useState } from "react";
 import { ExtLink } from "@/components/AppLink";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, FoldCard, Grid, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
+import { type Part, StackBar } from "@/components/StackBar";
+import { Card, Empty, FoldCard, Grid, InfoTip, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
 import { send, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { prsUrl, safeUrl } from "@/lib/links";
+import { define } from "@/lib/glossary";
 import { useUrlState } from "@/lib/location";
+import { neutral, series, status } from "@/lib/palette";
+import { Blocks } from "./Blocks";
 import { Chip, days, P0, PrDetail, Refs, Why } from "./PrDetail";
 import { held, inState, ofRepo, planRows, type Report, STATES } from "./prs";
 
 const FILTERS = { repo: "", state: "" };
 
+/** The five states every open pull request is in exactly one of, worst first, each with its colour. */
+const STATE_PARTS: Part[] = [
+  { key: "blocked", label: "Blocked", color: status("critical") }, { key: "waiting", label: "Waiting", color: series(6) },
+  { key: "pending", label: "Checks or review", color: status("warn") }, { key: "ready", label: "Ready", color: status("ok") },
+  { key: "draft", label: "Drafts", color: neutral() },
+];
+const STATE_COLOUR = Object.fromEntries(STATE_PARTS.map((p) => [p.key, p.color]));
+
 function Linchpins({ d, repo, open }: { d: Report; repo: string; open: ReadonlySet<string> }) {
   const { cycles, roots } = held(d, repo);
   if (!cycles.length && !roots.length) return null;
   const label = d.labels?.label ?? "P0";
-  const chain = (refs: string[]) => refs.map((r, i) => <span key={`${r}:${i}`}>{i > 0 && " → "}<Refs refs={[r]} open={open} /></span>);
+  // the edges among what is shown here: a linchpin, what it holds, and a circle's members
+  const shown = new Set([...roots.flatMap((l) => l.chains.flat()), ...cycles.flatMap((c) => c.members)]);
+  const edges = d.edges.filter((e) => shown.has(e.from) && shown.has(e.to));
+  const prs = new Map(d.prs.map((p) => [p.ref, p]));
+  const issues = new Map(d.issues.map((i) => [i.ref, i]));
+  const pins = new Map(d.linchpins.map((l) => [l.ref, l]));
+  const about = (ref: string) => {
+    const pr = prs.get(ref), issue = issues.get(ref), pin = pins.get(ref);
+    if (pr) return { title: pr.title, kind: pr.state, url: pr.url, p0: pr.p0, open: true };
+    if (issue) return { title: issue.title, kind: "issue", url: issue.url, p0: issue.p0, open: false };
+    return pin ? { title: pin.title, kind: pin.kind === "pr" ? "pull request" : "issue", url: pin.url, p0: true, open: false } : undefined;
+  };
   return (
-    <Card title="Clear these first (P0)" hint="Open pull requests and issues that hold up work in another repo, or wait on each other in a circle.">
+    <Card title="Clear these first (P0)" term="linchpin" hint="Open pull requests and issues that hold up work in another repo, or wait on each other in a circle.">
+      <Blocks edges={edges} cut={cycles.map((c) => c.cut)} about={about} />
       {cycles.map((c) => (
         <div key={c.id} className="held cycle">
-          <div><P0 /> <b>Dependency cycle{c.cross_repo && ` across ${c.repos.join(", ")}`}</b></div>
-          <div className="chain">{chain(c.loop)}</div>
+          <div><P0 /> <b>Dependency cycle{c.cross_repo && ` across ${c.repos.join(", ")}`}</b><InfoTip term="dependency_cycle" /></div>
+          <div className="chain"><Refs refs={c.members} open={open} /></div>
           <div><b>Cut:</b> {c.cut.suggestion}</div>
         </div>
       ))}
@@ -33,7 +57,6 @@ function Linchpins({ d, repo, open }: { d: Report; repo: string; open: ReadonlyS
             <Chip>{l.kind === "pr" ? "PR" : "issue"}</Chip><Chip tone="critical">holds {l.repos_held.join(", ")}</Chip>
             {l.draft && <Chip>draft</Chip>}{l.labels.includes(label) && <Chip>labelled</Chip>}
           </div>
-          {l.chains.map((ch, i) => <div key={i} className="chain">{chain(ch)}</div>)}
           <div><b>Next:</b> {l.next_action}</div>
         </div>
       ))}
@@ -44,7 +67,7 @@ function Linchpins({ d, repo, open }: { d: Report; repo: string; open: ReadonlyS
 function Plan({ d, repo, open }: { d: Report; repo: string; open: ReadonlySet<string> }) {
   const rows = planRows(d.plan.filter((s) => ofRepo(s.ref, repo)));
   return (
-    <FoldCard panel="plan" title="Suggested order" hint="What others wait on first, then whatever unblocks the most; release PRs before the rest; oldest first.">
+    <FoldCard panel="plan" title="Suggested order" info="What others wait on first, then whatever unblocks the most; release PRs before the rest; oldest first." hint="The report's order to clear things in.">
       {!rows.length ? <Empty>Nothing to do.</Empty> : (
         <ol className="plan">
           {rows.map((row) => (
@@ -138,19 +161,25 @@ export function PrsPage() {
           <Grid>
             <Linchpins d={d} repo={f.repo} open={open} />
             <Card>
+              <div className="state-bar"><StackBar parts={STATE_PARTS} counts={Object.fromEntries(STATE_PARTS.map((s) => [s.key, mine.filter((p) => p.state === s.key).length]))} /></div>
               <div className="toolbar" role="group" aria-label="Filters">
                 <Pick label="Repo" value={f.repo} onChange={(v) => set({ repo: v })} options={perRepo} />
                 <div className="states">
                   {STATES.map(([key, label]) => (
                     <button key={key} type="button" aria-pressed={f.state === key} onClick={() => set({ state: key })}>
-                      {key === "idle" ? `Idle ${int(d.stale_days)} d or more` : label} <b>{int(mine.filter((p) => inState(p, key, d.stale_days)).length)}</b>
+                      {STATE_COLOUR[key] && <i style={{ background: `var(${STATE_COLOUR[key]})` }} aria-hidden="true" />}{key === "idle" ? `Idle ${int(d.stale_days)} d or more` : label} <b>{int(mine.filter((p) => inState(p, key, d.stale_days)).length)}</b>
                     </button>
                   ))}
                 </div>
               </div>
               {!rows.length ? <Empty>{f.state === "blocked" ? "Nothing is blocked." : f.state === "ready" ? "Nothing ready to merge." : "No pull requests match."}</Empty> : (
                 <div className="table-wrap"><table className="rows">
-                  <thead><tr><th>Pull request</th><th>State</th><th>Next</th><th className="num">Idle</th></tr></thead>
+                  <thead><tr>
+                    <Th term="p0">Pull request</Th>
+                    <Th info={<>Blocked, waiting on another, checks or review still to come, ready to merge, or a draft; the chips say why. <b>Stacked</b>: {define("stacked")} <b>Wrong base</b>: {define("wrong_base")} <b>Behind</b>: {define("behind")}</>}>State</Th>
+                    <Th info="What the report suggests doing next, and the pull requests this one holds up.">Next</Th>
+                    <Th num info={`Days since the pull request last changed. The Idle button lists those at ${int(d.stale_days)} days or more.`}>Idle</Th>
+                  </tr></thead>
                   <tbody>
                     {rows.map((p) => (
                       <tr key={p.ref} {...rowProps(panel, p.ref)}>

@@ -167,6 +167,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
+from argus_cortex import limits as cortex_limits
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -2286,6 +2287,10 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
     return JSONResponse(result, status_code=202)
 
 
+# GitHub sends no webhook payload over 25 MB, so nothing it delivers is refused by this.
+GITHUB_WEBHOOK_MAX_BYTES = 25 * 1024 * 1024
+
+
 @app.post("/audit/hooks/github")
 async def github_merge_webhook(
     request: Request,
@@ -2297,7 +2302,8 @@ async def github_merge_webhook(
     Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``, checked before the body is
     parsed. With the secret unset the route refuses every request (401), ``AI_AUDIT_AUTH_OPEN`` included:
     it is the one route meant to face the internet, and GitHub can't send the API token anyway
-    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
+    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh). The body is read only
+    once the secret is known to be set, and never past ``GITHUB_WEBHOOK_MAX_BYTES`` (413).
     """
     from auditor.merge_hook import (
         merge_hook_enabled,
@@ -2306,11 +2312,16 @@ async def github_merge_webhook(
         verify_github_signature,
     )
 
-    body = await request.body()
     secret = merge_webhook_secret()
     if not secret:
         raise HTTPException(status_code=401, detail="GitHub webhook disabled: set AI_AUDIT_MERGE_WEBHOOK_SECRET "
                                                     "(POST /audit/merge schedules a refresh with the API token)")
+    try:
+        body = await cortex_limits.read_body(request, GITHUB_WEBHOOK_MAX_BYTES, what="webhook body")
+    except cortex_limits.TooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc), headers={"Connection": "close"}) from exc
+    except cortex_limits.BadInput as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not verify_github_signature(body, x_hub_signature_256, secret):
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
 
@@ -2587,6 +2598,19 @@ class _ValidatePatchRequest(BaseModel):
     # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
     # display only: merge trust takes the token's agent (auditor/merge_trust.py), never this. None: ``unknown``.
     agent: str | None = None
+    # run every test env of this request on this Python minor version (``3.12``, #1484): one the repo's own CI
+    # tests and its requires-python allows, checked on the unpatched tree (else 400). For behaviour that differs by
+    # version, so a repro can fail on dev where CI would. None: the image's interpreter, or what requires-python asks.
+    python: str | None = None
+
+    @field_validator("python")
+    @classmethod
+    def _python_minor(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        if not re.fullmatch(r"3\.\d{1,2}", value.strip()):
+            raise ValueError("python is a minor version, e.g. 3.12")
+        return value.strip()
 
     @field_validator("agent")
     @classmethod
@@ -2753,6 +2777,14 @@ def _judge_evidence(
                         lint_only_why=lint_only_why)
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
+    if request.python:
+        from auditor.validator import other_pythons
+
+        d.evidence["python"] = request.python  # the interpreter the request chose for its test envs
+        if others := other_pythons():
+            # a project whose requires-python (as patched) rules that version out ran on its own pick: said here,
+            # so what ran there is never read as evidence about the request's version
+            d.evidence["python_other"] = others
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -3051,13 +3083,15 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     # First, so a refused or failed run still says what it was asked. Facts about the request, never its text.
     action_log.note(repo=request.repo, packs=_request_pack_ids(request), patch_sha=action_log.patch_sha(request.patch),
                     patch_bytes=len(request.patch), pinned=bool(request.base_ref), revalidate=bool(request.revalidate),
-                    waiver=bool(request.evidence_waiver))
+                    waiver=bool(request.evidence_waiver), python=request.python or "")
     _refuse_if_suspended(request.repo)  # the repo is in the body, so the auth step couldn't check it (#273)
     import shutil
     import tempfile
 
     from auditor import validate_base_cache, validate_circuit, validate_result_cache
-    from auditor.validator import extract_failure_summary, validate_patch_tree
+    from auditor.own_outputs import own_output_refusal
+    from auditor.validator import (extract_failure_summary, other_pythons, python_choice_error,
+                                   reset_requested_python, set_requested_python, validate_patch_tree)
     from auditor.repo_resolver import resolve_repo_path
 
     for key in ("pack_tests", "way_in"):
@@ -3097,6 +3131,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     from auditor import tripwire
 
     wire_token = None
+    python_token = None
     try:
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
@@ -3119,6 +3154,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             base_info = _base_fields(base, request.repo, cfg.output_dir)
             _export_clean_tree(Path(repo_path), repo_copy, base)
         action_log.note(base_sha=base.sha[:12])
+        if request.python:
+            # on the tree before the patch: a patch can't add the CI job that lets it pick a Python
+            if why := python_choice_error(repo_copy, request.python):
+                action_log.refuse("python_not_tested")
+                raise HTTPException(status_code=400, detail=why)
+            python_token = set_requested_python(request.python)
 
         patch_file = tmp_root / "changes.patch"
         patch_file.write_text(request.patch, encoding="utf-8")
@@ -3151,6 +3192,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
         readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
+        changed = _patch_paths(patch_file, repo_copy)
+        if why := own_output_refusal(repo_copy, changed):
+            # before any of the patch's code runs, and before a pack is judged: nothing of this patch counts
+            action_log.refuse("own_output_paths")
+            raise HTTPException(status_code=400, detail=why)
         if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
             # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
             circuit = {
@@ -3171,7 +3217,6 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             _record_attempts(request, circuit, [])
             action_log.note(outcome="circuit_open")
             return JSONResponse({**circuit, "attribution": _attribution()})
-        changed = _patch_paths(patch_file, repo_copy)
         action_log.note(files=len(changed), test_files=sum(1 for f in changed if _is_test_path(f)),
                         kinds=sorted({Path(f).suffix.lstrip(".") or "none" for f in changed}))
 
@@ -3187,7 +3232,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # earlier request (auditor/validate_result_cache.py): the suite isn't run again. Evidence still is.
         kept = validate_result_cache.for_request(
             cfg.output_dir, repo=request.repo, base=base, pinned=bool(request.base_ref), patch=request.patch,
-            timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()))
+            timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()),
+            python=request.python or "")
         reused = kept.get()
         suite_envs: list[Path] = []
         suite_ids: dict[str, str] = {}
@@ -3206,8 +3252,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
                             base_kept_stored=base_runs.stored)
-        if reused is None and (validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                                 and not val_result.skipped_reason)):
+        # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
+        # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
+        if reused is None and not request.python and (
+                validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
+                                                                  and not val_result.skipped_reason)):
             # a timeout counts toward this commit's circuit; a run that finished resets the count
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
@@ -3281,6 +3330,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             "tests":           val_result.tests,
             "base_failures":   val_result.base_failures,
         }
+        if request.python:
+            response["python"] = request.python
         if reused is not None:  # never a fresh run in disguise: when and in which request it really ran
             response["reused"] = dict(kept.hit)
         from auditor import equivalence
@@ -3340,6 +3391,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
+        if request.python and (others := other_pythons()):  # after the repro runs, which build envs too
+            response["python_other"] = others
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:
@@ -3357,7 +3410,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
         _note_validation(response, results)
-        if reused is None and not wire.tripped:
+        # Not a run where an env kept another Python than the request's: reused, it would build no env, so nothing
+        # would say again that part of it wasn't on the requested version.
+        if reused is None and not wire.tripped and not (request.python and other_pythons()):
             from datetime import datetime, timezone
 
             if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "", identities=suite_ids,
@@ -3370,6 +3425,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         logger.exception("validate_patch failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=tripwire.screen(str(exc))) from exc
     finally:
+        if python_token is not None:
+            reset_requested_python(python_token)
         if wire_token is not None:
             tripwire.reset_active(wire_token)
         netns.reset_scope(net_scope)

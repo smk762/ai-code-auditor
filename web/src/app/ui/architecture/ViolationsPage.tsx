@@ -2,16 +2,51 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AppLink } from "@/components/AppLink";
+import { Bars } from "@/components/marks";
 import { Pager } from "@/components/Pager";
-import { Card, Empty, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
-import { ago, plural, words } from "@/lib/format";
+import { ago, int, plural, words } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
+import { series } from "@/lib/palette";
+import type { Column } from "@/lib/table";
 import { movedTo } from "./moved";
-import { Chips, PackLink, RepoLink } from "./parts";
+import { PackLink, RepoLink } from "./parts";
 
 const FILTERS = { rule: "", repo: "", offset: "0" };
 const LIMIT = 200;
+const TOP = 12; // as many bars as read at a glance; the rest are in the table behind and in the Repo filter
+
+type Count = { name: string; count: number };
+const COUNTS = (what: string, name: (c: Count) => string): Column<Count>[] => [
+  { key: "name", label: what, value: name },
+  { key: "count", label: "Violations", num: true, term: "architecture_violation" },
+];
+const ranked = (counts: Record<string, number>): Count[] =>
+  Object.entries(counts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+/** Counts as ranked bars. A name is a switch: pressing it filters the list below to it, pressing it again clears that. */
+function Breakdown({ id, title, what, rows, value, name, onPick }: {
+  id: string; title: string; what: string; rows: Count[]; value: string; name: (c: Count) => string; onPick: (v: string) => void;
+}) {
+  const shown = rows.slice(0, TOP);
+  return (
+    <div className="arch-bars">
+      {!rows.length ? <Empty>None.</Empty> : (
+        <Bars rows={shown.map((r) => ({
+          key: r.name, value: r.count, token: series(0), amount: int(r.count),
+          label: <button type="button" aria-pressed={value === r.name} title={value === r.name ? "Show every violation again" : `Show only ${name(r)}`}
+            onClick={() => onPick(value === r.name ? "" : r.name)}>{name(r)}</button>,
+        }))} />
+      )}
+      <div className="chart-foot">
+        <div>{rows.length > shown.length && `The ${int(TOP)} with the most; ${int(rows.length - shown.length)} more behind “View data”.`}</div>
+        <ViewData id={id} title={title} columns={COUNTS(what, name)} rows={rows} keyOf={(r) => r.name} note="The latest ecosystem run" />
+      </div>
+    </div>
+  );
+}
 
 export function ViolationsPage() {
   const router = useRouter();
@@ -24,8 +59,9 @@ export function ViolationsPage() {
   const offset = Math.max(0, Number(f.offset) || 0);
   const { data, error } = useApi("/audit/architecture/violations.json", { query: { rule: f.rule, repo: f.repo, limit: LIMIT, offset } });
   const all = data ? Object.values(data.by_rule).reduce((a, b) => a + b, 0) : 0;
+  const filtered = !!(f.rule || f.repo);
   return (
-    <>
+    <div className="arch-list">
       <PageHead title="Architecture violations" sub={data?.source ? (
         <>
           {plural(all, "violation")} in the latest ecosystem run
@@ -34,18 +70,34 @@ export function ViolationsPage() {
           {" · "}<AppLink href="/ui/topology">ecosystem map</AppLink>
         </>
       ) : undefined} />
-      <Card hint={<>Places where a repo breaks a rule in <span className="mono">config/architecture_rules.yaml</span>. Each is filed as a pack; the run closes it once it no longer finds the violation.</>}>
+      {data?.source && all > 0 && (
+        <Grid>
+          <Card span={6} title="By rule" term="architecture_rule" hint="Which rules are broken most. A name filters the list.">
+            <Breakdown id="rules" title="Violations by rule" what="Rule" rows={ranked(data.by_rule)} value={f.rule} name={(c) => words(c.name)} onPick={(rule) => set({ rule, offset: "" })} />
+          </Card>
+          <Card span={6} title="By repo" hint="Which repos break them. One that names no single repo is not counted here.">
+            <Breakdown id="repos" title="Violations by repo" what="Repo" rows={ranked(data.by_repo)} value={f.repo} name={(c) => c.name} onPick={(repo) => set({ repo, offset: "" })} />
+          </Card>
+        </Grid>
+      )}
+      <Card title={data?.source ? "Violations" : undefined} term="architecture_violation"
+        hint={<>Each is filed as a pack; the run closes it once it no longer finds the violation. The rules are in <span className="mono">config/architecture_rules.yaml</span>.</>}>
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.source ? <Empty>No architecture report yet: it is written by the ecosystem run.</Empty> : (
           <>
-            <Chips label="Filter by rule" value={f.rule} onChange={(rule) => set({ rule, offset: "" })} options={[
-              { value: "", label: "all", count: all },
-              ...Object.entries(data.by_rule).map(([value, count]) => ({ value, label: words(value), count })),
-            ]} />
-            <div className="toolbar"><Pick label="Repo" value={f.repo} onChange={(repo) => set({ repo, offset: "" })} options={data.by_repo} /></div>
+            <div className="toolbar">
+              <Pick label="Rule" value={f.rule} onChange={(rule) => set({ rule, offset: "" })} options={data.by_rule} />
+              <Pick label="Repo" value={f.repo} onChange={(repo) => set({ repo, offset: "" })} options={data.by_repo} />
+              {filtered && <button type="button" className="secondary" onClick={() => set({ rule: "", repo: "", offset: "" })}>Show all {int(all)}</button>}
+            </div>
             {!data.violations.length ? <Empty>{data.total ? "Nothing on this page." : all ? "No violations match these filters." : "No architecture violations detected."}</Empty> : (
               <div className="table-wrap"><table>
-                <thead><tr><th>Severity</th><th>Rule</th><th>Repo</th><th>Where</th><th>Evidence</th><th>Pack</th></tr></thead>
+                <thead><tr>
+                  <Th term="severity">Severity</Th><Th term="architecture_rule">Rule</Th><Th>Repo</Th>
+                  <Th info="The file and line, or the two repos, where the rule is broken.">Where</Th>
+                  <Th info="What the run saw there, in its own words.">Evidence</Th>
+                  <Th info="The work filed for it, and how far that is. A dash means the run has not filed a pack yet.">Pack</Th>
+                </tr></thead>
                 <tbody>
                   {data.violations.map((v, i) => (
                     <tr key={`${v.rule}:${v.path}:${i}`}>
@@ -64,6 +116,6 @@ export function ViolationsPage() {
           </>
         )}
       </Card>
-    </>
+    </div>
   );
 }

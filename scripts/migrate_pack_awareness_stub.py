@@ -23,11 +23,14 @@ Without ``--yes`` it only prints the plan. Suite-only: a profile is refused.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -136,10 +139,57 @@ def flow_served(repo: str, base: str | None = None) -> str:
 # way out: a child that does not die, or a grandchild still holding the pipe, hangs the caller either way.
 _CMD_TIMEOUT_S = 300.0
 _KILL_WAIT_S = 5.0
+_REAP_POLL_S = 0.5
+
+logger = logging.getLogger(__name__)
+_UNREAPED_LOCK = threading.Lock()
+_UNREAPED: list[subprocess.Popen] = []
+_REAPER_THREAD: threading.Thread | None = None
 
 
-def _reap(proc: subprocess.Popen, *, timeout: float) -> None:
-    """Kill *proc* and wait, bounded. If it still has not exited, set a return code so nothing else waits."""
+def _reap_pending() -> None:
+    """Poll unreaped children and drop any that have now exited."""
+    with _UNREAPED_LOCK:
+        pending = list(_UNREAPED)
+    reaped: list[subprocess.Popen] = []
+    for proc in pending:
+        try:
+            if proc.poll() is not None:
+                reaped.append(proc)
+        except OSError:
+            reaped.append(proc)
+    if reaped:
+        with _UNREAPED_LOCK:
+            for proc in reaped:
+                if proc in _UNREAPED:
+                    _UNREAPED.remove(proc)
+
+
+def _reaper_loop() -> None:
+    global _REAPER_THREAD
+    while True:
+        time.sleep(_REAP_POLL_S)
+        _reap_pending()
+        with _UNREAPED_LOCK:
+            if not _UNREAPED:
+                _REAPER_THREAD = None
+                return
+
+
+def _track_unreaped(proc: subprocess.Popen) -> None:
+    """Keep *proc* reachable and let a daemon reaper thread reap it once it exits."""
+    global _REAPER_THREAD
+    with _UNREAPED_LOCK:
+        if proc not in _UNREAPED:
+            _UNREAPED.append(proc)
+        if _REAPER_THREAD is None or not _REAPER_THREAD.is_alive():
+            thread = threading.Thread(target=_reaper_loop, name="migrate-stub-reaper", daemon=True)
+            _REAPER_THREAD = thread
+            thread.start()
+
+
+def _reap(proc: subprocess.Popen, *, timeout: float) -> bool:
+    """Kill *proc* and wait, bounded. Return False without fabricating ``returncode`` if it is still alive."""
     pid = getattr(proc, "pid", None)
     if pid:
         try:
@@ -152,8 +202,14 @@ def _reap(proc: subprocess.Popen, *, timeout: float) -> None:
         pass
     try:
         proc.wait(timeout=timeout)
+        return True
     except subprocess.TimeoutExpired:
-        proc.returncode = -signal.SIGKILL
+        logger.warning(
+            "child process pid=%s (%s) did not exit within %.1fs after SIGKILL; still alive, handing to reaper",
+            pid, getattr(proc, "args", None), timeout,
+        )
+        _track_unreaped(proc)
+        return False
 
 
 def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, text: bool = False,
@@ -165,8 +221,16 @@ def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, 
     try:
         try:
             out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _reap(proc, timeout=_KILL_WAIT_S)
+        except subprocess.TimeoutExpired as exc:
+            if not _reap(proc, timeout=_KILL_WAIT_S):
+                note = f"child pid={getattr(proc, 'pid', None)} still alive after SIGKILL"
+                raw_err = exc.stderr
+                existing = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, bytes) else (raw_err or "")
+                combined = f"{existing}\n{note}".strip()
+                raise subprocess.TimeoutExpired(
+                    exc.cmd, exc.timeout, output=exc.output,
+                    stderr=combined if text else combined.encode("utf-8"),
+                ) from None
             raise
         except BaseException:
             _reap(proc, timeout=_KILL_WAIT_S)
@@ -243,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, drift.ReadFailure) as exc:
             failed += 1
             err = getattr(exc, "stderr", "") or ""
+            if isinstance(err, bytes):
+                err = err.decode("utf-8", errors="replace")
             print(f"{target.repo}: FAILED ({exc}) {err.strip() if isinstance(err, str) else ''}", flush=True)
     return 1 if failed else 0
 

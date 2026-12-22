@@ -7,7 +7,8 @@
   "finished_at": "2026-01-28T02:12:00+00:00",
   "scanned_repos": [
    "forge",
-   "harbour"
+   "harbour",
+   "lantern"
   ],
   "scanned_files": 240,
   "code_units": 1800,
@@ -16,14 +17,16 @@
   "errors": [],
   "duration_ms": 720000,
   "current_stage": "reports",
-  "repos_total": 2,
+  "repos_total": 3,
   "repos_completed": 2,
   "stage_timings_ms": {
-   "scan": 600000,
+   "scan": 150000,
+   "llm_review": 450000,
    "reports": 120000
   },
   "stage_status": {
    "scan": "success",
+   "llm_review": "success",
    "reports": "success"
   },
   "extra": {}
@@ -42,6 +45,13 @@
    "attempts": 3,
    "error_message": "scanner timed out",
    "updated_at": "2026-01-28T02:12:00+00:00"
+  },
+  {
+   "repo_name": "lantern",
+   "status": "success",
+   "attempts": 1,
+   "error_message": "",
+   "updated_at": "2026-01-28T02:11:00+00:00"
   }
  ],
  "previous": {
@@ -85,9 +95,13 @@
   "by_repo": {
    "forge": {
     "CRITICAL": 1,
-    "HIGH": 2,
-    "MEDIUM": 4,
+    "HIGH": 1,
+    "MEDIUM": 2,
     "LOW": 5
+   },
+   "lantern": {
+    "HIGH": 1,
+    "MEDIUM": 2
    }
   },
   "delta": {
