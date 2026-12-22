@@ -45,7 +45,9 @@ def test_a_window_used_slowly_is_spare_with_what_it_was_worked_out_from(path) ->
         "used_to_pct": 26.0, "period_hours": 24.0, "min_readings": 3, "min_span_hours": 6.0, "reason": None}
     assert row["projection"] == {
         "basis": "recent", "hours_to_reset": 72.0, "projected_used_pct": 62.0, "spare_pct": 38.0,
-        "use_all_pct_per_hour": round(74 / 72, 4), "runs_out_at": None, "runs_out_hours_before_reset": None}
+        "use_all_pct_per_hour": round(74 / 72, 4), "runs_out_at": None, "runs_out_hours_before_reset": None,
+        # the check: 26% in the window's first 96 h, carried on for 72 more
+        "at_so_far_rate": {"projected_used_pct": 45.5, "runs_out_at": None, "verdict": "spare", "agrees": True}}
     assert row["verdict"] == "spare" and row["no_projection"] is None
     assert row["summary"] == ("At the recent rate 38% is left unused at the reset; 1.03% an hour would use it all "
                               "(3 readings over 12.0 h).")
@@ -62,6 +64,23 @@ def test_a_window_used_fast_runs_out_before_the_reset_and_says_when(path) -> Non
     assert p["projected_used_pct"] == 208.0 and p["spare_pct"] == 0.0
     assert p["runs_out_at"] == "2026-12-17T06:00:00Z" and p["runs_out_hours_before_reset"] == 54.0  # 36% at 2%/h
     assert row["summary"].startswith("At the recent rate this window runs out 2.2 days before it resets")
+
+
+def test_a_forecast_says_when_the_rate_over_the_whole_window_gives_another_outcome(path) -> None:
+    """A burst after days of little use: the recent rate runs out, the window's own rate leaves most of it."""
+    record([_read(12, 20.0), _read(6, 30.0), _read(0, 40.0)], path=path, now=AT)
+    row = _row(path)
+    assert row["verdict"] == "running_out" and row["projection"]["projected_used_pct"] == 160.0
+    assert row["projection"]["at_so_far_rate"] == {
+        "projected_used_pct": 70.0, "runs_out_at": None, "verdict": "spare", "agrees": False}
+
+
+def test_both_rates_running_out_agree_and_each_gives_its_own_time(path) -> None:
+    record([_read(12, 40.0), _read(6, 52.0), _read(0, 64.0)], path=path, now=AT)
+    p = _row(path)["projection"]
+    assert p["at_so_far_rate"] == {  # 64% in 96 h: the other 36% takes 54 h
+        "projected_used_pct": 112.0, "runs_out_at": "2026-12-18T18:00:00Z", "verdict": "running_out", "agrees": True}
+    assert p["runs_out_at"] == "2026-12-17T06:00:00Z"
 
 
 def test_between_spare_and_running_out_is_on_track(path) -> None:
@@ -188,6 +207,7 @@ def test_a_monthly_windows_rate_needs_days_of_readings_not_hours(path) -> None:
     record([read(240, 10.0), read(120, 25.0), read(0, 40.0)], path=path, now=AT)
     row = _row(path, key)
     assert row["recent"]["pct_per_hour"] == 0.125 and row["projection"]["projected_used_pct"] == 100.0
+    assert row["projection"]["at_so_far_rate"] is None  # no known start, so no second rate to check against
 
 
 def test_a_persons_reading_is_checked_before_it_is_stored(path) -> None:

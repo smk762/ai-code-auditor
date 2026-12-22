@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-20T11:00:00Z",
+  "generated_at": "2026-11-20T14:10:00Z",
   "rules": {
     "min_readings": 3,
     "min_span_share": 0.25,
@@ -41,21 +41,21 @@
       "window_hours": 168.0,
       "used_pct": 37.0,
       "left_pct": 63.0,
-      "resets_at": "2026-11-23T11:00:00Z",
+      "resets_at": "2026-11-23T14:10:00Z",
       "resets_in_hours": 72.0,
       "window_left_pct": 42.9,
       "stale": false,
       "reading": {
         "used_pct": 37.0,
-        "resets_at": "2026-11-23T11:00:00Z",
-        "read_at": "2026-11-20T06:00:00Z",
+        "resets_at": "2026-11-23T14:10:00Z",
+        "read_at": "2026-11-20T09:10:00Z",
         "age_minutes": 300.0,
         "source": "person",
         "note": "claude.ai settings"
       },
       "so_far": {
         "pct_per_hour": 0.4066,
-        "started_at": "2026-11-16T11:00:00Z",
+        "started_at": "2026-11-16T14:10:00Z",
         "elapsed_hours": 91.0,
         "reason": null
       },
@@ -63,8 +63,8 @@
         "pct_per_hour": null,
         "readings": 1,
         "span_hours": 0.0,
-        "since": "2026-11-20T06:00:00Z",
-        "until": "2026-11-20T06:00:00Z",
+        "since": "2026-11-20T09:10:00Z",
+        "until": "2026-11-20T09:10:00Z",
         "used_from_pct": 37.0,
         "used_to_pct": 37.0,
         "period_hours": 168.0,
@@ -94,7 +94,7 @@
       "reading": {
         "used_pct": 0.0,
         "resets_at": null,
-        "read_at": "2026-11-20T11:00:00Z",
+        "read_at": "2026-11-20T14:10:00Z",
         "age_minutes": 0.0,
         "source": "collector",
         "note": ""
@@ -104,8 +104,8 @@
         "pct_per_hour": 0.0,
         "readings": 3,
         "span_hours": 2.0,
-        "since": "2026-11-20T09:00:00Z",
-        "until": "2026-11-20T11:00:00Z",
+        "since": "2026-11-20T12:10:00Z",
+        "until": "2026-11-20T14:10:00Z",
         "used_from_pct": 0.0,
         "used_to_pct": 0.0,
         "period_hours": 5.0,
@@ -128,21 +128,21 @@
       "window_hours": 168.0,
       "used_pct": 11.0,
       "left_pct": 89.0,
-      "resets_at": "2026-11-24T11:00:00Z",
+      "resets_at": "2026-11-24T14:10:00Z",
       "resets_in_hours": 96.0,
       "window_left_pct": 57.1,
       "stale": false,
       "reading": {
         "used_pct": 11.0,
-        "resets_at": "2026-11-24T11:00:00Z",
-        "read_at": "2026-11-20T11:00:00Z",
+        "resets_at": "2026-11-24T14:10:00Z",
+        "read_at": "2026-11-20T14:10:00Z",
         "age_minutes": 0.0,
         "source": "collector",
         "note": ""
       },
       "so_far": {
         "pct_per_hour": 0.1528,
-        "started_at": "2026-11-17T11:00:00Z",
+        "started_at": "2026-11-17T14:10:00Z",
         "elapsed_hours": 72.0,
         "reason": null
       },
@@ -150,8 +150,8 @@
         "pct_per_hour": 0.1364,
         "readings": 3,
         "span_hours": 22.0,
-        "since": "2026-11-19T13:00:00Z",
-        "until": "2026-11-20T11:00:00Z",
+        "since": "2026-11-19T16:10:00Z",
+        "until": "2026-11-20T14:10:00Z",
         "used_from_pct": 8.0,
         "used_to_pct": 11.0,
         "period_hours": 24.0,
@@ -166,7 +166,13 @@
         "spare_pct": 75.91,
         "use_all_pct_per_hour": 0.9271,
         "runs_out_at": null,
-        "runs_out_hours_before_reset": null
+        "runs_out_hours_before_reset": null,
+        "at_so_far_rate": {
+          "projected_used_pct": 25.67,
+          "runs_out_at": null,
+          "verdict": "spare",
+          "agrees": true
+        }
       },
       "no_projection": null,
       "verdict": "spare",
@@ -179,21 +185,21 @@
       "window_hours": 5.0,
       "used_pct": 6.5,
       "left_pct": 93.5,
-      "resets_at": "2026-11-20T13:00:00Z",
+      "resets_at": "2026-11-20T16:10:00Z",
       "resets_in_hours": 2.0,
       "window_left_pct": 40.0,
       "stale": false,
       "reading": {
         "used_pct": 6.5,
-        "resets_at": "2026-11-20T13:00:00Z",
-        "read_at": "2026-11-20T11:00:00Z",
+        "resets_at": "2026-11-20T16:10:00Z",
+        "read_at": "2026-11-20T14:10:00Z",
         "age_minutes": 0.0,
         "source": "collector",
         "note": ""
       },
       "so_far": {
         "pct_per_hour": 2.1667,
-        "started_at": "2026-11-20T08:00:00Z",
+        "started_at": "2026-11-20T11:10:00Z",
         "elapsed_hours": 3.0,
         "reason": null
       },
@@ -201,8 +207,8 @@
         "pct_per_hour": null,
         "readings": 3,
         "span_hours": 0.4,
-        "since": "2026-11-20T10:36:00Z",
-        "until": "2026-11-20T11:00:00Z",
+        "since": "2026-11-20T13:46:00Z",
+        "until": "2026-11-20T14:10:00Z",
         "used_from_pct": 3.0,
         "used_to_pct": 6.5,
         "period_hours": 5.0,
@@ -225,21 +231,21 @@
       "window_hours": 168.0,
       "used_pct": 90.8,
       "left_pct": 9.2,
-      "resets_at": "2026-11-23T10:54:00Z",
+      "resets_at": "2026-11-23T14:04:00Z",
       "resets_in_hours": 71.9,
       "window_left_pct": 42.8,
       "stale": false,
       "reading": {
         "used_pct": 90.8,
-        "resets_at": "2026-11-23T10:54:00Z",
-        "read_at": "2026-11-20T11:00:00Z",
+        "resets_at": "2026-11-23T14:04:00Z",
+        "read_at": "2026-11-20T14:10:00Z",
         "age_minutes": 0.0,
         "source": "collector",
         "note": ""
       },
       "so_far": {
         "pct_per_hour": 0.9448,
-        "started_at": "2026-11-16T10:54:00Z",
+        "started_at": "2026-11-16T14:04:00Z",
         "elapsed_hours": 96.1,
         "reason": null
       },
@@ -247,8 +253,8 @@
         "pct_per_hour": 1.94,
         "readings": 5,
         "span_hours": 20.0,
-        "since": "2026-11-19T15:00:00Z",
-        "until": "2026-11-20T11:00:00Z",
+        "since": "2026-11-19T18:10:00Z",
+        "until": "2026-11-20T14:10:00Z",
         "used_from_pct": 52.0,
         "used_to_pct": 90.8,
         "period_hours": 24.0,
@@ -262,8 +268,14 @@
         "projected_used_pct": 230.29,
         "spare_pct": 0.0,
         "use_all_pct_per_hour": 0.128,
-        "runs_out_at": "2026-11-20T15:44:32Z",
-        "runs_out_hours_before_reset": 67.16
+        "runs_out_at": "2026-11-20T18:54:32Z",
+        "runs_out_hours_before_reset": 67.16,
+        "at_so_far_rate": {
+          "projected_used_pct": 158.73,
+          "runs_out_at": "2026-11-20T23:54:15Z",
+          "verdict": "running_out",
+          "agrees": true
+        }
       },
       "no_projection": null,
       "verdict": "running_out",
@@ -282,8 +294,8 @@
       "stale": true,
       "reading": {
         "used_pct": 64.0,
-        "resets_at": "2026-11-20T07:00:00Z",
-        "read_at": "2026-11-19T05:00:00Z",
+        "resets_at": "2026-11-20T10:10:00Z",
+        "read_at": "2026-11-19T08:10:00Z",
         "age_minutes": 1800.0,
         "source": "person",
         "note": "grok.com usage page"
