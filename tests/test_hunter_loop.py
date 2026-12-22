@@ -277,6 +277,48 @@ def test_past_the_byte_budget_calls_are_not_run_and_the_task_ends_partial_not_fa
     assert [c["error"] for c in res.trace["calls"]] == ["", "not run: budget spent"]
 
 
+def test_a_cost_budget_hit_keeps_findings_already_gathered(tmp_path):
+    """pack-ai-code-auditor-6fc271bb64: BudgetExceeded used to return FAILED with no raw, dropping findings
+    gathered on earlier turns. It is a budget hit like the others: PARTIAL, budget_hit cost, content kept."""
+    from auditor.spend_ledger import get_ledger
+
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    found = {"category": "logic", "file": "calc.py", "line": 5, "symbol": "is_adult", "severity": "LOW",
+             "title": "inverted check", "call_path": [], "missing_evidence": ""}
+
+    def script(kw, n):
+        # This turn is already accepted; exhausting the lane makes the next check raise BudgetExceeded.
+        get_ledger().record_manual("hunter_loop", 15.0, "spent")
+        return [_answer([found]), _use(n, "list_dir", path="")], "tool_use"
+
+    res = run_tool_loop(_task(repo), model="claude-sonnet-5-5", client=FakeClient(script),
+                        budget=LoopBudget(max_turns=5))
+    assert res.status == "PARTIAL" and res.findings == [found]
+    assert res.trace["budget_hit"] == "cost"
+    assert "inverted check" in res.raw
+    assert res.escalate_reason == "tool-loop budget hit: cost"
+
+
+def test_a_failing_wrap_up_keeps_findings_gathered_before_the_budget(tmp_path):
+    """pack-ai-code-auditor-6fc271bb64: a wrap-up turn that raises used to return FAILED and drop findings
+    the loop already had once a turn or byte budget was spent."""
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    found = {"category": "logic", "file": "calc.py", "line": 5, "symbol": "is_adult", "severity": "LOW",
+             "title": "kept finding", "call_path": [], "missing_evidence": ""}
+
+    def script(kw, n):
+        if kw["tool_choice"] == {"type": "none"}:
+            raise RuntimeError("wrap-up api down")
+        return [_answer([found]), _use(n, "list_dir", path="")], "tool_use"
+
+    res = run_tool_loop(_task(repo), model="claude-sonnet-5-5", client=FakeClient(script),
+                        budget=LoopBudget(max_turns=1))
+    assert res.status == "PARTIAL" and res.findings == [found]
+    assert res.trace["budget_hit"] == "turns"
+    assert "kept finding" in res.raw
+    assert "wrap-up api down" not in (res.summary or "")
+
+
 def test_every_turn_is_checked_against_and_recorded_in_the_hunter_loop_lane(tmp_path):
     from auditor.spend_ledger import DEFAULT_LANE_CAPS, get_ledger
 
