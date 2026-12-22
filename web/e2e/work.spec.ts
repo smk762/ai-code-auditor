@@ -324,6 +324,7 @@ test("the pack loop page shows what its sessions ended in, and a failed read of 
   await errors.getByRole("button", { name: "View data" }).click();
   await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "xAI" })).toContainText(/21\s*2\s*1\s*18/); // sessions, errors, at a limit, the rest
   await page.keyboard.press("Escape");
+  await expect(page).not.toHaveURL(/[?&]data=/); // its history step; a reload during it is aborted
   await expect(errors.getByRole("row").filter({ hasText: "429" })).toContainText("new");
   api.answer("/audit/night/provider-errors.json", { status: 500, json: { detail: "log unreadable" } });
   await page.reload();

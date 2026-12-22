@@ -134,7 +134,7 @@ export function TokensPage() {
         <IssueForm choices={data?.issue} busy={busy} waiting={!!shown} base={base} issue={issue} />
         <RevokeMany busy={busy} base={base} refuse={(text) => setFlash({ text, bad: true })} revoke={revoke} agents={data?.facets.agent} labels={data?.facets.label} />
       </Grid>
-      <div className="trust"><Grid><Writes /></Grid></div>
+      <div className="trust agents-writes"><Grid><Writes /></Grid></div>
       <Confirm ask={ask} close={() => setAsk(null)} />
     </div>
   );

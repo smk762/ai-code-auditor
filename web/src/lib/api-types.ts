@@ -1136,6 +1136,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/reviewed/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reviewed Handoff
+         * @description The instruction for recording a review of one PR: what a page copies, and what an agent fetches.
+         *
+         *     Read-only, no auth. The POST it describes takes the reviewing agent's own token.
+         */
+        get: operations["get_reviewed_handoff_audit_prs_reviewed_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/reviews.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Review Records
+         * @description Who reviewed or corrected a PR, newest first: the reviewing agent, the level, the commit it read, the commit
+         *     holding its fixes, and the agent that opened the PR. Counts only, never a finding's words. Read-only, no auth,
+         *     no forge call. Information only: nothing decides by it.
+         */
+        get: operations["get_review_records_audit_prs_reviews_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/recurrence-labels": {
         parameters: {
             query?: never;
@@ -2818,7 +2862,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "alert";
+            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "merges_unproven" | "alert";
             /**
              * Level
              * @enum {string}
@@ -8068,6 +8112,47 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** ReviewRecord */
+        ReviewRecord: {
+            /** At */
+            at: string;
+            /** Author */
+            author: string;
+            /** Findings */
+            findings: number | null;
+            /** Fix Head */
+            fix_head: string;
+            /** Fixed */
+            fixed: number | null;
+            /** Head */
+            head: string;
+            /** Level */
+            level: string;
+            /** Marked */
+            marked: boolean | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "corrected" | "marked" | "reviewed";
+            /** Pr */
+            pr: number;
+            /** Repo */
+            repo: string;
+            /** Reviewer */
+            reviewer: string;
+            /** Same Agent */
+            same_agent: boolean;
+            /** Source */
+            source: string;
+        };
+        /** ReviewRecords */
+        ReviewRecords: {
+            /** Records */
+            records: components["schemas"]["ReviewRecord"][];
+            /** Total */
+            total: number;
+        };
         /**
          * Row
          * @description One queued item without its evidence: what ``?index=1`` lists. ``label`` is "" until someone gives one.
@@ -12687,6 +12772,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reviewed_handoff_audit_prs_reviewed_handoff_get: {
+        parameters: {
+            query: {
+                repo: string;
+                pr: number;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenedHandoff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_review_records_audit_prs_reviews_json_get: {
+        parameters: {
+            query?: {
+                /** @description omit: every repo */
+                repo?: string;
+                /** @description 0: every PR */
+                pr?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewRecords"];
                 };
             };
             /** @description Validation Error */

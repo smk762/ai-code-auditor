@@ -370,7 +370,7 @@ def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
     assert validator.ci_test_extras(tmp_path) == ["server", "dev"]  # not the docs job's, nor an index URL
 
 
-def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> None:
+def test_venv_build_uses_a_writable_pip_cache_of_its_own(tmp_path: Path, monkeypatch) -> None:
     envs: list[dict] = []
 
     def fake_run(cmd, **kw):
@@ -385,7 +385,10 @@ def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setenv("HOME", "/")
     _write(tmp_path, {"svc/requirements.txt": "httpx\n"})
     validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
-    assert envs[0]["PIP_CACHE_DIR"] == str((tmp_path / "cache" / ".pip-cache").resolve())
+    # under the cache dir (HOME is unwritable in the image), in the build's scratch directory, gone with it
+    cache = Path(envs[0]["PIP_CACHE_DIR"])
+    assert (tmp_path / "cache").resolve() in cache.parents and cache.parent.name.endswith(".tmp")
+    assert not cache.parent.exists()
 
 
 def test_ensure_test_venv_builds_once_per_deps(tmp_path: Path, monkeypatch) -> None:

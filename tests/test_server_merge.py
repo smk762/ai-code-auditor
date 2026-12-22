@@ -760,8 +760,10 @@ def test_the_work_scope_gains_exactly_the_merge_route() -> None:
     assert ("POST", "/audit/autonomy/merge") in agent_tokens.WORK_ROUTES
     assert not [r for r in agent_tokens.WORK_ROUTES if "grant" in r[1]]
     # the tag route (#608), registering an opened PR (#1022) and the unblock claim and release (#1070),
-    # and asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request)
-    assert len(agent_tokens.WORK_ROUTES) == 10
+    # asking for a cleanup bot's next pass to skip its retry wait, which lifts no cap (pr_scanner.request), and
+    # recording a review one gave (#713), which nothing that decides reads
+    assert len(agent_tokens.WORK_ROUTES) == 11
+    assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/cleanup/{bot}/run") in agent_tokens.WORK_ROUTES
     assert ("POST", "/audit/autonomy/tag") in agent_tokens.WORK_ROUTES
 
@@ -969,7 +971,91 @@ def test_an_errored_call_settles_only_the_merge_identitys_merge(world, identity:
     rep = merge_enforcement.reconcile(world["out"], hub=_github(_prs(now, (7, MERGE_SHA)), {7: merged_by}), **kw)
     assert rep["counts"][category] == 1 and rep["by_route"] == (category == "route")
     assert bool(rep["flagged"]) == alerts
-    assert [c.status for c in watchdog.check_merges(report=rep)] == (["warn"] if alerts else ["ok"])
+    # with no identity, a notice that names it (#1601's follow-up); never flagged
+    assert [c.status for c in watchdog.check_merges(report=rep)] == (["warn"] if alerts or not identity else ["ok"])
+
+
+def _errored_and_a_persons(w: dict, identity: str) -> dict[str, Any]:
+    """PR 7's route call errored and it was merged; PR 8 is a person's merge the route was never asked for."""
+    w["hub"].merge_error = TimeoutError("read timed out")
+    assert _merge(w)[1]["outcome"] == "error"
+    now = datetime.now(UTC)
+    hub = _github(_prs(now, (7, MERGE_SHA), (8, "d" * 40)), {7: identity or "someone", 8: "owner-login"})
+    return merge_enforcement.reconcile(w["out"], hub=hub, targets=[("demo", "owner/demo")], now=now,
+                                       identity=identity, owners={"owner-login"})
+
+
+def test_with_no_identity_a_merge_whose_route_call_errored_is_named_and_noticed_once(
+        world, monkeypatch, capsys) -> None:
+    """Nothing proves who made such a merge, so it is named until the identity is configured: one notice per PR
+    over any number of runs, none for an ordinary merge, and the category counts as they were."""
+    import cli
+
+    rep = _errored_and_a_persons(world, "")
+    assert {c: n for c, n in rep["counts"].items() if n} == {"person_or_unattributed": 2}
+    assert (rep["by_route"], rep["flagged"]) == (0, [])
+    assert [(u["repo"], u["pr"]) for u in rep["unproven"]] == [("demo", 7)]
+    [check] = watchdog.check_merges(report=rep)
+    assert (check.name, check.status) == ("merges:unproven:demo#7", "warn")
+    assert "unproven" in check.detail and "AI_AUDIT_MERGE_IDENTITY" in check.next_step
+    sent: list[dict] = []
+    first, second = (watchdog.alert(watchdog.check_merges(report=rep), world["out"], notify=sent.append)
+                     for _ in range(2))
+    assert first == {"sent": [], "recovered": [], "notices": ["merges:unproven:demo#7"]}
+    assert second["notices"] == [] and len(sent) == 1
+
+    monkeypatch.setattr(merge_enforcement, "reconcile", lambda *a, **k: rep)
+    args = cli._build_parser().parse_args(["merge-enforcement", "reconcile"])
+    cli._run_merge_enforcement(args)
+    printed = capsys.readouterr().out
+    assert "1 merge(s) with an errored route call: demo#7\n" in printed and "AI_AUDIT_MERGE_IDENTITY" in printed
+
+
+def test_with_an_identity_configured_no_merge_is_unproven(world) -> None:
+    rep = _errored_and_a_persons(world, "audit-merge-bot")
+    assert {c: n for c, n in rep["counts"].items() if n} == {"route": 1, "owner": 1}
+    assert rep["unproven"] == [] and [c.name for c in watchdog.check_merges(report=rep)] == ["merges"]
+
+
+def test_an_app_whose_login_couldnt_be_read_is_not_a_missing_identity(world, monkeypatch, capsys) -> None:
+    """The GitHub App is configured but GitHub doesn't say its login this run: no notice tells anyone to configure
+    an identity, and the list is null (not known), never an empty one."""
+    import cli
+    from auditor import github_auth
+
+    world["hub"].merge_error = TimeoutError("read timed out")
+    assert _merge(world)[1]["outcome"] == "error"
+    monkeypatch.setattr(github_auth, "merge_identity", lambda: "")
+    now = datetime.now(UTC)
+
+    def run() -> dict[str, Any]:
+        return merge_enforcement.reconcile(world["out"], hub=_github(_prs(now, (7, MERGE_SHA)), {7: "the-app[bot]"}),
+                                           targets=[("demo", "owner/demo")], now=now, owners=set())
+
+    assert [u["pr"] for u in run()["unproven"]] == [7]  # a static token and no identity: the setting is missing
+    monkeypatch.setattr(github_auth, "merge_credential", lambda: github_auth.MergeCredential(github_auth.APP))
+    rep = run()
+    assert rep["unproven"] is None and rep["counts"]["person_or_unattributed"] == 1
+    assert "route_call_errored" not in rep["repos"]["demo"]["outside_route"][0]
+    assert [c.name for c in watchdog.check_merges(report=rep)] == ["merges"]
+    monkeypatch.setattr(merge_enforcement, "reconcile", lambda *a, **k: rep)
+    assert merge_enforcement.reconcile_quietly(world["out"])["unproven"] is None
+    cli._run_merge_enforcement(cli._build_parser().parse_args(["merge-enforcement", "reconcile"]))
+    printed = capsys.readouterr().out
+    assert "login couldn't be read" in printed and "AI_AUDIT_MERGE_IDENTITY" not in printed
+
+
+def test_an_unproven_merge_is_not_noticed_again_after_a_night_without_it(world) -> None:
+    """A stale or partial reconciliation doesn't list the merge; when it is back it is not news. Another PR is."""
+    rep = _errored_and_a_persons(world, "")
+    sent: list[dict] = []
+
+    def notices(r: dict[str, Any]) -> list[str]:
+        return watchdog.alert(watchdog.check_merges(report=r), world["out"], notify=sent.append)["notices"]
+
+    assert notices(rep) == ["merges:unproven:demo#7"]
+    assert notices({**rep, "unproven": []}) == [] and notices(rep) == []
+    assert notices({**rep, "unproven": [*rep["unproven"], {"repo": "demo", "pr": 9}]}) == ["merges:unproven:demo#9"]
 
 
 def test_the_reconciliation_reads_who_merged_each_merge_once(world) -> None:

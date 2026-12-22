@@ -11,7 +11,7 @@ import { int, money } from "@/lib/format";
 import { css, neutral, series, token, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { modelToken } from "../usage/format";
-import { ceilNice } from "../usage/marks";
+import { ceilNice } from "@/components/marks";
 import { BUCKET, dash, est, Mono, type Report } from "./parts";
 
 type Week = Report["estimates"]["by_agent_week"][number];
@@ -109,6 +109,7 @@ function Panel({ agent, rows, weeks }: { agent: string; rows: Week[]; weeks: str
     <figure>
       <figcaption><Dot token={tokenOf(agent)} /><Mono>{agent}</Mono>
         <span className="muted">{backed ? `${money(backed)} backed` : "nothing backed"}{plan > 0 && ` · ${money(plan)} est. plan`}{inter > 0 && ` · ${money(inter)} est. interactive`}</span></figcaption>
+      {/* table on the page: one “View data” link under these small charts holds every agent's weeks */}
       <Chart spec={{ key: `estimates:${agent}:${max}:${JSON.stringify(byWeek)}`, make }} height={150}
         label={`${agent}, per week: backed ${money(backed)}; estimated and never added to it, ${money(plan)} for plan sessions and ${money(inter)} for interactive work. The same numbers are in the table behind “View data”.`} />
     </figure>
@@ -152,7 +153,7 @@ export function Estimates({ r }: { r: Report }) {
       {!!r.unpriced_models.length && (
         <p className="hint"><b>No price, so no estimate:</b>{" "}
           {r.unpriced_models.map((u, i) => <span key={u.model}>{i > 0 && "; "}<Mono>{u.model}</Mono> ({int(u.items)} items by <Mono>{u.agents.join(", ")}</Mono>)</span>)}.{" "}
-          A rate is added to <Mono>spend_ledger.PRICES</Mono> by a person, never guessed here.</p>
+          A rate is added to <Mono>config/models.yaml</Mono> by a person, never guessed here.</p>
       )}
       <div className="chart-foot">
         <p className="terms">

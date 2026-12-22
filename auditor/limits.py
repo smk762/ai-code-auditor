@@ -130,6 +130,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "watchdog.price_change_notice_days": (DAYS, 14.0),
     "scan.max_unit_chars": (COUNT, 60000),
     "scan.batch_max_wait_s": (COUNT, 6 * 3600),
+    # a week at most: past about 24 days the wait on the run's pipe can't hold the time in milliseconds and raises
+    "scan.api_run_max_hours": (Kind(False, 0.0, 168.0, lo_open=True), 8.0),
     "class_packs.min_instances": (COUNT, 5),
     "class_packs.min_repos": (COUNT, 2),
     "readiness.packs_max_active": (COUNT0, 30),

@@ -6,6 +6,7 @@ a later refresh harvests the replies into the cache at the batch rate. A merge w
 ``merge_retry_max`` and never trips the watchdog; a unit a batch already tried gets one sync call."""
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -518,3 +519,28 @@ def test_a_failed_hold_move_keeps_the_original_reservation(env: Path, monkeypatc
     bid = br.submit_queue(c, q)
     assert bid == "msgbatch_1" and calls == 2
     assert ledger.reserved("audit") > 0
+
+
+def test_a_non_sqlite_record_failure_after_send_is_not_treated_as_not_sent(
+    env: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Once create has succeeded, a TypeError/ValueError from add_batch must not escape as "not sent".
+
+    diff_auditor._submit reads any other exception as the batch never having been sent, so the id is lost and
+    the hold stays under the send-token key with nothing to harvest it."""
+    sdk = _SDK()
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    assert c.cache is not None
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise ValueError("notes will not serialise")
+
+    monkeypatch.setattr(c.cache, "add_batch", boom)
+    with caplog.at_level(logging.DEBUG, logger="auditor.batch_review"):
+        bid = br.submit_queue(c, q)
+    assert bid == "msgbatch_1" and q.waiting == {bid}  # returned and marked in flight, not dropped
+    assert any(bid in r.getMessage() and "could not be recorded" in r.getMessage() for r in caplog.records)
+    keys = [row[0] for row in get_ledger()._conn.execute("SELECT key FROM reservation")]
+    assert keys and all(str(k).startswith(f"auditq:{bid}:") for k in keys)

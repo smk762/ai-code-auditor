@@ -7,7 +7,7 @@ import { Card, Empty, PageHead, Pick, StaleNote, Th } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
-import { css, neutral, series } from "@/lib/palette";
+import { css, neutral, packStatus } from "@/lib/palette";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
 import { BAR, type Bar, BOX, byModel, fold, harnessOf, type Hot, layout, lit, modelOf, OTHER, type Provider, providerOf, TIERS, WIDTH, X } from "./layout-flow";
@@ -156,7 +156,7 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
                 {!!marks.length && (
                   <text x={tx} y={first + 2 * LINE} className="marks">
                     {clip(marks.join("  ·  "), 54).split(/(merge|grant|report|suspended|pinned)/).map((part, i) =>
-                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark ${part}`}>{part}</tspan> : part)}
+                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark m-${part}`}>{part}</tspan> : part)}
                   </text>
                 )}
               </g>
@@ -173,10 +173,12 @@ const RESULT = { resolved: "resolved", unverified: "unverified", wontfix: "close
 const KEYS = Object.keys(RESULT) as (keyof typeof RESULT)[];
 const resultWords = (r: Data["results"][number]) => KEYS.filter((k) => r[k]).map((k) => `${int(r[k])} ${RESULT[k]}`).join(", ") || "nothing";
 
-// an outcome keeps the colour it has on the Comparisons page
+// An end that is a pack state takes that state's colour (lib/palette.ts), as on every page. A pack given back is to
+// do again, so it takes that blue; it also sits between unverified and wontfix, whose amber and orange are too close
+// to stand side by side.
 const ENDS = [
-  { key: "resolved", label: RESULT.resolved, color: series(0) }, { key: "unverified", label: RESULT.unverified, color: series(1) },
-  { key: "wontfix", label: RESULT.wontfix, color: series(3) }, { key: "returned", label: RESULT.returned, color: series(6) },
+  { key: "resolved", label: RESULT.resolved, color: packStatus("resolved") }, { key: "unverified", label: RESULT.unverified, color: packStatus("unverified") },
+  { key: "returned", label: RESULT.returned, color: packStatus("todo") }, { key: "wontfix", label: RESULT.wontfix, color: packStatus("wontfix") },
   { key: "none", label: RESULT.none, color: neutral() },
 ];
 

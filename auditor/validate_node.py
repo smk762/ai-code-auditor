@@ -296,7 +296,8 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     """``node_modules`` holding *root*'s locked deps, installed once per lockfile hash.
 
     ``npm ci --ignore-scripts``: install scripts never run, and the patched tree is not
-    touched. Returns ``(node_modules, "")`` or ``(None, error)``."""
+    touched. npm's HOME and temp are this install's own, removed with it: a ``~/.npmrc`` a test process or another
+    build wrote is never its configuration. Returns ``(node_modules, "")`` or ``(None, error)``."""
     lock = next((root / n for n in LOCKFILES if (root / n).is_file() or (root / n).is_symlink()), None)
     pkg = root / "package.json"
     if lock is None:
@@ -326,6 +327,7 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     validate_cache.register_root(cache_dir)  # a confined run may read node_modules links into this cache only
     entry = cache_dir / f"{root.name or 'repo'}-{h.hexdigest()[:16]}"
     modules = entry / "node_modules"
+    scratch = validate_cache.scratch_dir(cache_dir, entry.name)
     with open(cache_dir / f".{entry.name}.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)  # one install per lockfile; others wait, then reuse it
         if (entry / ".ready").exists():
@@ -336,19 +338,33 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
             entry.mkdir(parents=True, exist_ok=True)  # rmtree may have left some of it behind
             for f, data in zip((pkg, lock), manifests, strict=True):
                 (entry / f.name).write_bytes(data)
+            shutil.rmtree(scratch, ignore_errors=True)
+            scratch.mkdir(mode=0o700, exist_ok=True)  # rmtree may have left some of a killed install's behind:
+            own = Path(tempfile.mkdtemp(dir=scratch))  # never in the way of this one's
+            env = {**_env(cache_dir / ".npm-cache"), **_own_home(own)}
             subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
-                           env=_env(cache_dir / ".npm-cache"),
-                           check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S)
+                           env=env, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(entry, ignore_errors=True)
             return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(entry, ignore_errors=True)
             return None, str(exc)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         (entry / ".ready").write_text(lock.name, encoding="utf-8")
         logger.info("installed node_modules %s for %s", entry.name, root)
         validate_cache.evict_in_background(cache_dir)
         return modules, ""
+
+
+def _own_home(scratch: Path) -> dict[str, str]:
+    """HOME and temp in *scratch* for an install, with the run's decoys planted when a tripwire is active."""
+    home = tmp = scratch
+    if (wire := tripwire.active()) is not None:
+        own = wire.at(scratch / "home")
+        home, tmp = own.home, own.tmp
+    return {"HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp), "TEMP": str(tmp)}
 
 
 def _link_modules(root: Path, modules: Path) -> None:

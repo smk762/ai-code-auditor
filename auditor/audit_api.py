@@ -7,7 +7,7 @@ and ``web/openapi.json``; the list below is the rest.
 Endpoints
 ---------
 GET  /audit/health                    Liveness, the active run, slow requests
-POST /audit/run                       Start a new audit run; returns {run_id} immediately
+POST /audit/run                       Start a new audit run; returns {run_id} immediately (capped: scan.api_run_max_hours)
 GET  /audit/runs                      List recent runs from PostgreSQL (newest first)
 GET  /audit/runs/{run_id}             Poll run status and aggregate results (live metadata mid-run)
 GET  /audit/runs/{run_id}/repos       Per-repo rows (status, errors) updated during the run
@@ -118,6 +118,9 @@ GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standi
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
+GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
+GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
+POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (info only; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
@@ -179,7 +182,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, mcp_server
+from auditor import action_log, limits, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -196,6 +199,8 @@ from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, Re
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
+from auditor.locks import release_lock
+from auditor.proc import release, stop
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
 from auditor.routes import agents as agents_routes
@@ -645,6 +650,31 @@ def _db_finish_run_cancelled(run_id: str, note: str = "Run cancelled.") -> None:
         row.metadata_json = meta
 
 
+def _db_finish_run_timed_out(run_id: str, cap_h: float, stderr_tail: str) -> None:
+    """Record a run the cap stopped. Only a ``running`` row moves: a cancel, or a result the pipeline recorded just
+    before the kill, stands."""
+    with db_session() as session:
+        row = session.execute(
+            select(AuditRun).where(AuditRun.run_id == run_id)
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        meta = dict(row.metadata_json or {})
+        stage = meta.get("current_stage")
+        errs = [*meta.get("errors", []),
+                f"Timed out: stopped at the {cap_h:g} h cap (scan.api_run_max_hours in config/limits.yaml)"
+                + (f" during {stage}." if stage else ".")]
+        if stderr_tail:
+            errs.append(f"Pipeline output before the stop: {stderr_tail[-1500:]}")
+        session.execute(
+            update(AuditRun)
+            .where(AuditRun.run_id == run_id, AuditRun.status == "running")
+            .values(status="timed_out", finished_at=utcnow(),
+                    metadata_json={**meta, "errors": errs, "current_stage": "timed_out"})
+            .execution_options(synchronize_session=False)
+        )
+
+
 def _db_merge_cancelled_stderr(run_id: str, stderr_tail: str) -> None:
     if not stderr_tail:
         return
@@ -711,12 +741,15 @@ def _db_list_repo_runs(run_id: str) -> list[dict[str, Any]]:
 # Background pipeline worker
 # ---------------------------------------------------------------------------
 
-def _run_pipeline(run_id: str) -> None:
+def _run_pipeline(run_id: str, cap_h: float) -> None:
+    """Run the ecosystem pipeline for *run_id*, for *cap_h* hours at most (``scan.api_run_max_hours``)."""
     global _active_run_id, _active_process
     pipeline_script = Path(__file__).resolve().parents[1] / "pipelines" / "ecosystem_audit.py"
-    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id}
+    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id,
+           "AI_AUDIT_API_PID": str(os.getpid())}  # the pipeline ends when this process does (proc.end_with_parent)
     stderr = ""
     rc: int | None = None
+    timed_out = False
 
     proc: subprocess.Popen | None = None
     try:
@@ -734,12 +767,24 @@ def _run_pipeline(run_id: str) -> None:
                 stdout=subprocess.DEVNULL,  # unused; only stderr is kept (for the error tail)
                 stderr=subprocess.PIPE,
                 text=True,
+                errors="replace",  # a kill can cut its last character in half
                 env=env,
+                start_new_session=True,  # its own process group, so the cap can kill all it started
             )
             _active_process = proc
             if _cancel_event.is_set():
                 proc.terminate()
-        _stdout, stderr = proc.communicate()
+        try:
+            _stdout, stderr = proc.communicate(timeout=cap_h * 3600)
+        except subprocess.TimeoutExpired:
+            # A pipeline that had already ended, with something it started still holding its stderr, is judged by
+            # its exit code.
+            still_running = proc.poll() is None
+            _stdout, stderr = stop(proc)
+            release(proc)
+            stderr = stderr or ""
+            timed_out = still_running and proc.returncode != 0
+            logger.warning("Audit pipeline %s reached its %g h cap (exit code %s)", run_id, cap_h, proc.returncode)
         rc = proc.returncode
     except BaseException as exc:
         logger.exception("Audit pipeline thread raised: %s", exc)
@@ -756,11 +801,17 @@ def _run_pipeline(run_id: str) -> None:
         if not isinstance(exc, Exception):
             raise
     finally:
-        with _active_run_lock:
-            _active_process = None
-            _active_run_id = None
+        try:
+            # A killed pipeline (the cap, a cancel) can't free its Redis lock, and the next run would be refused
+            # until its TTL ends. One the kill didn't end (no exit code) still holds it by right.
+            if proc is not None and proc.returncode:
+                release_lock("ecosystem-audit", run_id)
+        finally:
+            with _active_run_lock:
+                _active_process = None
+                _active_run_id = None
 
-    if rc is None:
+    if rc is None and not timed_out:
         return
 
     # The outcome decides, not the event alone: a cancel that lands after the pipeline exited
@@ -770,7 +821,9 @@ def _run_pipeline(run_id: str) -> None:
         return
 
     try:
-        if rc == 0:
+        if timed_out:
+            _db_finish_run_timed_out(run_id, cap_h, stderr)
+        elif rc == 0:
             _db_update_status(run_id, "completed")
         else:
             stderr_tail = stderr[-2000:] if stderr else ""
@@ -828,9 +881,14 @@ def start_run() -> JSONResponse:
     Returns ``{run_id}`` immediately.  The run_id is written to PostgreSQL
     as ``status=pending`` before the subprocess starts, so
     ``GET /audit/runs/{run_id}`` is usable immediately.
-    Rejects with 409 if a run is already active.
+    Rejects with 409 if a run is already active. A run still going after ``scan.api_run_max_hours``
+    (``config/limits.yaml``) is stopped and ends as ``timed_out``; a bad value there starts no run.
     """
     global _active_run_id
+    try:
+        cap_h = limits.number("scan.api_run_max_hours")
+    except limits.LimitsError as exc:
+        raise HTTPException(status_code=500, detail=f"the limits config is invalid: {exc}") from exc
     with _active_run_lock:
         if _active_run_id is not None:
             raise HTTPException(
@@ -845,7 +903,7 @@ def start_run() -> JSONResponse:
         _db_insert_pending(run_id)
         t = threading.Thread(
             target=_run_pipeline,
-            args=(run_id,),
+            args=(run_id, cap_h),
             daemon=True,
             name=f"audit-{run_id[-12:]}",
         )
@@ -953,20 +1011,17 @@ def get_run(run_id: str) -> JSONResponse:
 @app.post("/audit/runs/{run_id}/cancel", dependencies=[Depends(_require_mutating_auth)])
 def cancel_run(run_id: str) -> JSONResponse:
     """Mark an in-flight ecosystem audit as ``cancelled`` and SIGTERM the subprocess when tracked."""
-    with db_session() as session:
-        row = session.execute(
-            select(AuditRun).where(AuditRun.run_id == run_id)
-        ).scalar_one_or_none()
-    if row is None or row.pipeline != "ecosystem-audit":
+    row = _db_get_run(run_id)
+    if row is None or row["pipeline"] != "ecosystem-audit":
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
-    if row.status == "cancelled":
+    if row["status"] == "cancelled":
         out = _db_get_run(run_id)
         assert out is not None
         return JSONResponse(out)
-    if row.status not in ("pending", "running"):
+    if row["status"] not in ("pending", "running"):
         raise HTTPException(
             status_code=409,
-            detail=f"Run status is {row.status!r}; only pending or running can be cancelled.",
+            detail=f"Run status is {row['status']!r}; only pending or running can be cancelled.",
         )
 
     _db_finish_run_cancelled(run_id, "Cancelled by operator.")
@@ -986,13 +1041,10 @@ def cancel_run(run_id: str) -> JSONResponse:
 @app.delete("/audit/runs/{run_id}", status_code=204, dependencies=[Depends(_require_mutating_auth)])
 def delete_run(run_id: str) -> None:
     """Remove a finished ecosystem audit row and related child rows from the database."""
-    with db_session() as session:
-        row = session.execute(
-            select(AuditRun).where(AuditRun.run_id == run_id)
-        ).scalar_one_or_none()
-    if row is None or row.pipeline != "ecosystem-audit":
+    row = _db_get_run(run_id)
+    if row is None or row["pipeline"] != "ecosystem-audit":
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
-    if row.status in ("pending", "running"):
+    if row["status"] in ("pending", "running"):
         raise HTTPException(
             status_code=409,
             detail="Run is still active; cancel it or wait for completion before deleting.",
@@ -1033,7 +1085,7 @@ def get_report(run_id: str) -> str:
             status_code=409,
             detail="Run is still in progress; the combined markdown report is not available yet.",
         )
-    if st in ("failed", "cancelled"):
+    if st in ("failed", "cancelled", "timed_out"):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -2147,8 +2199,6 @@ _validate_slots: threading.BoundedSemaphore | None = None
 
 def validate_max_concurrent() -> int:
     """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
-    from auditor import limits
-
     return limits.count("validate.max_concurrent")
 
 
@@ -2749,7 +2799,7 @@ def _judge_evidence(
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s)
+                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed)
         repro = cache["repro"]
         named = request.pack_tests.get(pid)
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
@@ -3019,8 +3069,6 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
 
 def test_timeout_s() -> int:
     """The validator's per-run test limit in seconds (``validate.test_timeout_s``): a request asks for less, never more."""
-    from auditor import limits
-
     return limits.count("validate.test_timeout_s")
 
 
@@ -3965,6 +4013,59 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [])
     return JSONResponse({**saved, "labels": labels, "attribution": _attribution()})
+
+
+class _ReviewedPrBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+    head: str = Field(pattern=r"^[0-9a-f]{40}$")
+    fix_head: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
+    level: Literal["high", "xhigh", "max"] = "high"
+    findings: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+
+
+@app.post("/audit/prs/reviewed", dependencies=[Depends(_require_mutating_auth)])
+def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
+    """Record that this request's agent reviewed one head of a PR (#713). The reviewer is this request's token, never
+    the body or the PR text; the PR's author is the agent recorded as having opened it.
+
+    The PR must be open against ``dev`` on the forge and the commits named its own. A review by the
+    agent that opened the PR is recorded with ``same_agent`` true and a ``note``: a token can't show whether it was the
+    same session. Information only: the ``pre-merge review`` status,
+    decide, the merge route and grants do not read it, and it posts no marker."""
+    from auditor import opened_prs, review_records
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_review" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/reviewed takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
+    try:
+        saved = review_records.record(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=body.head,
+                                      fix_head=body.fix_head, level=body.level, findings=body.findings)
+    except review_records.Refused as exc:
+        action_log.refuse(exc.code)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except review_records.Unavailable as exc:
+        action_log.refuse("unavailable")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LookupError as exc:
+        action_log.refuse("pr_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("pr_not_open")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], outcome=saved["record"]["outcome"])
+    return JSONResponse({**saved, "attribution": _attribution()})
 
 
 def _label_registered(repo: str, pr: int) -> dict[str, Any]:

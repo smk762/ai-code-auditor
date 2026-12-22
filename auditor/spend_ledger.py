@@ -47,65 +47,16 @@ from pathlib import Path
 from typing import Any
 
 from auditor import limits
+from auditor.model_registry import REGISTRY
 from auditor.providers import free_tier, model_name_of, provider_of
 
+# The prices are in config/models.yaml, loaded and checked by auditor/model_registry.py.
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
-PRICES: dict[str, tuple[float, float]] = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-6": (2.00, 10.00),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-sonnet-5": (2.00, 10.00),  # the previous Sonnet; reads at the default 0.1x
-    "claude-opus-5-6": (4.00, 20.00),
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-opus-5": (5.00, 25.00),
-    "claude-opus-4-5": (5.00, 25.00),
-    "claude-fable-5-2": (8.00, 40.00),
-    # Outside models (auditor/outside_models.py), standard paid-tier list prices. A provider in
-    # AI_AUDIT_FREE_TIER_PROVIDERS is charged $0 instead (auditor/providers.py).
-    "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-2.5-pro": (1.25, 10.00),
-    # xAI, from its /v1/language-models listing on 2026-11-29 (price units / 10,000 = $ per 1M).
-    "grok-4.7": (2.00, 6.00),
-    "grok-4.6": (2.00, 6.00),
-    "grok-4.5": (2.00, 6.00),
-    "grok-4.3": (1.25, 2.50),
-    "grok-4.20-0309-reasoning": (1.25, 2.50),
-    "grok-4.20-0309-non-reasoning": (1.25, 2.50),
-    # Google's model page, read 2026-11-29 / 2026-12-16: 3.8-flash has an intro price until 2026-12-31 (PRICE_CHANGES).
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-3.8-flash": (0.75, 3.75),
-    # Google's pricing page, read 2026-12-08 / 2026-12-16 (paid tier, standard; output includes thinking).
-    "gemini-4-hydrogen": (1.50, 7.50),
-    "gemini-helium": (1.50, 7.50),  # read 2026-12-19; Google's id has no "4"
-    "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-carbon": (4.00, 20.00),
-}
+PRICES: dict[str, tuple[float, float]] = REGISTRY.prices
 # Announced price changes: from each date on, the model is charged the new (input, output) rate.
-PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {
-    "gemini-3.8-flash": [(date(2027, 1, 1), (1.50, 7.50))],
-}
-# wiki: generated repo wiki (ai-code-auditor#8), ~$20-30/mo with incremental rebuilds
-# classes: LLM finding classifier (#53); evals + backfill approved up to $5 on 2026-11-16
-CACHE_READ_MULT: dict[str, float] = {
-    "claude-sonnet-5-6": 0.05,
-    "claude-sonnet-5-5": 0.05,
-    "claude-opus-5-6": 0.05,
-    "claude-opus-5-5": 0.05,
-    "claude-fable-5-2": 0.025,
-    # xAI's /v1/language-models listing (cached 0.50 of 2.00 per 1M): checked on 2026-12-09 against the
-    # cost_in_usd_ticks two live replies carried, to the tick.
-    "grok-4.7": 0.25,
-    # Google's pricing page, read 2026-12-08 / 2026-12-16: context caching (0.05x on Gemini 4; 0.10x on Flash/Lite).
-    "gemini-2.5-flash-lite": 0.10,
-    "gemini-3.5-flash-lite": 0.10,
-    "gemini-3.8-flash": 0.10,
-    "gemini-4-hydrogen": 0.05,
-    "gemini-helium": 0.05,  # read 2026-12-19
-    "gemini-4-neon": 0.05,
-    "gemini-4-carbon": 0.05,
-}
+PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = REGISTRY.price_changes
+CACHE_READ_MULT: dict[str, float] = REGISTRY.cache_read
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
 # toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
 OUTSIDE_PROVIDERS = limits.OUTSIDE_PROVIDERS
@@ -170,7 +121,7 @@ def model_rates(model: str, today: date | None = None) -> tuple[float, float]:
     if model not in _WARNED_UNPRICED:
         _WARNED_UNPRICED.add(model)
         logger.warning("no price for model %r; charging the highest known rate — add it to "
-                       "auditor/spend_ledger.PRICES", model)
+                       "config/models.yaml", model)
     return max(PRICES.values(), key=lambda p: (p[1], p[0]))
 
 

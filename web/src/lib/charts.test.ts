@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cut, divergingBars, dotInterval, ranked, rankedBars, stackedBars, timeSeries } from "./charts";
-import { money } from "./format";
+import { aligned, cut, divergingBars, dotInterval, ranked, rankedBars, stackedBars, timeSeries, topped } from "./charts";
+import { int, money } from "./format";
 
 // With no page to read colours from, a token's name stands for its colour (lib/palette.ts).
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -158,3 +158,48 @@ describe("dotInterval", () => {
     expect(made(dotInterval({ rows })).plugins).toEqual([]);
   });
 });
+
+describe("a count's axis", () => {
+  const value = (s: { make: () => unknown }) => { const { scales, indexAxis } = made(s).options; return scales[indexAxis === "y" ? "x" : "y"]; };
+  it("has whole ticks only, so one or two of a thing never read 0.5", () => {
+    for (const s of [timeSeries({ labels: LABELS, series: TWO, format: int }), stackedBars({ labels: LABELS, series: TWO, format: int }),
+      stackedBars({ labels: LABELS, series: TWO, format: int, horizontal: true }), rankedBars({ rows: [{ label: "a", value: 1 }], format: int })]) {
+      expect(value(s).ticks.precision).toBe(0);
+    }
+  });
+  it("is left to the chart for money and shares", () => {
+    expect(value(timeSeries({ labels: LABELS, series: TWO, format: money })).ticks.precision).toBeUndefined();
+    expect(value(stackedBars({ labels: LABELS, series: TWO })).ticks.precision).toBeUndefined();
+  });
+});
+
+describe("stackedBars with top", () => {
+  it("keeps the first labels as given and adds the rest up, part by part, as a last Other", () => {
+    const t = topped(["a", "b", "c", "d"], [{ label: "x", values: [4, 3, 2, 1] }, { label: "y", values: [1, null, null, 5] }], 2);
+    expect(t.labels).toEqual(["a", "b", "Other (2)"]);
+    expect(t.series.map((s) => s.values)).toEqual([[4, 3, 3], [1, null, 5]]);
+    const c = made(stackedBars({ labels: ["a", "b", "c", "d"], series: [{ label: "x", values: [4, 3, 2, 1] }], top: 2, horizontal: true }));
+    expect(c.data.labels).toEqual(["a", "b", "Other (2)"]);
+    expect(c.data.datasets[0].data).toEqual([4, 3, 3]);
+  });
+  it("changes nothing when every label fits", () => {
+    expect(made(stackedBars({ labels: LABELS, series: TWO, top: 3 })).data.labels).toEqual(LABELS);
+  });
+});
+
+describe("dotInterval at the end of its scale", () => {
+  it("draws a dot at 100% whole: the dots are not cut at the plot's edge", () => {
+    const c = made(dotInterval({ max: 1, rows: [{ label: "a", rate: 1, lower: 0.8, upper: 1, n: 10 }] }));
+    expect(c.data.datasets[0].clip).toBe(false);
+    expect(c.options.scales.x.max).toBe(1);
+  });
+});
+
+describe("aligned", () => {
+  it("gives the value axis the same room on every chart of a stack", () => {
+    const scale = { width: 31 };
+    made(aligned(stackedBars({ labels: LABELS, series: TWO }))).options.scales.y.afterFit(scale);
+    expect(scale.width).toBe(52);
+  });
+});
+

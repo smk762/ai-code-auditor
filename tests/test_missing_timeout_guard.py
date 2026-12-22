@@ -43,9 +43,7 @@ CHILD = "subprocess-timeout"
 FETCH = "urlopen-timeout"
 _ONE_CALL = {"run", "call", "check_call", "check_output"}
 # path → (hits, why): waits with no set length. A stale entry fails, so the list only shrinks.
-ALLOWED: dict[str, tuple[int, str]] = {
-    "auditor/audit_api.py": (1, "the audit pipeline a run starts has no set length; cancel_run is what ends one"),
-}
+ALLOWED: dict[str, tuple[int, str]] = {}
 
 
 def _no_timeout(call: ast.Call, *, positional: int | None = None) -> bool:

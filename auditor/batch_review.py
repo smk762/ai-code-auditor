@@ -209,7 +209,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         return stats
     model = probe.model
     if model not in PRICES:
-        raise ValueError(f"no price for {model}; add it to auditor/spend_ledger.PRICES")
+        raise ValueError(f"no price for {model}; add it to config/models.yaml")
     max_wait_s = max_wait_s or limits.count("scan.batch_max_wait_s")
     max_chars = limits.count("scan.max_unit_chars")
 
@@ -479,6 +479,10 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
                              "(batch_review._harvest) or its spend goes unrecorded", bid, exc)
             else:
                 time.sleep(1)
+        except Exception as exc:  # the batch is sent; a non-sqlite failure must not escape as "not sent"
+            logger.error("audit batch %s was sent but could not be recorded (%s): harvest it by hand "
+                         "(batch_review._harvest) or its spend goes unrecorded", bid, exc, exc_info=True)
+            break
     try:  # the holds move atomically to the batch's own keys, which its harvest releases
         ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
                        ttl_s=BATCH_STALE_S + 3600, replace=list(held))

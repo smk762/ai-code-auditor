@@ -130,6 +130,8 @@ validate:
   # Default 6. On 2026-12-22 it held 20.5 GB with no limit: 16.6 GB in 48 files of 100 MB or more (CUDA wheels),
   # 3.9 GB in everything else from 60 days. 6 holds that and the CPU wheels (0.5 GB for one torch, torchaudio and
   # torchcodec set with their dependencies).
+  # Since then only the CPU torch step uses this cache (auditor/validate_cache.py PIP_CACHE): every other install
+  # has a pip cache of its own for one build.
   pip_cache_max_gb: 6
   # Install the CPU builds of torch, torchaudio, torchvision and torchcodec, from PyTorch's own CPU index, where a
   # project pins one exact version (auditor/validator.py torch_cpu_pins). Default off. PyPI's Linux wheels bring the
@@ -191,7 +193,7 @@ watchdog:
   jump_floor_usd: 10
   # Flag a provider whose spend by the budget month's reset, at its 7-day burn, comes within this % of its cap.
   cap_margin_pct: 10
-  # Days before a PRICE_CHANGES date (auditor/spend_ledger.py) the watchdog starts reminding of the new rate.
+  # Days before a price change's date (config/models.yaml) the watchdog starts reminding of the new rate.
   price_change_notice_days: 14
 
 scan:
@@ -199,6 +201,10 @@ scan:
   max_unit_chars: 60000
   # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
   batch_max_wait_s: 21600
+  # Hours an audit run started through the API (POST /audit/run) may take. At the cap its pipeline and every process
+  # it started are killed, and the run is recorded as timed_out. More than 0, at most 168; there is no "no limit".
+  # Read as a run starts, so an edit applies to the next one. Default 8.
+  api_run_max_hours: 8
 
 pre_merge_review:
   # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the

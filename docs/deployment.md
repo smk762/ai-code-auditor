@@ -327,7 +327,9 @@ Classic branch protection can do the same with "Restrict who can push", but only
   - a merge by the merge identity must be in the route's log; one that isn't means the credential was used elsewhere;
   - a merge by the owner is a person's: listed and counted, never an alert;
   - a merge by anyone else bypassed the route.
-  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts.
+  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts,
+  except that a merge whose merge-route call ended in error is named on its own (the command's output, the Overview,
+  one watchdog notice per PR): who merged it is unproven until the identity is set.
   The route's share of merges is the metric that judges this change. It writes `reports/merge_reconciliation.json`.
 - The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
   anyone else.

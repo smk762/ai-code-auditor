@@ -521,8 +521,10 @@ def _log(hits: tuple[Hit, ...] | list[Hit], what: str, where: str) -> None:
 
 def redact(text: str, *, where: str = "") -> str:
     """*text* (prose, or text leaving the host) with every credential replaced by its placeholder. Logs kinds and
-    counts, never a value. ScreenUnavailable when the detector can't run."""
-    if not isinstance(text, str) or not text:
+    counts, never a value. ScreenUnavailable when the detector can't run or *text* is not a str."""
+    if not isinstance(text, str):
+        raise ScreenUnavailable(f"cannot screen non-str {type(text).__name__}")
+    if not text:
         return text
     s = screen_text(text, cache=False)
     _log(s.hits, "replaced in stored or outgoing text", where)
