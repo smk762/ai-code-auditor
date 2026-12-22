@@ -81,7 +81,7 @@ test.describe("Overview", () => {
     api.answer("/audit/trust/history.json", { status: 500, json: { detail: "down" } });
     await page.goto("/");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
-    await expect(page.getByRole("img", { name: /^open 12, claimed 1/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^to do 12, in flight 1, unverified 3/ })).toBeVisible();
     await expect(page.locator("main canvas")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "View data" })).toHaveCount(0);
   });
@@ -173,7 +173,7 @@ test.describe("Repos", () => {
     await page.goto("/ui/repos?q=forge");
     const row = rows(page).first();
     await expect(row.getByRole("img", { name: "To do 6, In flight 1, Unverified 2" })).toBeVisible();
-    await expect(row.getByRole("img", { name: "Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "High+ 2, Medium and lower 8: Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
     await expect(row.getByRole("img", { name: "Level 3 of 4: Tested" })).toBeVisible();
     await expect(row.getByRole("img", { name: "2 of 2 ready to run tests" })).toBeVisible();
     await expect(row.getByRole("link", { name: "2 high+" })).toHaveAttribute("href", "/ui/work?repo=forge&severity=CRITICAL%2CHIGH&show=todo");

@@ -11,7 +11,7 @@ import { dotInterval, stackedBars } from "@/lib/charts";
 import { ago, int } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { neutral, series } from "@/lib/palette";
+import { neutral, packStatus, series } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { pct, sq, usd } from "../fmt";
 import { Code, Issue, NotYet, Source, Tag } from "../parts";
@@ -94,11 +94,13 @@ const ARMS: Column<Arm>[] = [
   { key: "later", label: "Later", term: "later", wide: true, value: (a) => later(a.later) },
 ];
 
-// an outcome keeps its colour in every comparison on the page
+// An outcome that is a pack state takes that state's colour (lib/palette.ts), as on every page, and keeps it in every
+// comparison here. The order keeps wontfix's orange away from unverified's amber and from the red of an error, which
+// are too close to stand side by side: the grey of no verdict sits before the error.
 const OUTCOMES = [
-  { key: "resolved", label: "Resolved", colour: series(0) }, { key: "resolved_not_credited", label: "Resolved, not credited", colour: series(6) },
-  { key: "wontfix", label: "Wontfix", colour: series(3) }, { key: "unverified", label: "Unverified", colour: series(1) },
-  { key: "error", label: "Error", colour: series(7) }, { key: "no_verdict", label: "No verdict", colour: neutral() },
+  { key: "resolved", label: "Resolved", colour: packStatus("resolved") }, { key: "wontfix", label: "Wontfix", colour: packStatus("wontfix") },
+  { key: "resolved_not_credited", label: "Resolved, not credited", colour: series(6) }, { key: "unverified", label: "Unverified", colour: packStatus("unverified") },
+  { key: "no_verdict", label: "No verdict", colour: neutral() }, { key: "error", label: "Error", colour: series(7) },
 ] as const;
 
 type Pair = Report["pairs"][number];

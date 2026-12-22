@@ -35,6 +35,10 @@ describe("the app's source", () => {
     expect(bare.filter((b) => b.name !== "components/ChartCard.tsx" && !/<ViewData\s|table on the page: \S/.test(b.part)).map((b) => b.name)).toEqual([]);
   });
 
+  it("colours a pack's state in one place: the palette's map, the same on every page", () => {
+    expect(holding(/"(todo|in_flight|unverified|resolved|wontfix|duplicate|obsolete|claimed|in_progress)"[^\n}]{0,80}\b(series|neutral)\(/)).toEqual([]); // lib/palette.ts holds the map, keyed by state
+  });
+
   it("works out no trust rank: the rule's inputs are only shown", () => {
     expect(holding(/promotion_needs|\b(run|upper|lower)\s*(>=|<=|<|>)\s*[\w.]*(earn|tolerance|min_sample)/)).toEqual([]);
   });

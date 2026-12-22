@@ -2,27 +2,39 @@
 // as a dot on a track with its sample size, greyed when the server says the sample is too small to read.
 import type { Part } from "@/components/StackBar";
 import { int, pct } from "@/lib/format";
-import { css, neutral, series, type Token } from "@/lib/palette";
+import { css, neutral, packStatus, series, severity, type Token } from "@/lib/palette";
 
 /** A repo's open work in three parts. Each keeps its colour on every chart of these pages. */
 export const WORK_PARTS: Part[] = [
-  { key: "todo", label: "To do", color: series(0) },
-  { key: "in_flight", label: "In flight", color: series(3) },
-  { key: "unverified", label: "Unverified", color: series(4) },
+  { key: "todo", label: "To do", color: packStatus("todo") },
+  { key: "in_flight", label: "In flight", color: packStatus("in_flight") },
+  { key: "unverified", label: "Unverified", color: packStatus("unverified") },
 ];
-/** Every pack status, the open ones first; the closed ones that aren't a fix are grey. */
+/** Every pack status, the open ones first, in the palette's colours for them. */
 export const STATUS_PARTS: Part[] = [
-  ...WORK_PARTS, { key: "resolved", label: "Resolved", color: series(2) },
-  { key: "wontfix", label: "Won't fix", color: neutral() }, { key: "obsolete", label: "Obsolete", color: neutral() },
+  ...WORK_PARTS, { key: "resolved", label: "Resolved", color: packStatus("resolved") },
+  { key: "wontfix", label: "Won't fix", color: packStatus("wontfix") }, { key: "obsolete", label: "Obsolete", color: packStatus("obsolete") },
 ];
+/** Findings in a row that also draws open work: the high and critical ones against the rest. The severity scale's
+ *  own colours repeat the blue and amber of the work bar beside it, so in such a row severity is two parts, one hue. */
+export const HIGH_PARTS: Part[] = [
+  { key: "high_plus", label: "High+", color: severity("CRITICAL") },
+  { key: "lower", label: "Medium and lower", color: neutral() },
+];
+export const highParts = (by: Record<string, number | undefined>) => {
+  const sum = (keys: readonly string[]) => keys.reduce((a, k) => a + (by[k] ?? 0), 0);
+  const high = sum(["CRITICAL", "HIGH"]);
+  return { high_plus: high, lower: sum(Object.keys(by)) - high };
+};
 
 /** One bar split by count, as long as its total is of `max`: the same `max` down a column puts every row on one
- *  scale. The parts and their counts are its name for a screen reader; print the total beside it. */
-export function ScaledBar({ parts, counts, max }: { parts: readonly Part[]; counts: Record<string, number | undefined>; max: number }) {
+ *  scale. The parts and their counts are its name for a screen reader, with `more` after them (a finer split than
+ *  the bar draws); print the total beside it. */
+export function ScaledBar({ parts, counts, max, more }: { parts: readonly Part[]; counts: Record<string, number | undefined>; max: number; more?: string }) {
   const total = parts.reduce((a, p) => a + (counts[p.key] ?? 0), 0);
   if (!total || !(max > 0)) return null;
   return (
-    <div className="repo-scaled" role="img" aria-label={parts.map((p) => `${p.label} ${counts[p.key] ?? 0}`).join(", ")}>
+    <div className="repo-scaled" role="img" aria-label={`${parts.map((p) => `${p.label} ${counts[p.key] ?? 0}`).join(", ")}${more ? `: ${more}` : ""}`}>
       <div style={{ width: `${Math.min(1, total / max) * 100}%` }}>
         {parts.filter((p) => counts[p.key]).map((p) => (
           <i key={p.key} title={`${p.label}: ${int(counts[p.key])}`} style={{ flexGrow: counts[p.key], background: css(p.color as Token) }} />

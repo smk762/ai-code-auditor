@@ -12,7 +12,7 @@ import { dotInterval, rankedBars } from "@/lib/charts";
 import { ago, int, money, pct, plural, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { neutral, SEQUENTIAL, status } from "@/lib/palette";
+import { neutral, packStatus, series, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { olderThan } from "../night/age";
 import { modelLabel } from "../usage/format";
@@ -50,11 +50,12 @@ function Headline({ r }: { r: Report }) {
 // ── cost per successful outcome ─────────────────────────────────────────
 
 type Cell = Report["efficiency"][number];
-// the two ways to succeed share a hue; only "nothing" is waste, and takes the warning colour wherever it is drawn
+// resolved is the pack state's green, as on every page; only "nothing" is waste, and takes the warning colour wherever
+// it is drawn
 const NOTHING = status("warn");
 const OUTCOMES: Part[] = [
-  { key: "resolved", label: "Resolved", color: SEQUENTIAL[5] ?? neutral() },
-  { key: "correct_verdict", label: "Correct verdict", color: SEQUENTIAL[2] ?? neutral() },
+  { key: "resolved", label: "Resolved", color: packStatus("resolved") },
+  { key: "correct_verdict", label: "Correct verdict", color: series(6) },
   { key: "nothing", label: "Nothing", color: NOTHING },
 ];
 
