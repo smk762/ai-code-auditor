@@ -111,6 +111,25 @@ def test_the_cap_stops_the_pipeline_and_its_child_and_says_timed_out(api: Api) -
     assert api.client.get(f"/audit/runs/{run_id}").status_code == 404
 
 
+def test_output_cut_inside_a_character_is_still_a_time_out(api: Api) -> None:
+    cut = HANGS.replace("child = ", r"os.write(2, b'scanning \xe2\x80'); child = ", 1).replace("print(", "0 and print(")
+    api.pipeline(cut.format(pids=str(api.pids)), hangs=True)
+    run = api.finished(api.start())
+    assert run["status"] == "timed_out" and "scanning" in run["errors"][1]
+
+
+def test_the_api_passes_its_exit_on_to_the_pipeline_and_its_child(api: Api) -> None:
+    """They are in their own process group, so a Ctrl-C on the API doesn't reach them by itself."""
+    api.cap(8)
+    run_id = api.start()
+    _wait(api.pids.exists)
+    _wait(lambda: api.client.get("/audit/health").json()["active_run_id"] == run_id)
+    audit_api.interrupt_active_pipeline()
+    assert api.finished(run_id)["status"] == "failed"
+    _wait(lambda: not any(_alive(int(x)) for x in api.pids.read_text().split()), 5)
+    audit_api.interrupt_active_pipeline()  # nothing runs any more: nothing to signal
+
+
 def test_the_next_run_starts_after_a_timed_out_one(api: Api) -> None:
     first = api.start()
     assert api.finished(first)["status"] == "timed_out"
@@ -135,7 +154,8 @@ def test_a_cancelled_runs_lock_is_freed_too(api: Api) -> None:
 
 def test_a_pipeline_that_ended_is_judged_by_its_exit_code_not_by_a_child_it_left(api: Api) -> None:
     """The child holds the pipeline's stderr open, so the wait runs to the cap though the work was done."""
-    api.pipeline("import subprocess; subprocess.Popen(['sleep', '120'])")
+    # hangs=True: the clock starts once the child is up, so only the pipeline's own exit has to fit in the cap
+    api.pipeline(f"import subprocess; subprocess.Popen(['sleep', '120']); open({str(api.pids)!r}, 'w').close()", hangs=True)
     api.cap(3 / 3600)
     assert api.finished(api.start())["status"] == "completed"
 

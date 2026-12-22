@@ -144,6 +144,7 @@ Start:
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hmac
 import json
 import logging
@@ -151,6 +152,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -738,6 +740,20 @@ def _db_list_repo_runs(run_id: str) -> list[dict[str, Any]]:
 # Background pipeline worker
 # ---------------------------------------------------------------------------
 
+def interrupt_active_pipeline() -> None:
+    """Ctrl-C on the API reaches only its own process group, and the pipeline has its own: pass it on as the API
+    exits, or the pipeline runs on with no cap and nothing to cancel it."""
+    proc = _active_process
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except OSError:  # it ended in between
+            pass
+
+
+atexit.register(interrupt_active_pipeline)
+
+
 def _run_pipeline(run_id: str, cap_h: float) -> None:
     """Run the ecosystem pipeline for *run_id*, for *cap_h* hours at most (``scan.api_run_max_hours``)."""
     global _active_run_id, _active_process
@@ -763,6 +779,7 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
                 stdout=subprocess.DEVNULL,  # unused; only stderr is kept (for the error tail)
                 stderr=subprocess.PIPE,
                 text=True,
+                errors="replace",  # a kill can cut its last character in half
                 env=env,
                 start_new_session=True,  # its own process group, so the cap can kill all it started
             )
