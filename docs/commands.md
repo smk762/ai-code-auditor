@@ -22,7 +22,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit session-usage collect` | Read every transcript on this host into the store; exits 1 when one can't be read |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
-| `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
+| `ai-audit hunt-weekly` | Weekly bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
 | `ai-audit ask` | Ask ecosystem copilot a question |
 | `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
 | `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |

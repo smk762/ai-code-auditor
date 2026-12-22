@@ -133,7 +133,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     hw = sub.add_parser(
         "hunt-weekly",
-        help="Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
+        help="Weekly bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
              "most, in the hunter_weekly lane; findings become packs, counted new or already known",
     )
     hw.add_argument("--dry-run", action="store_true", help="Print the repos it would hunt; no model call")

@@ -1,4 +1,4 @@
-"""Pre-fill the review cache through the Anthropic Message Batches API (50% price).
+"""Pre-fill the review cache, through the providers' batch APIs where they have one (50% price).
 
 Used by `ai-audit repo-run --batch`: every uncached unit across all repos is submitted as one
 or more batches; results land in the ReviewCache, so the normal per-unit pass that follows
@@ -541,7 +541,6 @@ def _send_mix(mix_name: str, chosen: list[_Candidate], arms: dict[str, ArmStats]
 
     def failed(model: str, what: str, exc: Exception) -> None:
         arms[model].why = f"{what}: {type(exc).__name__}: {str(exc)[:200]}"
-        logger.warning("batch prefetch: %s %s, its units wait: %s", model, what, exc, exc_info=True)
 
     def submitted(model: str, batch_id: str, keys: list[str], lane: str) -> None:
         cache.add_batch(batch_id, model, lane=lane, keys=keys, notes={k: units[k].repo for k in keys})
@@ -580,6 +579,7 @@ def _send_mix(mix_name: str, chosen: list[_Candidate], arms: dict[str, ArmStats]
                     batches.append((client, batch.id, model, False))
         except Exception as exc:
             failed(model, "could not be sent its units", exc)
+            logger.warning("batch prefetch: %s could not be sent its units, which wait for another night", model, exc_info=True)
     if xai:
         _review_xai(xai, arms, stats, cache, sent)
         write_state(sent)
@@ -593,6 +593,7 @@ def _send_mix(mix_name: str, chosen: list[_Candidate], arms: dict[str, ArmStats]
         except Exception as exc:
             ended = False
             failed(model, "could not be read back", exc)
+            logger.warning("batch prefetch: %s could not be read back, its units wait for another night", model, exc_info=True)
         arm = arms[model]
         arm.cost_usd += got.cost_usd
         arm.reviewed += got.cached_new
@@ -648,6 +649,7 @@ def _review_xai(mine: list[_Candidate], arms: dict[str, ArmStats], stats: BatchS
         try:
             text, usd = review_arms.xai_review(c.arm, c.unit.repo, c.prompt, lane=LANE, note=c.unit.repo)
         except Exception as exc:
+            logger.warning("batch prefetch: %s failed on one unit, which waits", c.arm.model, exc_info=True)
             with lock:
                 arm.failed += 1
                 stats.errored += 1

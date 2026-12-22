@@ -3,7 +3,6 @@ providers' HTTP and SDK calls are fakes, and every one of them is recorded."""
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
