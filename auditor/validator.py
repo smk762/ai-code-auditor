@@ -1187,7 +1187,6 @@ _NOT_RUNNABLE = (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno
 _HOST_BUSY = (errno.ENOMEM, errno.EAGAIN, errno.ETXTBSY, errno.EMFILE, errno.ENFILE, errno.EIO)
 _CRASHES = (signal.SIGILL, signal.SIGABRT, signal.SIGBUS, signal.SIGSEGV)
 _START_CHECK_PAUSES_S = (1.0, 3.0)  # before each further try of a check that said nothing about the env
-_START_CHECK_TIMEOUT_S = 60
 
 
 def _interpreter_starts(python: Path) -> bool | None:
@@ -1203,26 +1202,24 @@ def _interpreter_starts(python: Path) -> bool | None:
     if not cmd:
         logger.warning("the interpreter of %s was not checked: %s", python.parent.parent.name, why)
         return None
-    began = time.monotonic()
-    starts = _start_check(cmd, python)
-    for pause in _START_CHECK_PAUSES_S:
-        if starts is not None or time.monotonic() - began >= _START_CHECK_TIMEOUT_S:
+    wrapped = cmd[0] != str(python)  # through the sandbox wrapper, unless the host opted out
+    for pause in (*_START_CHECK_PAUSES_S, None):
+        try:
+            done = subprocess.run(cmd, capture_output=True, timeout=60, check=False, env=child_env())
+        except subprocess.TimeoutExpired:
+            return None  # long enough already
+        except OSError as exc:  # wrapped, it is the wrapper that could not be started
+            starts = False if not wrapped and exc.errno in _NOT_RUNNABLE else None
+        else:
+            starts = _start_result(done, python, wrapped)
+        if starts is not None or pause is None:
             break
         time.sleep(pause)
-        starts = _start_check(cmd, python)
     return starts
 
 
-def _start_check(cmd: list[str], python: Path) -> bool | None:
-    """One try of :func:`_interpreter_starts`: *cmd* runs *python*, through the sandbox wrapper unless the host
-    opted out."""
-    wrapped = cmd[0] != str(python)
-    try:
-        done = subprocess.run(cmd, capture_output=True, timeout=_START_CHECK_TIMEOUT_S, check=False, env=child_env())
-    except subprocess.TimeoutExpired:
-        return None
-    except OSError as exc:  # wrapped, it is the wrapper that could not be started
-        return False if not wrapped and exc.errno in _NOT_RUNNABLE else None
+def _start_result(done: subprocess.CompletedProcess, python: Path, wrapped: bool) -> bool | None:
+    """What one run of :func:`_interpreter_starts`' check says, by its exit and what it printed."""
     code, said = done.returncode, (done.stderr or b"").decode("utf-8", "replace")
     if code == 0:
         return True

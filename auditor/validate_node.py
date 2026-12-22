@@ -342,8 +342,8 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
             scratch.mkdir(mode=0o700, exist_ok=True)  # rmtree may have left some of a killed install's behind:
             own = Path(tempfile.mkdtemp(dir=scratch))  # never in the way of this one's
             env = {**_env(cache_dir / ".npm-cache"), **_own_home(own)}
-            subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry, env=env,
-                           check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S)
+            subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
+                           env=env, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(entry, ignore_errors=True)
             return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))

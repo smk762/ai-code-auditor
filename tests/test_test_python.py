@@ -230,7 +230,7 @@ def _check_answers(monkeypatch, *outcomes) -> list[list[str]]:
 
     monkeypatch.setattr(validator.subprocess, "run", run)
     monkeypatch.setattr(validator.netns, "install_wrap", lambda cmd, **kw: ([*SANDBOXED, *cmd], ""))
-    monkeypatch.setattr(validator, "_START_CHECK_PAUSES_S", (0, 0))
+    monkeypatch.setattr(validator.time, "sleep", lambda s: None)
     return ran
 
 
@@ -248,7 +248,7 @@ SAYS_NOTHING = [
     _exit(127, "{python}: Operation not permitted\n"),           # an exec error that isn't about the path
     _exit(127, "{python}: error while loading shared libraries: libc.so.6: failed to map segment from shared object:"
                " Cannot allocate memory\n"),
-    _exit(1, f"Traceback (most recent call last):\n  File \"{validator.netns._SELF}\", line 1, in main\nOSError\n"),
+    _exit(1, f"Traceback (most recent call last):\n  File \"{Path(validator.netns.__file__).resolve()}\", line 1, in main\nOSError\n"),
     _exit(1, "MemoryError\n"),
 ]
 
@@ -272,7 +272,8 @@ def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, o
         assert validator._interpreter_starts(python) is None
         got, err = validator.ensure_test_venv(root, tmp_path / "cache")
         assert got is None and "neither used nor removed" in err and str(tmp_path) not in err
-        assert len(ran) == 6 and all(c[:3] == SANDBOXED for c in ran)   # tried again, always confined
+        tries = 1 if isinstance(outcome, subprocess.TimeoutExpired) else 3
+        assert len(ran) == 2 * tries and all(c[:3] == SANDBOXED for c in ran)   # tried again, always confined
     assert (env / ".ready").exists() and python.is_symlink() and len(built) == 1
     assert validator.ensure_test_venv(root, tmp_path / "cache") == (python, "") and len(built) == 1
 
@@ -306,10 +307,9 @@ def test_the_check_tells_a_busy_file_from_a_broken_one_through_the_real_sandbox(
     from auditor import netns
 
     monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
-    if reason := netns._run_probe(flag="--probe-fs"):
+    if reason := netns.probe_fs():
         pytest.skip(f"this host can't confine with Landlock: {reason}")
-    monkeypatch.setattr(netns, "probe_fs", lambda: "")
-    monkeypatch.setattr(validator, "_START_CHECK_PAUSES_S", ())
+    monkeypatch.setattr(validator.time, "sleep", lambda s: None)
     python = tmp_path / "env" / "bin" / "python"
     python.parent.mkdir(parents=True)
     assert validator._interpreter_starts(python) is False   # gone
