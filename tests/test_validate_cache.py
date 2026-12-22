@@ -231,7 +231,7 @@ def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monke
     monkeypatch.setattr(validate_cache.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(
         validate_cache.touch(Path(p))))
     validate_cache._remove(tmp_path, e, idle_before=now - 3600)
-    assert seen == [False]  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
+    assert seen and not any(seen)  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
 
 
 def _node_entry(cache_dir):
@@ -374,3 +374,67 @@ def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_en
     assert r["removed"] == [] and env.exists() and r["kept_bytes"] == 1000 + len("k")   # the env alone
     # a node_modules cache has no pip cache: nothing to trim, nothing raised
     assert validate_cache.evict(tmp_path / "none", now=now, force=True)["removed"] == []
+
+
+def test_a_stamp_and_the_ready_check_follow_no_link(tmp_path: Path) -> None:
+    now = time.time()
+    e = _entry(tmp_path / "cache", "proj-1", used_days_ago=2, now=now)
+    assert validate_cache.is_ready(e)
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    os.utime(outside, (now - DAY, now - DAY))
+    (e / ".ready").unlink()
+    (e / ".ready").symlink_to(outside)
+    assert validate_cache.touch(e) is True
+    assert abs(outside.stat().st_mtime - (now - DAY)) < 1
+    assert not validate_cache.is_ready(e)
+
+
+def test_an_env_a_build_is_on_record_for_is_not_ready(tmp_path: Path) -> None:
+    e = _entry(tmp_path, "proj-1", used_days_ago=1, now=time.time())
+    validate_cache.begin_build(e)
+    assert not validate_cache.is_ready(e)
+    validate_cache.mark_ready(e, "k")
+    assert validate_cache.is_ready(e) and (e / ".ready").read_text() == "k"
+
+
+def test_what_an_env_holds_never_keeps_it_from_eviction(tmp_path: Path) -> None:
+    """A read-only directory, something at the name its marker was moved to, or a last use in the future."""
+    now = time.time()
+    read_only = _entry(tmp_path, "read-only", used_days_ago=10, now=now)
+    (read_only / "lib").chmod(0o555)
+    read_only.chmod(0o555)
+    taken = _entry(tmp_path, "taken", used_days_ago=10, now=now)
+    (taken / ".ready.evicting" / "x").mkdir(parents=True)
+    future = _entry(tmp_path, "future", used_days_ago=-1000, now=now)
+    validate_cache.begin_build(future)
+    r = validate_cache.evict(tmp_path, now=now + 10 * DAY, force=True, age_days=7, limit_bytes=10 ** 9)
+    assert sorted(r["removed"]) == ["future", "read-only", "taken"]
+    assert not any(e.exists() for e in (read_only, taken, future))
+    assert not (tmp_path / ".future.building").exists()
+
+
+def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path) -> None:
+    from auditor import validate_base_cache, validator
+
+    venv = tmp_path / "env"
+    (venv / "lib" / "python3.12" / "site-packages" / "six-1.0.dist-info").mkdir(parents=True)
+    python, cfg = venv / "bin" / "python", venv / "pyvenv.cfg"
+    cfg.write_text("version = 3.12.4\n")
+    assert validator.venv_python_version(python) == "3.12.4" and validate_base_cache.env_identity(python)
+
+    def refused() -> bool:
+        return validator.venv_python_version(python) == "" and validate_base_cache.env_identity(python) == ""
+
+    (tmp_path / "outside").write_text("version = 3.12.4\n")
+    cfg.unlink()
+    cfg.symlink_to(tmp_path / "outside")
+    assert refused()
+    cfg.unlink()
+    cfg.write_text("version = 3.12.4\n" + "#" * 70000)
+    assert refused()
+    cfg.write_bytes(b"version = 3.12.4\n\xff")
+    assert refused()
+    cfg.unlink()
+    os.mkfifo(cfg)   # last: a read that waits for a writer would hang here
+    assert refused()

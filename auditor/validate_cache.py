@@ -2,7 +2,8 @@
 
 Each entry is ``<cache_dir>/<name>-<hash>/`` with a ``.ready`` marker once built, a lock file
 ``<cache_dir>/.<entry>.lock`` held while it is built or used (never deleted, see :func:`_remove`),
-and sometimes ``.<entry>.txt``.
+and sometimes ``.<entry>.txt``. ``.<entry>.building`` is there while a Python env is built, and stays when
+that build doesn't finish: the env is then not ready whatever it holds (:func:`is_ready`).
 ``.ready``'s mtime is the entry's last use: ``touch`` on every reuse, and ``touch_venv`` /
 ``touch_linked`` again before each test process a run starts from it, so a run that keeps an env
 busy longer than an hour still reads as using it. After a build,
@@ -22,7 +23,9 @@ import fcntl
 import hashlib
 import logging
 import os
+import secrets
 import shutil
+import stat
 import time
 from pathlib import Path
 
@@ -93,6 +96,52 @@ def is_cache_modules(path: Path) -> bool:
             and ready.is_file() and lock.is_file())
 
 
+# A Python env's install runs build code that can write the whole env, and what follows runs outside the sandbox. So
+# nothing below follows a link in an env, and whether a build finished is recorded beside the env, not only in it.
+
+def _building(entry: Path) -> Path:
+    return entry.with_name(f".{entry.name}.building")
+
+
+def begin_build(entry: Path) -> None:
+    """Record, where the build itself can't write, that *entry* is being built. Only :func:`mark_ready` ends it: a build
+    that fails or is killed leaves the record, and what is left of its env is never taken for a finished one."""
+    _building(entry).touch()
+
+
+def mark_ready(entry: Path, text: str) -> None:
+    """Write *entry*'s ``.ready`` as a new file, in place of whatever is at that path, and end :func:`begin_build`.
+    Raises ``OSError`` when it can't; the env is then not ready."""
+    ready = entry / ".ready"
+    ready.unlink(missing_ok=True)
+    # Created here or not at all, and written through its descriptor.
+    fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    _building(entry).unlink(missing_ok=True)
+
+
+def is_ready(entry: Path) -> bool:
+    """Whether *entry*'s last build finished: its ``.ready`` is a file of its own and no build is on record."""
+    try:
+        marked = stat.S_ISREG(os.lstat(entry / ".ready").st_mode)
+    except OSError:
+        return False
+    return marked and not os.path.lexists(_building(entry))
+
+
+def read_venv_config(venv: Path) -> str:
+    """*venv*'s ``pyvenv.cfg``. ``OSError`` for a link, anything but a regular file, or more than 64 KiB."""
+    fd = os.open(venv / "pyvenv.cfg", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError("pyvenv.cfg is not a regular file")
+        data = fh.read(65537)
+    if len(data) > 65536:
+        raise OSError("pyvenv.cfg is too large")
+    return data.decode("utf-8")
+
+
 def touch(entry: Path) -> bool:
     """Record a use of *entry* (its ``.ready`` mtime is the last-used time). False when *entry* is a cache
     entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run
@@ -100,7 +149,7 @@ def touch(entry: Path) -> bool:
 
     A stamp that fails otherwise is logged: eviction reads the old mtime, so an env in use looks idle."""
     try:
-        os.utime(safe_join(entry, ".ready", label="ready marker"))
+        os.utime(entry / ".ready", follow_symlinks=False)
     except FileNotFoundError:
         # No .ready: an env eviction is removing (it unlinks .ready first), or no cache entry at all.
         try:
@@ -150,9 +199,10 @@ def _size(path: Path) -> int:
 def _last_used(entry: Path) -> float:
     for p in (entry / ".ready", entry):  # an entry without .ready is a failed or partial build
         try:
-            return p.stat().st_mtime
+            st = os.lstat(p)
         except OSError:
             continue
+        return min(st.st_mtime, st.st_ctime)  # a time its writer set in the future keeps nothing
     return 0.0
 
 
@@ -164,7 +214,7 @@ def scratch_dir(cache_dir: Path, entry_name: str) -> Path:
 
 
 def remove_scratch(scratch: Path) -> bool:
-    """Delete a build's scratch directory. True when nothing is left there.
+    """Delete a build's scratch directory (or, for eviction, an env). True when nothing is left there.
 
     It holds that build's HOME, and what build code leaves in one can be read-only (Go's module cache is), which
     ``rmtree`` can't empty. So what is left is made writable and removed again: through descriptors, never a link."""
@@ -202,16 +252,22 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
             # It is renamed, not unlinked, and its mtime read once more: a run's touch() lands either
             # before the rename (seen here, so the entry is kept) or after it (touch() finds no
             # .ready and the run doesn't use the entry), never in a gap between check and delete.
-            ready, gone = entry / ".ready", entry / ".ready.evicting"
+            # Its new name is one nothing in the env can already have.
+            mode = stat.S_IMODE(entry.stat().st_mode)
+            if mode & 0o700 != 0o700:
+                os.chmod(entry, mode | 0o700)  # the install left it read-only
+            ready, gone = entry / ".ready", entry / f".ready.evicting-{secrets.token_hex(8)}"
             try:
                 os.rename(ready, gone)
             except FileNotFoundError:
                 pass  # no marker: an unfinished build, which nothing uses
             else:
-                if gone.stat().st_mtime > idle_before:
+                # (a time still to come is no stamp of touch()'s)
+                if idle_before < os.lstat(gone).st_mtime <= time.time():
                     os.rename(gone, ready)
                     return False
-            shutil.rmtree(entry, ignore_errors=True)
+            if remove_scratch(entry):
+                _building(entry).unlink(missing_ok=True)
             (cache_dir / f".{entry.name}.txt").unlink(missing_ok=True)
             # The scratch directory of a build that was killed (it holds that build's pip cache and temp files,
             # and nothing else trims it). No build is running: its lock is held here.
