@@ -166,7 +166,8 @@ def run() -> None:
             "Acquiring distributed pipeline lock (set REDIS_URL to a reachable host; "
             "or rely on no-lock fallback if REDIS_LOCK_REQUIRED is not set) …"
         )
-        with pipeline_lock("ecosystem-audit", ttl_s=7200) as lock:
+        # The API's run id is the lock's token, so the API can free the lock of a run it had to kill.
+        with pipeline_lock("ecosystem-audit", ttl_s=7200, token=forced_run_id) as lock:
             logger.info("Pipeline lock step complete — starting scan of %d repo(s) …", len(cfg.repos))
             resume_run_id = os.getenv("AI_AUDIT_RESUME_RUN_ID", "")
             completed = completed_repos_for_run("ecosystem-audit", resume_run_id) if resume_run_id else set()

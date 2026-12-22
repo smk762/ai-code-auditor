@@ -17,7 +17,9 @@ from auditor import ui
 from auditor.page_section import section
 
 BUDGET_WARN = 0.8  # share of the month's cap from which spend is called out
-BAD_RUN = ("failed", "partial_success")
+# status → (level, what the landing page says of a last run that ended with it)
+BAD_RUN = {"failed": ("critical", "failed"), "timed_out": ("critical", "timed out"),
+           "partial_success": ("warn", "finished with failures")}
 
 
 def _read(path: Path) -> dict[str, Any] | None:
@@ -170,8 +172,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
 
     run, spend, prs, night, packs = (d[k] for k in ("last_run", "spend", "prs", "night", "packs"))
     if run and run["status"] in BAD_RUN:
-        add("run", "critical" if run["status"] == "failed" else "warn",
-            f"The last run ({run['pipeline']}) {'failed' if run['status'] == 'failed' else 'finished with failures'}")
+        level, says = BAD_RUN[run["status"]]
+        add("run", level, f"The last run ({run['pipeline']}) {says}")
     if jobs:
         add("jobs", "critical", f"{_n(len(jobs), 'job', 'jobs')} failed on the host: {', '.join(jobs[:3])}"
             + (f" and {len(jobs) - 3} more" if len(jobs) > 3 else ""))

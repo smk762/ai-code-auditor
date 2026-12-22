@@ -101,7 +101,7 @@ export function Severity({ value }: { value: string | null | undefined }) {
 }
 
 const RUN_TONE: Record<string, string> = {
-  success: "ok", completed: "ok", failed: "critical", partial_success: "warn", running: "warn", pending: "warn",
+  success: "ok", completed: "ok", failed: "critical", timed_out: "critical", partial_success: "warn", running: "warn", pending: "warn",
 };
 export const RunStatus = ({ value }: { value: string | null | undefined }) =>
   <span className={`status ${RUN_TONE[value ?? ""] ?? ""}`}>{words(value)}</span>;

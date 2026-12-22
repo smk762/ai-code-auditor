@@ -100,7 +100,10 @@ def test_a_lock_lost_during_the_scan_stops_the_run_before_the_graph_stage(tmp_pa
     monkeypatch.setattr(eco, "require_auth", lambda *a, **k: None)
     monkeypatch.setattr(eco, "record_run_start", lambda *a, **k: None)
     monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
-    monkeypatch.setattr(eco, "pipeline_lock", lambda *a, **k: contextlib.nullcontext(lock))
+    tokens: list[str] = []
+    monkeypatch.setenv("AI_AUDIT_RUN_ID", "eco-from-api")
+    monkeypatch.setattr(eco, "pipeline_lock",
+                        lambda *a, **k: (tokens.append(k["token"]), contextlib.nullcontext(lock))[1])
     monkeypatch.setattr(eco, "_scan_and_extract", scan)
     monkeypatch.setattr(eco, "record_run_finish", lambda meta, pipeline: finished.append(meta.status))
     monkeypatch.setattr(eco, "write_run_metadata", lambda meta, output_dir: None)
@@ -109,6 +112,7 @@ def test_a_lock_lost_during_the_scan_stops_the_run_before_the_graph_stage(tmp_pa
     # Without the stage check the graph and embedding stage ran on with no exclusivity.
     assert events == ["scan"]
     assert finished == ["failed"]
+    assert tokens == ["eco-from-api"]  # the API frees a killed run's lock by its run id (locks.release_lock)
 
 
 def test_auth_mode_on_refuses_a_run_without_an_admin_jwt(tmp_path, monkeypatch) -> None:
