@@ -466,8 +466,8 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="Only this pack, by its full id (repeat for more); with --repo, only if it is that repo's")
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
     rv.add_argument("--dry-run", action="store_true",
-                    help="Find each pack's fix and base; send, fetch and write nothing (git objects as the last run "
-                         "left them; with --refresh-prs it still lists the PRs from GitHub, without saving them)")
+                    help="Find each pack's fix and base; send, fetch and write nothing. Reads the PR list and git "
+                         "objects as the last run left them, so --refresh-prs has no effect")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
     rv.add_argument("--timeout", type=int, default=None,
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")

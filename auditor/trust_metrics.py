@@ -1976,8 +1976,7 @@ def load_prs_cache(output_dir: str | Path) -> list[dict[str, Any]] | None:
 
 
 def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "",
-                mirrors_path: str | Path | None = None, save: bool = True) -> list[dict[str, Any]]:
-    """List the suite's agent PRs from GitHub and replace the cache with them; *save* False only lists (a dry run)."""
+                mirrors_path: str | Path | None = None) -> list[dict[str, Any]]:
     from auditor.merge_poll import github_token
     from auditor.pr_intel import github_graphql
 
@@ -1986,9 +1985,8 @@ def refresh_prs(output_dir: str | Path, *, owner: str = "smk762", token: str = "
         raise RuntimeError("GITHUB_TOKEN (or GH_TOKEN) is required to list agent PRs")
     repos = suite_repos(mirrors_path)  # raises: an unreadable config must not widen the fetch to every repo (#921)
     prs = fetch_agent_prs(github_graphql(tok), owner, repos=repos)
-    if save:
-        path = Path(output_dir) / PRS_CACHE_NAME
-        atomic_write_text(path, json.dumps({"fetched_at": datetime.now(UTC).isoformat(), "prs": prs}, indent=1))
+    path = Path(output_dir) / PRS_CACHE_NAME
+    atomic_write_text(path, json.dumps({"fetched_at": datetime.now(UTC).isoformat(), "prs": prs}, indent=1))
     return prs
 
 

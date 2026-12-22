@@ -18,8 +18,8 @@ The patch can carry other packs' fixes to the same files. The evidence then says
 change to these files makes a test go from failing to passing", which is what it is.
 
 Git objects come from validate_base's fetch cache, never the mirror. ``run()`` writes
-``revalidate.json`` with each pack's outcome. A dry run writes nothing and fetches no git objects: it reads the
-cache as the last run left it (else the mirror), so a fix merged since then shows as ``no_patch``.
+``revalidate.json`` with each pack's outcome. A dry run fetches and writes nothing: it reads the PR
+list and the git cache as the last run left them (else the mirror), so it can miss a fix merged since then.
 """
 from __future__ import annotations
 
@@ -443,9 +443,11 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
     out = Path(output_dir)
     attempts = _attempts(out)
     prs = tm.load_prs_cache(out) or []
-    if refresh_prs:
+    if refresh_prs and dry_run:
+        logger.warning("revalidate: a dry run doesn't refresh the agent PR list (that replaces the saved one)")
+    elif refresh_prs:
         try:
-            prs = tm.refresh_prs(out, mirrors_path=mirrors_path, save=not dry_run)
+            prs = tm.refresh_prs(out, mirrors_path=mirrors_path)
         except Exception as exc:  # fall back to the cache, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
     by_pack = prs_by_pack(prs)

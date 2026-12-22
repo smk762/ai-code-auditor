@@ -142,9 +142,9 @@ def test_the_command_passes_its_packs_and_says_which_it_did_not_recheck(tmp_path
 
 
 @pytest.mark.parametrize("cached", [True, False])
-def test_a_dry_run_writes_nothing_and_fetches_no_git_objects(tmp_path, monkeypatch, cached) -> None:
+def test_a_dry_run_writes_nothing_and_fetches_nothing(tmp_path, monkeypatch, cached) -> None:
     """It used to fetch into the cache repository, and with --refresh-prs replace the saved PR list."""
-    from auditor import trust_metrics, validate_base
+    from auditor import trust_metrics as tm, validate_base
 
     origin, pr, base = _repo(tmp_path)
     mirror = tmp_path / "mirrors" / "r"
@@ -152,10 +152,11 @@ def test_a_dry_run_writes_nothing_and_fetches_no_git_objects(tmp_path, monkeypat
     _git(tmp_path, "clone", "-q", str(origin), str(mirror))
     out = tmp_path / "reports"
     _pack(out, "pack-a", "resolved", "waiver")
-    (out / "trust_prs.json").write_text(json.dumps({"prs": []}))
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [pr]}))
     monkeypatch.setattr(rv, "mirror_paths", lambda p=None: {"r": mirror})
-    monkeypatch.setattr(trust_metrics, "suite_repos", lambda p=None: {"r"})
-    monkeypatch.setattr(trust_metrics, "fetch_agent_prs", lambda *a, **k: [pr])
+    asked = []
+    monkeypatch.setattr(tm, "suite_repos", lambda p=None: {"r"})
+    monkeypatch.setattr(tm, "fetch_agent_prs", lambda *a, **k: asked.append(a) or [])
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
     monkeypatch.delenv("AI_AUDIT_VALIDATE_GIT_DIR", raising=False)
@@ -165,8 +166,8 @@ def test_a_dry_run_writes_nothing_and_fetches_no_git_objects(tmp_path, monkeypat
     before = _tree(tmp_path)
 
     rep = rv.run(out, dry_run=True, refresh_prs=True)
-    assert _tree(tmp_path) == before
-    [o] = rep["outcomes"]  # the PR came from the fresh list, its fix from the git objects already here
+    assert _tree(tmp_path) == before and asked == []
+    [o] = rep["outcomes"]  # found from the saved PR list and the git objects already here
     assert (o["result"], o["base"], o["files"]) == ("unchanged", base, ["app/calc.py", "tests/test_calc.py"])
 
 
