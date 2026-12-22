@@ -46,6 +46,10 @@ each only logged a warning. So these checks look for a signal that should be the
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
+- ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
+  image, proxy or network changed: a real box that reached what it must not (the host's environment and files, the
+  Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a failure, one
+  per property; so is a probe that couldn't run. Nothing with the box off. No model call.
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -82,7 +86,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals")
+          "refusals", "box")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -1051,6 +1055,16 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
 
 
+def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
+    """The agent box's isolation, probed live once a day (``auditor/agent_box_probe.py``). Off: nothing to probe."""
+    from auditor import agent_box, agent_box_probe
+
+    if not agent_box.wanted():
+        return [Check("box", "ok", "the agent box is off: no session runs in one, so none is probed")]
+    report = agent_box_probe.nightly(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", **kw)
+    return [Check(**c) for c in agent_box_probe.checks(report)]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -1070,6 +1084,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "services": check_services,
     "jobs": check_jobs,
     "refusals": check_refusals,
+    "box": check_box,
 }
 
 
@@ -1147,6 +1162,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     ran = {_family(c.name) for c in checks}
     if any(c.name == "jobs:snapshot" for c in checks):  # no usable timers snapshot: no job was re-checked
         ran.discard("jobs")
+    if any(c.name == "box" and c.status == "fail" for c in checks):  # the box probe didn't run: no property re-tried
+        ran.discard("box")
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:

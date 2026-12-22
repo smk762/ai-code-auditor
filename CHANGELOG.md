@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A live isolation probe of the agent box (#1158):** once a day, and when the box image, proxy or network changed,
+  the watchdog's new `box` check starts a real box as a session is started, with a probe script in place of the
+  session and dummy tokens, and tries from inside what the box must refuse: the host's environment and files (a
+  random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
+  list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
+  that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
 - **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
   report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
   <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are

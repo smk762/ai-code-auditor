@@ -857,8 +857,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
                         "builds the images, network and egress proxy; check also proves what a box can reach and "
-                        "mints the agent App's token for a repo (no LLM)")
-    ab.add_argument("action", choices=["setup", "check"])
+                        "mints the agent App's token for a repo; probe starts a real box and tries from inside what "
+                        "it must refuse (auditor/agent_box_probe.py, the watchdog's nightly box check) (no LLM)")
+    ab.add_argument("action", choices=["setup", "check", "probe"])
     ab.add_argument("--repo", default="", help="With check: mint the agent App's token for this repo's GitHub slug")
     ab.add_argument("--json", action="store_true", help="Print the result as JSON")
 
@@ -1472,6 +1473,13 @@ def _run_agent_box(args) -> None:
     from auditor import agent_box
 
     cfg = agent_box.load_config()
+    if args.action == "probe":
+        from auditor import agent_box_probe
+
+        report = agent_box_probe.run_probe(cfg)
+        agent_box_probe.write(report, _output_dir_default())
+        print(json.dumps(report, indent=1) if args.json else agent_box_probe.render(report))
+        sys.exit(0 if report["status"] == "pass" else 1)
     got: dict = {"enabled": agent_box.wanted(cfg)}
     try:
         hosts = agent_box.egress_hosts(cfg)
