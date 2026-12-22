@@ -145,9 +145,12 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
         with http_open.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(read_response(resp, MAX_GRAPHQL_RESPONSE_BYTES, deadline=timeout_s,
                                                what="GitHub GraphQL response").decode("utf-8"))
-        if payload.get("errors"):
-            raise GraphQLError(payload["errors"])
-        return payload.get("data") or {}
+        errors, data = payload.get("errors"), payload.get("data")
+        if isinstance(errors, list) and isinstance(data, dict):
+            errors = [e for e in errors if not check_runs.run_refused(e)]
+        if errors:
+            raise GraphQLError(errors)
+        return data or {}
 
     return call
 

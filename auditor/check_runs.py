@@ -20,8 +20,16 @@ _OK = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _REPLACES_NOTHING = frozenset({"SKIPPED", "NEUTRAL", "STALE"})
 _RUN_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/actions/runs/(\d+)(?:/|$)")
 
-# The fields of a GraphQL ``CheckRun`` that say which workflow run it belongs to.
+# The fields of a GraphQL ``CheckRun`` that say which workflow run it belongs to. In a private repo they need a token
+# with Actions: read, which the merge App's lacks: see :func:`run_refused`.
 RUN_FIELDS = "checkSuite { workflowRun { databaseId workflow { name } } }"
+
+
+def run_refused(error: Any) -> bool:
+    """Whether a GraphQL error only says the token may not read a check's workflow run. The rest of the answer stands,
+    and such a check has no known run, so it is never left out: CI reads as GitHub reports it."""
+    return (isinstance(error, dict) and error.get("type") == "FORBIDDEN"
+            and "workflowRun" in (error.get("path") or []))
 
 
 def outcome(check: dict[str, Any]) -> str:

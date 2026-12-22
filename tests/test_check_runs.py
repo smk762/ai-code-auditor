@@ -1,6 +1,8 @@
 """auditor.check_runs: a cancelled run that a later one replaced is not red CI, and nothing else is let off (#1522)."""
 from __future__ import annotations
 
+import io
+import json
 import re
 from pathlib import Path
 
@@ -117,6 +119,36 @@ def test_every_graphql_read_of_the_checks_asks_which_run_they_belong_to(monkeypa
     pr_intel.fetch_repo_prs(call, "r", "o/r")
     assert len(asked) == 3 and all(check_runs.RUN_FIELDS in q for q in asked)
     assert "hasNextPage" in repo_readiness.ROLLUP_QUERY
+
+
+def _answers(monkeypatch, *errors, data) -> None:
+    body = json.dumps({"data": data, "errors": list(errors)}).encode()
+    monkeypatch.setattr(pr_intel.http_open, "urlopen", lambda *_a, **_k: io.BytesIO(body))
+
+
+def test_a_token_that_may_not_read_workflow_runs_still_reads_the_checks(monkeypatch) -> None:
+    """In a private repo the runs need Actions: read, which the merge App's token hasn't: CI then reads as GitHub
+    reports it, and any other refusal is still an error."""
+    path = ["repository", "object", "statusCheckRollup", "contexts", "nodes", 0, "checkSuite", "workflowRun"]
+    run = {"type": "FORBIDDEN", "path": path, "message": "Resource not accessible by integration"}
+    issues = {**run, "path": ["repository", "issues"]}
+
+    def read(*checks, state):
+        rows = [{**c, "checkSuite": {"workflowRun": None}} for c in checks]
+        data = {"repository": {"object": _rollup(*rows, state=state)}}
+        _answers(monkeypatch, run, data=data)
+        return _read(pr_intel.github_graphql("t")("q", {})["repository"]["object"])
+
+    assert read(gql(2, "SUCCESS"), state="SUCCESS") == repo_readiness.PASS
+    assert read(gql(1, "CANCELLED"), gql(2, "SUCCESS"), state="FAILURE") == repo_readiness.FAIL
+
+    _answers(monkeypatch, run, issues, data={"repository": {}})
+    with pytest.raises(pr_intel.GraphQLError) as refused:
+        pr_intel.github_graphql("t")("q", {})
+    assert refused.value.only_issues_refused
+    _answers(monkeypatch, run, data=None)
+    with pytest.raises(pr_intel.GraphQLError):
+        pr_intel.github_graphql("t")("q", {})
 
 
 def test_only_check_runs_says_which_outcomes_are_red() -> None:
