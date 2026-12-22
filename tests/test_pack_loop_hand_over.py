@@ -634,6 +634,8 @@ def test_a_pack_with_any_recorded_attempt_is_never_handed_over(night, monkeypatc
     monkeypatch.setattr(ap, "load_pack", lambda _o, pid: tried if pid == ids[2] else {"status": "open"})
     night.says["xai"] = NO_CREDIT
     night.run(_packs(ids))
+    # every run, not only the handed-over ones: filtering out GROK would hide it starting the tried pack
+    assert not any(p == ids[2] for p, _m in night.ran)
     assert {p for p, m in night.ran if m != GROK} == set(ids) - {ids[2]}
 
 
