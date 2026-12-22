@@ -72,3 +72,6 @@
 .topo .eye[data-stage="data"] { fill: var(--stage-data); } .topo .eye[data-stage="training"] { fill: var(--stage-training); }
 .topo .eye[data-stage="apps"] { fill: var(--stage-apps); } .topo .eye[data-stage="foundation"] { fill: var(--stage-foundation); }
 .topo .fold + .fold { margin-top: 12px; }
+.topo .map-legend .weights line { stroke: var(--text-secondary); stroke-linecap: round; }
+.kinds-tip > span { display: block; margin-bottom: 6px; }
+.topo .fold .chart-foot { margin-top: 10px; }
