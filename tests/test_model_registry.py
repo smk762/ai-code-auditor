@@ -264,18 +264,20 @@ def test_a_bad_entry_is_refused_by_name(tmp_path: Path, edit: Callable[[dict[str
 
 
 def test_the_loader_and_suite_var_name_the_same_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loader works out a line itself, since suite_var reads the list being loaded: the two rules must agree. With
-    the list empty suite_var has only its rule for a model outside Claude Code; with a family's line listed, it gives
-    that line to the family's other models."""
-    for model, agent in ((m["model"], m["agent"]) for m in _doc()["listed_models"]):
-        own, family = model_registry._suite_lines(agent)
-        if family:
-            older = agent.rpartition("-")[0] + "-1"  # a version nobody lists
-            assert agent_tokens.suite_var(older, "work") == family, model
-        else:
-            with monkeypatch.context() as m:
-                m.setattr(agent_tokens, "LISTED_MODELS", ())
-                assert agent_tokens.suite_var(agent, "work") == own, model
+    """The loader works out a line itself, since suite_var reads the list being loaded: the two rules must agree on
+    every line the loader accepted. A legacy line is the one suite_var gives the family's unlisted versions; a line
+    outside Claude Code is what suite_var makes of the id with nothing listed. A versioned Claude line has no rule in
+    suite_var but the list itself."""
+    listed = _doc()["listed_models"]
+    legacy = [m for m in listed if m.get("legacy_line")]
+    other = [m for m in listed if m["harness"] != "claude-code"]
+    assert legacy and other
+    for m in legacy:
+        older = m["agent"].rpartition("-")[0] + "-1"  # a version nobody lists
+        assert agent_tokens.suite_var(older, "work") == m["line"], m["name"]
+    monkeypatch.setattr(agent_tokens, "LISTED_MODELS", ())
+    for m in other:
+        assert agent_tokens.suite_var(m["agent"], "work") == m["line"], m["name"]
 
 
 def test_a_cache_rate_of_one_loads(tmp_path: Path) -> None:
