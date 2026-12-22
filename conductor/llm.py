@@ -326,6 +326,9 @@ class TurnTimedOut(requests.ReadTimeout):
         super().__init__(message)
         self.usd = usd
 
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        return (self.__class__, (self.args[0] if self.args else "", self.usd))
+
 
 def tool_turn(
     client: Any,
