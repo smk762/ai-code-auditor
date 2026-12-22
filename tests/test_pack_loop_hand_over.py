@@ -818,17 +818,28 @@ def test_sessions_side_by_side_never_pass_the_room(night):
     import threading
 
     night.says["xai"] = NO_CREDIT
-    lock, now, most = threading.Lock(), [0], [0]
+    lock, now, most, handed_now = threading.Lock(), [0], [0], [0]
+    together, handed_together = threading.Event(), threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
+        handed = bool(kw.get("handed"))
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
-        threading.Event().wait(0.02)
-        o = pack_loop.work_one(pick, **kw)
-        with lock:
-            now[0] -= 1
-        return o
+            if now[0] >= 3:
+                together.set()
+            if handed:
+                handed_now[0] += 1
+                if handed_now[0] >= 3:
+                    handed_together.set()
+        (handed_together if handed else together).wait(5)
+        try:
+            return pack_loop.work_one(pick, **kw)
+        finally:
+            with lock:
+                now[0] -= 1
+                if handed:
+                    handed_now[0] -= 1
 
     rep = night.run(_packs(_dealt(GROK, 25)), parallel=4, per_provider=4, per_severity=CAPS, hand_over_room=5, worker=worker)
     assert most[0] >= 3 and len(night.by("gemini")) == 2 + 5
