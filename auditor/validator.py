@@ -13,6 +13,7 @@ repair loop tests a patch that way before surfacing it to the user).
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import os
@@ -21,8 +22,10 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterator
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any, Callable
@@ -613,14 +616,19 @@ def _workflow_home(root: Path) -> Path | None:
     return None
 
 
-def _workflow_texts(root: Path) -> list[str]:
-    """Texts of the workflows in the nearest ``.github/workflows`` at or above *root*, within its repo."""
+def _workflow_files(root: Path) -> list[Path]:
+    """Workflow YAML files in the nearest ``.github/workflows`` at or above *root*, within its repo."""
     home = _workflow_home(root)
     if home is None:
         return []
     wf = home / ".github" / "workflows"
+    return sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")])
+
+
+def _workflow_texts(root: Path) -> list[str]:
+    """Texts of the workflows in the nearest ``.github/workflows`` at or above *root*, within its repo."""
     out = []
-    for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
+    for f in _workflow_files(root):
         try:
             out.append(f.read_text(encoding="utf-8", errors="replace"))  # a stray non-UTF-8 byte
         except OSError:
@@ -1237,6 +1245,96 @@ def _start_result(done: subprocess.CompletedProcess, python: Path, wrapped: bool
     return False
 
 
+_EPHEMERAL_CACHES: set[Path] = set()
+
+
+def _dep_lines_and_sources(root: Path, extra: list[str] | None = None) -> tuple[list[str], set[Path]]:
+    """Dependency lines installed for *root* and the resolved files that contributed to them."""
+    req_files, specs = _declared_deps(root)
+    lines: list[str] = []
+    sources: set[Path] = set()
+    for f in req_files:
+        seen: set[Path] = set()
+        lines += _requirement_lines(f, _seen=seen)
+        sources.update(seen)
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        sources.add(pyproject.resolve())
+        sources.update(wf.resolve() for wf in _workflow_files(root))
+    if tests_only_project(root) or not _has_project(root):
+        sources.update(wf.resolve() for wf in _workflow_files(root))
+    return list(dict.fromkeys(lines + specs + list(extra or []))), sources
+
+
+def _dep_lines(root: Path, extra: list[str] | None = None) -> list[str]:
+    return _dep_lines_and_sources(root, extra)[0]
+
+
+def has_untrusted_deps(
+    root: Path, tree: Path, changed: list[str] | None,
+    base_tree: "Callable[[], Path | None] | None", extra: list[str] | None = None,
+    loose_files: list[str] | None = None,
+) -> bool:
+    """True when the patch may have added or changed packages installed into *root*'s test venv."""
+    tree_r = tree.resolve()
+    root_r = root.resolve()
+    try:
+        rel_root = root_r.relative_to(tree_r)
+    except ValueError:
+        return True
+    patched_lines, sources = _dep_lines_and_sources(root_r, extra)
+    if changed is not None:
+        if not changed:
+            return False
+        dep_touched = False
+        for f in changed:
+            try:
+                resolved = safe_join(tree_r, f, label="changed path")
+            except PathRefused:
+                return True
+            if not resolved.exists():
+                if not f.endswith(".py"):
+                    dep_touched = True
+                    break
+                continue
+            rel = resolved.relative_to(tree_r)
+            if (resolved in sources
+                    or (rel.parts[:2] == (".github", "workflows") and rel.suffix in {".yml", ".yaml"})
+                    or (rel.is_relative_to(rel_root)
+                        and (rel.name in {"pyproject.toml", "setup.py", "setup.cfg", *_REQUIREMENT_FILES}
+                             or "requirements" in rel.name.lower()
+                             or "requirements" in rel.parts))):
+                dep_touched = True
+                break
+        if not dep_touched and not extra:
+            return False
+    if base_tree is None:
+        return True
+    base = base_tree()
+    if base is None:
+        return True
+    base_root = (base / rel_root).resolve() if rel_root != Path(".") else base.resolve()
+    if not base_root.is_dir():
+        return True
+    base_extra = (
+        loose_test_deps(base_root, [t for t in loose_files if tree_file(base_root, t) is not None])
+        if loose_files is not None else None
+    )
+    return sorted(patched_lines) != sorted(_dep_lines(base_root, base_extra))
+
+
+@contextlib.contextmanager
+def ephemeral_venv_cache() -> Iterator[Path]:
+    """A one-shot venv cache directory removed on exit, skipped by background eviction and result caching."""
+    tmp = Path(tempfile.mkdtemp(prefix="ai-audit-untrusted-venv-")).resolve()
+    _EPHEMERAL_CACHES.add(tmp)
+    try:
+        yield tmp
+    finally:
+        _EPHEMERAL_CACHES.discard(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
     """Python of a venv holding *root*'s declared deps plus pytest; built once per deps hash.
 
@@ -1257,16 +1355,13 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     import hashlib
     import sys
 
-    req_files, specs = _declared_deps(root)
-    lines: list[str] = []
-    for f in req_files:
-        lines += _requirement_lines(f)
-    lines = list(dict.fromkeys(lines + specs + list(extra or [])))
+    lines = _dep_lines(root, extra)
     minor, why = test_python(root)
     if not minor:
         return None, why
     here = f"{sys.version_info[0]}.{sys.version_info[1]}"
     cache_dir = cache_dir.resolve()  # tests run from the project dir, so a relative path would break
+    ephemeral = cache_dir in _EPHEMERAL_CACHES
     # the image's interpreter keys on its full version, as before; a uv one on the minor it asked for and the path
     # the cache has here, which its links hold
     interp = sys.version if minor == here else f"uv-python-{minor} {cache_dir}"
@@ -1284,7 +1379,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             starts = _interpreter_starts(python)
             if starts:
                 validate_cache.touch(venv)  # last use, for eviction
-                validate_result_cache.note_env(python)
+                if ephemeral:
+                    validate_result_cache.note_ephemeral_env()
+                else:
+                    validate_result_cache.note_env(python)
                 return python, ""
             if starts is None:
                 return None, (f"the cached test env {venv.name} could not be checked on this host just now, so it was "
@@ -1391,8 +1489,11 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             validate_cache.remove_scratch(scratch)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
-        validate_cache.evict_in_background(cache_dir)
-        validate_result_cache.note_env(python)
+        if ephemeral:
+            validate_result_cache.note_ephemeral_env()
+        else:
+            validate_cache.evict_in_background(cache_dir)
+            validate_result_cache.note_env(python)
         return python, ""
 
 
@@ -1796,7 +1897,7 @@ def validate_patch_tree(
             duration += lint.duration_ms
         py_skips: list[str] = []
         py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
-                                       lint_only=lint_only, base_runs=base_runs)
+                                       lint_only=lint_only, base_runs=base_runs, changed=changed)
         ran += py_ran
         if py_skips:
             skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
@@ -1875,6 +1976,7 @@ def validate_patch_tree(
 def _test_python_projects(
     tree: Path, py: list[str], cache: Path, base_tree: "Callable[[], Path | None] | None", timeout_s: int,
     notes: list[str], skips: list[str], *, lint_only: list[str] | None = None, base_runs: BaseRuns | None = None,
+    changed: list[str] | None = None,
 ) -> list[tuple[str, ValidationResult]]:
     """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
     A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
@@ -1884,6 +1986,7 @@ def _test_python_projects(
     covering it."""
     lint_only = [] if lint_only is None else lint_only
     ran: list[tuple[str, ValidationResult]] = []
+    all_changed = changed if changed is not None else py
     for root in sorted({project_root(tree, f) for f in py}):
         label = str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
         if not _has_project(root):
@@ -1894,7 +1997,8 @@ def _test_python_projects(
                              f"test_*.py beside {', '.join(mine)}; lint only")
                 lint_only.append(f"{label}: no project and no test_*.py beside the code")
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs,
+                               all_changed=all_changed)
             continue
         if tests_only_project(root):
             if not (groups := project_test_groups(root)):
@@ -1902,35 +2006,38 @@ def _test_python_projects(
                 lint_only.append(f"{label}: no test_*.py in its tests/ or beside its code")
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs,
-                               every_dir=True)
+                               every_dir=True, all_changed=all_changed)
             continue
         if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
             skips.append(f"{label}: {skip}")
             continue
-        python, err = ensure_test_venv(root, cache)
-        if python is None:
-            notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
-            lint_only.append(f"{label}: {_ENV_NOT_BUILT}{public_cause(err)}")
-            continue
-        stubbed = stub_version_files(root)
-        if stubbed:
-            notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
-        outcome, res = _run_project_tests(root, python, timeout_s)
-        if outcome == "no_network":
-            skips.append(f"{label}: {res.skipped_reason}")
-        elif outcome == "no_tests":
-            notes.append(f"{label}: no tests collected, lint only")
-            lint_only.append(f"{label}: no tests collected")
-        elif outcome == "env_gap":
-            notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, py)}")
-        elif not res.passed and base_tree is not None:
-            res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, kept=base_runs)
-            ran.append((label, res))
-        else:
-            ran.append((label, res))
-        if outcome != "no_network" and (net_note := netns.plan_for(root).note):
-            notes.append(f"{label}: {net_note}")
+        untrusted = has_untrusted_deps(root, tree, all_changed, base_tree)
+        with ephemeral_venv_cache() if untrusted else contextlib.nullcontext(cache) as env_cache:
+            python, err = ensure_test_venv(root, env_cache)
+            if python is None:
+                notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
+                lint_only.append(f"{label}: {_ENV_NOT_BUILT}{public_cause(err)}")
+                continue
+            stubbed = stub_version_files(root)
+            if stubbed:
+                notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
+            outcome, res = _run_project_tests(root, python, timeout_s)
+            if outcome == "no_network":
+                skips.append(f"{label}: {res.skipped_reason}")
+            elif outcome == "no_tests":
+                notes.append(f"{label}: no tests collected, lint only")
+                lint_only.append(f"{label}: no tests collected")
+            elif outcome == "env_gap":
+                notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+                lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, py)}")
+            elif not res.passed and base_tree is not None:
+                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes,
+                                    kept=None if untrusted else base_runs)
+                ran.append((label, res))
+            else:
+                ran.append((label, res))
+            if outcome != "no_network" and (net_note := netns.plan_for(root).note):
+                notes.append(f"{label}: {net_note}")
     return ran
 
 
@@ -1938,6 +2045,7 @@ def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
     base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
     lint_only: list[str], changed: list[str], base_runs: BaseRuns | None = None, *, every_dir: bool = False,
+    all_changed: list[str] | None = None,
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them.
@@ -1949,32 +2057,38 @@ def _test_loose(
     if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
         skips += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {skip}" for d in groups]
         return ran
-    python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
-    if python is None:
-        notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
-        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}{public_cause(err)}"
-                      for d in groups]
-        return ran
-    for d, tests in groups.items():
-        label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
-        outcome, res = _run_project_tests(root, python, timeout_s, only=tests)
-        if outcome == "no_network":
-            skips.append(f"{label}: {res.skipped_reason}")
-        elif outcome == "no_tests" and every_dir:
-            notes.append(f"{label}: no tests collected from {', '.join(tests)}")
-        elif outcome == "no_tests":
-            notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
-            lint_only.append(f"{label}: no tests collected")
-        elif outcome == "env_gap":
-            notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, changed)}")
-        else:
-            if not res.passed and base_tree is not None:
-                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
-                                    kept=base_runs)
-            ran.append((label, res))
-    if ran and (net_note := netns.plan_for(root).note):
-        notes.append(f"{_label(root, tree)}: {net_note}")
+    all_tests = [t for ts in groups.values() for t in ts]
+    extra = loose_test_deps(root, all_tests)
+    untrusted = has_untrusted_deps(
+        root, tree, all_changed if all_changed is not None else changed, base_tree, extra=extra, loose_files=all_tests,
+    )
+    with ephemeral_venv_cache() if untrusted else contextlib.nullcontext(cache) as env_cache:
+        python, err = ensure_test_venv(root, env_cache, extra)
+        if python is None:
+            notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
+            lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}{public_cause(err)}"
+                          for d in groups]
+            return ran
+        for d, tests in groups.items():
+            label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
+            outcome, res = _run_project_tests(root, python, timeout_s, only=tests)
+            if outcome == "no_network":
+                skips.append(f"{label}: {res.skipped_reason}")
+            elif outcome == "no_tests" and every_dir:
+                notes.append(f"{label}: no tests collected from {', '.join(tests)}")
+            elif outcome == "no_tests":
+                notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
+                lint_only.append(f"{label}: no tests collected")
+            elif outcome == "env_gap":
+                notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+                lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, changed)}")
+            else:
+                if not res.passed and base_tree is not None:
+                    res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
+                                        kept=None if untrusted else base_runs)
+                ran.append((label, res))
+        if ran and (net_note := netns.plan_for(root).note):
+            notes.append(f"{_label(root, tree)}: {net_note}")
     return ran
 
 

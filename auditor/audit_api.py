@@ -2752,7 +2752,7 @@ def _judge_evidence(
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s)
+                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed)
         repro = cache["repro"]
         named = request.pack_tests.get(pid)
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
