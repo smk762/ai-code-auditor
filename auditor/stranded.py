@@ -207,13 +207,18 @@ def _stale_file(path: Path, base: str, rel: str) -> bool:
     return work in _history_blobs(path, base, rel)
 
 
+def _untracked_in(path: Path, rel: str) -> list[str]:
+    """The untracked files in the directory *rel*, which ``git status`` names alone; a repo inside is ``dir/``."""
+    return [f for f in _git(path, "ls-files", "--others", "--exclude-standard", "-z", "--", rel).split("\0") if f]
+
+
 def _holds_only_worktrees(path: Path, rel: str) -> bool:
     """*rel* is an untracked directory with nothing in it but this repo's own linked worktrees (``.worktrees/``).
     Each of those is checked by itself; the directory around them is not work. False when git can't say."""
     if not rel.endswith("/"):
         return False
     try:
-        inside = [f for f in _git(path, "ls-files", "--others", "--exclude-standard", "-z", "--", rel).split("\0") if f]
+        inside = _untracked_in(path, rel)
         linked = {w.path.resolve() for w in worktrees(path)}
     except (subprocess.SubprocessError, OSError, ValueError):
         return False
@@ -362,16 +367,31 @@ def _follows_a_hold(payload: dict[str, Any]) -> bool:
     return bool(payload.get("stop_hook_active")) or (isinstance(count, int | float) and count > 0)
 
 
+def _files_in(item: Item, heads: dict[str, str]) -> list[str]:
+    """*item*'s files, each untracked directory replaced by the files in it, less any linked worktree (*heads*)."""
+    out = []
+    for rel in item.files:
+        inside: list[str] = []
+        if rel.endswith("/"):
+            try:
+                inside = [f for f in _untracked_in(Path(item.path), rel) if str(Path(item.path) / f) not in heads]
+            except (subprocess.SubprocessError, OSError, ValueError):
+                pass  # git can't say: the directory stands for itself
+        out += inside or [rel]
+    return out
+
+
 def _marks(item: Item, heads: dict[str, str]) -> list[str]:
     """What the hold count knows *item* by, one hash per piece of work, so a leftover already answered for stays
-    answered when something else is found beside it. An uncommitted file is its path and last write. Commits are the
-    HEAD of their linked worktree (*heads*): the next unpushed commit reads "1 commit(s)" again. The main checkout
-    is in no *heads*, since other sessions move its HEAD; there the detail stands."""
+    answered when something else is found beside it. An uncommitted file is its path and last write; an untracked
+    directory is the files in it, since its own mtime misses an edit inside and moves when one is deleted. Commits
+    are the HEAD of their linked worktree (*heads*): the next unpushed commit reads "1 commit(s)" again. The main
+    checkout is in no *heads*, since other sessions move its HEAD; there the detail stands."""
     if not item.files:
         marks = [heads.get(item.path, item.detail)]
     else:
         marks = []
-        for rel in item.files:
+        for rel in _files_in(item, heads):
             try:
                 st = (Path(item.path) / rel).lstat()
                 marks.append(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}")
@@ -465,7 +485,7 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
               f"into {base}; for a stop before it's done, open a draft PR that says where you stopped.\n"
               "- A scratch file you made (a saved diff, a log): delete it.\n"
               "- Anything else, or you are waiting on the user: leave it, say so in one line and stop. "
-              "That is a complete answer.\n"
+              "That is a complete answer, and it stands for a line listed again.\n"
               "A stale or obsolete edit is not this work: an older copy of a file already replaced on "
               f"{base}, on a branch {base} already contains. Leave it, and do not commit it or open a PR for it.")
     return {"decision": "block", "reason": reason}

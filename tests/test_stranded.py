@@ -142,6 +142,33 @@ def test_a_leftover_already_answered_for_is_not_held_again_when_the_rest_changes
     assert st.hook(cursor, pr_lookup=open_pr)
 
 
+def test_an_untracked_directory_is_counted_by_the_files_in_it(repo: Path, tmp_path: Path) -> None:
+    """git names a new directory, not its files, and the directory's own mtime doesn't move with an edit inside it."""
+    wt = _wt(repo, "pkg")
+    (wt / "pkg" / "sub").mkdir(parents=True)
+    for rel in ("a.py", "x.log", "sub/b.py"):
+        (wt / "pkg" / rel).write_text("1\n")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr)
+    (wt / "pkg" / "x.log").unlink()  # the scratch file the message says to delete: nothing new is left
+    assert st.hook(cursor, pr_lookup=open_pr) is None
+    (wt / "pkg" / "a.py").write_text("an edit\n")
+    assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
+    (wt / "pkg" / "sub" / "c.py").write_text("1\n")
+    assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
+
+
+def test_a_linked_worktree_beside_a_leftover_does_not_make_it_new(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other")
+    inner = repo / ".worktrees" / "one"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/one", str(inner), "origin/dev")
+    (repo / ".worktrees" / "notes.md").write_text("todo\n")
+    cursor = _stop(tmp_path, repo, {"command": "ls .worktrees"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=no_pr)
+    (inner / "theirs.py").write_text("x = 1\n")  # another session's work, checked in its own worktree
+    assert st.hook(cursor, pr_lookup=no_pr) is None
+
+
 @pytest.mark.parametrize("status", ["aborted", "error"])
 def test_an_interrupted_or_failed_turn_is_not_held_or_counted(repo: Path, tmp_path: Path, status: str) -> None:
     (repo / "README.md").write_text("changed\n")
