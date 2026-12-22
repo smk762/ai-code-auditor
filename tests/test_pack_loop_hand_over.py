@@ -815,16 +815,23 @@ def test_the_night_budget_stops_the_room_too(night):
 
 
 def test_sessions_side_by_side_never_pass_the_room(night):
+    """Sessions stay in the worker until three are there together, so the room is checked with them side by side.
+
+    A fixed sleep loses that race on a busy runner: the pool has not started the third thread before the first has
+    left, and the overlap never happens."""
     import threading
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    together = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
-        threading.Event().wait(0.02)
+            if most[0] >= 3:
+                together.set()
+        together.wait(5)
         o = pack_loop.work_one(pick, **kw)
         with lock:
             now[0] -= 1
