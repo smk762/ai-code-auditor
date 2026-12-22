@@ -117,6 +117,22 @@ def test_progress_counts_a_removed_copy_as_gone_and_an_unreadable_one_as_unknown
     assert states == {"argus-atlas": "left", "argus-mint": "gone", "argus-curator": "unknown"}
 
 
+def test_progress_treats_an_unreadable_copy_as_unknown(world: dict, monkeypatch) -> None:
+    target = (world["mirrors"] / "argus-atlas/src/argus_atlas/hashing.py").resolve()
+    orig = Path.exists
+
+    def exists(self: Path) -> bool:
+        if self.resolve() == target:
+            raise PermissionError("denied")
+        return orig(self)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    _approve(world)
+    states = {c["repo"]: c["state"] for c in
+              load_pack(world["out"], "pack-ext-shar-005")["governance"]["extraction"]["copies"]}
+    assert states["argus-atlas"] == "unknown"
+
+
 def test_chosen_units_must_belong_to_the_candidate_and_reach_outside_the_target(world: dict) -> None:
     with pytest.raises(ValueError, match="not units"):
         _approve(world, units=["argus-atlas:nope.py:x"])

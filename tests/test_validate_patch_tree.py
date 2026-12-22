@@ -239,7 +239,8 @@ def test_a_sandbox_that_fails_to_start_is_named_without_host_folders(tmp_path: P
     monkeypatch.setattr(netns, "setup_failed", lambda code, out: real(
         netns.EXIT_SETUP_FAILED, f"{netns.SENTINEL} mount /home/someone/x: EPERM"))
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/test_a.py"])
-    assert r.tool == "skipped" and "/home/someone" not in r.skipped_reason and "/home/someone" in caplog.text
+    assert r.tool == "skipped" and "/home/someone" not in r.skipped_reason and "/home/someone" not in caplog.text
+    assert "mount" in caplog.text and "EPERM" in caplog.text
     body = {"passed": False, "skipped": True, "skipped_reason": r.skipped_reason, "errors": r.errors}
     assert awaiting_evidence.classify(body, ["p"])[0] == "env"  # tried again another night
 

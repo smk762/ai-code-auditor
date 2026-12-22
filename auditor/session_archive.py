@@ -91,7 +91,8 @@ def _own_secrets() -> list[str]:
              *(v for p in PROVIDERS for v in (p.key_env, p.own_env) if v)}
     values = {os.environ.get(n, "").strip() for n in names} | set(agent_tokens.session_secrets())
     values.update(*(_url_passwords(v) for v in os.environ.values()))
-    return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
+    # Keep every non-empty credential: a short password or PIN is still a secret the archive must scrub.
+    return sorted((v for v in values if v), key=len, reverse=True)
 
 
 def _scrub(value: Any, own: list[str], until: float) -> Any:

@@ -556,9 +556,10 @@ def setup_failed(returncode: int, output: str) -> str:
         return ""
     line = next((ln for ln in (output or "").splitlines() if ln.startswith(SENTINEL)), "")
     why = line[len(SENTINEL):].strip() if line else ""
-    if why:
-        logger.warning("the sandbox failed to start: %s", why[:500])
-    return without_host_dirs(why)
+    clean = without_host_dirs(why)
+    if clean:
+        logger.warning("the sandbox failed to start: %s", clean[:500])
+    return clean
 
 
 if __name__ == "__main__":

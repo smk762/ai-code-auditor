@@ -95,6 +95,15 @@ def test_a_url_variables_password_is_removed_when_printed_alone(tmp_path, monkey
         {"a": f"password={own}", "b": f"PGPASSWORD={own}", "c": "postgres"}]
 
 
+def test_a_credential_shorter_than_eight_characters_is_removed(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SHORT_PASSWORD", "s3cr")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"content": "pin s3cr leaked"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"content": f"pin {own} leaked"}]
+
+
 def test_a_private_key_in_an_edits_diff_lines_is_removed(tmp_path) -> None:
     body = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{i:02d}" + "Ab3/" * 7 for i in range(6)]
     pem = ["-----BEGIN PRIVATE KEY-----", *body, "-----END PRIVATE KEY-----"]

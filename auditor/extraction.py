@@ -242,9 +242,9 @@ def annotate_copy_risk(candidates: list[dict[str, Any]], repo_paths: dict[str, s
 
 def _defines(path: Path, symbol: str) -> bool | None:
     """Whether *path* defines *symbol* (function or class, any depth); None if it can't be read."""
-    if not path.exists():
-        return False
     try:
+        if not path.exists():
+            return False
         tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
     except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
         return None
