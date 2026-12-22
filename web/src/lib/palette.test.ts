@@ -9,7 +9,7 @@ const CSS = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
 /** The three places a colour token is given a value: light, dark by the system, dark by the switch. */
 const blocks = [/^:root \{([\s\S]*?)^\}/m, /^ {2}:root:not\(\[data-theme="light"\]\) \{([\s\S]*?)^ {2}\}/m, /^:root\[data-theme="dark"\] \{([\s\S]*?)^\}/m]
   .map((re) => re.exec(CSS)?.[1] ?? "");
-const valueOf = (block: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(block)?.[1];
+const valueOf = (block: string, name: string) => [...block.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6})/g)].find((m) => m[1] === name)?.[2];
 
 /** WCAG relative luminance and OKLab lightness of a hex colour. */
 const linear = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
@@ -56,6 +56,8 @@ describe("the palette", () => {
     expect(severity("HIGH")).toBe("--sev-high");
     expect(severity(null)).toBe("--sev-info");
     expect(severity("toString")).toBe("--sev-info");
+    // Names an object literal inherits from Object.prototype, and that survive lowercasing.
+    expect(["constructor", "__proto__", "hasOwnProperty", "valueOf"].map(severity)).toEqual(Array(4).fill("--sev-info"));
   });
 
   it("steps the sequential ramp from faint to strong and gives nothing no colour", () => {
@@ -65,6 +67,14 @@ describe("the palette", () => {
 
   it("steps the diverging ramp out from grey, the same number of steps each side", () => {
     expect([-1, -0.5, -0.1, 0, 0.1, 0.5, 1, 9].map(diverging)).toEqual(["--div-1", "--div-2", "--div-3", "--div-4", "--div-5", "--div-6", "--div-7", "--div-7"]);
+  });
+
+  it("gives any positive share, however tiny, a step that exists: never --seq-0 or the diverging grey", () => {
+    for (const share of [1e-12, Number.MIN_VALUE]) {
+      expect(sequential(share)).toBe("--seq-1");
+      expect(diverging(share)).toBe("--div-5");
+      expect(diverging(-share)).toBe("--div-3");
+    }
   });
 
   it("answers a token's name where there is no page to read it from", () => {

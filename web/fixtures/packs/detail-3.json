@@ -26,6 +26,7 @@
   "tool": "pytest",
   "at": "2026-01-09T22:00:00+00:00",
   "base_sha": "a1b2c3d4e5f60718",
+  "tests_from": "",
   "repro": [
    "tests/test_queue.py::test_closed"
   ],

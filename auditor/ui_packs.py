@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from auditor import pack_feedback, ui, ui_wiki
 from auditor.agent_pack import AgentCodingPack, load_pack
 from auditor.db import FindingRecord
+from auditor.evidence import tests_from
 from auditor.trust_metrics import PRS_CACHE_NAME
 from auditor.ui_repos import _class_meta
 from auditor.ui_runs import _display_path
@@ -58,6 +59,7 @@ def _evidence(ev: dict[str, Any] | None) -> dict[str, Any] | None:
     return {
         "kind": str(ev.get("kind") or ""),
         **{k: str(ev.get(k) or "") for k in ("reason", "waiver", "tool", "at", "base_sha")},
+        "tests_from": tests_from(ev),
         "repro": proves,
         "others": [{"test": str(t), "patched": str(s), "base": str(base.get(t) or "not run")}
                    for t, s in (run.get("patched") or {}).items() if t not in proves],

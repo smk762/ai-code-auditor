@@ -300,3 +300,19 @@ def test_a_tokenize_failure_does_not_count_hash_inside_a_string_as_a_waiver(suit
         "app/dedent.py:6",
         "app/open_string.py:1",
     ]
+
+
+def test_tokenize_fallback_line_numbers_do_not_drift_on_form_feed(suite, tmp_path: Path) -> None:
+    suite["ff"] = _repo(tmp_path, "ff", {
+        "NAME": "ff\n",
+        ".github/workflows/ci.yml": _workflow("v1.3.0"),
+        "app/ff.py": (
+            'sep = "\x0c"\n'
+            "def f():\n"
+            "    return 1\n"
+            "  bad = 2  # nosemgrep: cortex-util-copy\n"
+        ),
+    })
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["ff"]
+    assert row["copies"] == ["app/ff.py:4"]
