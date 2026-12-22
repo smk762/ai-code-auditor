@@ -20,6 +20,9 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
 ``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
 fix (``auditor/dev_blocked.py``, which takes the label off again).
 
+``waiting-for-pr`` is the same kind: the PR waits for another PR its description names, until that one merges
+(``auditor/waiting_pr.py``).
+
 What this module may take off: only the evidence labels, and only once the facts were read whole and show the evidence.
 Code never removes ``needs-human`` or a ``touches-*`` label. A person lifts a hold (house rules §3).
 """
@@ -60,6 +63,7 @@ TOUCHES_PAYMENTS = "touches-payments"
 FIX_ATTEMPTS_EXHAUSTED = "fix-attempts-exhausted"
 AGENT_UNAVAILABLE = "agent-unavailable"
 BLOCKED_BY_DEV = "blocked-by-dev"
+WAITING_FOR_PR = "waiting-for-pr"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
 
@@ -88,6 +92,7 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
           "override"),
     Label(BLOCKED_BY_DEV, "C5DEF5", "Red CI from outside this PR: dev needs the fix first, then dev is merged in here", "wait"),
+    Label(WAITING_FOR_PR, "C5DEF5", "Waits for the PR its description names; comes back by itself once that one merges", "wait"),
     Label(NEEDS_EVIDENCE, _YELLOW, "No validate_patch evidence on this head yet; a test-*/evidence-* label says why",
           "evidence", primary=True),
     Label(TEST_MISSING, "FEF2C0", "Tests pass, but none fails on dev and passes with the fix: write one", "evidence"),

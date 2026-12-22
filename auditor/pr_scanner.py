@@ -54,7 +54,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
+from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, providers, standing_agents, suspension, unblock, waiting_pr
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -317,11 +317,13 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
         rep.requested_by = take_request(out, who.name)
 
-    if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed. One let go is worked next pass
-        parked = unblock.selection(out, view=view, now=now, states=(dev_blocked.STATE,), with_head=True)
-        for url, came in dev_blocked.release(
-                out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
-            rep.left[url] = f"blocked-by-dev: {came}"
+    if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed, or until another PR merges. One let go is worked next pass
+        for by, label in ((dev_blocked, pr_labels.BLOCKED_BY_DEV), (waiting_pr, pr_labels.WAITING_FOR_PR)):
+            parked = unblock.selection(out, view=view, now=now, states=(by.STATE,), with_head=True)
+            if parked:
+                for url, came in by.release(
+                        out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
+                    rep.left[url] = f"{label}: {came}"
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
