@@ -224,3 +224,92 @@ def test_nothing_an_install_step_leaves_behind_reaches_a_later_install(tmp_path,
     # and the cache that does outlive a build holds nothing a build-code step wrote
     assert len(shared) == 1 and not list(shared.pop().rglob("left-behind"))
     assert not list((tmp_path / "cache").glob(".*.tmp"))
+
+
+def test_a_second_install_of_one_build_starts_from_an_empty_scratch(tmp_path, fs_isolate, monkeypatch, set_limits):
+    """Another package brought PyPI's torchvision beside a CPU torch, so the env is built again in the same build.
+    The first install ran build code with the scratch directory writable (HOME, temp, the pip cache, uv's cache):
+    the venv made next, unconfined, and the second install get an empty one."""
+    set_limits({"validate.torch_cpu": True})
+    handed: list[list[Path]] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+            handed.append(list((tmp_path / "cache").glob(".*.tmp/**/left-behind")))
+        elif "-r" in cmd:
+            cache = Path(kw["env"]["PIP_CACHE_DIR"])
+            handed.append(list(cache.parent.rglob("left-behind")))
+            if len(handed) == 2:   # the first install: build code writes where it may, and brings torchvision
+                cache.mkdir()
+                for d in (cache, cache.parent):
+                    (d / "left-behind").write_text("x")
+                venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+                (venv / "lib" / "python3.12" / "site-packages" / "torchvision-0.24.1.dist-info").mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    (tmp_path / "vision").mkdir()
+    (tmp_path / "vision" / "requirements.txt").write_text("torch==2.9.1\ntimm==1.0.22\n")
+    python, err = validator.ensure_test_venv(tmp_path / "vision", tmp_path / "cache")
+    assert err == "" and python is not None
+    assert handed == [[], [], [], []]   # a venv and an install, then both again with nothing of the first's
+    assert not list((tmp_path / "cache").glob(".*.tmp"))
+
+
+def test_an_env_that_could_not_be_removed_is_never_built_over(tmp_path, fs_isolate, monkeypatch):
+    """Build code can keep what it wrote in its env from being removed (a directory it made read-only). A venv made
+    over that would run it outside the sandbox, and so would the CPU step, which writes the cache builds share: so
+    nothing is built there."""
+    import shutil
+
+    ran: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        ran.append(list(cmd))
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+            (venv / "lib").mkdir()
+            (venv / "lib" / "kept.pth").write_text("import os\n")
+            raise subprocess.CalledProcessError(1, cmd, "", "the build failed")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    real = shutil.rmtree
+
+    def rmtree(path, *a, **kw):   # as for a read-only directory: its files stay, and ignore_errors says nothing
+        if not (Path(path) / "lib" / "kept.pth").exists():
+            real(path, *a, **kw)
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.shutil, "rmtree", rmtree)
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "requirements.txt").write_text("six\n")
+    python, err = validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
+    assert python is None and "the build failed" in err
+    before = len(ran)
+    python, err = validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
+    assert python is None and "could not be removed" in err
+    assert len(ran) == before   # no venv made over the leftover, and no install run from it
+
+
+def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
+    """A build that is killed leaves its scratch directory, which holds its pip cache, beside the unfinished env.
+    Nothing else trims it, so eviction takes it with the env; the scratch of an env in use stays."""
+    import time
+
+    from auditor import validate_cache
+
+    cache = tmp_path / "cache"
+    for name in ("dead-0123", "busy-4567"):
+        (cache / name / "bin").mkdir(parents=True)
+        (cache / f".{name}.tmp" / "pip-cache").mkdir(parents=True)
+        (cache / f".{name}.tmp" / "pip-cache" / "download").write_bytes(b"x" * 64)
+    old = time.time() - 60 * 86400
+    os.utime(cache / "dead-0123", (old, old))
+    out = validate_cache.evict(cache, force=True)
+    assert out["removed"] == ["dead-0123"]
+    assert not (cache / ".dead-0123.tmp").exists() and (cache / ".busy-4567.tmp" / "pip-cache" / "download").exists()

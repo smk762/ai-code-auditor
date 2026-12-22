@@ -227,6 +227,31 @@ def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, o
     assert validator._interpreter_starts(tmp_path / "bin" / "python")
 
 
+def test_the_interpreter_check_runs_what_the_install_left_only_confined(tmp_path: Path, monkeypatch) -> None:
+    """The install may write its whole env, the interpreter's own path included: the check runs that file as an
+    install runs, never with the service's own reach, and not at all where it can't be confined."""
+    from auditor import netns
+
+    out = tmp_path / "outside"
+    out.mkdir()
+    env = tmp_path / "env" / "bin"
+    env.mkdir(parents=True)
+    python = env / "python"
+    python.write_text(f"#!/bin/sh\necho ran > {out}/ran\nexit 0\n")
+    python.chmod(0o755)
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    reason = netns.probe_fs()
+    monkeypatch.setattr(netns, "probe_fs", lambda: "Landlock is unavailable: no")
+    assert validator._interpreter_starts(python) and not (out / "ran").exists()   # not run: the env is kept
+    if reason:
+        pytest.skip(f"this host can't confine with Landlock: {reason}")
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+    validator._interpreter_starts(python)
+    assert not (out / "ran").exists()
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ALLOW)   # the host-wide opt-out: it does run, so the test can tell
+    assert validator._interpreter_starts(python) and (out / "ran").exists()
+
+
 def test_the_interpreter_check_runs_no_installed_package_code(tmp_path: Path) -> None:
     """A .pth file runs at start-up, and the patch under test picks the packages: the check is outside the sandbox."""
     import sys

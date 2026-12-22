@@ -186,6 +186,11 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
                     return False
             shutil.rmtree(entry, ignore_errors=True)
             (cache_dir / f".{entry.name}.txt").unlink(missing_ok=True)
+            # The scratch directory of a build that was killed (it holds that build's pip cache and temp files,
+            # and nothing else trims it). No build is running: its lock is held here.
+            scratch = cache_dir / f".{entry.name}.tmp"
+            if os.path.lexists(scratch):
+                shutil.rmtree(scratch, ignore_errors=True)
         # The lock file stays: another process may already have it open, waiting to lock it. Unlinked,
         # its lock would sit on a nameless inode while the next opener creates a fresh one and locks
         # that, so two processes would both hold "the" lock (a builder and an evictor, say).

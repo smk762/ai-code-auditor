@@ -1185,15 +1185,22 @@ def _interpreter_starts(python: Path) -> bool:
     executable here, or it exits with an error. A check that says nothing about the env (a timeout, a kill, the
     host out of processes) keeps it: another run may be using it.
 
-    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox."""
+    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox. And the file
+    itself is whatever the env's install left at that path (the install may write its whole env), so it runs as an
+    install does: confined, with nothing writable but temp. Where that can't be done here it isn't run at all;
+    no install or test runs there either."""
+    cmd, _ = netns.install_wrap([str(python), "-I", "-S", "-c", ""], rw=[])
+    if not cmd:
+        return True
     try:
-        done = subprocess.run([str(python), "-I", "-S", "-c", ""], capture_output=True, timeout=60, check=False,
-                              env=child_env())
+        done = subprocess.run(cmd, capture_output=True, timeout=60, check=False, env=child_env())
     except subprocess.TimeoutExpired:
         return True
     except OSError as exc:
         return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno.ELOOP)
-    return done.returncode <= 0
+    # 125: the sandbox, not the interpreter, failed to start. Any other exit above 0 is the interpreter's (127:
+    # it could not be executed).
+    return done.returncode <= 0 or done.returncode == netns.EXIT_SETUP_FAILED
 
 
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
@@ -1245,6 +1252,12 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 return python, ""
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
         shutil.rmtree(venv, ignore_errors=True)
+        if os.path.lexists(venv):
+            # What is left is what an earlier install's build code kept from being removed (a directory it made
+            # read-only). An env made over it would run those files: unconfined while the venv is made, and in
+            # the CPU step, which writes the cache the builds share.
+            return None, (f"the test env {venv.name} left by an earlier build could not be removed, so no env was "
+                          "built over it; remove it by hand")
         reqs = cache_dir / f".{venv.name}.txt"
         scratch = cache_dir / f".{venv.name}.tmp"
         shutil.rmtree(scratch, ignore_errors=True)
@@ -1312,6 +1325,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
                 shutil.rmtree(venv)
+                # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
+                # cache). The second install, and the unconfined step that makes its venv, start from an empty one.
+                shutil.rmtree(scratch)
+                scratch.mkdir(mode=0o700)
                 new_venv()
                 proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                          env=pip_env)
