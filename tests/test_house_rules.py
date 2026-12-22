@@ -354,7 +354,7 @@ def test_the_brief_links_the_pack_at_the_apis_current_base(client, tmp_path: Pat
 
 @pytest.mark.parametrize("path", ["config/autonomy.yaml", "profiles/acme/autonomy.yaml", "config/guard_seeds.yaml",
                                   "auditor/evidence.py", "auditor/reland.py", "auditor/autonomy.py",
-                                  "auditor/house_rules.md", "./auditor/suspension.py",
+                                  "auditor/house_rules.md", "./auditor/suspension.py", "config/models.yaml",
                                   "auditor/merge_trust.py", "auditor//reland.py", "app/../auditor/autonomy.py"])
 def test_a_change_to_the_merge_policy_is_never_mergeable_by_an_agent(client, tmp_path: Path, merge_ceiling,
                                                                      monkeypatch, path: str) -> None:
