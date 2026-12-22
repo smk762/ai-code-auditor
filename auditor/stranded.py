@@ -48,7 +48,7 @@ _GIT_TIMEOUT_S = 10
 _GH_TIMEOUT_S = 15
 QUIET_S = 6 * 3600  # a merged worktree is pruned only after this long untouched
 
-SAME_HOLDS = 1  # holds for the same findings in one session, where the editor doesn't say a stop follows a hold
+SAME_HOLDS = 1  # holds for the same work in one session, where the editor doesn't say a stop follows a hold
 SAME_HOLDS_FLAGGED = 3  # the same where it does (``stop_hook_active``): a later turn may be held again
 SESSION_HOLDS = 10  # holds in one session, whatever they found
 HOLDS_KEPT_S = 30 * 86400
@@ -65,6 +65,7 @@ class Item:
     branch: str
     detail: str
     url: str = ""
+    files: list[str] = field(default_factory=list)  # every uncommitted path; ``detail`` shows the first five
 
 
 @dataclass
@@ -246,7 +247,7 @@ def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = 
     items = []
     if files := _live_files(wt.path, base, _dirty(wt.path, untracked=not on_default)):
         shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
-        items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}"))
+        items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}", files=files))
     try:
         if on_default:
             if (n := _ahead(wt.path, base)) and _unpushed(wt.path):
@@ -361,25 +362,45 @@ def _follows_a_hold(payload: dict[str, Any]) -> bool:
     return bool(payload.get("stop_hook_active")) or (isinstance(count, int | float) and count > 0)
 
 
-def _may_hold(payload: dict[str, Any], found: list[Item]) -> bool:
-    """Count this hold against the session's limits; False when one is used up. The count is written before the
-    hold is given, and a count that can't be read or written means no hold: a hold nobody counts can repeat."""
+def _marks(item: Item, heads: dict[str, str]) -> list[str]:
+    """What the hold count knows *item* by, one hash per piece of work, so a leftover already answered for stays
+    answered when something else is found beside it. An uncommitted file is its path and last write. Commits are the
+    HEAD of their linked worktree (*heads*): the next unpushed commit reads "1 commit(s)" again. The main checkout
+    is in no *heads*, since other sessions move its HEAD; there the detail stands."""
+    if not item.files:
+        marks = [heads.get(item.path, item.detail)]
+    else:
+        marks = []
+        for rel in item.files:
+            try:
+                st = (Path(item.path) / rel).lstat()
+                marks.append(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}")
+            except OSError:  # deleted
+                marks.append(rel)
+    work = f"{item.path}\0{item.branch}\0{item.kind}\0"
+    return [hashlib.sha256((work + m).encode("utf-8", "surrogateescape")).hexdigest() for m in marks]
+
+
+def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str]) -> bool:
+    """Count this hold against the session's limits; False when nothing in *found* is new or the session's holds are
+    used up. The count is written before the hold is given, and a count that can't be read or written means no
+    hold: a hold nobody counts can repeat."""
     from auditor.fsutil import atomic_write_text
 
     session = str(payload.get("session_id") or payload.get("conversation_id") or payload.get("transcript_path"))
-    findings = hashlib.sha256("\n".join(sorted(f"{i.path}\0{i.branch}\0{i.kind}\0{i.detail}" for i in found))
-                              .encode("utf-8", "surrogateescape")).hexdigest()
+    marks = {m for i in found for m in _marks(i, heads)}
     same = SAME_HOLDS_FLAGGED if "stop_hook_active" in payload else SAME_HOLDS
     folder = _holds_dir()
     file = folder / f"{hashlib.sha256(session.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        held = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
-        if held.get(findings, 0) >= same or sum(held.values()) >= SESSION_HOLDS:
+        held = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {"holds": 0, "marks": {}}
+        if held["holds"] >= SESSION_HOLDS or all(held["marks"].get(m, 0) >= same for m in marks):
             return False
-        held[findings] = held.get(findings, 0) + 1
+        held["holds"] += 1
+        held["marks"].update({m: held["marks"].get(m, 0) + 1 for m in marks})
         atomic_write_text(file, json.dumps(held))
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning("can't count this hold (%s); letting the stop through", exc)
         return False
     for old in folder.glob("*.json"):
@@ -394,7 +415,8 @@ def _may_hold(payload: dict[str, Any], found: list[Item]) -> bool:
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
     """The Stop hook's answer: a block with the reason, or None to let the stop through. Only work this session
     did counts (``_attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
-    if _follows_a_hold(payload):
+    # Cursor also runs this hook for a turn the user interrupted or that failed, and would send the agent back to work
+    if _follows_a_hold(payload) or payload.get("status") in ("aborted", "error"):
         return None
     inputs = session_inputs(str(payload.get("transcript_path") or ""))
     if not inputs:
@@ -428,12 +450,14 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
                 if not live:
                     continue
                 shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
-                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}"))
+                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
+                                  files=live))
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
             continue
-    if not found or not _may_hold(payload, found):
+    heads = {str(w.path): w.head for w in trees if w.path.resolve() != main.resolve()}
+    if not found or not _may_hold(payload, found, heads):
         return None
     lines = [f"- {i.path} ({i.branch or 'detached'}): {i.kind}: {i.detail}" for i in found]
     reason = ("Work is stranded outside a PR (house rules, GET /audit/house-rules):\n" + "\n".join(lines) +

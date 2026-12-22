@@ -111,6 +111,45 @@ def test_an_editor_without_stop_hook_active_is_held_once(repo: Path, tmp_path: P
     assert st.hook({**cursor, "session_id": "s3", "loop_count": 1}, pr_lookup=no_pr) is None
 
 
+def test_new_work_that_reads_like_held_work_is_held(repo: Path, tmp_path: Path) -> None:
+    """The next unpushed commit is "1 commit(s)" again, and a file edited after its commit is the same path."""
+    wt = _wt(repo, "again")
+    _commit(wt, "fix.py")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
+    _git(wt, "push", "-q", "-u", "origin", "feat/again")
+    _commit(wt, "more.py")
+    assert st.hook(cursor, pr_lookup=open_pr)
+    _git(wt, "push", "-q")
+    for text in ("a\n", "b\n"):
+        (wt / "fix.py").write_text(text)
+        assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
+        _git(wt, "commit", "-qam", "edit")
+        _git(wt, "push", "-q")
+
+
+def test_a_leftover_already_answered_for_is_not_held_again_when_the_rest_changes(repo: Path, tmp_path: Path) -> None:
+    wt = _wt(repo, "kept")
+    (wt / "left.diff").write_text("a saved diff\n")
+    (wt / "fix.py").write_text("x = 1\n")
+    cursor = _stop(tmp_path, repo, {"command": f"cd {wt}"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=open_pr)
+    _git(wt, "add", "fix.py")
+    _git(wt, "commit", "-qm", "fix")
+    _git(wt, "push", "-q", "-u", "origin", "feat/kept")
+    assert st.hook(cursor, pr_lookup=open_pr) is None  # only left.diff remains
+    (wt / "more.py").write_text("x = 1\n")
+    assert st.hook(cursor, pr_lookup=open_pr)
+
+
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_an_interrupted_or_failed_turn_is_not_held_or_counted(repo: Path, tmp_path: Path, status: str) -> None:
+    (repo / "README.md").write_text("changed\n")
+    cursor = _stop(tmp_path, repo, {"file_path": str(repo / "README.md")}, session_id="s", loop_count=0)
+    assert st.hook({**cursor, "status": status}, pr_lookup=no_pr) is None
+    assert st.hook({**cursor, "status": "completed"}, pr_lookup=no_pr)
+
+
 @pytest.mark.parametrize("fields", [{}, {"stop_hook_active": False}, {"loop_count": 0}, {"loop_count": None}])
 def test_holds_are_capped_whatever_the_editor_sends(repo: Path, tmp_path: Path, fields: dict) -> None:
     """An editor that never says a stop follows a hold, and an agent that leaves something new each time."""
@@ -126,7 +165,7 @@ def test_holds_are_capped_whatever_the_editor_sends(repo: Path, tmp_path: Path, 
     assert same + changing == st.SESSION_HOLDS
 
 
-@pytest.mark.parametrize("broken", ["unwritable", "not json", "[]"])
+@pytest.mark.parametrize("broken", ["unwritable", "not json", "[]", "{}"])
 def test_a_hold_that_cant_be_counted_is_not_given(repo: Path, tmp_path: Path, holds: Path, broken: str) -> None:
     (repo / "README.md").write_text("changed\n")
     payload = _stop(tmp_path, repo, {"file_path": str(repo / "README.md")}, session_id="s")
