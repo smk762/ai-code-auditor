@@ -738,6 +738,15 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    prus = sub.add_parser("pr-usage", help="Tokens, billed dollars and a list-price estimate per merged PR, from "
+                          "interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py)")
+    prus.add_argument("--since", default=None, help="ISO date or time (default: 30 days before --until)")
+    prus.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
+    prus.add_argument("--refresh", action="store_true", help="First read from GitHub when PRs were made and merged "
+                      "(read-only; the nightly step does this)")
+    prus.add_argument("--top", type=int, default=20, help="Merged PRs listed, costliest first (--json has every PR)")
+    prus.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     prsz = sub.add_parser("pr-sizes", help="Size the PRs the cost report's sessions worked on (own hand-written "
                           "added lines, generated files and stack parents left out) into pr_sizes.json; read-only "
                           "on GitHub")
@@ -4350,6 +4359,18 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "pr-usage":
+        from auditor import cost_efficiency, pr_usage
+
+        out = load_ecosystem_config().output_dir
+        if args.refresh:
+            pr_usage.refresh_facts(out)
+        try:
+            rep = pr_usage.report(out, since=cost_efficiency.parse_when(args.since),
+                                  until=cost_efficiency.parse_when(args.until, end=True))
+        except ValueError as exc:
+            sys.exit(f"ai-audit pr-usage: {exc}")
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(pr_usage.lines(rep, args.top)))
     elif args.command == "pr-sizes":
         from auditor import pr_sizes
 

@@ -510,6 +510,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/cost/prs.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Prs Json
+         * @description What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the
+         *     interactive and loop sessions that worked on it, with what no PR accounts for by reason
+         *     (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``; every total counts all of them.
+         *     Serves the last 30 days as the nightly step wrote them (``generated_at``). Another window is the CLI's:
+         *     ``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.
+         */
+        get: operations["get_cost_prs_json_audit_cost_prs_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/cycles.json": {
         parameters: {
             query?: never;
@@ -7096,6 +7120,28 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** PrMatched */
+        PrMatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrMean */
+        PrMean: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrReport */
         PrReport: {
             counts: components["schemas"]["PrStateCounts"];
@@ -7127,6 +7173,46 @@ export interface components {
             /** Stale Days */
             stale_days: number;
         };
+        /**
+         * PrSpend
+         * @description ``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them.
+         */
+        PrSpend: {
+            /** Est Usd */
+            est_usd: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendSessions */
+        PrSpendSessions: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendState */
+        PrSpendState: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrStateCounts */
         PrStateCounts: {
             /** Blocked */
@@ -7145,6 +7231,135 @@ export interface components {
             ready: number;
             /** Waiting */
             waiting: number;
+        };
+        /** PrTokens */
+        PrTokens: {
+            /** Cache Read */
+            cache_read: number;
+            /** Cache Write */
+            cache_write: number;
+            /** Input */
+            input: number;
+            /** Output */
+            output: number;
+        };
+        /** PrUnmatched */
+        PrUnmatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Reasons */
+            reasons: components["schemas"]["PrUnmatchedReason"][];
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrUnmatchedReason */
+        PrUnmatchedReason: {
+            /** Est Usd */
+            est_usd: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "no_pr" | "only_linked" | "made_elsewhere" | "not_logged" | "server_job";
+            /** Sessions */
+            sessions: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "interactive" | "loop" | "other";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+            /** Why */
+            why: string;
+        };
+        /** PrUsage */
+        PrUsage: {
+            /** Base */
+            base: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Est Usd */
+            est_usd: number;
+            /** Merged At */
+            merged_at: string | null;
+            /** Sessions */
+            sessions: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /** Sources */
+            sources: {
+                [key: string]: components["schemas"]["PrSpend"];
+            };
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Url */
+            url: string;
+            /** Usd */
+            usd: number;
+        };
+        /** PrUsageRecords */
+        PrUsageRecords: {
+            /** Credits Refused */
+            credits_refused: number;
+            /** Facts At */
+            facts_at: string | null;
+            /** Facts Problems */
+            facts_problems: string[];
+            /** In Both Records */
+            in_both_records: number;
+            /**
+             * Interactive
+             * @enum {string}
+             */
+            interactive: "read" | "missing" | "unreadable";
+            /** Interactive From */
+            interactive_from: string | null;
+            /**
+             * Ledger
+             * @enum {string}
+             */
+            ledger: "read" | "unreadable";
+            /** Unpriced Models */
+            unpriced_models: string[];
+        };
+        /** PrUsageReport */
+        PrUsageReport: {
+            /** By State */
+            by_state: components["schemas"]["PrSpendState"][];
+            /** Generated At */
+            generated_at: string;
+            matched: components["schemas"]["PrMatched"];
+            /** Merged In Window */
+            merged_in_window: number;
+            /** Merged Without Usage */
+            merged_without_usage: number;
+            per_merged_pr: components["schemas"]["PrMean"] | null;
+            /** Prs */
+            prs: components["schemas"]["PrUsage"][];
+            /** Prs Total */
+            prs_total: number;
+            records: components["schemas"]["PrUsageRecords"];
+            /** Rule */
+            rule: string;
+            /** Since */
+            since: string;
+            total: components["schemas"]["PrSpendSessions"];
+            unmatched: components["schemas"]["PrUnmatched"];
+            /** Until */
+            until: string;
         };
         /** Precision */
         Precision: {
@@ -11799,6 +12014,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CostReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cost_prs_json_audit_cost_prs_json_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrUsageReport"];
                 };
             };
             /** @description Validation Error */
