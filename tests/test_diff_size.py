@@ -149,7 +149,11 @@ def test_one_pr_github_cant_read_is_counted_and_the_rest_go_on(tmp_path, monkeyp
               "/repos/o/r/pulls/2/files": [_f("a.py", 5)], "/repos/o/r/pulls/2/commits": [{"sha": B}]}
     got = pr_sizes.refresh(tmp_path, hub=_ReadHub(routes), now=NOW)
     assert (got["sized"], got["failed"]) == (1, 1)
-    assert set(pr_sizes.load(tmp_path)) == {u2}
+    cache = pr_sizes.load(tmp_path)
+    assert set(cache) == {u1, u2} and cache[u1]["state"] == "unsized" and "added" not in cache[u1]
+    # the one GitHub wouldn't size is tried again only after RETRY_AFTER
+    assert pr_sizes.due([u1, u2], cache, now=NOW) == []
+    assert pr_sizes.due([u1, u2], cache, now=NOW + pr_sizes.RETRY_AFTER) == [u1]
 
 
 def test_a_refused_token_stops_the_run_instead_of_failing_every_pr(tmp_path, monkeypatch):
@@ -241,3 +245,15 @@ def test_github_unreachable_stops_the_run_at_once(tmp_path, monkeypatch):
 
     got = pr_sizes.refresh(tmp_path, hub=Down(), now=NOW)
     assert (got["sized"], got["failed"], Down.calls) == (0, 0, 1) and "unreachable" in got["stopped"]
+
+
+def test_prs_github_cant_read_dont_stop_every_later_night(tmp_path, monkeypatch):
+    """A run of unreadable PRs stops one night's run, not every night's: the next night goes past them."""
+    urls = [f"https://github.com/o/r/pull/{n}" for n in range(1, 8)]
+    _runs(monkeypatch, urls)
+    routes = {"/repos/o/r/pulls": [], "/repos/o/r/pulls/7": {"state": "closed", "head": {"sha": B}},
+              "/repos/o/r/pulls/7/files": [_f("a.py", 5)], "/repos/o/r/pulls/7/commits": [{"sha": B}]}
+    first = pr_sizes.refresh(tmp_path, hub=_ReadHub(routes), now=NOW)
+    assert (first["sized"], first["failed"]) == (0, pr_sizes.STOP_AFTER) and "in a row" in first["stopped"]
+    second = pr_sizes.refresh(tmp_path, hub=_ReadHub(routes), now=NOW + timedelta(days=1))
+    assert second["sized"] == 1 and pr_sizes.load(tmp_path)[urls[-1]]["added"] == 5

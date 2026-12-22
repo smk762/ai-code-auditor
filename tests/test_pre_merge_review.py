@@ -329,3 +329,30 @@ def test_a_stack_parent_is_left_out_only_when_its_head_is_reviewed(monkeypatch, 
     files = [{"filename": "auditor/x.py", "additions": 1203}]
     size = pmr.own_size("o/r", 9, _pr(additions=1203), files)
     assert (size.added, size.parent) == want
+
+
+def test_a_stack_whose_compare_cant_be_read_counts_the_whole_diff(monkeypatch):
+    """The per-file estimate undercounts a child that rewrote its reviewed parent's lines: it never waives a
+    review, so the floor counts the whole hand-written diff instead."""
+    import subprocess
+
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": "dev"}}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/compare/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("/repos/o/r/pulls/976/files"):
+            # the parent added 500 lines to x.py; the child rewrote them as 500 new ones
+            return [{"filename": "auditor/x.py", "additions": 500}] if path.endswith("page=1") else []
+        raise AssertionError(path)
+
+    monkeypatch.setattr(pmr, "_gh", gh)
+    monkeypatch.setattr(pmr, "_pages", lambda path: [_marker(sha=phead)])
+    size = pmr.own_size("o/r", 9, _pr(additions=500), [{"filename": "auditor/x.py", "additions": 500}])
+    assert (size.added, size.parent) == (500, None)
+    assert not pmr.check(_pr(additions=500), ["auditor/x.py"], [], min_lines=400, size=size).ok

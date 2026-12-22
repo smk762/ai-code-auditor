@@ -4,7 +4,8 @@ The cost report (:mod:`auditor.cost_efficiency`) is built from local files only,
 ``<output_dir>/pr_sizes.json`` and never asks GitHub itself. :func:`refresh`, in the nightly pipeline before the
 report, sizes the PRs the run logs name in the report's window (``pr_url`` of a pack-loop run, ``url`` of a CI
 run) that aren't cached yet, and sizes an open one again, since it can still change. A merged or closed PR is
-sized once. Read-only on GitHub, with the API's read token.
+sized once. One GitHub won't size is cached ``unsized`` (no ``added``) and tried again after
+:data:`RETRY_AFTER`. Read-only on GitHub, with the API's read token.
 
 Each entry is :meth:`auditor.diff_size.Size.as_dict` plus the PR's ``state`` and ``head`` and ``sized_at``. The
 size is the PR's own hand-written lines; its stack parent is any PR of the repo (open, merged or closed) whose head
@@ -35,6 +36,9 @@ CANDIDATE_MARGIN = timedelta(days=14)
 CANDIDATE_PAGES = 60
 # Failures in a row that stop a run: GitHub refusing every read (a 403 rate limit looks like a 403 permission).
 STOP_AFTER = 5
+# A PR GitHub wouldn't size (gone, or a repo the token can't read) is cached as ``unsized`` and tried again only
+# after this long: retried every night, the oldest few would fill every run's STOP_AFTER and starve the rest.
+RETRY_AFTER = timedelta(days=7)
 _URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)$")
 
 
@@ -66,9 +70,19 @@ def session_urls(loop_runs: Iterable[Mapping[str, Any]], ci_runs: Iterable[Mappi
     return list(seen)
 
 
-def due(urls: Iterable[str], cache: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """The URLs to size: not cached, or cached while still open."""
-    return [u for u in urls if u not in cache or str(cache[u].get("state") or "") == "open"]
+def due(urls: Iterable[str], cache: Mapping[str, Mapping[str, Any]], *, now: datetime | None = None) -> list[str]:
+    """The URLs to size: not cached, cached while still open, or left unsized more than :data:`RETRY_AFTER` ago."""
+    now = now or datetime.now(UTC)
+
+    def stale(entry: Mapping[str, Any]) -> bool:
+        try:
+            at = datetime.fromisoformat(str(entry.get("sized_at") or ""))
+        except ValueError:
+            return True
+        return now - (at if at.tzinfo else at.replace(tzinfo=UTC)) >= RETRY_AFTER
+
+    return [u for u in urls if u not in cache or str(cache[u].get("state") or "") == "open"
+            or (str(cache[u].get("state") or "") == "unsized" and stale(cache[u]))]
 
 
 class Refused(LookupError):
@@ -131,7 +145,7 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
     cache = load(out)
     since = now - timedelta(days=DEFAULT_DAYS)
     urls = session_urls(agent_usage.load_loop_runs(out), action_record.load_ci_runs(out), since=since)
-    todo = due(urls, cache)
+    todo = due(urls, cache, now=now)
     heads: dict[str, dict[int, Candidate]] = {}
     sized = failed = in_a_row = 0
     stopped = ""
@@ -151,6 +165,9 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
             failed += 1
             in_a_row += 1
             logger.info("pr sizes: %s not sized: %s", url, exc)
+            if not isinstance((cache.get(url) or {}).get("added"), int):  # an open PR keeps its last size
+                cache[url] = {"state": "unsized", "error": str(exc)[:200],
+                              "sized_at": now.isoformat(timespec="seconds")}
             if in_a_row >= STOP_AFTER:
                 stopped = f"{in_a_row} PRs in a row not sized, the last: {exc}"
                 break

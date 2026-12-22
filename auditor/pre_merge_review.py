@@ -238,6 +238,11 @@ def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapp
         size = diff_size.measure(_gh, repo, number, head, files, heads)
         if size.parent is None:
             return size
+        if size.method != "compare":
+            # the per-file estimate (a compare GitHub wouldn't give or list in full) undercounts a child that
+            # rewrote its parent's lines: the stack wasn't read, so it never waives a review
+            print(f"stacked on #{size.parent}, but its compare wasn't read: counting the whole diff")
+            return whole_size
         if not review_marker(heads[size.parent], _pages(f"repos/{repo}/issues/{size.parent}/comments?per_page=100")):
             print(f"stacked on #{size.parent}, whose head has no review marker: counting the whole diff")
             return whole_size
