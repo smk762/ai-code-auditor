@@ -132,6 +132,15 @@ test.describe("info tips", () => {
     await expect(text).toBeVisible();
     await page.keyboard.press("Tab");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await icon.click(); // kept open
+    await icon.click(); // and closed again: the focus is still on the icon, from the press
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await icon.hover(); // shown for the pointer
+    await expect(text).toBeVisible();
+    await page.mouse.move(0, 0); // so it goes when the pointer does
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 
   test("charts in rows share one table, and the value axes take the same room", async ({ page }) => {

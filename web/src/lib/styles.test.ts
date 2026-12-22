@@ -34,7 +34,9 @@ const ROOTS: Record<string, readonly string[]> = {
 const areaOf = (file: string) => (file.startsWith("ui/") ? file.split("/")[1] ?? "" : file.replace(/\.css$/, ""));
 const owns = (root: string, cls: string) => (root.endsWith("-") ? cls.startsWith(root) : cls === root);
 
-/** The selectors of every style rule in a sheet: comments dropped, `@media` and `@supports` looked into, keyframes not. */
+/** The selectors of every style rule in a sheet: comments dropped, every at-rule that groups style rules looked into
+ *  (`@media`, `@supports`, `@starting-style`, one not yet invented), the ones that hold none (keyframes, a font) not. */
+const NO_RULES = /^@(-\w+-)?(keyframes|font-face|font-feature-values|font-palette-values|property|counter-style|page|position-try|view-transition)\b/;
 export function selectors(text: string): string[] {
   const out: string[] = [];
   const src = text.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -47,8 +49,8 @@ export function selectors(text: string): string[] {
       let depth = 1, close = open + 1;
       for (; close < src.length && depth; close++) depth += src[close] === "{" ? 1 : src[close] === "}" ? -1 : 0;
       at = open + 1;
-      if (/^@(media|supports|layer|container)\b/.test(prelude)) block(close - 1);
-      else if (!prelude.startsWith("@")) out.push(...split(prelude));
+      if (prelude.startsWith("@")) { if (!NO_RULES.test(prelude)) block(close - 1); }
+      else out.push(...split(prelude));
       at = close;
     }
   };
@@ -82,8 +84,8 @@ const sheets = readdirSync(APP, { recursive: true, encoding: "utf8" })
 
 describe("the selector reader", () => {
   it("reads rules inside @media, skips keyframes and comments, and splits only at top-level commas", () => {
-    const css = "/* .no { } */ .a b, .c:is(.d, .e) { x: y } @media (x) { .f { x: y } } @keyframes k { from { x: y } to { x: z } } dialog.g::backdrop { }";
-    expect(selectors(css)).toEqual([".a b", ".c:is(.d, .e)", ".f", "dialog.g::backdrop"]);
+    const css = "/* .no { } */ .a b, .c:is(.d, .e) { x: y } @media (x) { .f { x: y } } @keyframes k { from { x: y } to { x: z } } dialog.g::backdrop { } @starting-style { .h { x: y } } @scope (.i) { .j { x: y } } @font-face { x: y }";
+    expect(selectors(css)).toEqual([".a b", ".c:is(.d, .e)", ".f", "dialog.g::backdrop", ".h", ".j"]);
   });
   it("finds the class a selector starts from", () => {
     expect([".a .b", "dialog.a h2", ':root[data-theme="dark"] .a .b', ":root:not([data-theme=\"light\"]) .a", "td .a", ":is(.a, .b) c", "#a .b"].map(lead))

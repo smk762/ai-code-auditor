@@ -8,7 +8,7 @@ import { Card, FoldCard, Grid, InfoTip, Kpi, PageHead, Severity } from "@/compon
 import { ViewData } from "@/components/ViewData";
 import { divergingBars, dotInterval, rankedBars, stackedBars, timeSeries } from "@/lib/charts";
 import { compact, int, money, pct, SEVERITIES } from "@/lib/format";
-import { css, DIVERGING, diverging, neutral, SEQUENTIAL, series, severity, status, type Token } from "@/lib/palette";
+import { css, DIVERGING, diverging, neutral, packStatus, SEQUENTIAL, series, severity, status, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 
 type Week = { week: string; found: number; fixed: number; gone: number; spend: number; critical: number; high: number; medium: number };
@@ -124,8 +124,8 @@ export function KitPage() {
           <MeterRow name="Requests today" value={640} of={1000} said="640 of 1,000" label="640 of 1,000 requests used" more="Resets at midnight." />
           <MeterRow name="Tokens today" value={null} of={null} said="not read yet" label="Token use was not read" />
           <div className="legend" id="kit-key">
-            <span><i style={{ background: css(series(0)) }} />To do</span>
-            <span><i style={{ background: css(series(1)) }} />In flight<InfoTip term="in_flight" /></span>
+            <span><i style={{ background: css(packStatus("todo")) }} />To do</span>
+            <span><i style={{ background: css(packStatus("in_flight")) }} />In flight<InfoTip term="in_flight" /></span>
           </div>
         </Card>
         <Card title="A table with its downloads" hint="DataTable on the page, and the same columns behind a link.">
