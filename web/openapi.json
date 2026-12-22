@@ -16316,6 +16316,37 @@
         "title": "PrDep",
         "type": "object"
       },
+      "PrFactsProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "problem": {
+            "title": "Problem",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          }
+        },
+        "required": [
+          "repo",
+          "problem",
+          "count"
+        ],
+        "title": "PrFactsProblem",
+        "type": "object"
+      },
       "PrFix": {
         "additionalProperties": false,
         "properties": {
@@ -16551,6 +16582,111 @@
         "title": "PrLink",
         "type": "object"
       },
+      "PrMatched": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "shared_sessions": {
+            "title": "Shared Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions",
+          "shared_sessions"
+        ],
+        "title": "PrMatched",
+        "type": "object"
+      },
+      "PrMean": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "prs"
+        ],
+        "title": "PrMean",
+        "type": "object"
+      },
+      "PrOutside": {
+        "additionalProperties": false,
+        "description": "The PRs of every repo the auditor doesn't cover, in one line and never named.",
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "label",
+          "prs",
+          "shared_usd",
+          "shared_est_usd"
+        ],
+        "title": "PrOutside",
+        "type": "object"
+      },
       "PrReport": {
         "additionalProperties": false,
         "properties": {
@@ -16669,6 +16805,107 @@
         "title": "PrReport",
         "type": "object"
       },
+      "PrSpend": {
+        "additionalProperties": false,
+        "description": "``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them.",
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd"
+        ],
+        "title": "PrSpend",
+        "type": "object"
+      },
+      "PrSpendSessions": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions"
+        ],
+        "title": "PrSpendSessions",
+        "type": "object"
+      },
+      "PrSpendState": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "merged",
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "state",
+          "prs",
+          "shared_usd",
+          "shared_est_usd"
+        ],
+        "title": "PrSpendState",
+        "type": "object"
+      },
       "PrStateCounts": {
         "additionalProperties": false,
         "properties": {
@@ -16716,6 +16953,411 @@
           "cycles"
         ],
         "title": "PrStateCounts",
+        "type": "object"
+      },
+      "PrTokens": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_read": {
+            "title": "Cache Read",
+            "type": "integer"
+          },
+          "cache_write": {
+            "title": "Cache Write",
+            "type": "integer"
+          },
+          "input": {
+            "title": "Input",
+            "type": "integer"
+          },
+          "output": {
+            "title": "Output",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input",
+          "output",
+          "cache_write",
+          "cache_read"
+        ],
+        "title": "PrTokens",
+        "type": "object"
+      },
+      "PrUnmatched": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/PrUnmatchedReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "sessions",
+          "reasons"
+        ],
+        "title": "PrUnmatched",
+        "type": "object"
+      },
+      "PrUnmatchedReason": {
+        "additionalProperties": false,
+        "properties": {
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "reason": {
+            "enum": [
+              "no_pr",
+              "only_linked",
+              "made_elsewhere",
+              "not_logged",
+              "server_job"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "source": {
+            "enum": [
+              "interactive",
+              "loop",
+              "other"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "reason",
+          "source",
+          "why",
+          "sessions"
+        ],
+        "title": "PrUnmatchedReason",
+        "type": "object"
+      },
+      "PrUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "est_usd": {
+            "title": "Est Usd",
+            "type": "number"
+          },
+          "merged_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged At"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "shared_est_usd": {
+            "title": "Shared Est Usd",
+            "type": "number"
+          },
+          "shared_sessions": {
+            "title": "Shared Sessions",
+            "type": "integer"
+          },
+          "shared_usd": {
+            "title": "Shared Usd",
+            "type": "number"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PrSpend"
+            },
+            "propertyNames": {
+              "enum": [
+                "interactive",
+                "loop"
+              ]
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "state": {
+            "enum": [
+              "merged",
+              "open",
+              "closed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/PrTokens"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tokens",
+          "usd",
+          "est_usd",
+          "url",
+          "state",
+          "base",
+          "created_at",
+          "merged_at",
+          "shared_usd",
+          "shared_est_usd",
+          "sessions",
+          "shared_sessions",
+          "sources"
+        ],
+        "title": "PrUsage",
+        "type": "object"
+      },
+      "PrUsageRecords": {
+        "additionalProperties": false,
+        "properties": {
+          "credits_refused": {
+            "title": "Credits Refused",
+            "type": "integer"
+          },
+          "facts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts At"
+          },
+          "facts_problems": {
+            "items": {
+              "$ref": "#/components/schemas/PrFactsProblem"
+            },
+            "title": "Facts Problems",
+            "type": "array"
+          },
+          "in_both_records": {
+            "title": "In Both Records",
+            "type": "integer"
+          },
+          "interactive": {
+            "enum": [
+              "read",
+              "missing",
+              "unreadable"
+            ],
+            "title": "Interactive",
+            "type": "string"
+          },
+          "interactive_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interactive From"
+          },
+          "ledger": {
+            "enum": [
+              "read",
+              "unreadable"
+            ],
+            "title": "Ledger",
+            "type": "string"
+          },
+          "unpriced_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unpriced Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "interactive",
+          "ledger",
+          "interactive_from",
+          "in_both_records",
+          "credits_refused",
+          "unpriced_models",
+          "facts_at",
+          "facts_problems"
+        ],
+        "title": "PrUsageRecords",
+        "type": "object"
+      },
+      "PrUsageReport": {
+        "additionalProperties": false,
+        "properties": {
+          "by_state": {
+            "items": {
+              "$ref": "#/components/schemas/PrSpendState"
+            },
+            "title": "By State",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "matched": {
+            "$ref": "#/components/schemas/PrMatched"
+          },
+          "merged_in_window": {
+            "title": "Merged In Window",
+            "type": "integer"
+          },
+          "merged_without_usage": {
+            "title": "Merged Without Usage",
+            "type": "integer"
+          },
+          "outside": {
+            "$ref": "#/components/schemas/PrOutside"
+          },
+          "per_merged_pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrMean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/PrUsage"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "prs_total": {
+            "title": "Prs Total",
+            "type": "integer"
+          },
+          "records": {
+            "$ref": "#/components/schemas/PrUsageRecords"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/PrSpendSessions"
+          },
+          "unmatched": {
+            "$ref": "#/components/schemas/PrUnmatched"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "since",
+          "until",
+          "rule",
+          "records",
+          "total",
+          "matched",
+          "by_state",
+          "per_merged_pr",
+          "unmatched",
+          "merged_in_window",
+          "merged_without_usage",
+          "outside",
+          "prs_total",
+          "prs"
+        ],
+        "title": "PrUsageReport",
         "type": "object"
       },
       "Precision": {
@@ -30513,6 +31155,52 @@
           }
         },
         "summary": "Get Cost Efficiency Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cost/prs.json": {
+      "get": {
+        "description": "What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the\ninteractive and loop sessions that worked on it, with what no PR accounts for by reason\n(``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the\necosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.\nServes the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:\n``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.",
+        "operationId": "get_cost_prs_json_audit_cost_prs_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrUsageReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cost Prs Json",
         "tags": [
           "ui"
         ]

@@ -273,6 +273,10 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.pr_sizes import refresh_quietly as refresh_pr_sizes
 
     logger.info("pr sizes: %s", refresh_pr_sizes(cfg.output_dir))
+    # What each merged PR cost (#1612): read by nothing that ranks, gates or caps. The API serves it.
+    from auditor.pr_usage import refresh_quietly as refresh_pr_usage
+
+    logger.info("pr usage: %s", refresh_pr_usage(cfg.output_dir))
     from auditor.autonomy import refresh_quietly as refresh_autonomy
     from auditor.comparison_report import refresh_quietly as refresh_comparisons
     from auditor.cost_efficiency import refresh_quietly as refresh_cost
