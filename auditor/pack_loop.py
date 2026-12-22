@@ -157,6 +157,7 @@ from auditor import (
     action_log,
     agent_box,
     agent_tokens,
+    check_runs,
     comparisons,
     dev_moved,
     error_signatures,
@@ -1751,7 +1752,6 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 
 # ── the CI pass: every PR the loop opened, to green or needs-human ───────────
 
-_RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 _JOB_URL = re.compile(r"https://github\.com/([\w-][\w.-]*/[\w-][\w.-]*)/actions/runs/\d+/job/(\d+)")
 _LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
 MAX_JOB_LOGS = 2
@@ -1777,26 +1777,19 @@ def ci_state(view: dict[str, Any]) -> str:
         return state.lower()
     if str(view.get("mergeable") or "").upper() == "CONFLICTING":
         return "conflict"
-    checks = view.get("statusCheckRollup") or []
-    if any(str(c.get("conclusion") or c.get("state") or "").upper() in _RED for c in checks):
+    checks = check_runs.current(view.get("statusCheckRollup"))
+    if any(check_runs.is_red(c) for c in checks):
         return "red"
-    if any(_pending(c) for c in checks):
+    if any(check_runs.pending(c) for c in checks):
         return "pending"
     return "green"
-
-
-def _pending(check: dict[str, Any]) -> bool:
-    """Whether one entry of ``statusCheckRollup`` is still running (or expected and not yet started)."""
-    verdict = str(check.get("conclusion") or check.get("state") or "").upper()
-    return str(check.get("status") or "COMPLETED").upper() != "COMPLETED" or verdict in ("", "PENDING", "EXPECTED")
 
 
 def review_only(view: dict[str, Any]) -> bool:
     """Whether the PR's only red check is the `pre-merge review` status: it waits on a review, not a fix."""
     from auditor.pre_merge_review import STATUS_CONTEXT
 
-    red = [str(c.get("context") or c.get("name") or "") for c in view.get("statusCheckRollup") or []
-           if str(c.get("conclusion") or c.get("state") or "").upper() in _RED]
+    red = [check_runs.label(c) for c in check_runs.current(view.get("statusCheckRollup")) if check_runs.is_red(c)]
     return bool(red) and all(n == STATUS_CONTEXT for n in red)
 
 
@@ -1836,10 +1829,10 @@ def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
     may have none, and wants a rerun."""
     head: list[str] = []
     jobs: dict[str, tuple[str, str, bool]] = {}  # job id → its repo, its name, whether it was only cancelled
-    for c in view.get("statusCheckRollup") or []:
-        outcome = str(c.get("conclusion") or c.get("state") or "").upper()
-        if outcome not in _RED:
+    for c in check_runs.current(view.get("statusCheckRollup")):
+        if not check_runs.is_red(c):
             continue
+        outcome = check_runs.outcome(c)
         url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
         head.append(f"- {name}: {url}")
         if m := _JOB_URL.match(url):
@@ -2113,7 +2106,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 st = ci_state(v)
                 if st == "red" and review_only(v):
                     # the review waits for the other checks: a fix after it moves the head and voids its marker
-                    st = "pending" if any(_pending(c) for c in v.get("statusCheckRollup") or []) else "review"
+                    st = "pending" if any(check_runs.pending(c) for c in v.get("statusCheckRollup") or []) else "review"
                 elif st == "green" and dev_moved.blocks(out, url, str(v.get("headRefOid") or "")):
                     st = "conflict"  # the merge route refused it until dev is merged in
                 states[url] = (st, v)
