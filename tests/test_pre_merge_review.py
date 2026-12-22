@@ -33,6 +33,8 @@ def test_a_small_ordinary_pr_needs_nothing():
     (["auditor/x.py"], 400, "added lines"),
     (["alembic/versions/0042_x.py"], 10, "sensitive"),
     (["auditor/agent_tokens.py"], 10, "merge policy"),
+    (["config/models.yaml"], 10, "merge policy"),  # who may work packs (#1599)
+    (["auditor/model_registry.py"], 10, "merge policy"),
     ([".github/workflows/tests.yml"], 10, "CI workflow"),
 ])
 def test_a_sensitive_or_big_feature_pr_is_red_until_reviewed(paths, additions, why):
