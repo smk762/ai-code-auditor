@@ -945,35 +945,19 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
         logger.warning("batch prefetch: %s is %s, others take over its units: %s", arm.model, reason, why)
         lock.notify_all()
 
-    def share_left(arm: Reviewer) -> bool:
-        """With the lock held: whether the model may make a call now, once what the calls under way cost is known. The
-        share is compared with what calls cost, not with their estimates."""
-        while not stop and review_arms.night_left("xai", LANE) <= 0:
-            if active:
-                lock.wait()
-            else:
-                out(arm, model_outage.EXHAUSTED, "xai's share of the night (spend.finder_night_usd.xai) is used up")
-        return not stop
-
-    def refuse_second(arm: Reviewer) -> str:
-        """Why a unit isn't asked again, or "". Its first call is over, so while it waits it isn't one under way."""
-        nonlocal active, ended
-        with lock:
-            active -= 1
-            ended += 1
-            lock.notify_all()
-            try:
-                return "" if share_left(arm) else night.purse.out[arm.provider][1]
-            finally:
-                active += 1
-
     def call(c: _Candidate) -> outside_models.XaiReview | None:
         """The answer, or None when the model is out before *c* was sent. Each call holds a high estimate while it runs, many
         times what most cost, so a budget is spent only once it refuses a call with no other under way."""
         nonlocal active, ended
         while True:
             with lock:
-                if not share_left(c.arm):
+                while not stop and review_arms.night_left("xai", LANE) <= 0:  # what the calls cost, not their estimates
+                    if active:
+                        lock.wait()
+                    else:
+                        out(c.arm, model_outage.EXHAUSTED,
+                            "xai's share of the night (spend.finder_night_usd.xai) is used up")
+                if stop:
                     return None
                 active += 1
                 before = ended
@@ -982,8 +966,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             try:
                 return outside_models.xai_review(c.arm.model, c.arm.effort, c.unit.repo, c.prompt, lane=LANE,
                                                  note=c.unit.repo, review_key=c.key,
-                                                 readable=lambda text: _grok_answered(text, c.unit),
-                                                 refuse_second=lambda: refuse_second(c.arm))
+                                                 readable=lambda text: _grok_answered(text, c.unit))
             except BudgetExceeded as exc:  # refused here, before it was sent
                 refusal = exc
             finally:

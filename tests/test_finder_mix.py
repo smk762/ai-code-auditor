@@ -953,34 +953,6 @@ def test_a_second_ask_that_fails_leaves_the_unit_failed_and_hands_nothing_over(w
     assert [d["model"] for d in _rows("deals") if d["unit"] == tried["unit"]] == [GROK]
 
 
-@pytest.mark.parametrize("workers", [1, 8])
-def test_no_unit_is_asked_again_once_the_nights_share_is_spent(world, monkeypatch, workers: int) -> None:
-    """Only a unit's first call was held back by the share. Calls that cost several times their estimate spend it here."""
-    share, post = 0.3, world.w.post
-    monkeypatch.setattr(br, "XAI_WORKERS", workers)
-    world.limits({"spend.finder_night_usd.xai": share})
-    spent_at_second: list[float] = []
-
-    def dear(url: str, **kw: Any) -> Any:
-        if "x.ai" in url and len(kw["json"]["messages"]) > 1:
-            spent_at_second.append(get_ledger().spent_by_provider().get("xai", 0.0))
-        resp = post(url, **kw)
-        if "x.ai" in url:
-            resp.body["usage"] = {"prompt_tokens": 1000, "completion_tokens": 20_000, "total_tokens": 21_000}
-        return resp
-
-    monkeypatch.setattr(requests, "post", dear)
-    world.w.grok = lambda req: (EARLY, "stop")
-    stats = world.night()
-    a = stats.arms[GROK]
-    assert a["failed"] == a["sent"] > 0 and a["asked_again"] == len(spent_at_second)
-    if workers == 1:  # in parallel, calls already under way may still pass it: there the night must only end, and add up
-        assert (a["asked_again"], a["sent"], a["delegated"] > 0) == (1, 2, True) and spent_at_second[0] < share
-        assert "share of the night" in a["why"]
-        assert any(s == "failed" and "no second answer: xai's share of the night" in w for s, w in _grok_ends(world))
-    _adds_up(stats)
-
-
 def test_one_review_that_cannot_be_stored_does_not_end_the_night(world, monkeypatch) -> None:
     from auditor.llm_cache import ReviewCache
 
