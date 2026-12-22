@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily interactive Claude Code usage (18:00 local, clear of the nightly runs; a missed run catches up at boot)
+
+[Timer]
+OnCalendar=*-*-* 18:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

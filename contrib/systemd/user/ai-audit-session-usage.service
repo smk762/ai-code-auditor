@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Code Auditor — keep interactive Claude Code sessions' usage before their transcripts are deleted (#1611)
+Documentation=https://github.com/smk762/ai-code-auditor/issues/1611
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# Reads ~/.claude/projects, writes only index/interactive_usage.db (no model call, no network). Exits 1 when a
+# transcript can't be read; what could be read is kept.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit session-usage collect
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=default.target

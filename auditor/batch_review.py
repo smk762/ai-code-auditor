@@ -40,6 +40,7 @@ from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_cache import ReviewCache
 from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json
+from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import PRICES, cost_usd, get_ledger
@@ -74,6 +75,7 @@ class BatchStats:
     units: int = 0
     already_cached: int = 0
     skipped_oversize: int = 0
+    oversize_units: list[str] = field(default_factory=list)  # which: over scan.max_unit_chars, so never reviewed
     candidates: int = 0
     submitted: int = 0
     deferred_for_budget: int = 0
@@ -270,6 +272,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                 seen.add(key)
                 if len(unit.raw_text) > max_chars:
                     stats.skipped_oversize += 1
+                    stats.oversize_units.append(f"{repo.name}:{rel_path(repo.name, unit.file_path)}::{unit.symbol}")
                     continue
                 if resolved in churn:
                     first = prior.get(state_key, now)
