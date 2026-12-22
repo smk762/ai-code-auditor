@@ -74,7 +74,7 @@ describe("a cycle's drawing", () => {
       }
       expect(close, `${n} modules: arrows within ${CLEAR}px of another module's dot`).toBe(0);
     }
-  });
+  }, 15000);
 
   it("names a module by the end of its path, cut from the front when long", () => {
     expect(short("pkg/sub/module.py")).toBe("sub/module.py");

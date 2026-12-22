@@ -104,6 +104,16 @@ def test_a_credential_shorter_than_eight_characters_is_removed(tmp_path, monkeyp
     assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"content": f"pin {own} leaked"}]
 
 
+def test_a_short_credential_does_not_rewrite_a_longer_word(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SHORT_PASSWORD", "pass")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"content": "password=pass and bypass"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [
+        {"content": f"password={own} and bypass"}]
+
+
 def test_a_private_key_in_an_edits_diff_lines_is_removed(tmp_path) -> None:
     body = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{i:02d}" + "Ab3/" * 7 for i in range(6)]
     pem = ["-----BEGIN PRIVATE KEY-----", *body, "-----END PRIVATE KEY-----"]

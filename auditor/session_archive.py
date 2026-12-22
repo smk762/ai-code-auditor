@@ -95,6 +95,15 @@ def _own_secrets() -> list[str]:
     return sorted((v for v in values if v), key=len, reverse=True)
 
 
+def _replace_secret(text: str, secret: str) -> str:
+    """Replace *secret* in *text*. Values shorter than 8 characters match only as a whole token, so a
+    short password does not rewrite ordinary words that happen to contain it."""
+    repl = OWN_SECRET + "\n" * secret.count("\n")
+    if len(secret) >= 8:
+        return text.replace(secret, repl)
+    return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(secret)}(?![A-Za-z0-9_])", repl, text)
+
+
 def _scrub(value: Any, own: list[str], until: float) -> Any:
     """*value* with every string screened, dict keys and the model's thinking included (unlike
     ``secret_screen.screen_request``, whose result must stay valid to send). TimeoutError once ``time.monotonic()``
@@ -105,7 +114,7 @@ def _scrub(value: Any, own: list[str], until: float) -> Any:
         if len(value) > MAX_STRING:
             return f"<not kept: a string of {len(value)} characters>"
         for secret in own:
-            value = value.replace(secret, OWN_SECRET + "\n" * secret.count("\n"))
+            value = _replace_secret(value, secret)
         value = _AGENT_TOKEN.sub(OWN_SECRET, value)
         return secret_screen.screen_text(value, cache=False).text
     if isinstance(value, list):
