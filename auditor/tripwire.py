@@ -13,6 +13,10 @@ it finds a decoy token or the value of one of this process's own secrets (an env
 token, key, secret, password, credential, cookie or auth code, or the password in any env var's URL, such as ``DATABASE_URL``), and blanks it. The endpoint then fails the run with ``tool:
 "tripwire"``, never skipped and never excused by a base-tree comparison, and no pack moves.
 
+An install that ``validate_patch`` runs gets a decoy HOME and TMPDIR of its build's own (:meth:`Tripwire.at`), with
+the same decoys, tokens and hits: what a test process or another build wrote in its HOME is never an install's
+configuration, and an install that prints a decoy fails the run as a test does.
+
 The decoys are files no library reads on its own (not ``~/.netrc`` or ``~/.aws/credentials``, which
 ``requests`` and ``boto3`` would pick up and change a test's behaviour), so only code that goes
 looking finds them. Only what reaches the output is seen: a test that reads a decoy and keeps quiet
@@ -28,7 +32,7 @@ import string
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -106,6 +110,7 @@ class Tripwire:
     home: Path
     needles: dict[str, str]  # text that must never appear in a child's output -> what it is
     hits: list[str] = field(default_factory=list)
+    decoys: dict[str, str] = field(default_factory=dict)  # path under HOME -> the text planted there
 
     @property
     def tmp(self) -> Path:
@@ -114,6 +119,23 @@ class Tripwire:
     @property
     def tripped(self) -> bool:
         return bool(self.hits)
+
+    def plant(self) -> None:
+        """Make ``home`` and ``tmp``, private to this user, and write the decoys."""
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.tmp.mkdir(mode=0o700, exist_ok=True)
+        for rel, text in self.decoys.items():
+            path = self.home / rel
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            path.chmod(0o600)
+
+    def at(self, home: Path) -> Tripwire:
+        """This run's tripwire with a HOME and TMPDIR of their own at *home* (planted): the same decoys, and the
+        same needles and hits, so a token printed anywhere, whichever HOME it was read from, is this run's hit."""
+        own = replace(self, home=home)
+        own.plant()
+        return own
 
     def _hit(self, label: str) -> None:
         if label not in self.hits:
@@ -150,18 +172,16 @@ class Tripwire:
 def arm(home: Path, environ: dict[str, str] | None = None) -> Tripwire:
     """Make the decoy HOME at *home* and the run's TMPDIR beside it (created, private to this user), and the
     run's :class:`Tripwire`."""
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    home.with_name(home.name + "-tmp").mkdir(mode=0o700, exist_ok=True)
     needles: dict[str, str] = {}
+    decoys: dict[str, str] = {}
     for label, (rel, text, token) in _decoys().items():
-        path = home / rel
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        path.chmod(0o600)
+        decoys[rel] = text
         needles[token] = f"the decoy {label}"
     for value, name in host_secrets(environ).items():
         needles.setdefault(value, f"this host's secret ${name}")
-    return Tripwire(home=home, needles=needles)
+    wire = Tripwire(home=home, needles=needles, decoys=decoys)
+    wire.plant()
+    return wire
 
 
 def active() -> Tripwire | None:
