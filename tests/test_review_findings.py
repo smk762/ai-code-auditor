@@ -63,6 +63,8 @@ def test_a_sessions_findings_line_is_read_from_its_result() -> None:
     assert rf.parse(text) == [BUG]
     assert rf.parse("FINDINGS: []\nRESULT: reviewed") == []
     assert rf.parse("RESULT: reviewed 2 findings") is None and rf.parse("FINDINGS: [{\nRESULT: x") is None
+    # nested too deep for the JSON reader, which raises RecursionError and not ValueError: still no failed session
+    assert rf.parse("FINDINGS: " + "[" * 100_000 + "\nRESULT: reviewed") is None
 
 
 def test_a_later_review_is_compared_with_what_an_earlier_head_drew(tmp_path: Path) -> None:
@@ -91,10 +93,14 @@ def test_the_command_prints_a_prs_reviews(tmp_path: Path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)[0]["head"] == A
 
 
-def test_nothing_that_decides_reads_the_review_record() -> None:
+def test_nothing_that_decides_reads_the_review_record(tmp_path: Path) -> None:
     """Information only: the status, merge trust, decide and the merge route don't import it, so a row can't stand in
-    for a review marker."""
+    for a review marker. The pack loop reads every ``.jsonl`` beside it for the PRs its runs opened, and takes none
+    from a review's row."""
+    from auditor import pack_loop
+
     root = Path(__file__).resolve().parents[1] / "auditor"
     readers = sorted(p.name for p in root.rglob("*.py")
                      if "review_findings" in p.read_text(encoding="utf-8") and p.name != "review_findings.py")
     assert readers == ["fix_loop.py", "pack_loop.py"]
+    assert _record(tmp_path, A, [BUG]) and pack_loop._load_prs(tmp_path) == {}

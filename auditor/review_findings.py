@@ -92,7 +92,7 @@ def parse(result: str) -> Any:
         if line.strip().startswith(FINDINGS_PREFIX):
             try:
                 return json.loads(line.strip()[len(FINDINGS_PREFIX):])
-            except ValueError:
+            except (ValueError, RecursionError):  # brackets nested too deep to read are not JSON a row can hold
                 return None
     return None
 
@@ -114,9 +114,11 @@ def record(output_dir: str | Path | None, *, repo: str, pr_url: str, head: str, 
         if output_dir is None or not number or not _SHA.match(head or ""):
             return None
         got = clean(findings)
+        # ``url``, never ``pr_url``: pack_loop._load_prs reads every .jsonl of this directory and follows the
+        # ``pr_url`` of each row as a PR one of its runs opened
         row: dict[str, Any] = {
             "kind": "review", "at": (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds"),
-            "repo": _text(repo, 200), "pr": number, "pr_url": _text(pr_url, 300), "head": head,
+            "repo": _text(repo, 200), "pr": number, "url": _text(pr_url, 300), "head": head,
             "fix_head": fix_head if _SHA.match(fix_head or "") and fix_head != head else "",
             "level": _text(level, 20), "reviewer": _text(reviewer, 80), "source": _text(source, 40),
             "session": _text(session, 80), "marked": marked if isinstance(marked, bool) else None,
@@ -125,7 +127,7 @@ def record(output_dir: str | Path | None, *, repo: str, pr_url: str, head: str, 
         with pr_lease.locked(file):
             append_line(file, json.dumps(row, sort_keys=True))
         return row
-    except (OSError, ValueError, TypeError) as exc:  # see the docstring: information only
+    except (OSError, ValueError, TypeError, RecursionError) as exc:  # see the docstring: information only
         logger.warning("review findings for %s not recorded: %s: %s", pr_url, type(exc).__name__, exc)
         return None
 

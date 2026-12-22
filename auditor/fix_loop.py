@@ -1296,8 +1296,9 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                 _git(wt.root, "commit", "-q", "-m",
                      f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
                      env=_commit_env())
-                _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
+                # read before the push: nothing that can fail stands between the push and ``pushed``
                 fix_head = _git(wt.root, "rev-parse", "HEAD").strip()
+                _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
             pushed = True
             if n["fixed"]:
                 # this session wrote that commit: a second reviewer records it, never the one that made it
