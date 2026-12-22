@@ -209,7 +209,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         return stats
     model = probe.model
     if model not in PRICES:
-        raise ValueError(f"no price for {model}; add it to auditor/spend_ledger.PRICES")
+        raise ValueError(f"no price for {model}; add it to config/models.yaml")
     max_wait_s = max_wait_s or limits.count("scan.batch_max_wait_s")
     max_chars = limits.count("scan.max_unit_chars")
 

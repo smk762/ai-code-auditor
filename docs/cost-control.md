@@ -4,7 +4,7 @@ How paid model calls are priced, capped and recorded. Run any paid command with 
 
 - **Ledger.** Each Anthropic call, each conductor call, and each scan review by an outside provider (OpenAI, xAI, or an
   OpenAI-compatible server off the local network) is recorded with its token counts and priced from a table in
-  `auditor/spend_ledger.py`. A model missing from the table is charged at the dearest known rate. `ai-audit budget` shows it.
+  `config/models.yaml`. A model missing from the table is charged at the dearest known rate. `ai-audit budget` shows it.
 - **Lanes and caps.** Spend is split into lanes, each with a monthly cap, under an overall Anthropic cap and a cap per
   outside provider (xAI, Gemini, OpenAI). Every cap, limit and threshold is in one file, `config/limits.yaml`, with a
   comment per entry; the code defaults are in `auditor/limits.py` (the total $190, `audit` 15, `audit_batch` 100,

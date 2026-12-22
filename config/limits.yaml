@@ -193,7 +193,7 @@ watchdog:
   jump_floor_usd: 10
   # Flag a provider whose spend by the budget month's reset, at its 7-day burn, comes within this % of its cap.
   cap_margin_pct: 10
-  # Days before a PRICE_CHANGES date (auditor/spend_ledger.py) the watchdog starts reminding of the new rate.
+  # Days before a price change's date (config/models.yaml) the watchdog starts reminding of the new rate.
   price_change_notice_days: 14
 
 scan:

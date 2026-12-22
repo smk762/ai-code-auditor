@@ -153,7 +153,7 @@ export function Estimates({ r }: { r: Report }) {
       {!!r.unpriced_models.length && (
         <p className="hint"><b>No price, so no estimate:</b>{" "}
           {r.unpriced_models.map((u, i) => <span key={u.model}>{i > 0 && "; "}<Mono>{u.model}</Mono> ({int(u.items)} items by <Mono>{u.agents.join(", ")}</Mono>)</span>)}.{" "}
-          A rate is added to <Mono>spend_ledger.PRICES</Mono> by a person, never guessed here.</p>
+          A rate is added to <Mono>config/models.yaml</Mono> by a person, never guessed here.</p>
       )}
       <div className="chart-foot">
         <p className="terms">
