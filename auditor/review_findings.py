@@ -9,7 +9,12 @@ severity after the reviewer's re-check, and whether each was fixed, left open or
   and the loop records them.
 * A Claude review session (``pack_loop.REVIEW``) ends with a ``FINDINGS:`` line of JSON, which the loop reads from
   the session's result (:func:`parse`) and records beside the head the worktree stood on before the session.
-* A review a person or an interactive agent runs by hand (house rules §2) records nothing here yet.
+* A review an interactive agent runs by hand (house rules §2) is recorded through ``POST /audit/prs/reviewed``
+  (:mod:`auditor.review_records`, #713), which takes the reviewer from the agent's own token. A person's records
+  nothing here yet.
+
+Each row also names the agent that opened the PR (``author``), where the writer knew it, so who reviewed whom can be
+read from one file (:mod:`auditor.review_records`).
 
 The file is ``pack_loop/review_findings.jsonl`` under the output directory: append-only, on the audit host, never on
 the PR. A finding's words are the model's and may describe a bug that is still there, so no route or export serves
@@ -116,13 +121,14 @@ def parse(result: str) -> Any:
 
 def record(output_dir: str | Path | None, *, repo: str, pr_url: str, head: str, reviewer: str, source: str,
            findings: Any, fix_head: str = "", marked: bool | None = None, session: str = "", level: str = "high",
-           now: datetime | None = None) -> dict[str, Any] | None:
+           author: str = "", now: datetime | None = None) -> dict[str, Any] | None:
     """Append the review of *head* of *pr_url*, and return the row; None when nothing was written.
 
     *findings* is what the reviewer handed over (:func:`clean` checks it); when it can't be used the row still says a
     review of that head ran, with ``findings`` null, which is not the same as a review that found nothing.
     *fix_head* is the commit holding the review's fixes, when it pushed any. *marked* is whether the loop posted the
-    marker for *head* (None where the session posts it itself, so the loop can't say).
+    marker for *head* (None where the session posts it itself, so the loop can't say). *author* is the agent that
+    opened the PR, "" when the writer doesn't know it.
 
     It never raises: the review is done by the time this is called, and a store that can't be written must not
     turn it into a failed session."""
@@ -137,7 +143,8 @@ def record(output_dir: str | Path | None, *, repo: str, pr_url: str, head: str, 
             "kind": "review", "at": (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds"),
             "repo": _text(repo, 200), "pr": number, "url": _text(pr_url, 300), "head": head,
             "fix_head": fix_head if _SHA.match(fix_head or "") and fix_head != head else "",
-            "level": _text(level, 20), "reviewer": _text(reviewer, 80), "source": _text(source, 40),
+            "level": _text(level, 20), "reviewer": _text(reviewer, 80), "author": _text(author, 80),
+            "source": _text(source, 40),
             "session": _text(session, 80), "marked": marked if isinstance(marked, bool) else None,
             "findings": got[0] if got else None, "cut": got[1] if got else 0}
         file = path(output_dir)
@@ -149,18 +156,23 @@ def record(output_dir: str | Path | None, *, repo: str, pr_url: str, head: str, 
         return None
 
 
-def history(output_dir: str | Path, repo: str, pr: int) -> list[dict[str, Any]]:
-    """The recorded reviews of *repo*'s PR *pr*, oldest first. A line that isn't a review row is passed over."""
+def reviews(output_dir: str | Path) -> list[dict[str, Any]]:
+    """Every recorded review, oldest first. A line that isn't a review row is passed over."""
     rows = []
     for line in read_text_lenient(path(output_dir), default="").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(row, dict) and row.get("kind") == "review" and row.get("repo") == repo and row.get("pr") == pr
+        if (isinstance(row, dict) and row.get("kind") == "review" and isinstance(row.get("pr"), int)
                 and _SHA.match(str(row.get("head") or ""))):
             rows.append(row)
     return rows
+
+
+def history(output_dir: str | Path, repo: str, pr: int) -> list[dict[str, Any]]:
+    """The recorded reviews of *repo*'s PR *pr*, oldest first."""
+    return [row for row in reviews(output_dir) if row.get("repo") == repo and row.get("pr") == pr]
 
 
 def _span(lines: str) -> tuple[int, int] | None:

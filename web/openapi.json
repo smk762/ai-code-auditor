@@ -19048,6 +19048,133 @@
         "title": "ReviewPack",
         "type": "object"
       },
+      "ReviewRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Findings"
+          },
+          "fix_head": {
+            "title": "Fix Head",
+            "type": "string"
+          },
+          "fixed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          },
+          "marked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marked"
+          },
+          "outcome": {
+            "enum": [
+              "corrected",
+              "marked",
+              "reviewed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pr": {
+            "title": "Pr",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reviewer": {
+            "title": "Reviewer",
+            "type": "string"
+          },
+          "same_agent": {
+            "title": "Same Agent",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "repo",
+          "pr",
+          "head",
+          "fix_head",
+          "reviewer",
+          "author",
+          "same_agent",
+          "level",
+          "source",
+          "outcome",
+          "marked",
+          "findings",
+          "fixed"
+        ],
+        "title": "ReviewRecord",
+        "type": "object"
+      },
+      "ReviewRecords": {
+        "additionalProperties": false,
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total"
+        ],
+        "title": "ReviewRecords",
+        "type": "object"
+      },
       "Row": {
         "additionalProperties": false,
         "description": "One queued item without its evidence: what ``?index=1`` lists. ``label`` is \"\" until someone gives one.",
@@ -31134,6 +31261,149 @@
           }
         },
         "summary": "Post Pr Intel Refresh",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/reviewed/handoff": {
+      "get": {
+        "description": "The instruction for recording a review of one PR: what a page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the reviewing agent's own token.",
+        "operationId": "get_reviewed_handoff_audit_prs_reviewed_handoff_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pr",
+            "required": true,
+            "schema": {
+              "maximum": 100000000,
+              "minimum": 1,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reviewed Handoff",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/reviews.json": {
+      "get": {
+        "description": "Who reviewed or corrected a PR, newest first: the reviewing agent, the level, the commit it read, the commit\nholding its fixes, and the agent that opened the PR. Counts only, never a finding's words. Read-only, no auth,\nno forge call. Information only: nothing decides by it.",
+        "operationId": "get_review_records_audit_prs_reviews_json_get",
+        "parameters": [
+          {
+            "description": "omit: every repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: every repo",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "0: every PR",
+            "in": "query",
+            "name": "pr",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "0: every PR",
+              "maximum": 100000000,
+              "minimum": 0,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewRecords"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Review Records",
         "tags": [
           "ui"
         ]

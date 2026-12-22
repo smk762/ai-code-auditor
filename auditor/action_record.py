@@ -76,6 +76,8 @@ ActionType = Literal[
     "tag",
     # an agent registering the PR it opened (#1022); the record is information only
     "pr_open",
+    # an agent recording the review it gave a PR (#713); the record is information only
+    "pr_review",
     # an agent taking or dropping the lease on its own blocked PR (auditor/unblock.py), or asking for a cleanup pass
     "unblock",
     # model sessions: a pack-loop session, a CI fix session
@@ -132,6 +134,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
     "POST /audit/autonomy/tag": "tag",
     "POST /audit/prs/opened": "pr_open",
+    "POST /audit/prs/reviewed": "pr_review",
     "POST /audit/pr-body": "pr_open",
     "POST /audit/issue-body": "pr_open",
     "POST /audit/work/unblock/{repo}/{pr}/claim": "unblock",

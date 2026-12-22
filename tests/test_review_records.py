@@ -1,0 +1,292 @@
+"""Who reviewed or corrected a PR (#713): the token's agent, never its own PR, one shape, nothing that decides."""
+from __future__ import annotations
+
+import inspect
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import (
+    action_log,
+    agent_tokens,
+    audit_api,
+    autonomy,
+    opened_prs,
+    review_findings,
+    review_records,
+)
+
+HEAD = "ab" * 20
+FIXES = "cd" * 20
+STRAY = "ef" * 20
+OPUS = "claude-code:claude-opus-5.5"
+GROK = "cursor:grok-4.7"
+SHARED = "shared-" + "t" * 25
+URL = "https://github.com/acme/lantern/pull/7"
+BUG = {"file": "app/x.py", "lines": "3-9", "severity": "HIGH", "status": "fixed", "what": "the words of a finding"}
+MARK = {"author_association": "OWNER", "user": {"login": "o", "type": "User"},
+        "body": f"<!-- pre-merge-review head={HEAD} level=xhigh -->\nreviewed"}
+
+
+def _forge(*, comments: list | None = (), commits: tuple[str, ...] = (HEAD, FIXES)) -> review_records.Forge:
+    return review_records.Forge(url=URL, head=commits[-1], commits=frozenset(commits),
+                                comments=None if comments is None else list(comments))
+
+
+def _token(agent: str, scope: str = "work") -> str:
+    return agent_tokens.add(agent, scope)
+
+
+def _post(client: TestClient, token: str, **body):
+    return client.post("/audit/prs/reviewed", json={"repo": "lantern", "pr": 7, "head": HEAD, **body},
+                       headers={"X-API-Token": token})
+
+
+def _opened(tmp_path: Path, agent: str) -> None:
+    assert opened_prs.register(tmp_path, agent=agent, repo="lantern", pr=7, head=HEAD, pack_backed=False)["recorded"]
+
+
+@pytest.fixture
+def api(client: TestClient, monkeypatch) -> TestClient:
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: _forge())
+    return client
+
+
+# ── the reviewer ─────────────────────────────────────────────────────────────
+
+def test_the_reviewer_is_the_tokens_agent_never_a_field_of_the_request(api: TestClient, tmp_path: Path) -> None:
+    src = inspect.getsource(audit_api.post_reviewed_pr)
+    assert "body.agent" not in src and "body.reviewer" not in src and "body.author" not in src
+    assert "agent=agent" in src and "action_log.agent()" in src
+    _opened(tmp_path, OPUS)
+    tok = _token(GROK)
+    # a body naming someone else, as reviewer or as author, is refused whole: nothing is written under either name
+    for claim in ({"reviewer": OPUS}, {"agent": OPUS}, {"author": GROK}, {"marked": True}):
+        assert _post(api, tok, **claim).status_code == 422, claim
+    assert not review_findings.path(tmp_path).exists()
+
+    saved = _post(api, tok).json()
+    assert saved["recorded"] is True and saved["attribution"]["agent"] == GROK
+    assert (saved["record"]["reviewer"], saved["record"]["author"]) == (GROK, OPUS)
+    row = review_findings.history(tmp_path, "lantern", 7)[0]
+    assert (row["reviewer"], row["author"], row["source"]) == (GROK, OPUS, "route")
+
+
+def test_a_person_or_the_shared_token_cannot_record_as_an_agent(api: TestClient, tmp_path: Path, monkeypatch) -> None:
+    body = {"repo": "lantern", "pr": 7, "head": HEAD}
+    # auth is open and no token is configured: the call names no agent
+    assert api.post("/audit/prs/reviewed", json=body).status_code == 403
+    assert action_log.read()[-1]["detail"]["refusal"] == "no_agent_token"
+
+    called: list[str] = []
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: called.append(repo) or _forge())
+    assert _post(api, SHARED).status_code == 403
+    assert action_log.read()[-1]["detail"]["refusal"] == "shared_token_pr_review"
+    assert _post(api, _token(GROK, "read")).status_code == 403  # a read token writes nothing either
+    assert called == [] and not review_findings.path(tmp_path).exists()
+    assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
+
+
+def test_a_review_of_ones_own_pr_is_refused_and_says_so(api: TestClient, tmp_path: Path) -> None:
+    _opened(tmp_path, "claude-code:claude-opus-5-5")  # an id stored before versions were dotted is the same agent
+    refused = _post(api, _token(OPUS))
+    assert refused.status_code == 409
+    assert "your own PR is not recorded" in refused.json()["detail"] and OPUS in refused.json()["detail"]
+    assert action_log.read()[-1]["detail"]["refusal"] == "self_review"
+    assert not review_findings.path(tmp_path).exists()
+    assert api.get("/audit/prs/reviews.json").json() == {"records": [], "total": 0}
+    # another agent's review of the same PR is kept
+    assert _post(api, _token(GROK)).json()["recorded"] is True
+
+
+def test_the_author_is_the_recorded_one_and_an_unknown_author_is_said(api: TestClient, tmp_path: Path) -> None:
+    tok = _token(GROK)
+    first = _post(api, tok).json()
+    assert first["recorded"] is True and first["record"]["author"] == "" and "could not be checked" in first["note"]
+    # the pack loop's own record of a PR it opened names the author too, and a review of it by that agent is refused
+    d = tmp_path / "pack_loop"
+    (d / "prs.json").write_text(json.dumps({URL: {"repo": "lantern", "model": "claude-opus-5-5"}}), encoding="utf-8")
+    assert review_records.author_of(tmp_path, "lantern", 7) == OPUS
+    assert _post(api, _token(OPUS)).status_code == 409
+    # a registration, where there is one, is the author: the token's agent, before the loop's model
+    _opened(tmp_path, GROK)
+    assert review_records.author_of(tmp_path, "lantern", 7) == GROK and _post(api, tok).status_code == 409
+
+
+# ── the record ───────────────────────────────────────────────────────────────
+
+def test_a_loop_review_and_a_recorded_one_land_in_one_shape(api: TestClient, tmp_path: Path, monkeypatch) -> None:
+    """The fix loop's row, the pack loop's and the route's are read by one function into one set of keys."""
+    review_findings.record(tmp_path, repo="lantern", pr_url=URL, head=HEAD, reviewer="fix-loop:grok-4.7",
+                           source="fix-loop", findings=[{**BUG, "status": "left", "severity": "LOW"}], marked=True,
+                           author="fix-loop:grok-4.7")
+    review_findings.record(tmp_path, repo="lantern", pr_url=URL, head=HEAD, reviewer=OPUS, source="pack-loop",
+                           findings=None, author=OPUS)
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: _forge(comments=[MARK]))
+    _opened(tmp_path, OPUS)
+    saved = _post(api, _token(GROK), fix_head=FIXES, findings=[BUG, {**BUG, "status": "open"}]).json()
+    assert saved["recorded"] is True, saved
+
+    rows = review_findings.history(tmp_path, "lantern", 7)
+    assert len({frozenset(r) for r in rows}) == 1 and [r["source"] for r in rows] == ["fix-loop", "pack-loop", "route"]
+    got = api.get("/audit/prs/reviews.json", params={"repo": "lantern", "pr": 7}).json()
+    assert got["total"] == 3 and len({frozenset(r) for r in got["records"]}) == 1
+    by = {r["source"]: r for r in got["records"]}
+    # the loops' review pass runs as the author's own agent in another session: kept, and shown for what it is
+    assert (by["fix-loop"]["outcome"], by["fix-loop"]["same_agent"], by["fix-loop"]["findings"]) == ("marked", True, 1)
+    assert (by["pack-loop"]["outcome"], by["pack-loop"]["marked"], by["pack-loop"]["findings"]) == (
+        "reviewed", None, None)
+    route = by["route"]
+    assert (route["outcome"], route["fix_head"], route["same_agent"]) == ("corrected", FIXES, False)
+    assert (route["findings"], route["fixed"], route["reviewer"], route["author"]) == (2, 1, GROK, OPUS)
+    # whether the head is marked, and at what level, is the forge's: the body can't say either
+    assert (route["marked"], route["level"]) == (True, "xhigh")
+    # the list never serves a reviewer's words about a finding
+    assert "words of a finding" not in json.dumps(got)
+
+
+def test_the_commits_are_the_prs_and_the_same_review_is_kept_once(api: TestClient, tmp_path: Path,
+                                                                 monkeypatch) -> None:
+    tok = _token(GROK)
+    assert _post(api, tok, head=STRAY).status_code == 422
+    assert _post(api, tok, fix_head=STRAY).status_code == 422
+    assert _post(api, tok, fix_head=HEAD).status_code == 422  # the commit it read holds no fixes of its own
+    assert _post(api, tok, findings=[{"file": "a.py", "severity": "AWFUL", "status": "open"}]).status_code == 422
+    assert action_log.read()[-1]["detail"]["refusal"] == "bad_findings"
+    assert not review_findings.path(tmp_path).exists()
+
+    # comments that could not all be read: the marker is not known, which is not "not marked"
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: _forge(comments=None))
+    first = _post(api, tok).json()
+    assert first["recorded"] is True and first["record"]["marked"] is None and first["record"]["level"] == "high"
+    again = _post(api, tok).json()
+    assert again["recorded"] is False and again["note"] and again["record"]["at"] == first["record"]["at"]
+    assert len(review_findings.history(tmp_path, "lantern", 7)) == 1
+    # a marker a contributor posted, or one quoted in a reply, marks nothing
+    untrusted = {**MARK, "author_association": "CONTRIBUTOR"}
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: _forge(comments=[untrusted]))
+    assert _post(api, _token(OPUS)).json()["record"]["marked"] is False
+
+
+def test_a_pr_the_forge_does_not_confirm_is_not_recorded(api: TestClient, tmp_path: Path, monkeypatch) -> None:
+    tok = _token(GROK)
+    for exc, status in ((LookupError("no pull request acme/lantern#7"), 404), (ValueError("the PR is closed"), 422),
+                        (review_records.Unavailable("GitHub HTTP 503"), 503)):
+        def fail(repo: str, number: int, exc: Exception = exc):
+            raise exc
+
+        monkeypatch.setattr(review_records, "lookup", fail)
+        assert _post(api, tok).status_code == status
+    assert not review_findings.path(tmp_path).exists()
+
+
+def test_the_forge_is_read_for_the_head_the_commits_and_the_marker(monkeypatch) -> None:
+    pages: list[str] = []
+
+    class Hub:
+        def __init__(self, token: str) -> None:
+            pass
+
+        def _call(self, method: str, path: str):
+            pages.append(path)
+            if "/comments" in path:
+                return [MARK] * (100 if path.endswith("page=1") else 1)
+            return {"state": "open", "base": {"ref": "dev"}, "head": {"sha": FIXES}}
+
+        def _pr_commits(self, slug: str, number: int) -> list:
+            return [{"sha": HEAD}, {"sha": FIXES}]
+
+    monkeypatch.setattr("auditor.github_auth.github_token", lambda: "t")
+    monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", Hub)
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "acme/lantern")
+    got = review_records.lookup("lantern", 7)
+    assert (got.url, got.head, got.commits) == (URL, FIXES, frozenset({HEAD, FIXES}))
+    assert got.comments is not None and len(got.comments) == 101 and len(pages) == 3
+    monkeypatch.setattr(review_records, "COMMENT_PAGES", 1)  # more comments than are read: not known
+    assert review_records.lookup("lantern", 7).comments is None
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "")
+    with pytest.raises(LookupError):
+        review_records.lookup("lantern", 7)
+
+
+def test_the_loops_write_the_prs_author_into_the_row() -> None:
+    from auditor import fix_loop, pack_loop
+
+    assert pack_loop.pr_author({"author": GROK, "model": "claude-opus-5-5"}) == GROK
+    assert pack_loop.pr_author({"model": "claude-opus-5-5"}) == OPUS
+    assert "author=pr_author(p)" in inspect.getsource(pack_loop.fix_pr)
+    assert inspect.getsource(pack_loop.fix_pr).count("pr_author(p)") == 2  # its own row, and the fix loop's
+    assert "author=author" in inspect.getsource(fix_loop.run_review)
+
+
+def test_a_page_copies_a_line_that_fetches_the_instruction(api: TestClient) -> None:
+    got = api.get("/audit/prs/reviewed/handoff", params={"repo": "lantern", "pr": 7}).json()
+    assert got["instruction"].startswith("Fetch your instructions")
+    assert "/audit/prs/reviewed/handoff?repo=lantern&pr=7&format=text" in got["instruction"]
+    text = api.get("/audit/prs/reviewed/handoff", params={"repo": "lantern", "pr": 7, "format": "text"}).text
+    assert text == got["prompt"] and "/audit/prs/reviewed" in text and "AI_AUDIT_AGENT_TOKEN" in text
+    assert "does not change merge trust" in text
+    assert api.get("/audit/prs/reviewed/handoff", params={"repo": "nope/../x", "pr": 7}).status_code == 422
+
+
+# ── information only ─────────────────────────────────────────────────────────
+
+FIX = ("diff --git a/app/x.py b/app/x.py\nindex 1111111..2222222 100644\n--- a/app/x.py\n+++ b/app/x.py\n"
+       "@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n")
+
+
+def test_the_merge_decision_is_the_same_with_and_without_review_records(client: TestClient, tmp_path: Path,
+                                                                        monkeypatch) -> None:
+    """A fixture PR's decide answer and its merge-trust credit, before any record and after records of every kind."""
+    from auditor import merge_trust
+
+    cfg = autonomy.Config(**{**autonomy.load_config().__dict__, "ceiling": "merge"})
+    monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("auditor.merge_trust.fetch_pr", lambda repo, n: {
+        "title": "Fix x", "draft": False, "head": HEAD, "diff": FIX,
+        "messages": [f"Fix x\n\nPack: pack-demo-1\nClass: style\nAgent: {OPUS}"]})
+    assert merge_trust.record(tmp_path, repo="demo", patch=FIX, agent=OPUS, base_sha="0123456789abcdef",
+                              packs=[{"id": "pack-demo-1", "class": ""}])
+    (tmp_path / autonomy.STATE_NAME).write_text(json.dumps({"units": {
+        autonomy.unit_key(OPUS, t): {"rank": "merge", "reason": "test"} for t in ("LOW", "MEDIUM", "HIGH")}}))
+
+    def ask() -> dict:
+        return client.get("/audit/autonomy/decide", params={"repo": "demo", "pr": 7}).json()
+
+    def trust() -> str:
+        return next(tmp_path.rglob(merge_trust.RECORD_NAME)).read_text(encoding="utf-8")
+
+    before, state, runs = ask(), (tmp_path / autonomy.STATE_NAME).read_text(), trust()
+    assert before["may_merge"] is True and before["derived"]["agent"] == OPUS, before
+
+    monkeypatch.setattr(review_records, "lookup", lambda repo, number: review_records.Forge(
+        url="https://github.com/acme/demo/pull/7", head=FIXES, commits=frozenset({HEAD, FIXES}), comments=[MARK]))
+    opened_prs.register(tmp_path, agent=OPUS, repo="demo", pr=7, head=HEAD, pack_backed=True)
+    post = {"repo": "demo", "pr": 7, "head": HEAD}
+    hdr = {"X-API-Token": _token(GROK)}
+    assert client.post("/audit/prs/reviewed", json={**post, "findings": [BUG]}, headers=hdr).json()["recorded"]
+    assert client.post("/audit/prs/reviewed", json={**post, "fix_head": FIXES, "findings": [{**BUG, "status": "open"}]},
+                       headers=hdr).json()["record"]["outcome"] == "corrected"
+    assert client.post("/audit/prs/reviewed", json=post, headers={"X-API-Token": _token(OPUS)}).status_code == 409
+    review_findings.record(tmp_path, repo="demo", pr_url="https://github.com/acme/demo/pull/7", head=HEAD,
+                           reviewer=OPUS, source="pack-loop", findings=[BUG], author=OPUS)
+    assert client.get("/audit/prs/reviews.json", params={"repo": "demo"}).json()["total"] == 3
+
+    assert ask() == before
+    assert (tmp_path / autonomy.STATE_NAME).read_text() == state and trust() == runs
+
+
+def test_nothing_that_decides_reads_a_review_record() -> None:
+    """These modules are what the status, decide, merge, grants and the trust metrics run."""
+    root = Path(review_records.__file__).parent
+    banned = ("review_records", "review_findings", "prs/reviewed", "prs/reviews")
+    for name in ("pre_merge_review.py", "merge_trust.py", "server_merge.py", "autonomy.py", "trust_metrics.py",
+                 "merge_grants.py", "tag_grants.py", "merge_bot.py", "merge_credit.py", "trust_policy.py"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert not any(b in text for b in banned), name
+    readers = sorted(p.name for p in root.rglob("*.py") if "review_records" in p.read_text(encoding="utf-8")
+                     and p.name != "review_records.py")
+    assert readers == ["audit_api.py", "prs.py", "prs.py", "review_findings.py"]
