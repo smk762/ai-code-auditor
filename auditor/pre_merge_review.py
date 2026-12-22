@@ -20,6 +20,11 @@ CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` co
 :func:`check`. It reminds and records; it can't prove a review ran: anyone who may comment as a collaborator can
 post the marker (INVARIANTS.md). A marker quoted, fenced or buried in the comment is not that author's review
 and does not count.
+
+The review tool reports at most a set number of findings. A review that hit that cap says how many it left out, in
+the marker comment's summary (:data:`CAP_RE`), and the status repeats it (:func:`cap_dropped`), so a capped review
+isn't read as a clean one (#1451). The count is the reviewer's word, like the marker: it changes the status's text,
+never its state.
 """
 from __future__ import annotations
 
@@ -42,6 +47,9 @@ MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
 MARKER_RE = re.compile(
     r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
 )
+# What the marker comment's summary says the review's cap on findings left out: a count, or ``unknown`` when the
+# review said it cut findings without saying how many (house rules §2, ``pack_loop.REVIEW``).
+CAP_RE = re.compile(r"dropped by the review's cap:[ \t]*(\d+|unknown)\b")
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # The App logins (``<app-slug>[bot]``, comma-separated) whose markers count, beside the merge identity (#1049). CI
 # sets it from the repo variable of the same name, since it has no merge credential to read the identity from.
@@ -173,20 +181,34 @@ def ignored_markers(head: str, comments: Iterable[Mapping[str, Any]]) -> list[st
     return out
 
 
+def _marking_comment(head: str, comments: Iterable[Mapping[str, Any]]) -> tuple[str, str]:
+    """The level and the body of the newest trusted review marker naming *head*, or two empty strings."""
+    level, body = "", ""
+    for c in comments:
+        if not _author_may_mark(c):
+            continue
+        text = str(c.get("body") or "")
+        m = MARKER_RE.search(text)
+        if m and m.group(1) == head:
+            level, body = m.group(2), text
+    return level, body
+
+
 def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     """The level of the newest trusted review marker naming *head*, or "".
 
     The marker is checked against the comment that carries it, before that head counts as reviewed: the
     comment's own author must be trusted (or one of the auditor's Apps), and the marker must be that comment's own
     first line, not text quoted or buried in it."""
-    level = ""
-    for c in comments:
-        if not _author_may_mark(c):
-            continue
-        m = MARKER_RE.search(str(c.get("body") or ""))
-        if m and m.group(1) == head:
-            level = m.group(2)
-    return level
+    return _marking_comment(head, comments)[0]
+
+
+def cap_dropped(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
+    """How many findings the review of *head* left out at its cap, as the comment that marks it says: a count,
+    ``unknown``, or "" when it names none (or 0). Lines the comment quotes (``>``) are someone else's words."""
+    own = "\n".join(ln for ln in _marking_comment(head, comments)[1].splitlines() if not ln.lstrip().startswith(">"))
+    m = CAP_RE.search(own)
+    return "" if not m or (m.group(1).isdigit() and int(m.group(1)) == 0) else m.group(1)
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
@@ -199,8 +221,11 @@ def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mappin
                      min_lines=min_lines)
     if not why:
         return Result("success", "not needed: not a sensitive or big feature PR into dev")
+    comments = list(comments)
     if level := review_marker(head, comments):
-        return Result("success", f"reviewed at {level} on {head[:12]} ({why})"[:140])
+        # before the reason, which may be long: the 140-character cut must never take the cap's count
+        cut = f", its cap dropped {n} finding(s)" if (n := cap_dropped(head, comments)) else ""
+        return Result("success", f"reviewed at {level} on {head[:12]}{cut} ({why})"[:140])
     return Result("failure", f"needs /code-review high --fix on {head[:12]}, then the marker comment ({why})"[:140])
 
 

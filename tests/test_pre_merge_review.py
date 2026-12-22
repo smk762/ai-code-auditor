@@ -246,3 +246,48 @@ def test_an_ignored_app_marker_is_named(monkeypatch):
     assert pmr.ignored_markers(HEAD, [app, other, _marker(level="high")]) == ["argusauditagent[bot]"]
     monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]")
     assert pmr.ignored_markers(HEAD, [app]) == []
+
+
+# ── what the review's cap dropped (#1451) ────────────────────────────────────
+
+def _capped(tail, sha=HEAD, assoc="OWNER"):
+    return {"author_association": assoc, "body": pmr.MARKER.format(sha=sha, level="high")
+            + f"\nPre-merge review: 20 findings; left for the nightly scan: 4 LOW; not real: 2{tail}"}
+
+
+@pytest.mark.parametrize("tail,said", [
+    ("; dropped by the review's cap: 7.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review's cap: unknown.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: 0.", ""),
+    (".", ""),
+])
+def test_the_status_says_what_the_reviews_cap_dropped(tail, said):
+    """A capped review isn't read as a clean one: the count is in the status. It never changes the state."""
+    r = pmr.check(_pr(additions=900), ["a.py"], [_capped(tail)], min_lines=400)
+    assert r.ok and ("cap dropped" in r.description) == bool(said) and said in r.description
+    assert r.description.startswith(f"reviewed at high on {HEAD[:12]}")
+
+
+def test_the_caps_count_survives_the_description_cut_and_comes_only_from_the_marking_comment():
+    tail = "; dropped by the review's cap: 12."
+    long = pmr.check(_pr(additions=10), ["x" * 300 + "/auth.py"], [_capped(tail)], min_lines=400)
+    assert long.ok and len(long.description) <= 140 and "its cap dropped 12 finding(s)" in long.description
+    pr = _pr(additions=900)
+    # an earlier head's review, an outsider's comment and a line the reviewer quotes say nothing about this review
+    others = [_capped(tail, sha="b" * 40), _capped(tail, assoc="NONE"),
+              {"author_association": "OWNER", "body": "dropped by the review's cap: 9"}]
+    quoted = {"author_association": "OWNER", "body": pmr.MARKER.format(sha=HEAD, level="high")
+              + "\nPre-merge review: 1 findings.\n> dropped by the review's cap: 9"}
+    assert "cap dropped" not in pmr.check(pr, ["a.py"], [*others, _capped(".")], min_lines=400).description
+    assert "cap dropped" not in pmr.check(pr, ["a.py"], [quoted], min_lines=400).description
+    # and it marks nothing: a count with no marker for this head leaves the PR red
+    assert not pmr.check(pr, ["a.py"], others, min_lines=400).ok
+
+
+def test_the_reviewers_instructions_ask_for_the_caps_count_in_the_form_the_status_reads():
+    from auditor import pack_loop
+
+    line = "; dropped by the review's cap: <n>."
+    assert line in " ".join((ROOT / "auditor/house_rules.md").read_text().split())
+    assert line in " ".join(pack_loop.REVIEW.split())
+    assert pmr.CAP_RE.search(line.replace("<n>", "3")).group(1) == "3"

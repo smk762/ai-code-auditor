@@ -331,6 +331,9 @@ head before it merges (it touches a sensitive path, the merge policy or the work
    own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
    gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
    Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
+   The review reports at most a set number of findings. If its report says it left some out, end that line with
+   `; dropped by the review's cap: <n>.` (`unknown` for a number it doesn't give): a capped review must not read
+   as a clean one.
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard

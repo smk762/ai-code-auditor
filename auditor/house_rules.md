@@ -65,6 +65,10 @@ gh pr comment <pr> --body "<!-- pre-merge-review head=$(git rev-parse HEAD) leve
 Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
 ```
 
+The review reports at most a set number of findings. If its report says it left some out, end the comment's line
+with `; dropped by the review's cap: <n>.` (`unknown` for a number it doesn't give), so a capped review isn't read as
+a clean one. The status repeats it.
+
 A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
 `validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
 
