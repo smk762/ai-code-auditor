@@ -308,10 +308,13 @@ def test_redact_fails_closed_on_non_string_input(bad: Any) -> None:
     assert secret_screen.redact("") == ""
 
 
-def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys() -> None:
+def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
     tok = "ghp_1234567890abcdef1234567890abcdef1234"
-    record = {"note": {"diff": f"leaked {tok}", tok: "val"}}
-    screened, _ = secret_screen.screen_stored(record)
+    record = {"note": {"diff": f"leaked {tok}", tok: f"val {tok}"}}
+    screened, _ = secret_screen.screen_stored(record, where="t")
     assert tok not in str(screened)
-    prose_rec, _ = secret_screen.screen_stored({"diff": f"leaked {tok}"}, prose=True)
+    assert tok not in caplog.text
+    prose_rec, _ = secret_screen.screen_stored({"diff": f"leaked {tok}", tok: f"val {tok}"}, where="t", prose=True)
     assert tok not in str(prose_rec)
+    assert tok not in caplog.text

@@ -1042,6 +1042,7 @@ def check_test_command(tree: Tree, ctx: Ctx) -> Result:
 _PYTHON_EXE_RE = re.compile(r"^(?:.*/)?python(?:3(?:\.\d+)?)?$")
 _SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_SEP = frozenset({"&&", "||", ";", "|", "&"})
+_SHELL_PREFIX = frozenset({"env", "exec", "then", "else", "do", "elif", "!", "time", "command"})
 
 
 def _is_suite_rules_script(arg: str) -> bool:
@@ -1073,7 +1074,7 @@ def _runs_suite_rules_check(cmd: str) -> bool:
                 segments[-1].append(tok)
         for seg in segments:
             i = 0
-            while i < len(seg) and (_SHELL_ASSIGN_RE.match(seg[i]) or seg[i] in {"env", "exec"}):
+            while i < len(seg) and (_SHELL_ASSIGN_RE.match(seg[i]) or seg[i] in _SHELL_PREFIX):
                 i += 1
             if i >= len(seg):
                 continue
@@ -1092,7 +1093,7 @@ def _runs_suite_rules_check(cmd: str) -> bool:
             if _PYTHON_EXE_RE.match(exe):
                 j = 0
                 while j < len(rest) and rest[j].startswith("-"):
-                    if rest[j] in {"-c", "-m"}:
+                    if rest[j] == "-" or rest[j].startswith(("-c", "-m")):
                         j = len(rest)
                         break
                     if rest[j] in {"-W", "-X"}:

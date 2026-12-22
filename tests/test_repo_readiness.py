@@ -921,6 +921,8 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
             "      - run: |\n"
             "          # python3 .argus-ci/suite-rules/check.py check --root .\n"
             "          echo 'suite-rules/check.py'\n"
+            "          python3 -c'pass' .argus-ci/suite-rules/check.py\n"
+            "          python3 - .argus-ci/suite-rules/check.py\n"
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(comment_only), ctx()).status == rr.FAIL
@@ -932,3 +934,11 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(real_exec), ctx()).status == rr.PASS
+
+    inline_if = {
+        ".github/workflows/ci.yml": (
+            "on: [push]\njobs:\n  j:\n    steps:\n"
+            "      - run: if [ -f .argus-ci/suite-rules/check.py ]; then python3 .argus-ci/suite-rules/check.py; fi\n"
+        ),
+    }
+    assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS
