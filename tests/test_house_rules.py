@@ -27,6 +27,7 @@ def test_the_pr_step_points_every_surface_at_the_house_rules() -> None:
 
     assert "/audit/house-rules" in trailers.PR_STEP and "/audit/autonomy/decide" in trailers.PR_STEP
     assert "route.would_merge" in trailers.PR_STEP and "never any other way" in trailers.PR_STEP
+    assert "/audit/autonomy/merge" in trailers.PR_STEP and "merge_pr" in trailers.PR_STEP
 
 
 def _flat(text: str) -> str:

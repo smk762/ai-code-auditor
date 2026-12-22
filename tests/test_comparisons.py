@@ -351,7 +351,7 @@ def test_a_forced_session_on_an_arms_pack_is_shown_never_counted(tmp_path, set_c
     forced = {"comparison": None, "tier": "forced", "route_why": "--model", "after": "resolved"}
     _write(tmp_path, [_session(p, pack_loop.HAIKU, **forced) for p in mine]
            + [_session(mine[0], pack_loop.HAIKU, **forced),  # the same pack forced twice: one pack, two sessions
-              _session(theirs[0], pack_loop.HAIKU, **forced), _session(mine[1], pack_loop.SONNET, **forced)],
+              _session(theirs[0], pack_loop.HAIKU, **forced), _session(mine[1], "claude-sonnet-5-5", **forced)],
            [_credit(p, HAIKU_AGENT) for p in mine])
     rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
     (c,) = rep["comparisons"]
@@ -442,7 +442,7 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
     set_comparisons(TRIAL_ONLY)
     mine = _packs_of(SONNET_AGENT, 3)
     _index(tmp_path, [_e(p, status="resolved") for p in mine])
-    _write(tmp_path, [_session(p, pack_loop.SONNET, after="resolved") for p in mine],
+    _write(tmp_path, [_session(p, "claude-sonnet-5-5", after="resolved") for p in mine],
            [_credit(p, SONNET_AGENT) for p in mine])
     pr = lambda url, pid, **kw: {"url": url, "attribution": "verified", "merged_at": "2026-11-20T00:00:00+00:00",
                                  "pack_tiers": {pid: "LOW"}, **kw}

@@ -11,6 +11,7 @@ from auditor.api_models.spend import (
     CostReport,
     Forecast,
     GoogleUsage,
+    PlanWindows,
     SavingsHistory,
     SavingsReport,
     UsageBudget,
@@ -63,6 +64,16 @@ def get_usage_google() -> JSONResponse:
     """What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last
     read them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing."""
     from auditor.provider_usage import report
+
+    return JSONResponse(report())
+
+
+@router.get("/audit/usage/windows.json", responses=answers(PlanWindows))
+def get_usage_windows() -> JSONResponse:
+    """Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the
+    recent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,
+    or why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything."""
+    from auditor.usage_windows import report
 
     return JSONResponse(report())
 

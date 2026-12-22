@@ -2000,6 +2000,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/usage/windows.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Windows
+         * @description Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the
+         *     recent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,
+         *     or why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything.
+         */
+        get: operations["get_usage_windows_audit_usage_windows_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/wiki": {
         parameters: {
             query?: never;
@@ -6246,6 +6268,16 @@ export interface components {
              */
             tier: "LOW" | "MEDIUM" | "HIGH";
         };
+        /** NoProjection */
+        NoProjection: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "no_reading" | "not_reported" | "reset_since_reading" | "stale" | "no_reset_time" | "too_few_readings" | "span_too_short" | "spent";
+            /** Text */
+            text: string;
+        };
         /** NotCounted */
         NotCounted: {
             /** Packs */
@@ -6732,6 +6764,49 @@ export interface components {
             unblocks: string[];
             /** Url */
             url: string;
+        };
+        /**
+         * PlanWindow
+         * @description A figure that was never read, or that a reset has made meaningless, is null, never 0.
+         */
+        PlanWindow: {
+            /** Group */
+            group: string;
+            /** Left Pct */
+            left_pct: number | null;
+            no_projection: components["schemas"]["NoProjection"] | null;
+            projection: components["schemas"]["WindowProjection"] | null;
+            /** Provider */
+            provider: string;
+            reading: components["schemas"]["WindowReading"] | null;
+            recent: components["schemas"]["WindowRecent"] | null;
+            /** Resets At */
+            resets_at: string | null;
+            /** Resets In Hours */
+            resets_in_hours: number | null;
+            so_far: components["schemas"]["WindowSoFar"] | null;
+            /** Stale */
+            stale: boolean;
+            /** Summary */
+            summary: string;
+            /** Used Pct */
+            used_pct: number | null;
+            /** Verdict */
+            verdict: ("spare" | "on_track" | "running_out" | "spent") | null;
+            /** Window */
+            window: string;
+            /** Window Hours */
+            window_hours: number | null;
+            /** Window Left Pct */
+            window_left_pct: number | null;
+        };
+        /** PlanWindows */
+        PlanWindows: {
+            /** Generated At */
+            generated_at: string;
+            rules: components["schemas"]["WindowRules"];
+            /** Windows */
+            windows: components["schemas"]["PlanWindow"][];
         };
         /** PolicyMerge */
         PolicyMerge: {
@@ -10141,6 +10216,107 @@ export interface components {
             /** Query */
             query: string;
         };
+        /**
+         * WindowProjection
+         * @description The recent rate carried from the last reading to the reset.
+         */
+        WindowProjection: {
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "recent";
+            /** Hours To Reset */
+            hours_to_reset: number;
+            /** Projected Used Pct */
+            projected_used_pct: number;
+            /** Runs Out At */
+            runs_out_at: string | null;
+            /** Runs Out Hours Before Reset */
+            runs_out_hours_before_reset: number | null;
+            /** Spare Pct */
+            spare_pct: number;
+            /** Use All Pct Per Hour */
+            use_all_pct_per_hour: number;
+        };
+        /** WindowReading */
+        WindowReading: {
+            /** Age Minutes */
+            age_minutes: number;
+            /** Note */
+            note: string;
+            /** Read At */
+            read_at: string;
+            /** Resets At */
+            resets_at: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "collector" | "person";
+            /** Used Pct */
+            used_pct: number | null;
+        };
+        /**
+         * WindowRecent
+         * @description The rate between the first and last reading of the period, and what it was worked out from. ``pct_per_hour``
+         *     is null, with ``reason``, below ``min_readings`` readings or ``min_span_hours`` between them.
+         */
+        WindowRecent: {
+            /** Min Readings */
+            min_readings: number;
+            /** Min Span Hours */
+            min_span_hours: number;
+            /** Pct Per Hour */
+            pct_per_hour: number | null;
+            /** Period Hours */
+            period_hours: number;
+            /** Readings */
+            readings: number;
+            /** Reason */
+            reason: string | null;
+            /** Since */
+            since: string;
+            /** Span Hours */
+            span_hours: number;
+            /** Until */
+            until: string;
+            /** Used From Pct */
+            used_from_pct: number;
+            /** Used To Pct */
+            used_to_pct: number;
+        };
+        /** WindowRules */
+        WindowRules: {
+            /** Min Readings */
+            min_readings: number;
+            /** Min Span Hours */
+            min_span_hours: number;
+            /** Min Span Share */
+            min_span_share: number;
+            /** Recent Hours */
+            recent_hours: number;
+            /** Spare Below Pct */
+            spare_below_pct: number;
+            /** Stale After Minutes */
+            stale_after_minutes: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * WindowSoFar
+         * @description Used % per hour since the window began (its reset time minus its length), up to the reading.
+         */
+        WindowSoFar: {
+            /** Elapsed Hours */
+            elapsed_hours: number;
+            /** Pct Per Hour */
+            pct_per_hour: number | null;
+            /** Reason */
+            reason: string | null;
+            /** Started At */
+            started_at: string;
+        };
         /** WorkHistory */
         WorkHistory: {
             /** Backlog */
@@ -13509,6 +13685,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_usage_windows_audit_usage_windows_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanWindows"];
                 };
             };
         };

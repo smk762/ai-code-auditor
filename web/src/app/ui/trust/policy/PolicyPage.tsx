@@ -1,7 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import { AppLink } from "@/components/AppLink";
-import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Card, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { pct1 } from "../fmt";
@@ -34,13 +34,13 @@ function Defines({ of: d }: { of: Rules["defines"] }) {
       <p className="hint">{d.unit.text} {src(d.unit)}</p>
       <h3>Risk tiers and N</h3>
       <p className="hint">A PR counts toward the harm run in the highest tier among the packs it resolved; each pack counts toward effectiveness in its own tier. N is the harm run that merge needs in the tier; T is the effectiveness tolerance.</p>
-      <Table heads={["Tier", "Pack severities", { num: "N" }, { num: "T" }, "What it shows", "Source"]} rows={d.tiers} empty="none"
+      <Table heads={[{ label: "Tier", term: "tier" }, { label: "Pack severities", term: "severity" }, { label: "N", num: true, term: "run_asked" }, { label: "T", num: true, term: "tolerance" }, "What it shows", "Source"]} rows={d.tiers} empty="none"
         cells={(r) => [<Code key="">{r.tier}</Code>, <List key="" of={r.severities} />, int(r.n), pct1(r.tolerance), r.meaning, src(r)]} />
-      <h3>Harm: a run, broken by one event</h3>
+      <h3>Harm: a run, broken by one event<InfoTip term="harm_run" /></h3>
       <InForce rows={d.harm} />
-      <h3>Effectiveness: a rate, with hysteresis</h3>
+      <h3>Effectiveness: a rate, with hysteresis<InfoTip term="hysteresis" /></h3>
       <InForce rows={d.effectiveness} />
-      <h3>Evidence</h3>
+      <h3>Evidence<InfoTip term="evidence" /></h3>
       <p className="hint">What validate_patch must show before a pack counts as resolved. A waiver resolves a pack but never earns toward a rank.</p>
       <Table heads={["Kind", "Needs", "Source"]} rows={d.evidence_kinds} empty="none" cells={(r) => [<Code key="">{r.kind}</Code>, r.needs, src(r)]} />
       <h3>Who the agent is</h3>
@@ -72,7 +72,7 @@ function UnlocksPart({ of: u }: { of: Rules["unlocks"] }) {
     <Part id="unlocks" title="What it unlocks">
       <p className="hint">The conditions a merge must meet are on <AppLink href="/ui/trust/policy/merge-grants#merge-conditions">Merge grants</AppLink>, a tag&apos;s on <AppLink href="/ui/trust/policy/tag-grants#tag-conditions">Tagging</AppLink>.</p>
       <h3>Ranks</h3>
-      <Table heads={["Rank", "Old level", "Permits", "Reached", "Source"]} rows={u.ranks} empty="none"
+      <Table heads={[{ label: "Rank", term: "rank" }, { label: "Old level", term: "old_level" }, "Permits", "Reached", "Source"]} rows={u.ranks} empty="none"
         cells={(r) => [<><Code>{r.rank}</Code>{r.marks.map((m) => <span key={m}>{" "}<Tag>{m}</Tag></span>)}</>, <Code key="">{r.level}</Code>, r.permits, r.reached, src(r)]} />
       <h3>Agent token scopes</h3>
       <Table heads={["Scope", "Permits", "Source"]} rows={t.scopes} empty="none" cells={(r) => [<Code key="">{r.scope}</Code>, r.permits, src(r)]} />
@@ -94,7 +94,7 @@ function Models({ of: m }: { of: Rules["unlocks"]["model_tiers"] }) {
         <>{r.max_token_scope.map((x, i) => <div key={i}><Code>{x}</Code></div>)}</>, src(r)]} />
       <h3>Hash-split comparisons</h3>
       <p className="hint">Every split the pack loop makes, in the order it tries them, from <Code>{m.comparisons_source}</Code>. What each arm has done with its packs, and the paired gaps: <AppLink href={m.comparisons_page}>Comparisons</AppLink>. A comparison informs a person; it moves no rank.</p>
-      <Table heads={["Comparison", "Tier", "Deal", "Arms (agent, model, share)", "From", "Source"]} rows={m.comparisons} empty="no comparison: every LOW and MEDIUM pack goes to its tier's model" cells={(c) => [
+      <Table heads={[{ label: "Comparison", term: "comparison" }, { label: "Tier", term: "tier" }, { label: "Deal", term: "deal" }, { label: "Arms (agent, model, share)", term: "arm" }, "From", "Source"]} rows={m.comparisons} empty="no comparison: every LOW and MEDIUM pack goes to its tier's model" cells={(c) => [
         <Code key="">{c.name}</Code>, <Code key="">{c.tier}</Code>, c.rule,
         <>{c.arms.map((a) => (
           <div key={a.agent}><Code>{a.agent}</Code> <span className="muted">({a.model}{a.share_pct != null && `, ${a.share_pct}%`}{a.outside && `, night budget ${a.night_budget_usd == null ? "none" : `$${a.night_budget_usd}`}`})</span></div>
@@ -113,18 +113,18 @@ function Overrides({ of: o }: { of: Rules["overrides"] }) {
   ];
   return (
     <Part id="overrides" title="What overrides it">
-      <h3>Suspensions</h3>
+      <h3>Suspensions<InfoTip term="suspension" /></h3>
       <p className="hint">{o.suspensions.rule} {src(o.suspensions)}</p>
       <Table id="suspensions" heads={["Id", "Scope", "Reason", "By", "Since"]} rows={o.suspensions.active} empty="none active"
         cells={(x) => [<Code key="">{x.id}</Code>, <Code key="">{x.repo}/{x.finding_class}/{x.agent}</Code>, x.reason, x.by, <span key="" title={x.at}>{ago(x.at)}</span>]} />
-      <h3>Pinned ranks</h3>
+      <h3>Pinned ranks<InfoTip term="pinned" /></h3>
       <p className="hint">{o.config_overrides.rule} {src(o.config_overrides)}</p>
       <Table id="pins" heads={["Agent", "Tier", "Repo", "Rank", "Reason"]} rows={o.config_overrides.entries} empty="no rank is pinned"
         cells={(r) => [<Code key="">{r.agent}</Code>, <Code key="">{r.tier}</Code>, <Code key="">{r.repo}</Code>, <Code key="">{r.rank}</Code>, r.reason]} />
       <h3>Grants</h3>
       <p className="hint">A person can let the server merge or tag before a rank is earned: <AppLink href="/ui/trust/policy/merge-grants">Merge grants</AppLink> and <AppLink href="/ui/trust/policy/tag-grants">Tagging</AppLink>.</p>
       <h3>Caps on a change</h3>
-      <Table id="caps" heads={["When", "Never above", "Source"]} rows={caps} empty="none" cells={(r) => [r.when, <Code key="">{r.cap}</Code>, src(r)]} />
+      <Table id="caps" heads={["When", { label: "Never above", term: "never_above" }, "Source"]} rows={caps} empty="none" cells={(r) => [r.when, <Code key="">{r.cap}</Code>, src(r)]} />
     </Part>
   );
 }

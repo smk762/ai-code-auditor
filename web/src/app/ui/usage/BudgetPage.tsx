@@ -1,14 +1,18 @@
 "use client";
 import "./usage.css";
-import { type FormEvent, useCallback, useState } from "react";
+import type { ChartConfiguration } from "chart.js";
+import { type FormEvent, useState } from "react";
 import { AppLink } from "@/components/AppLink";
-import { Chart, token } from "@/components/Chart";
-import { Card, Empty, FoldCard, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { ChartCard } from "@/components/ChartCard";
+import { Meter } from "@/components/marks";
+import { Card, Empty, FoldCard, Grid, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
+import { token } from "@/lib/palette";
+import type { Column } from "@/lib/table";
 import { builtAt, day, laneLabel, left, ofCap } from "./format";
-import { TableView } from "./parts";
+import { Unread } from "./marks";
 
 type Budget = Json<"/audit/usage/budget.json">;
 type Burn = Json<"/audit/usage/burn.json">;
@@ -21,11 +25,11 @@ function Headline({ m }: { m: Budget["month"] }) {
     : m.projected >= NEAR * m.cap ? ["warn", "Close to cap"] : null;
   return (
     <Grid label="This budget month">
-      <Kpi label="Claude spent this budget month" value={money(m.spent)}
+      <Kpi label="Claude spent this budget month" term="budget_month" value={money(m.spent)}
         note={`${m.cap ? `${ofCap(m.spent, m.cap)} of ${money(m.cap)} cap` : m.cap === 0 ? "cap $0: every capped call is refused" : "no total cap"}${m.other_profiles ? ` · ${money(m.other_profiles)} by other profiles` : ""}`} />
-      <Kpi label="Left this month" value={m.cap == null ? "—" : left(m.cap - m.spent)} note={`resets ${day(m.resets)} · ${m.days_left} days`} />
-      <Kpi label="Burn rate" value={`${money(m.burn_per_day)}/day`} note={`recurring, last 7 days · ${money(m.one_off)} one-off excluded`} />
-      <Kpi label="Projected at reset" value={money(m.projected)} note={
+      <Kpi label="Left this month" term="budget_left" value={m.cap == null ? "—" : left(m.cap - m.spent)} note={`resets ${day(m.resets)} · ${m.days_left} days`} />
+      <Kpi label="Burn rate" term="burn_rate" value={`${money(m.burn_per_day)}/day`} note={`recurring, last 7 days · ${money(m.one_off)} one-off excluded`} />
+      <Kpi label="Projected at reset" info="What is spent so far, plus the burn rate for each day left until the budget month resets." value={money(m.projected)} note={
         <>{tone ? <span className={`status ${tone[0]}`}>⚠ {tone[1]}</span> : m.cap == null ? "no total cap" : `${ofCap(m.projected, m.cap)} of cap`}</>} />
     </Grid>
   );
@@ -35,17 +39,21 @@ function Accounts({ rows }: { rows: Budget["accounts"] }) {
   if (!rows.length) return <Empty>No providers.</Empty>;
   return (
     <div className="table-wrap"><table>
-      <thead><tr><th>Provider</th><th className="num">Budget left</th><th className="num">Credit left</th><th>Reading</th><th className="num">Burn/day</th><th>Runs out</th></tr></thead>
+      <thead><tr><th>Provider</th><Th num term="budget_left">Budget left</Th><Th num term="credit_left">Credit left</Th><Th term="credit_reading">Reading</Th>
+        <Th num term="burn_rate">Burn/day</Th><Th term="run_out">Runs out</Th></tr></thead>
       <tbody>
         {rows.map(({ id, label, budget: b, credit: c, credit_left, burn_per_day, run_out, resets }) => (
           <tr key={id}>
             <td>{label}</td>
+            {/* each bar is the share used up: of the cap, and of the reading since it was taken */}
             <td className="num">{b.cap == null ? <>no cap <span className="muted">({money(b.spent)} spent)</span></>
-              : <><span className={(b.left ?? 0) < 0 ? "status critical" : undefined}>{left(b.left)}</span> <span className="muted">of {money(b.cap)}</span></>}</td>
-            {/* no reading is "unknown", never $0 */}
-            <td className="num">{credit_left == null ? <span className="status warn">unknown</span>
-              : <span className={credit_left < 0 ? "status critical" : undefined}>{left(credit_left, "overdrawn")}</span>}</td>
-            <td className="text">{c ? `${money(c.reading)} · ${c.read_at.replace("T", " ").slice(0, 16)} UTC · ${c.age_days} d ago${c.note ? ` · ${c.note}` : ""}` : "no reading"}</td>
+              : <><span className={(b.left ?? 0) < 0 ? "status critical" : undefined}>{left(b.left)}</span> <span className="muted">of {money(b.cap)}</span>
+                {b.cap > 0 && <Meter value={b.spent} of={b.cap} tone={(b.left ?? 0) <= 0 ? "critical" : undefined} label={`${label}: ${ofCap(b.spent, b.cap)} of the ${money(b.cap)} budget spent`} />}</>}</td>
+            {/* no reading is "unknown" and a hatched bar, never $0 or an empty one */}
+            <td className="num">{credit_left == null || !c ? <><span className="status warn">unknown</span><Unread label={`${label}: no credit reading, so the credit left is unknown`} /></>
+              : <><span className={credit_left < 0 ? "status critical" : undefined}>{left(credit_left, "overdrawn")}</span>
+                {c.reading > 0 && <Meter value={c.spent_since} of={c.reading} tone={credit_left <= 0 ? "critical" : undefined} label={`${label}: ${money(c.spent_since)} of the ${money(c.reading)} reading spent since it was taken`} />}</>}</td>
+            <td className="text" title={c ? `${c.read_at.replace("T", " ").slice(0, 16)} UTC` : undefined}>{c ? <>{money(c.reading)} · <b>{c.age_days} d ago</b>{c.note ? <span className="muted"> · {c.note}</span> : ""}</> : "no reading"}</td>
             <td className="num">{money(burn_per_day)}</td>
             <td>{!run_out ? "—" : run_out.warn ? <span className="status critical">⚠ ~{day(run_out.date)}, before the {day(resets)} reset</span> : `~${day(run_out.date)}`}</td>
           </tr>
@@ -121,9 +129,20 @@ function LaneCaps({ lanes }: { lanes: Lane[] }) {
   );
 }
 
-function BurnChart({ data }: { data: Burn }) {
+type BurnDay = Burn["cumulative"][number];
+const BURN: Column<BurnDay>[] = [
+  { key: "date", label: "Day", render: (d) => day(d.date, true) },
+  { key: "actual", label: "Spent so far", num: true, render: (d) => money(d.actual) },
+  { key: "projected", label: "Projected", num: true, term: "burn_rate", render: (d) => money(d.projected) },
+];
+
+/** The month's cumulative spend and its projection: its own read, so a failure here leaves the rest of the page. */
+function Burn() {
+  const { data, error } = useApi("/audit/usage/burn.json", undefined, { poll: 60_000 });
+  const title = "Month burn against the cap";
+  if (!data) return <Card title={title} term="burn_rate"><Waiting error={error} /></Card>;
   const { month: m, cumulative: days } = data;
-  const make = useCallback(() => {
+  const make = () => {
     const line = token("--series-1"), ink = token("--text-secondary");
     const base = { borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, borderColor: line, backgroundColor: line };
     return {
@@ -148,27 +167,24 @@ function BurnChart({ data }: { data: Burn }) {
         },
       },
     };
-  }, [days, m.cap]);
+  };
   const over = m.cap != null && m.projected >= m.cap;
   return (
-    <>
-      <p>
+    <ChartCard title={title} term="burn_rate" height={260} empty="No day of this budget month has been counted yet."
+      hint={<>
         <b>{money(m.spent)}</b> spent since {day(m.start)}. At {money(m.burn_per_day)} a day it reaches <b>{money(m.projected)}</b> by the {day(m.resets)} reset
         {m.cap == null ? ", with no total cap." : over ? <>, <span className="status critical">⚠ over the {money(m.cap)} cap</span>.</> : `, under the ${money(m.cap)} cap.`}
-      </p>
-      <Chart make={make} height={260} label={`Cumulative spend this budget month: ${money(m.spent)} so far, ${money(m.projected)} projected at the reset${m.cap == null ? "" : `, cap ${money(m.cap)}`}`} />
-      <div className="legend">
+      </>}
+      label={`Cumulative spend this budget month: ${money(m.spent)} so far, ${money(m.projected)} projected at the reset${m.cap == null ? "" : `, cap ${money(m.cap)}`}`}
+      chart={{ key: `burn:${JSON.stringify([days, m.cap])}`, make: make as () => ChartConfiguration }}
+      data={{ id: "burn", columns: BURN, rows: days, keyOf: (d) => d.date, note: "Cumulative US dollars; projected at the recurring burn, evals and baseline sweeps left out" }}>
+      <StaleNote error={error} />
+      <span className="legend inline">
         <span><i className="line-key" style={{ borderColor: "var(--series-1)" }} />Spent</span>
         <span><i className="line-key dashed" style={{ borderColor: "var(--series-1)" }} />Projected</span>
         {m.cap != null && <span><i className="line-key dashed" style={{ borderColor: "var(--text-secondary)" }} />Cap {money(m.cap)}</span>}
-      </div>
-      <TableView>
-        <table>
-          <thead><tr><th>Day</th><th className="num">Spent so far</th><th className="num">Projected</th></tr></thead>
-          <tbody>{days.map((d) => <tr key={d.date}><td>{day(d.date, true)}</td><td className="num">{money(d.actual)}</td><td className="num">{money(d.projected)}</td></tr>)}</tbody>
-        </table>
-      </TableView>
-    </>
+      </span>
+    </ChartCard>
   );
 }
 
@@ -212,7 +228,7 @@ function Scheduled() {
               </div>
               {!rows.length ? <Empty>No scheduled run is known to be short of a cap.</Empty> : (
                 <div className="table-wrap"><table>
-                  <thead><tr><th>When</th><th>Job</th><th>Expected (basis)</th><th>Short of</th></tr></thead>
+                  <thead><tr><th>When</th><th>Job</th><Th term="expected_cost">Expected (basis)</Th><Th term="short_of">Short of</Th></tr></thead>
                   <tbody>{rows.map((r) => <RunRow key={`${r.unit}:${r.at}`} run={r} />)}</tbody>
                 </table></div>
               )}
@@ -225,16 +241,6 @@ function Scheduled() {
 }
 
 
-/** The month's cumulative spend and its projection: its own read, so a failure here leaves the rest of the page. */
-function Burn() {
-  const { data, error } = useApi("/audit/usage/burn.json", undefined, { poll: 60_000 });
-  return (
-    <Card title="Month burn against the cap" hint="Cumulative spend, projected at the recurring burn of the last 7 days (evals and baseline sweeps excluded).">
-      {!data ? <Waiting error={error} /> : <><StaleNote error={error} /><BurnChart data={data} /></>}
-    </Card>
-  );
-}
-
 export function BudgetPage() {
   const { data, error, reload } = useApi("/audit/usage/budget.json", undefined, { poll: 60_000 });
   return (
@@ -245,12 +251,12 @@ export function BudgetPage() {
           <StaleNote error={error} />
           <Headline m={data.month} />
           <Grid>
-            <Card title="Budget and credit left, per provider"
-              hint="Budget left: this budget month's cap (config/limits.yaml) minus spend. Credit left: the account's prepaid balance as a person last read it, minus the spend recorded here since. Other use of the same account isn't seen, so record a fresh reading now and then. Runs out: at the last 7 days' recurring burn.">
+            <Card title="Budget and credit left, per provider" term="cap"
+              hint="Each bar is the share used: of this month's cap (config/limits.yaml), and of the last credit reading. A reading only sees this auditor's spend, so record a fresh one now and then.">
               <Accounts rows={data.accounts} />
               <CreditForm done={reload} />
             </Card>
-            <Card title="Lane budgets this month" hint="Spend against each lane's monthly cap, fullest first. A lane at its cap refuses calls until the reset.">
+            <Card title="Lane budgets this month" term="lane" hint="Spend against each lane's monthly cap, fullest first. A lane at its cap refuses calls until the reset.">
               <LaneCaps lanes={data.lanes} />
             </Card>
           </Grid>

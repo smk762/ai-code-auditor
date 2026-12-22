@@ -1,6 +1,7 @@
 "use client";
 import "./labelling.css";
 import { type KeyboardEvent as KeyPress, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Meter } from "@/components/marks";
 import { Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ago, int, words } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
@@ -66,10 +67,19 @@ export function LabelPage(p: Props) {
   const rows = q.rows;
   const answered = rows?.filter((r) => r.label).length ?? 0;
   const counted = rows?.filter((r) => r.label && r.label !== p.skip).length ?? 0;
+  const goal = p.goal ?? rows?.length ?? 0;
   const tally: Tally = { total: rows?.length ?? 0, answered, counted, waiting: (rows?.length ?? 0) - answered };
   return (
     <div className="labelling">
-      <PageHead title={p.title} sub={rows?.length ? p.sub(tally) : undefined} />
+      <PageHead title={p.title} sub={rows?.length ? (
+        <>
+          <span className="head-progress">
+            <Meter value={Math.min(counted, goal)} of={goal} tone={goal > 0 && counted >= goal ? "ok" : undefined}
+              label={p.goal ? `${int(counted)} of the ${int(goal)} labels needed` : `${int(counted)} of ${int(goal)} labelled`} />
+          </span>
+          {p.sub(tally)}
+        </>
+      ) : undefined} />
       {!rows ? (noRound(p.error) ? <Empty>{p.missing}</Empty> : <Waiting error={p.error} />) : (
         <>
           <StaleNote error={p.error} />

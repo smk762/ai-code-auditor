@@ -530,3 +530,14 @@ def test_clean_cell_escapes_backslashes_before_pipes_and_stays_bounded() -> None
         cell = _evidence_cell(raw)
         assert len(cell) <= 240, (raw[:4], len(cell))
         assert not re.search(r"(?<!\\)(\\\\)*\\…$", cell), cell
+
+
+def test_parse_sections_accumulates_duplicate_headings() -> None:
+    text = (
+        "## Summary\n\nFirst part of summary.\n\n"
+        "## Details\n\nSome details.\n\n"
+        "## Summary\n\nSecond part of summary.\n"
+    )
+    parsed = gs.parse_pr_body(text)
+    assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
+    assert parsed.sections["Details"] == ["Some details."]

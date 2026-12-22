@@ -83,12 +83,16 @@ def test_no_agent_text_or_code_adds_a_label_through_gh_pr_edit() -> None:
     """``gh pr edit --add-label`` exits 1 on these repos and changes nothing: the pack loop's needs-human never
     landed, and agents told to use it left their PRs unlabelled."""
     texts = [ROOT / "auditor" / "house_rules.md", ROOT / "AGENTS.md", ROOT / "CLAUDE.md",
-             *sorted((ROOT / "auditor").glob("*.py")), *sorted((ROOT / "docs").glob("*.md"))]
+             *sorted((ROOT / "auditor").rglob("*.py")), *sorted((ROOT / "docs").rglob("*.md"))]
     # a shell line that runs it, or an argv list that does; prose warning against it is fine
-    run = re.compile(r"^\s*(?:\$ )?gh pr edit\b[^\n]*--(?:add|remove)-label|\"gh\",\s*\"pr\",\s*\"edit\"", re.M)
+    run = re.compile(r"(?<!`)gh pr edit\b[^\n]*--(?:add|remove)-label|[\"']gh[\"'],\s*[\"']pr[\"'],\s*[\"']edit[\"']", re.M)
     bad = [str(p.relative_to(ROOT)) for p in texts if run.search(p.read_text(encoding="utf-8"))]
     assert bad == []
-    assert run.search('gh pr edit 7 --add-label needs-human') and run.search('["gh", "pr", "edit", url]')
+    assert run.search('gh pr edit 7 --add-label needs-human')
+    assert run.search('["gh", "pr", "edit", url]')
+    assert run.search("['gh', 'pr', 'edit', url]")
+    assert run.search('subprocess.run(f"gh pr edit {n} --add-label needs-human", shell=True)')
+    assert run.search('cmd = "gh pr edit 7 --add-label needs-human"')
 
 
 # ── sensitive ────────────────────────────────────────────────────────────────

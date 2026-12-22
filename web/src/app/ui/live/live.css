@@ -8,3 +8,5 @@
 .live-page .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok, #3a3); margin-right: 6px; vertical-align: middle; }
 .live-page .pulse[data-stale] { background: var(--warn, #c80); }
 @media (max-width: 600px) { .live-page .feed li { grid-template-columns: 1fr; } .live-page .feed .note { grid-column: 1; } }
+.live-page .feed .progress { grid-column: 2; display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+@media (max-width: 600px) { .live-page .feed .progress { grid-column: 1; } }
