@@ -272,9 +272,10 @@ class _Reader:
                     self.info.prs[pr] = min(self.info.prs.get(pr) or made, made)
         if kind == "assistant":
             at = _when(d["timestamp"])
-            if message.get("model") != SYNTHETIC:
-                self._message(message, at, origin)
-            self.scan.last_answer = max(self.scan.last_answer or at, at)
+            if at <= self.now:
+                if message.get("model") != SYNTHETIC:
+                    self._message(message, at, origin)
+                self.scan.last_answer = max(self.scan.last_answer or at, at)
 
     def _message(self, message: dict[str, Any], at: datetime, origin: str) -> None:
         mid, model, counts = _name(message["id"]), _name(message["model"]), _counts(message["usage"])
