@@ -3,8 +3,9 @@
 A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitive path
 (``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or ``.github/workflows/``, or, for a
 feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
-``pre_merge_review.min_added_lines`` lines or more
-(``config/limits.yaml``). The body is the author's free text, so a pack id in it waives only the size floor. It *has*
+``pre_merge_review.min_added_lines`` lines or more of its own
+(``config/limits.yaml``): hand-written lines only, and in a stack only what it adds to the open PR into ``dev`` it
+was cut from, when that PR's head carries a review marker (:mod:`auditor.diff_size`). A regenerated lockfile or API contract, or a parent PR's commits, don't make it big. The body is the author's free text, so a pack id in it waives only the size floor. It *has*
 one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
 in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
 line, naming the PR's current head commit:
@@ -38,6 +39,8 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from auditor import diff_size
 
 STATUS_CONTEXT = "pre-merge review"
 BASE = "dev"
@@ -108,8 +111,9 @@ def min_added_lines() -> int:
 
 
 def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: int, paths: Sequence[str],
-               title: str, min_lines: int | None = None) -> str:
-    """Why this PR needs a pre-merge review, or "" when it doesn't."""
+               title: str, min_lines: int | None = None, stacked_on: int | None = None) -> str:
+    """Why this PR needs a pre-merge review, or "" when it doesn't. *additions* is its own hand-written added
+    lines (:func:`auditor.diff_size.measure`); *stacked_on* the open PR they were counted from."""
     import fnmatch
 
     from auditor import autonomy
@@ -129,7 +133,8 @@ def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: i
         return f"CI workflow: {wf}"
     floor = min_added_lines() if min_lines is None else min_lines
     if additions >= floor and not is_pack_pr(body):
-        return f"{additions} added lines (>= {floor})"
+        on = f" over #{stacked_on}" if stacked_on else ""
+        return f"{additions} added lines{on} (>= {floor})"
     return ""
 
 
@@ -227,13 +232,15 @@ def cap_dropped(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
-          min_lines: int | None = None) -> Result:
-    """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*."""
+          min_lines: int | None = None, size: diff_size.Size | None = None) -> Result:
+    """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*.
+    *size* is the PR's own size (:func:`auditor.diff_size.measure`); without one, GitHub's whole ``additions``."""
     head = str((pr.get("head") or {}).get("sha") or "")
     why = why_needed(base=str((pr.get("base") or {}).get("ref") or ""), body=pr.get("body"),
                      author_is_bot=exempt_author(pr.get("user")),
-                     additions=int(pr.get("additions") or 0), paths=paths, title=str(pr.get("title") or ""),
-                     min_lines=min_lines)
+                     additions=size.added if size else int(pr.get("additions") or 0), paths=paths,
+                     title=str(pr.get("title") or ""), min_lines=min_lines,
+                     stacked_on=size.parent if size else None)
     if not why:
         return Result("success", "not needed: not a sensitive or big feature PR into dev")
     comments = list(comments)
@@ -257,6 +264,34 @@ def _pages(path: str) -> list[dict[str, Any]]:
     return got
 
 
+def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapping[str, Any]]) -> diff_size.Size:
+    """The PR's own hand-written lines over the open PR into dev it is stacked on, when that parent's current head
+    carries a trusted review marker: an unreviewed parent's lines would merge with this PR, so they count. Where
+    the stack can't be read, or the parent isn't reviewed, the hand-written lines of its whole diff: the bigger
+    count, so neither waives a review."""
+    head = str((pr.get("head") or {}).get("sha") or "")
+    raw = sum(int(f.get("additions") or 0) for f in files)
+    whole = diff_size.counted(files)
+    whole_size = diff_size.Size(added=whole, raw_added=raw, spurious_added=raw - whole)
+    try:
+        heads = diff_size.open_heads(_gh, repo, base=BASE)
+        size = diff_size.measure(_gh, repo, number, head, files, heads)
+        if size.parent is None:
+            return size
+        if size.method != "compare":
+            # the per-file estimate (a compare GitHub wouldn't give or list in full) undercounts a child that
+            # rewrote its parent's lines: the stack wasn't read, so it never waives a review
+            print(f"stacked on #{size.parent}, but its compare wasn't read: counting the whole diff")
+            return whole_size
+        if not review_marker(heads[size.parent], _pages(f"repos/{repo}/issues/{size.parent}/comments?per_page=100")):
+            print(f"stacked on #{size.parent}, whose head has no review marker: counting the whole diff")
+            return whole_size
+        return size
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
+        print(f"stack not read ({type(exc).__name__}): counting the whole diff")
+        return whole_size
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Set the 'pre-merge review' commit status on a PR's head.")
     ap.add_argument("--repo", required=True, help="owner/name")
@@ -267,9 +302,10 @@ def main(argv: list[str] | None = None) -> int:
     if pr.get("state") != "open":
         print(f"#{a.pr} is {pr.get('state')}: nothing to check")
         return 0
-    paths = [f["filename"] for f in _pages(f"repos/{a.repo}/pulls/{a.pr}/files?per_page=100")]
+    files = _pages(f"repos/{a.repo}/pulls/{a.pr}/files?per_page=100")
+    paths = [f["filename"] for f in files]
     comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
-    res = check(pr, paths, comments)
+    res = check(pr, paths, comments, size=own_size(a.repo, a.pr, pr, files))
     print(f"{res.state}: {res.description}")
     if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):
         print(f"ignored a marker on this head from {', '.join(sorted(set(ignored)))}: not a trusted author "

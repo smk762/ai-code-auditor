@@ -724,6 +724,11 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    prsz = sub.add_parser("pr-sizes", help="Size the PRs the cost report's sessions worked on (own hand-written "
+                          "added lines, generated files and stack parents left out) into pr_sizes.json; read-only "
+                          "on GitHub")
+    prsz.add_argument("--limit", type=int, default=None, help="PRs sized in this run (default: the nightly's)")
+
     cmp_ = sub.add_parser("compare", help="Hash-split comparisons of agents within a tier (config/comparisons.yaml, "
                           "#546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank")
     cmp_sub = cmp_.add_subparsers(dest="compare_cmd", required=True)
@@ -4235,6 +4240,11 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "pr-sizes":
+        from auditor import pr_sizes
+
+        out = load_ecosystem_config().output_dir
+        print(json.dumps(pr_sizes.refresh(out, **({"limit": args.limit} if args.limit else {})), indent=2))
     elif args.command == "compare":
         _run_compare(args)
     elif args.command == "actions":

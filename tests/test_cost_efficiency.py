@@ -709,3 +709,52 @@ def test_ci_fix_records_do_not_inherit_loop_session_run_log_cost() -> None:
     assert by["ci_fix:s2"].usd_estimate is None
     assert sum(w.usd or 0 for w in work) == pytest.approx(0.9 + 0.15 + 0.20 + 0.05)
 
+
+
+def test_a_session_carries_its_prs_size_band_and_the_report_splits_cost_by_it(tmp_path: Path) -> None:
+    """A session that names a PR carries the cached own hand-written lines of that PR (auditor/pr_sizes.py) and
+    their band; cost per success is shown per band, tiers pooled, beside how each tier spreads over the bands. A
+    session with no PR, or one not sized yet, has no band."""
+    u1, u2, u3 = (f"https://github.com/o/r/pull/{n}" for n in (1, 2, 3))
+    recs = [_session(1, pid="p1", after="resolved", tier="LOW"), _session(2, pid="p2", after="open", tier="LOW"),
+            _session(3, pid="p3", after="resolved", tier="HIGH"),
+            _rec(id="ci_fix:c1", at=NOW.isoformat(timespec="seconds"), action_type="ci_fix", source="ci_log",
+                 session_id="c1", pack_id="p1", repo="r", tier="LOW", model=OPUS, outcome="pushed", success=True,
+                 usd=0.1, cost_basis="ledger", billing="api")]
+    loop = [_row(1, pid="p1", pr=u1), _row(2, pid="p2"), _row(3, pid="p3", pr=u3)]
+    sizes = {u1: {"added": 12}, u2: {"added": 640}}  # u3 isn't sized yet
+    rep = cost_efficiency.build(recs, loop_runs=loop, index=_index(p1="resolved", p2="open", p3="resolved"),
+                                feedback={}, excluded_rules=[], since=SINCE, until=NOW, ci_urls={"c1": u2},
+                                sizes=sizes)
+    by = {(r["action_type"], r["size_band"]): r for r in rep["efficiency_by_size"]}
+    assert set(by) == {("session", "<20"), ("ci_fix", "500-999")}
+    assert by[("session", "<20")]["tier"] is None and by[("session", "<20")]["n"] == 1
+    tiers = {(r["action_type"], r["tier"]): r for r in rep["size_by_tier"]}
+    low = tiers[("session", "LOW")]
+    assert (low["n"], low["with_pr"], low["sized"], low["bands"]["<20"], low["median_added"]) == (2, 1, 1, 1, 12)
+    assert (tiers[("session", "HIGH")]["with_pr"], tiers[("session", "HIGH")]["sized"]) == (1, 0)
+    assert rep["size_bands"][0] == "<20" and "by the PR's own hand-written added lines" in cost_efficiency.render(rep)
+    from auditor.api_models.spend import CostReport
+
+    CostReport.model_validate({**rep, "generated_at": NOW.isoformat(), "window_days": 30, "ledger_readable": True,
+                               "unmapped": {}})
+    old = {k: v for k, v in rep.items() if k not in ("size_bands", "efficiency_by_size", "size_by_tier")}
+    CostReport.model_validate({**old, "generated_at": NOW.isoformat(), "window_days": 30, "ledger_readable": True,
+                               "unmapped": {}})  # a report stored before the bands still serves
+
+
+def test_the_nightly_sizes_prs_before_the_cost_report() -> None:
+    from auditor import pr_sizes
+
+    assert pr_sizes.WINDOW_DAYS == cost_efficiency.DEFAULT_DAYS  # the cache covers the report's window
+    src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
+    assert src.index("refresh_pr_sizes(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
+
+
+def test_a_report_stored_before_the_size_bands_loads_with_them_empty(tmp_path):
+    """The route serves the stored file as is, and the Cost page reads size_bands: an old report must still have it."""
+    import json
+
+    (tmp_path / cost_efficiency.REPORT_NAME).write_text(json.dumps({"generated_at": "2026-12-21T00:00:00+00:00"}))
+    rep = cost_efficiency.load_report(tmp_path)
+    assert (rep["size_bands"], rep["efficiency_by_size"], rep["size_by_tier"]) == ([], [], [])

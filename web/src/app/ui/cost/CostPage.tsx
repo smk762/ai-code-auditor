@@ -18,6 +18,7 @@ import { olderThan } from "../night/age";
 import { modelLabel } from "../usage/format";
 import { Axis, ceilNice, IntervalMark, MeterRow } from "../usage/marks";
 import { Estimates } from "./Estimates";
+import { SizeCards } from "./Sizes";
 import { dash, est, high, type Interval, low, Mono, type Report, usd, work, WORKS } from "./parts";
 
 const dollars = (n: number) => `$${n.toLocaleString()}`;
@@ -411,6 +412,7 @@ export function CostPage() {
           <Headline r={r} />
           <Grid>
             <EfficiencyCard r={r} />
+            <SizeCards r={r} />
             <WasteCard w={r.waste} priced={anyPriced(r)} />
             <CausesCard w={r.waste} />
             <RulesCard rows={r.waste.rule_outcomes} />

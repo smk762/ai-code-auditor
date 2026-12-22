@@ -77,6 +77,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit actions` | The action record (#546): each agent action with model, tier, outcome, tokens and backed cost, joined from the action log, pack-loop logs and spend ledger |
 | `ai-audit cost-efficiency` | Cost per successful outcome by action type, model and tier, waste by cause, cheaper-model cells (#546); cost never moves a rank |
+| `ai-audit pr-sizes` | Size the PRs the cost report's sessions worked on (own hand-written added lines, generated files and stack parents left out) into pr_sizes.json; read-only on GitHub |
 | `ai-audit compare` | Hash-split comparisons of agents within a tier (config/comparisons.yaml, #546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank |
 | `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
 | `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |

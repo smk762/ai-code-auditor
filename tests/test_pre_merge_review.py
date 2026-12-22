@@ -248,6 +248,120 @@ def test_an_ignored_app_marker_is_named(monkeypatch):
     assert pmr.ignored_markers(HEAD, [app]) == []
 
 
+def _paged(gh, pages):
+    """A ``_gh`` fake that answers ``_pages``' ``--paginate --slurp`` calls from *pages* (path -> items)."""
+    def call(*args):
+        if args[:2] == ("--paginate", "--slurp"):
+            return [pages(args[2])]
+        return gh(*args)
+    return call
+
+
+def test_generated_lines_and_a_stack_parents_lines_dont_make_a_pr_big(monkeypatch):
+    """The size floor counts the PR's own hand-written lines (auditor/diff_size.py): a regenerated lockfile or API
+    contract doesn't need a review, and a PR cut from another open PR is sized over that PR's head."""
+    from auditor import diff_size
+
+    big_but_generated = diff_size.Size(added=12, raw_added=40_000, spurious_added=39_988)
+    assert pmr.check(_pr(additions=40_000), ["web/openapi.json"], [], min_lines=400, size=big_but_generated).ok
+    small_over_parent = diff_size.Size(added=90, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    assert pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=small_over_parent).ok
+    own_big = diff_size.Size(added=600, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    r = pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=own_big)
+    assert not r.ok and "600 added lines over #976" in r.description
+
+
+def test_a_stack_that_cant_be_read_counts_the_whole_hand_written_diff(monkeypatch):
+    """A read failure never waives a review: the count falls back to every hand-written line of the diff."""
+    import subprocess
+
+    def boom(*a):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(pmr, "_gh", boom)
+    files = [{"filename": "auditor/x.py", "additions": 450}, {"filename": "uv.lock", "additions": 900}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1350), files)
+    assert (size.added, size.parent) == (450, None)
+    assert not pmr.check(_pr(additions=1350), ["auditor/x.py"], [], min_lines=400, size=size).ok
+
+
+def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
+    calls = []
+    routes = {"repos/o/r/pulls/9": {**_pr(additions=5000), "state": "open", "number": 9},
+              "repos/o/r/pulls/9/files?per_page=100": [{"filename": "web/package-lock.json", "additions": 4990},
+                                                       {"filename": "auditor/x.py", "additions": 10}],
+              "repos/o/r/issues/9/comments?per_page=100": []}
+
+    def gh(*args):
+        path = args[-1] if not args[0].startswith("repos/") else args[0]
+        calls.append(args)
+        if args[0].startswith("repos/") and "statuses" in args[0]:
+            return {}
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [] if "page=1" not in path else [{"number": 9, "head": {"sha": HEAD}}]
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": HEAD}] if "page=1" in path else []
+        return routes[path]
+
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: routes[path]))
+    monkeypatch.setattr(pmr, "min_added_lines", lambda: 400)
+    assert pmr.main(["--repo", "o/r", "--pr", "9"]) == 0
+    status = next(c for c in calls if "statuses" in c[0])
+    assert "state=success" in status
+
+
+@pytest.mark.parametrize("parent_base,parent_comments,want", [
+    ("dev", [_marker(sha="b" * 40)], (3, 976)),  # a reviewed parent into dev: only the child's own lines
+    ("dev", [], (1203, None)),  # an unreviewed parent's lines merge with the child: they count
+    ("dev", [_marker(sha="c" * 40)], (1203, None)),  # a marker on an older parent head reviews nothing here
+    ("feat/x", [_marker(sha="b" * 40)], (1203, None)),  # a PR into another base is no stack parent
+])
+def test_a_stack_parent_is_left_out_only_when_its_head_is_reviewed(monkeypatch, parent_base, parent_comments, want):
+    """A one-line child of a big unreviewed parent would otherwise turn green and merge the parent's lines with it."""
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": parent_base}}] \
+                if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path == f"/repos/o/r/compare/{phead}...{HEAD}":
+            return {"files": [{"filename": "auditor/x.py", "additions": 3}]}
+        raise AssertionError(path)
+
+    comments = {"repos/o/r/issues/976/comments?per_page=100": parent_comments}
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: comments[path]))
+    files = [{"filename": "auditor/x.py", "additions": 1203}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1203), files)
+    assert (size.added, size.parent) == want
+
+
+def test_a_stack_whose_compare_cant_be_read_counts_the_whole_diff(monkeypatch):
+    """The per-file estimate undercounts a child that rewrote its reviewed parent's lines: it never waives a
+    review, so the floor counts the whole hand-written diff instead."""
+    import subprocess
+
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": "dev"}}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/compare/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("/repos/o/r/pulls/976/files"):
+            # the parent added 500 lines to x.py; the child rewrote them as 500 new ones
+            return [{"filename": "auditor/x.py", "additions": 500}] if path.endswith("page=1") else []
+        raise AssertionError(path)
+
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: [_marker(sha=phead)]))
+    size = pmr.own_size("o/r", 9, _pr(additions=500), [{"filename": "auditor/x.py", "additions": 500}])
+    assert (size.added, size.parent) == (500, None)
+    assert not pmr.check(_pr(additions=500), ["auditor/x.py"], [], min_lines=400, size=size).ok
 # ── what the review's cap dropped (#1451) ────────────────────────────────────
 
 def _capped(tail, sha=HEAD, assoc="OWNER"):
