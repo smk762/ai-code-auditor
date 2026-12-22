@@ -29,6 +29,7 @@ FORGE_COMMITTER = "noreply@github.com"
 ENFORCED_FROM = int(datetime(2026, 12, 23, tzinfo=UTC).timestamp())
 _UTC_OFFSETS = frozenset({"+0000", "-0000"})
 _SEP = "\x1f"
+_SUBJECT_MAX = 120
 
 
 class Commit(NamedTuple):
@@ -60,15 +61,23 @@ def commits(repo: str, base: str, head: str) -> list[Commit]:
         if ref.startswith("-") or _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
             raise ValueError(f"cannot resolve {ref!r} in {repo}")
     fmt = _SEP.join(("%H", "%ad", "%cd", "%ce", "%s"))
-    log = _git(repo, "log", "--date=raw", f"--format={fmt}", f"{base}..{head}")
+    # -z: one NUL-ended record per commit. A subject may hold any other character, a line break of some kind included.
+    log = _git(repo, "log", "-z", "--date=raw", f"--format={fmt}", f"{base}..{head}")
     if log.returncode != 0:
         raise ValueError(log.stderr.strip())
     out = []
-    for line in log.stdout.splitlines():
-        sha, authored, committed, email, subject = line.split(_SEP, 4)
+    for record in filter(None, log.stdout.split("\0")):
+        sha, authored, committed, email, subject = record.strip("\n").split(_SEP, 4)
         at, committer_offset = committed.split()
         out.append(Commit(sha, authored.split()[1], committer_offset, int(at), email, subject))
     return out
+
+
+def shown(subject: str) -> str:
+    """*subject* as one line of plain text for a CI log: it is the PR author's text, so nothing in it may start a
+    line of its own or read as a command to the runner."""
+    plain = "".join(ch if ch.isprintable() else "?" for ch in subject)
+    return plain.replace("##[", "## [")[:_SUBJECT_MAX]
 
 
 def check(repo: str, base: str, head: str) -> str | None:
@@ -76,7 +85,7 @@ def check(repo: str, base: str, head: str) -> str | None:
     bad = [(c, why) for c in commits(repo, base, head) if (why := problem(c))]
     if not bad:
         return None
-    lines = "\n".join(f"  {c.sha[:12]} {why}: {c.subject}" for c, why in bad)
+    lines = "\n".join(f"  {c.sha[:12]} {why}: {shown(c.subject)}" for c, why in bad)
     return (f"{len(bad)} commit(s) not dated in UTC:\n{lines}\n"
             "Commit and merge with TZ=UTC. Not pushed yet: `TZ=UTC git commit --amend --no-edit --reset-author` on "
             "each. Already pushed: leave it, never force the branch (house rules).")

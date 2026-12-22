@@ -96,6 +96,21 @@ def test_what_dev_already_holds_is_not_the_prs_to_answer_for(repo: Path) -> None
     assert run(repo) == 0
 
 
+@pytest.mark.parametrize("brk", ["\r", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"])
+def test_a_subject_with_a_line_break_of_any_kind_is_one_commit(repo: Path, brk: str,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    """The subject is the PR author's text. It must not stop the check, and must not be printed as a second line."""
+    subject = f"docs: first{brk}::error::second ##[error]third"
+    git(repo, "commit", "-q", "--allow-empty", "-m", subject)
+    assert run(repo) == 0
+    git(repo, "commit", "-q", "--allow-empty", "-m", subject, author="+0800")
+    assert run(repo) == 1
+    lines = capsys.readouterr().err.split("\n")
+    assert len(lines) == 4 and "\r" not in lines[1]  # header, the one commit, the advice, the final newline
+    assert lines[1].endswith("author date +0800: docs: first?::error::second ## [error]third")
+    assert lines[1].isprintable()
+
+
 def test_a_ref_that_does_not_resolve_is_an_error_not_a_pass(repo: Path) -> None:
     assert utc.main(["--repo", str(repo), "--base", "nope", "--head", "feat"]) == 2
     assert utc.main(["--repo", str(repo), "--base", "dev", "--head=--all"]) == 2
