@@ -68,6 +68,7 @@ _CODE = ("validator.py", "netns.py", "validate_node.py", "validate_base_cache.py
          "merge_trust.py")  # merge_trust.apply_patch makes the tree the suite runs on
 
 _envs: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("validate_result_envs", default=None)
+EPHEMERAL_SENTINEL = Path("<ephemeral-venv>")
 
 
 def enabled() -> bool:
@@ -104,6 +105,13 @@ def note_env(python: Path) -> None:
     got = _envs.get()
     if got is not None:
         got.append(Path(python))
+
+
+def note_ephemeral_env() -> None:
+    """Mark a recording run as having used an ephemeral venv so it is never kept, even alongside shared envs."""
+    got = _envs.get()
+    if got is not None:
+        got.append(EPHEMERAL_SENTINEL)
 
 
 @contextmanager
@@ -156,13 +164,13 @@ def keepable(result: ValidationResult, envs: list[Path]) -> bool:
         confirmed += len(lists.get("failed") or []) + len(lists.get("errored") or [])
     if int(tests.get("failed") or 0) + int(tests.get("errors") or 0) > confirmed:
         return False
-    return bool(envs) and all(env_identity(p) for p in envs)
+    return bool(envs) and all(p != EPHEMERAL_SENTINEL and env_identity(p) for p in envs)
 
 
 def snapshot(envs: list[Path]) -> dict[str, str]:
     """Each env's identity now: taken as the suite run ends, so an env rebuilt later in the request (while the
     evidence bar runs) isn't credited with this run."""
-    return {str(p): env_identity(p) for p in dict.fromkeys(envs)}
+    return {str(p): ("" if p == EPHEMERAL_SENTINEL else env_identity(p)) for p in dict.fromkeys(envs)}
 
 
 @dataclass

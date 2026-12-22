@@ -1177,24 +1177,22 @@ def has_untrusted_deps(
             return False
         dep_touched = False
         for f in changed:
-            p = Path(f)
-            cand = tree_r / p
-            if not cand.exists():
+            try:
+                resolved = safe_join(tree_r, f, label="changed path")
+            except PathRefused:
+                return True
+            if not resolved.exists():
                 if not f.endswith(".py"):
                     dep_touched = True
                     break
                 continue
-            try:
-                resolved = cand.resolve()
-            except OSError:
-                dep_touched = True
-                break
+            rel = resolved.relative_to(tree_r)
             if (resolved in sources
-                    or (p.parts[:2] == (".github", "workflows") and p.suffix in {".yml", ".yaml"})
-                    or (p.is_relative_to(rel_root)
-                        and (p.name in {"pyproject.toml", "setup.py", "setup.cfg", *_REQUIREMENT_FILES}
-                             or "requirements" in p.name.lower()
-                             or "requirements" in p.parts))):
+                    or (rel.parts[:2] == (".github", "workflows") and rel.suffix in {".yml", ".yaml"})
+                    or (rel.is_relative_to(rel_root)
+                        and (rel.name in {"pyproject.toml", "setup.py", "setup.cfg", *_REQUIREMENT_FILES}
+                             or "requirements" in rel.name.lower()
+                             or "requirements" in rel.parts))):
                 dep_touched = True
                 break
         if not dep_touched and not extra:
@@ -1208,7 +1206,7 @@ def has_untrusted_deps(
     if not base_root.is_dir():
         return True
     base_extra = (
-        loose_test_deps(base_root, [t for t in loose_files if (base_root / t).is_file()])
+        loose_test_deps(base_root, [t for t in loose_files if tree_file(base_root, t) is not None])
         if loose_files is not None else None
     )
     return sorted(patched_lines) != sorted(_dep_lines(base_root, base_extra))
@@ -1262,7 +1260,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         if (venv / ".ready").exists():
             if _interpreter_starts(python):
                 validate_cache.touch(venv)  # last use, for eviction
-                if not ephemeral:
+                if ephemeral:
+                    validate_result_cache.note_ephemeral_env()
+                else:
                     validate_result_cache.note_env(python)
                 return python, ""
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
@@ -1313,7 +1313,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             shutil.rmtree(scratch, ignore_errors=True)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
-        if not ephemeral:
+        if ephemeral:
+            validate_result_cache.note_ephemeral_env()
+        else:
             validate_cache.evict_in_background(cache_dir)
             validate_result_cache.note_env(python)
         return python, ""

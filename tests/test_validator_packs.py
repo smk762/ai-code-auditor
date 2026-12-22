@@ -529,3 +529,80 @@ def test_ephemeral_venv_cache_skips_background_eviction_and_result_cache(
     assert not tmp_cache.exists()
     assert evicted == []
     assert noted == []
+
+
+def test_has_untrusted_deps_fails_closed_on_escaping_changed_paths_and_loose_files(tmp_path: Path) -> None:
+    """Escaping or symlinked paths in changed/loose_files must not probe outside tree/base_root."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    for d in (base, patched):
+        (d / "tests").mkdir(parents=True)
+        (d / "requirements.txt").write_text("pkg-a==1.0\n", encoding="utf-8")
+        (d / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (patched / "escape.py").symlink_to(outside)
+
+    # Symlink escaping the tree, parent traversal, and absolute paths fail closed (untrusted).
+    assert validator.has_untrusted_deps(patched, patched, ["escape.py"], lambda: base) is True
+    assert validator.has_untrusted_deps(patched, patched, ["../outside.txt"], lambda: base) is True
+    assert validator.has_untrusted_deps(patched, patched, [str(outside)], lambda: base) is True
+
+    # Escaping entries in loose_files are ignored on base_root rather than probed via raw join.
+    loose_base, loose_patched = tmp_path / "lb", tmp_path / "lp"
+    for d in (loose_base, loose_patched):
+        d.mkdir()
+        (d / "test_ok.py").write_text("import yaml\ndef test_ok(): assert True\n", encoding="utf-8")
+    assert validator.has_untrusted_deps(
+        loose_patched, loose_patched, ["test_ok.py"], lambda: loose_base,
+        extra=["pyyaml"], loose_files=["test_ok.py", "../outside.txt"],
+    ) is False
+
+
+def test_mixed_ephemeral_and_shared_run_is_not_kept_in_result_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A multi-project run using an ephemeral venv beside a shared venv must not be cached in validate_result_cache."""
+    from types import SimpleNamespace
+
+    from auditor import validate_cache, validate_result_cache
+    from auditor.contracts import ValidationResult
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "requirements.txt").write_text("pkg-a==1.0\n", encoding="utf-8")
+    shared_cache = tmp_path / "shared"
+    shared_cache.mkdir()
+
+    monkeypatch.setattr(validate_cache, "evict_in_background", lambda p: None)
+    monkeypatch.setattr(netns, "install_wrap", lambda cmd, **kw: (list(cmd), ""))
+
+    def fake_run(cmd, **kw):
+        if "-m" in cmd and "venv" in cmd:
+            venv = Path(cmd[-1])
+            (venv / "bin").mkdir(parents=True)
+            (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+            (venv / "pyvenv.cfg").write_text("version = 3.13.0\n", encoding="utf-8")
+            dist = venv / "lib" / "python3.13" / "site-packages" / "pytest-8.0.0.dist-info"
+            dist.mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+
+    with validate_result_cache.recording() as suite_envs:
+        shared_py, err1 = validator.ensure_test_venv(root, shared_cache)
+        assert shared_py is not None and err1 == ""
+        with validator.ephemeral_venv_cache() as tmp_cache:
+            ephem_py, err2 = validator.ensure_test_venv(root, tmp_cache)
+            assert ephem_py is not None and err2 == ""
+
+    res = ValidationResult(
+        passed=True, tool="pytest", duration_ms=100, errors=[], raw_output="tests passed: .",
+        tests={"passed": 2, "failed": 0, "skipped": 0},
+    )
+    assert not validate_result_cache.keepable(res, suite_envs)
+    kept = validate_result_cache.for_request(
+        tmp_path / "out", repo="demo", base=SimpleNamespace(sha="a" * 40, prefix=""),
+        pinned=False, patch="diff", timeout_s=60, repo_cfg={"name": "demo"}, caller="agent:x|x|1",
+    )
+    assert not kept.put(res, suite_envs, identities=validate_result_cache.snapshot(suite_envs))
