@@ -29,7 +29,8 @@ each only logged a warning. So these checks look for a signal that should be the
   provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
   Also one notice a morning when Claude's credit or monthly total won't last until 08:00 local, with about when it
   runs out, and a weekly one when no recent credit reading is recorded (nothing can warn without it).
-- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day).
+- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day), or an
+  agent box that refused to start that many.
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
@@ -1021,7 +1022,11 @@ _REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # for the status
 def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
     """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), in the last day of the
     pack loop's two logs: the packs' and the PR sessions'. A refused PR session costs its PR no attempt, so the PR
-    waits without ever reaching a person, and this is what says so. The next session it answers clears it."""
+    waits without ever reaching a person, and this is what says so. The next session it answers clears it.
+
+    The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
+    refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
+    let every other's through."""
     from auditor.pack_loop import MODEL, REPORT_DIR
     from auditor.provider_credit import account_of
     from auditor.providers import BY_ID
@@ -1042,7 +1047,14 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
                 except (ValueError, KeyError, TypeError):  # a line cut short, or with no usable time
                     continue
     runs: dict[str, list[dict[str, Any]]] = {}
+    boxed: dict[str, list[dict[str, Any]]] = {}  # repo → its sessions the box refused since one ran
     for _, row in sorted(rows, key=lambda r: r[0]):
+        pick = row["pick"] if isinstance(row.get("pick"), dict) else {}
+        repo = str(row.get("repo") or pick.get("repo") or "")
+        if row.get("box_refused"):
+            boxed.setdefault(repo, []).append(row)
+        elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
+            boxed.pop(repo, None)
         run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
         if row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
@@ -1060,7 +1072,16 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "
                          "429 a rate limit. The sessions start again by themselves", alert_key="refused"))
-    return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
+    stuck = sorted((r for run in boxed.values() for r in run), key=lambda r: str(r["started_at"]))
+    if len(stuck) >= REFUSED_RUN:
+        prs = len({r["url"] for r in stuck if r.get("url")})
+        # not the reason itself, which can name the host's docker objects: the next step prints it
+        out.append(Check("refusals:box", "fail",
+                         f"the agent box refused to start {len(stuck)} session(s), since {stuck[0]['started_at']}"
+                         f"{f': {prs} PR(s) wait on it' if prs else ''}",
+                         "Run ai-audit agent-box check --repo REPO on the pack-loop host: it says what is wrong and how "
+                         "to fix it. The sessions start again by themselves", alert_key="box_refused"))
+    return out or [Check("refusals", "ok", "no provider and no agent box is refusing sessions")]
 
 
 def check_interactive() -> list[Check]:

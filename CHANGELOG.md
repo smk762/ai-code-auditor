@@ -129,6 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An agent box that refuses a session no longer uses up a PR's attempt (#1647):** a CI-fix or review session the box
+  wouldn't start gives its attempt back, and the pass starts no other boxed session. The watchdog's `refusals` check
+  tells a person once, for PRs and packs together.
 - **Cost report and refused sessions:** a CI-fix session its provider turned away before it cost anything is no longer
   a failed fix there, so a provider out of credit doesn't lower a model's success rate.
 - **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to
