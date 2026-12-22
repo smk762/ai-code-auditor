@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -74,7 +75,7 @@ def _encodable(value: Any) -> str:
 
 def _text(value: Any, limit: int) -> str:
     """One line of the reviewer's words, with no control characters or lone surrogates, cut to *limit*."""
-    return " ".join("".join(max(ch, " ") for ch in _encodable(value)).split())[:limit]
+    return " ".join("".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in _encodable(value)).split())[:limit]
 
 
 def shaped(raw: Any) -> list[dict[str, str]] | None:
