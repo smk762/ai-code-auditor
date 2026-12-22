@@ -4,7 +4,7 @@ across every page.
 It reads the watchdog's last report (``watchdog.json``), which until 2026-12-19 reached only the status webhooks. Every
 failure is an alert; of the warnings, only a service's (a job goes on without it, but loses something) and the jobs'
 (there was no timers snapshot, so none was checked). The rest (a model with no price, a key to rotate) are notices the
-webhooks send once. What a reader without login may not see (``watchdog.PRIVATE_FAMILIES``) is left out unless the
+webhooks send once. What a reader without login may not see (``watchdog_report.PRIVATE_FAMILIES``) is left out unless the
 caller asks for *detail*, which it does only for a person's credential.
 
 The watchdog can't report its own death, so its report's age is judged here: past ``STALE_S``, "nothing is failing" is
@@ -49,7 +49,7 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
 def open_alerts(output_dir: str | Path, *, now: datetime | None = None, detail: bool = False) -> dict[str, Any]:
     """``{"ran_at", "alerts"}``, worst first. Before the watchdog's first run ``ran_at`` is None and nothing is listed;
     a report that can't be read raises, so a page never takes it for all clear."""
-    from auditor.watchdog import REPORT_NAME, read_report
+    from auditor.watchdog_report import REPORT_NAME, read_report
 
     if not (Path(output_dir) / REPORT_NAME).is_file():
         return {"ran_at": None, "alerts": []}

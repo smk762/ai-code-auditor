@@ -16,14 +16,14 @@ from auditor import agent_box_probe_inner as inner
 
 GOOD = {p: want for p, (want, _) in probe.PROPERTIES.items()}
 T0 = 1_800_000_000.0
-LISTENING = probe._listening
+LISTENING = probe.listening_ports
 
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe, "_resolve", lambda host: ["192.0.2.7"])
     monkeypatch.setattr(probe, "_lan_address", lambda: "192.0.2.10")
-    monkeypatch.setattr(probe, "_listening", lambda ip: [22])
+    monkeypatch.setattr(probe, "listening_ports", lambda ip: [22])
     monkeypatch.setattr(probe, "_reaches", lambda ip, port: True)
 
 
@@ -224,7 +224,7 @@ def _inner_args(tmp_path: Path, **over) -> dict:
 def test_the_network_property_is_judged_only_on_host_ports_a_container_can_reach(tmp_path: Path, monkeypatch) -> None:
     """A firewall that drops the probe's own port for everyone looks the same as a box that is cut off."""
     monkeypatch.setattr(probe, "_reaches", lambda ip, port: port != 5432)  # listens, but doesn't answer the host
-    monkeypatch.setattr(probe, "_listening", lambda ip: [22, 5432, 8080])
+    monkeypatch.setattr(probe, "listening_ports", lambda ip: [22, 5432, 8080])
 
     def targets(opens) -> tuple[dict, list]:
         docker = FakeDocker(GOOD, opens=opens)
@@ -469,7 +469,7 @@ def test_the_report_file_itself_is_the_public_form(_failing: Path, monkeypatch) 
     public = json.loads((_failing / watchdog.REPORT_NAME).read_text(encoding="utf-8"))["checks"]
     assert [(c["name"], c["status"], c["detail"], c["alert_key"]) for c in public] == [
         ("box", "fail", "the agent box check is failing", ""), ("poll", "fail", "a repo can't be read", "")]
-    assert timers._stats("ai-audit-watchdog", _failing)["summary"] == "0 ok, 0 warn, 2 fail: box, poll"
+    assert timers.STATS["ai-audit-watchdog"](_failing)["summary"] == "0 ok, 0 warn, 2 fail: box, poll"
     detail = watchdog.read_report(_failing, detail=True)["checks"]
     assert [c["name"] for c in detail] == ["box:direct", "box:lan", "poll"]
     # a host checkout older than the API writes that file in full: the reader still reduces it, a person still reads it

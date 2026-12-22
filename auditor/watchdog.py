@@ -51,7 +51,7 @@ each only logged a warning. So these checks look for a signal that should be the
   image, proxy, network, box code or config changed: a real box that reached what it must not (the host's environment
   and files, the Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a
   failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
-  fails is a person's to read (:func:`public_rows`).
+  fails is a person's to read (``auditor/watchdog_report.py``).
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -80,13 +80,10 @@ from typing import Any
 
 from auditor import limits
 from auditor.fsutil import atomic_write_text
+from auditor.watchdog_report import DETAIL_NAME, REPORT_NAME, public_rows, read_report
 
 logger = logging.getLogger(__name__)
 
-REPORT_NAME = "watchdog.json"  # what anyone may read: the open routes serve it (public_rows)
-DETAIL_NAME = "watchdog_detail.json"  # every row in full: for a person (read_report(detail=True)) and the next run
-# which protection is failing is not for a reader without login; the words it gets instead
-PRIVATE_FAMILIES = {"box": "the agent box check"}
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
@@ -1116,56 +1113,9 @@ def _ran_group(name: str) -> str:
     return name.split(": ", 1)[0] + ": " if ": " in name else _family(name)
 
 
-_PUBLIC_SAYS = {"ok": "found nothing failing", "warn": "has a warning", "fail": "is failing"}
-
-
-def public_rows(rows: list[dict[str, Any]], *, since: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """*rows* as a reader without login may see them: each :data:`PRIVATE_FAMILIES` family's rows as one row that says
-    only whether it is failing and since when (*since* by family, or the oldest of its rows): not what, how many or
-    why."""
-    out: list[dict[str, Any]] = []
-    private: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        family = str(row["name"]).split(": ", 1)[-1].split(":", 1)[0]
-        if family not in PRIVATE_FAMILIES:
-            out.append(row)
-            continue
-        if family not in private:
-            out.append({"name": family})  # its place in the list; filled in below
-        private.setdefault(family, []).append(row)
-    for i, row in enumerate(out):
-        if (got := private.get(row["name"])) is None:
-            continue
-        status = next((s for s in ("fail", "warn") if any(r["status"] == s for r in got)), "ok")
-        step = "" if status == "ok" else f"Sign in, or run ai-audit watchdog --only {row['name']} on the host, to see why"
-        began = "" if status == "ok" else (since or {}).get(row["name"]) or min(
-            (str(r["since"]) for r in got if r["status"] == status and r.get("since")), default="")
-        says = f"{PRIVATE_FAMILIES[row['name']]} {_PUBLIC_SAYS[status]}"
-        out[i] = {**asdict(Check(row["name"], status, says, step)), "since": began}
-    return out
-
-
-def read_report(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:
-    """The last run's report: :func:`public_rows` unless the caller asks for *detail*, which only a person's
-    credential may be answered with. The file is public already; it is reduced again here because a host checkout
-    older than this one writes it in full. Raises when there is no report or it isn't one."""
-    out = Path(output_dir)
-    rep = json.loads((out / REPORT_NAME).read_text(encoding="utf-8"))
-    if not isinstance(rep, dict) or not isinstance(rep.get("checks"), list):
-        raise ValueError(f"{REPORT_NAME} is not a watchdog report")
-    if not detail:
-        return {**rep, "checks": public_rows(rep["checks"])}
-    try:
-        full = json.loads((out / DETAIL_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return rep
-    same = isinstance(full, dict) and isinstance(full.get("checks"), list) and full.get("ran_at") == rep.get("ran_at")
-    return full if same else rep  # another run's detail is not this report's
-
-
 def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool = False) -> Path:
     """The report, each failure and warning with ``since``: when a run first found it, kept while it holds. In full to
-    :data:`DETAIL_NAME`, and as :func:`public_rows` to :data:`REPORT_NAME`, so what reads that file can't tell more.
+    ``DETAIL_NAME``, and as ``public_rows`` to ``REPORT_NAME``, so what reads that file can't tell more.
 
     A *partial* run (``--only``) keeps the last report's results for the checks it didn't run, and its ``ran_at``
     ("" with no report before it): the web app reads this file as everything there is, so a run of one check must not

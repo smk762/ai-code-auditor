@@ -4209,7 +4209,7 @@ def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> Plai
 def get_watchdog(detail: bool = Depends(person)) -> JSONResponse:
     """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth; the agent box's
     failing check is named in full only to a person's credential."""
-    from auditor.watchdog import read_report
+    from auditor.watchdog_report import read_report
 
     try:
         return JSONResponse(read_report(_output_dir(), detail=detail), headers=_NO_STORE)

@@ -200,7 +200,7 @@ def _stat_pack_loop(out: Path) -> dict[str, str]:
 
 
 def _stat_watchdog(out: Path) -> dict[str, str]:
-    from auditor.watchdog import read_report
+    from auditor.watchdog_report import read_report
 
     w = read_report(out)  # the public form: the snapshot is served without login
     c = Counter(ch.get("status") for ch in w.get("checks") or [])

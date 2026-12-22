@@ -224,7 +224,7 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
 
 
 def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:
-    """The Overview. *detail* is for a person's credential only (``watchdog.read_report``)."""
+    """The Overview. *detail* is for a person's credential only (``watchdog_report.read_report``)."""
     out = Path(output_dir)
     d = ui.summary_data(out)
     errors = d["errors"]

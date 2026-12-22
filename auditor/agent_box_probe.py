@@ -22,7 +22,7 @@ The watchdog's ``box`` check (:func:`nightly`) runs it once a day and again when
 ``agent_box.py`` or its config changed (:func:`fingerprint`), tries again within the hour, :data:`RETRIES` times, what
 couldn't be tried, and reads the last result otherwise; ``ai-audit agent-box probe`` runs it now. The report
 (``agent_box_probe.json``) and every alert hold property names and outcomes only: never the canary, an address or a
-path. Which property fails is for a person: the routes without login get ``watchdog.public_rows``.
+path. Which property fails is for a person: the routes without login get ``watchdog_report.public_rows``.
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from typing import Any
 
 from auditor import agent_box
 from auditor.fsutil import atomic_write_text
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -155,13 +156,13 @@ def _reaches(ip: str, port: int) -> bool:
         return False
 
 
-def _listening(ip: str) -> list[int]:
+def listening_ports(ip: str) -> list[int]:
     """The TCP ports something on this host listens on at *ip* or at every address, lowest first."""
     here = {"0" * 8, "0" * 32, socket.inet_aton(ip)[::-1].hex().upper()}  # the kernel prints them little-endian
     ports: set[int] = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
-            rows = Path(table).read_text(encoding="ascii").splitlines()[1:]
+            rows = read_text_lenient(Path(table)).splitlines()[1:]
         except OSError:
             continue
         for row in rows:
@@ -177,7 +178,7 @@ def _open_targets(ips: list[str], port: int, ask: Callable[[list[tuple[str, int]
     """The host ports a box's refusal can be judged on: something listens there, it answers the host, and it answers
     a container on an ordinary network (*ask*, given the pairs, says which), so no firewall rule hides it. The
     probe's own *port* goes first: where no firewall drops it, it is one of them."""
-    pairs = [(ip, p) for ip in ips for p in [port, *(q for q in _listening(ip) if q != port)]]
+    pairs = [(ip, p) for ip in ips for p in [port, *(q for q in listening_ports(ip) if q != port)]]
     with ThreadPoolExecutor(16) as pool:
         up = [pair for pair, ok in zip(pairs, pool.map(lambda t: _reaches(*t), pairs), strict=True) if ok]
     kept = [pair for ip in ips for pair in [t for t in up if t[0] == ip][:MAX_PORTS]]
