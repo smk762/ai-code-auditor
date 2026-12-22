@@ -542,6 +542,34 @@ def test_a_run_that_dies_between_the_send_and_its_answer_loses_no_batch(world, l
     assert ours and len(texts) == len(set(texts)) and set(_got(world)) == set(_dealt(world))
 
 
+@pytest.mark.parametrize("fails", ["the record", "the holds"])
+def test_a_batch_google_took_is_sent_whatever_fails_after(world, monkeypatch, fails: str) -> None:
+    """pack-ai-code-auditor-0be40807bb: a locked database after the send read as a failed send, so the night never read
+    back a batch it pays for."""
+    import sqlite3
+
+    from auditor.llm_cache import ReviewCache
+    from auditor.spend_ledger import SpendLedger
+
+    owner, name = (ReviewCache, "rename_batch") if fails == "the record" else (SpendLedger, "rename_holds")
+    real, failed = getattr(owner, name), []
+
+    def locked_once(self: Any, *a: Any) -> None:
+        if not failed:
+            failed.append(a)
+            raise sqlite3.OperationalError("database is locked")
+        real(self, *a)
+
+    monkeypatch.setattr(owner, name, locked_once)
+    stats = world.night()
+    assert failed and len(world.w.gemini) == 2 and _got(world) == _dealt(world)
+    for m in (NEON, HELIUM):
+        a = stats.arms[m]
+        assert a["dealt"] == a["sent"] == a["reviewed"] > 0 == a["deferred"], m
+    assert get_ledger().reserved(br.LANE, provider="gemini") == 0
+    assert world.night().already_cached == 120
+
+
 def _no_reply(out: list[Any]) -> list[Any]:
     return []
 

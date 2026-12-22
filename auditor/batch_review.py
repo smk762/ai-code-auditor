@@ -268,10 +268,15 @@ def _settle(gemini: GeminiBatches, cache: ReviewCache, name: str) -> str:
     """The id of a Gemini batch recorded under *name* before it was sent, its record and holds moved to it; "" when the
     API lists no such batch. Raises when it can't be listed."""
     if batch_id := gemini.find(name):
-        keys = cache.batch_request_keys(name)
-        cache.rename_batch(name, batch_id)
-        get_ledger().rename_holds({_hold_key(name, k): _hold_key(batch_id, k) for k in keys})
+        _name_sent(cache, name, batch_id)
     return batch_id
+
+
+def _name_sent(cache: ReviewCache, name: str, batch_id: str) -> None:
+    """Move the record and the holds of the batch sent under *name* to its id. The record goes last: until it has, the
+    batch is still found by *name*, so a failure at either step is made good by :func:`_settle`."""
+    get_ledger().rename_holds({_hold_key(name, k): _hold_key(batch_id, k) for k in cache.batch_request_keys(name)})
+    cache.rename_batch(name, batch_id)
 
 
 def _forget(cache: ReviewCache, name: str) -> None:
@@ -839,8 +844,8 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
 def _send_gemini(gemini: GeminiBatches, night: _Night, model: str, part: list[_Candidate],
                  requests: list[dict[str, Any]]) -> str:
     """Send one batch and return its id. Its name, units and money are recorded before it goes, so one that Google took
-    is known whatever happens next: without a clear answer it is looked up by name, now or the next night (then the name
-    is returned). Raises when it certainly wasn't taken, with nothing left recorded."""
+    is known whatever happens next: without a clear answer, or when its id can't be recorded, it is looked up by name,
+    now or the next night (then the name is returned). Raises when it certainly wasn't taken, with nothing left recorded."""
     name = f"{UNSETTLED}{uuid.uuid4().hex}"
     # BudgetExceeded: another process spent it since, and nothing is sent
     get_ledger().reserve(LANE, {_hold_key(name, c.key): c.usd for c in part}, model=model, ttl_s=IN_FLIGHT_S)
@@ -858,8 +863,12 @@ def _send_gemini(gemini: GeminiBatches, night: _Night, model: str, part: list[_C
         except Exception as missing:
             logger.warning("gemini batch %s can't be looked up now: %s", name, missing, exc_info=True)
             return name
-    night.cache.rename_batch(name, batch_id)
-    get_ledger().rename_holds({_hold_key(name, c.key): _hold_key(batch_id, c.key) for c in part})
+    try:
+        _name_sent(night.cache, name, batch_id)
+    except Exception:  # Google has it: never a failed send
+        logger.warning("gemini batch %s was sent as %s, which couldn't be recorded: it is looked up by name", batch_id,
+                       name, exc_info=True)
+        return name
     return batch_id
 
 
