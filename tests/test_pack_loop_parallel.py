@@ -84,7 +84,7 @@ def test_three_run_at_once_in_one_repo_and_no_provider_has_more_than_its_share(l
 def test_one_at_a_time_is_the_default_and_keeps_the_order(loop):
     # hold long enough that a parallel default above 1 would overlap and lift the peak
     w = Sessions(hold_s=0.1)
-    rep = loop(["x1", "g1", "x2"], w, per_provider=1)
+    rep = loop(["x1", "g1", "x2"], w)
     assert w.peak == 1 and [o.pick.id for o in rep.outcomes] == ["x1", "g1", "x2"]
 
 
