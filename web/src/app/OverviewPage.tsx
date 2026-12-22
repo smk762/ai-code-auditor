@@ -67,6 +67,7 @@ function target(kind: Data["attention"][number]["kind"], d: Data): string {
     case "decisions": return menu("Night", "/ui/night");
     case "packs_high": return openPacksUrl({ severity: "CRITICAL,HIGH" });
     case "packs_unverified": return "/ui/work?show=unverified";
+    case "merges_unproven":
     case "merges_unread": return menu("Timers", "/ui/timers"); // the watchdog's row counts it; the fix is in the item's text
   }
 }

@@ -1815,6 +1815,7 @@
               "packs_high",
               "packs_unverified",
               "merges_unread",
+              "merges_unproven",
               "alert"
             ],
             "title": "Kind",
