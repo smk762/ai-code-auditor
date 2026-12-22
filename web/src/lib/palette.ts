@@ -25,6 +25,8 @@ export const neutral = (): Token => NEUTRAL;
 const SEVERITY: Record<string, Token> = {
   critical: "--sev-critical", high: "--sev-high", medium: "--sev-medium", low: "--sev-low", info: "--sev-info",
 };
+/** The line round a part that stands for the absence of a thing ("no pack"): StackBar's `outline`, never a fill. */
+export const outline = (): Token => "--text-muted";
 /** A severity's colour, any case; one it doesn't know is the "info" grey. */
 export const severity = (name: string | null | undefined): Token => SEVERITY[String(name ?? "").toLowerCase()] ?? "--sev-info";
 
@@ -40,6 +42,12 @@ export const packState = (status: string | null | undefined): PackState | undefi
   const s = String(status ?? "");
   return (PACK_STATES as readonly string[]).includes(s) ? (s as PackState) : Object.hasOwn(PACK_OF, s) ? PACK_OF[s] : undefined;
 };
+/** The API's counts per stored status, added up per state; a status the palette doesn't know is left out. */
+export function byPackState(counts: Record<string, number | undefined>): Partial<Record<PackState, number>> {
+  const out: Partial<Record<PackState, number>> = {};
+  for (const [status, n] of Object.entries(counts)) { const s = packState(status); if (s) out[s] = (out[s] ?? 0) + (n ?? 0); }
+  return out;
+}
 /** A pack state's colour, the same on every page: to do blue, in flight pink, unverified amber, resolved green,
  *  wontfix orange, duplicates purple, obsolete grey. Draw them in PACK_STATES' order, which keeps neighbours apart
  *  for colour-blind readers in both themes; amber and orange side by side are too close for anyone, so an order of
