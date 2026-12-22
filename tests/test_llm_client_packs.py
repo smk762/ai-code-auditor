@@ -34,6 +34,9 @@ _CODE = "def f(p):\n    x = load(p)\n    save(x,  p)\n    save(x,  p)\n    retur
     (2, 11), (2.0, 11), ("2", 11), ("L2", 11), ("lines 2-4", 11), ("2-3, 5", 11),  # counted from the unit's top
     ("return JSONResponse(status_code=503)", 14), ("`x  = load(p)`", 11),  # quoted code
     ("x = load(p) ... save", 11), ("x = load(p); save(x, p)", 11), ("x = load(p)\nsave(x, p)", 11),
+    ("x = load(p) ... never(there)", 10), ("x = load(p); drop(p)", 10),  # the rest of the quote isn't in the code
+    ("save(x, p) ... x = load(p)", 10), ("return JSONResponse(...)", 14), ("x = load(p)...", 11),
+    ("x = load(p); save(x, p);", 11), ("x = load(p) ... save(x, p).", 11),  # closed with the quote's own punctuation
     ("save(x, p)", 10), ("return Missing(status_code=503)", 10), ("return", 10),  # twice, absent, too short
     (0, 10), (-1, 10), (6, 10), (9999, 10), (None, 10), ([], 10), ("", 10),  # outside the unit, or no line
 ])
