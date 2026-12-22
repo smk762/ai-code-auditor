@@ -45,7 +45,7 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
-    assert limits.provider_caps() == {"gemini": 100.0, "xai": 400.0, "openai": 10.0,
+    assert limits.provider_caps() == {"gemini": 100.0, "xai": 750.0, "openai": 10.0,
                                      "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 0.0}
 
 
