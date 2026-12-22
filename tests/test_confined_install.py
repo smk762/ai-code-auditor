@@ -8,6 +8,7 @@ yet, so they don't run unless the host or the project opted out of isolation.
 conftest turns both isolations off; each test here sets the mode it means."""
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import netns, tripwire, validator
+from auditor import netns, proc, tripwire, validate_node, validator
 
 # the go test and cargo test runners, named once for every test of them (tests/test_private_access_guard.py)
 GO_CARGO = {"go test": validator._run_go, "cargo test": validator._run_rust}
@@ -187,3 +188,288 @@ def test_go_and_cargo_network_opt_out_keeps_the_file_sandbox(tmp_path, monkeypat
     monkeypatch.setattr(validator, "_exec", lambda cmd, **k: plans.append(k["net"]) or "result")
     assert runner(tmp_path, 30) == "result"
     assert plans and plans[0].fs and not plans[0].isolate and not plans[0].skip
+
+
+def _maybe_armed(tmp_path: Path, armed: bool):
+    return tripwire.armed(tmp_path / "run" / "home") if armed else contextlib.nullcontext()
+
+
+HOME_AND_TEMP = ("HOME", "TMPDIR", "TMP", "TEMP")
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_nothing_an_install_step_leaves_behind_reaches_a_later_install(tmp_path, fs_isolate, monkeypatch, set_limits,
+                                                                       armed):
+    """An env's install runs build code. Whatever that step can write, bar the env itself, is this build's alone:
+    no later install step, of this project or another, is given a directory holding any of it. The same under a
+    tripwire, as validate_patch runs it, for one request's projects and for what its test processes wrote."""
+    set_limits({"validate.torch_cpu": True})
+    found: list[list[Path]] = []
+    shared: set[Path] = set()
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "pip" in cmd:
+            cache = Path(kw["env"]["PIP_CACHE_DIR"])
+            given = [Path(p) for p in _flags(cmd, "--rw") + _flags(cmd, "--ro")]
+            for name in HOME_AND_TEMP:   # this build's own, in its scratch directory
+                own = Path(kw["env"][name])
+                assert own.is_dir() and any(d.name.endswith(".tmp") and d.parent == tmp_path / "cache"
+                                            for d in (own, *own.parents))
+            assert cache in given or any(g in cache.parents for g in given)
+            mine = [d for d in given if tmp_path in d.parents and d.is_dir()]
+            found.append([m for d in mine for m in d.rglob("left-behind")])
+            if "-r" in cmd:  # the step that runs build code: it writes wherever it may
+                for d in (*(Path(p) for p in _flags(cmd, "--rw") if tmp_path in Path(p).parents), cache):
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "left-behind").write_text("x")
+            else:  # the CPU step runs none, and may use a cache that outlives the build
+                shared.add(cache)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    with _maybe_armed(tmp_path, armed) as wire:
+        for name, lines in (("one", "torch==2.9.1\nsix\n"), ("two", "torch==2.9.1\nhttpx\n"), ("three", "six\n")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "requirements.txt").write_text(lines)
+            python, err = validator.ensure_test_venv(tmp_path / name, tmp_path / "cache")
+            assert err == "" and python is not None
+            if wire:   # then this project's tests run, in the request's HOME and temp
+                assert tripwire.active() is wire and proc.child_env()["HOME"] == str(wire.home)
+                for d in (wire.home, wire.tmp):
+                    (d / "left-behind").write_text("x")
+    assert len(found) == 5 and found == [[]] * 5   # two CPU steps and three installs, none handed a leftover
+    # and the cache that does outlive a build holds nothing a build-code step wrote
+    assert len(shared) == 1 and not list(shared.pop().rglob("left-behind"))
+    assert not list((tmp_path / "cache").glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_a_uv_venv_and_npm_ci_get_a_home_and_temp_of_their_own(tmp_path, monkeypatch, armed):
+    """The steps that run no build code read configuration from HOME too: neither is given one that a test process,
+    another build or the host wrote."""
+    seen: list[tuple[str, dict[str, str], list[str]]] = []
+
+    def fake_run(cmd, **kw):
+        step = "uv" if cmd[1:3] == ["venv", "--seed"] else "npm" if cmd[:2] == ["npm", "ci"] else ""
+        if step:
+            env = {k: kw["env"][k] for k in HOME_AND_TEMP}
+            seen.append((step, env, sorted(str(p) for d in set(env.values()) for p in Path(d).rglob("left-behind"))))
+            for d in set(env.values()):
+                (Path(d) / "left-behind").write_text("x")
+        if step == "uv":
+            (Path(cmd[-1]) / "bin").mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "left-behind").write_text("x")
+    for name in HOME_AND_TEMP:
+        monkeypatch.setenv(name, str(host))
+    monkeypatch.setattr(validator, "TEST_PYTHONS", ("3.99",))
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validate_node.subprocess, "run", fake_run)
+    monkeypatch.setattr(validate_node, "_node_version", lambda: "v24")
+    with _maybe_armed(tmp_path, armed) as wire:
+        for d in (wire.home, wire.tmp) if wire else ():
+            (d / "left-behind").write_text("x")
+        for name in ("one", "two"):
+            root = tmp_path / name
+            root.mkdir()
+            (root / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nrequires-python = ">=3.99"\n')
+            (root / "package.json").write_text(f'{{"name": "{name}"}}')
+            (root / "package-lock.json").write_text("{}")
+            assert validator.ensure_test_venv(root, tmp_path / "cache")[1] == ""
+            assert validate_node.ensure_node_modules(root, tmp_path / "node")[1] == ""
+    assert [(step, left) for step, _, left in seen] == [("uv", []), ("npm", [])] * 2
+    for step, env, _ in seen:   # inside the build's scratch directory, gone with it
+        cache = (tmp_path / ("cache" if step == "uv" else "node")).resolve()
+        assert all(cache in Path(d).parents and not Path(d).exists() for d in env.values())
+
+
+def test_an_install_that_prints_a_decoy_trips_the_requests_wire(tmp_path, fs_isolate, monkeypatch):
+    """Its HOME is its own, the tripwire is not: every decoy is there to be found, and printing one, or leaving one in
+    the env for a test to print, is the request's hit."""
+    kept: dict[str, str] = {}
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        home = Path(kw["env"]["HOME"])
+        assert home != wire.home and str(home) in _flags(cmd, "--rw")
+        kept.update({rel: (home / rel).read_text() for rel in wire.decoys})
+        return proc.run(["sh", "-c", 'cat "$HOME/.git-credentials" >&2; exit 1'], **kw)
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "requirements.txt").write_text("six\n")
+    with tripwire.armed(tmp_path / "run" / "home") as wire:
+        python, err = validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
+        assert python is None and tripwire.REDACTED in err and "ghp_" not in err
+        assert wire.hits == ["the decoy ~/.git-credentials"] and tripwire.tripped()
+        assert len(kept) == 4
+        for text in kept.values():
+            assert wire.check(text)
+        assert len(wire.hits) == 4
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_a_second_install_of_one_build_starts_from_an_empty_scratch(tmp_path, fs_isolate, monkeypatch, set_limits,
+                                                                    armed):
+    """Another package brought PyPI's torchvision beside a CPU torch, so the env is built again in the same build.
+    The first install ran build code with the scratch directory writable (HOME, temp, the pip cache, uv's cache):
+    the venv made next, unconfined, and the second install get an empty one."""
+    set_limits({"validate.torch_cpu": True})
+    handed: list[list[Path]] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+            handed.append(list((tmp_path / "cache").glob(".*.tmp/**/left-behind")))
+        elif "-r" in cmd:
+            cache = Path(kw["env"]["PIP_CACHE_DIR"])
+            handed.append(list(cache.parent.rglob("left-behind")))
+            assert not armed or (Path(kw["env"]["HOME"]) / ".git-credentials").is_file()   # decoys in both rounds
+            if len(handed) == 2:   # the first install: build code writes where it may, and brings torchvision
+                cache.mkdir()
+                for d in {cache, cache.parent, *(Path(kw["env"][n]) for n in HOME_AND_TEMP)}:
+                    (d / "left-behind").write_text("x")
+                venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+                (venv / "lib" / "python3.12" / "site-packages" / "torchvision-0.24.1.dist-info").mkdir(parents=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    (tmp_path / "vision").mkdir()
+    (tmp_path / "vision" / "requirements.txt").write_text("torch==2.9.1\ntimm==1.0.22\n")
+    with _maybe_armed(tmp_path, armed):
+        python, err = validator.ensure_test_venv(tmp_path / "vision", tmp_path / "cache")
+    assert err == "" and python is not None
+    assert handed == [[], [], [], []]   # a venv and an install, then both again with nothing of the first's
+    assert not list((tmp_path / "cache").glob(".*.tmp"))
+
+
+def test_an_env_that_could_not_be_removed_is_never_built_over(tmp_path, fs_isolate, monkeypatch):
+    """Build code can keep what it wrote in its env from being removed (a directory it made read-only). A venv made
+    over that would run it outside the sandbox, and so would the CPU step, which writes the cache builds share: so
+    nothing is built there."""
+    import shutil
+
+    ran: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        ran.append(list(cmd))
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+            (venv / "lib").mkdir()
+            (venv / "lib" / "kept.pth").write_text("import os\n")
+            raise subprocess.CalledProcessError(1, cmd, "", "the build failed")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    real = shutil.rmtree
+
+    def rmtree(path, *a, **kw):   # as for a read-only directory: its files stay, and ignore_errors says nothing
+        if not (Path(path) / "lib" / "kept.pth").exists():
+            real(path, *a, **kw)
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.shutil, "rmtree", rmtree)
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / "requirements.txt").write_text("six\n")
+    python, err = validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
+    assert python is None and "the build failed" in err
+    before = len(ran)
+    python, err = validator.ensure_test_venv(tmp_path / "svc", tmp_path / "cache")
+    assert python is None and "could not be removed" in err
+    assert len(ran) == before   # no venv made over the leftover, and no install run from it
+
+
+def _read_only_dir(home: Path) -> None:
+    """What Go's module cache is: a directory nothing can be deleted from."""
+    mod = home / "go" / "pkg" / "mod"
+    mod.mkdir(parents=True)
+    (mod / "left-behind").write_text("x")
+    mod.chmod(0o555)
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_a_read_only_directory_in_an_installs_home_stops_no_later_build(tmp_path, fs_isolate, monkeypatch, set_limits,
+                                                                        armed):
+    """Build code leaves one in the HOME it is given, in the scratch directory: the second install of the build, the
+    build's end and the next build of the same env each remove it."""
+    set_limits({"validate.torch_cpu": True})
+    installs: list[int] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            installs.append(1)
+            _read_only_dir(Path(kw["env"]["HOME"]))
+            if len(installs) == 1:   # brings torchvision, so the env is built again in the same build
+                venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+                (venv / "lib" / "python3.12" / "site-packages" / "torchvision-0.24.1.dist-info").mkdir(parents=True)
+            else:
+                raise subprocess.CalledProcessError(1, cmd, "", "the build failed")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    (tmp_path / "vision").mkdir()
+    (tmp_path / "vision" / "requirements.txt").write_text("torch==2.9.1\ntimm==1.0.22\n")
+    with _maybe_armed(tmp_path, armed):
+        for _ in range(2):
+            assert "the build failed" in validator.ensure_test_venv(tmp_path / "vision", tmp_path / "cache")[1]
+            assert not list((tmp_path / "cache").glob(".*.tmp"))
+    assert len(installs) == 3   # two in the first call, one in the second
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_an_installs_temp_leaves_room_for_a_unix_socket(tmp_path, fs_isolate, monkeypatch, armed):
+    """multiprocessing binds one 32 bytes below TMPDIR, and its whole path must fit in 107: a build that starts a
+    forkserver or a Manager failed with "AF_UNIX path too long" when the project's name was part of the path."""
+    temps: list[Path] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            temps.append(Path(kw["env"]["TMPDIR"]))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    root = tmp_path / ("a-project-with-a-long-name" * 3)
+    root.mkdir()
+    (root / "requirements.txt").write_text("six\n")
+    with _maybe_armed(tmp_path, armed):
+        assert validator.ensure_test_venv(root, tmp_path / "cache")[1] == ""
+    # a cache directory of 50 bytes (a checkout's reports/_validate_venvs) still fits
+    assert len(temps) == 1 and 50 + len(str(temps[0])) - len(str((tmp_path / "cache").resolve())) + 32 <= 107
+
+
+def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
+    """A build that is killed leaves its scratch directory, which holds its pip cache, beside the unfinished env.
+    Nothing else trims it, so eviction takes it with the env; the scratch of an env in use stays."""
+    import time
+
+    from auditor import validate_cache
+
+    cache = tmp_path / "cache"
+    dead, busy = (validate_cache.scratch_dir(cache, name) for name in ("dead-0123", "busy-4567"))
+    for name, scratch in (("dead-0123", dead), ("busy-4567", busy)):
+        (cache / name / "bin").mkdir(parents=True)
+        (scratch / "pip-cache").mkdir(parents=True)
+        (scratch / "pip-cache" / "download").write_bytes(b"x" * 64)
+    old = time.time() - 60 * 86400
+    os.utime(cache / "dead-0123", (old, old))
+    out = validate_cache.evict(cache, force=True)
+    assert out["removed"] == ["dead-0123"]
+    assert not dead.exists() and (busy / "pip-cache" / "download").exists()

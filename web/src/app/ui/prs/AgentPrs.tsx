@@ -2,7 +2,7 @@
 import { type FormEvent, useRef, useState } from "react";
 import { ExtLink } from "@/components/AppLink";
 import { Pager } from "@/components/Pager";
-import { Chart } from "@/components/Chart";
+import { ChartRows } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
 import { type Part, StackBar } from "@/components/StackBar";
 import { Card, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
@@ -11,7 +11,6 @@ import { stackedBars } from "@/lib/charts";
 import { neutral, series, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { agentTokens } from "../agents/agent";
-import { aligned } from "../night/aligned";
 import "./prs.css";
 import { type Week, weeks } from "./weeks";
 import { get, type Json, useApi } from "@/lib/api";
@@ -76,22 +75,21 @@ function PerWeek({ prs, partial }: { prs: Pr[]; partial: string }) {
   const labels = by.map((w) => new Date(`${w.week}T00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" }));
   const followed = by.some((w) => w.reverts || w.fixes);
   return (
-    <div className="pr-weeks">
-      <h3>Merged per week, by credited agent</h3>
-      <Chart height={190} label={`Agent PRs merged per week over ${int(by.length)} weeks, stacked by the agent the server credits. The same numbers are in the table behind “View data”.`}
-        spec={aligned(stackedBars({ labels, format: int, series: agents.map((a) => ({ label: a, colour: colour[a] ?? neutral(), values: by.map((w) => w.by[a] ?? 0) })) }))} />
-      {followed && (
-        <>
-          <h3>Of those, later reverted<InfoTip term="harm" /> or fixed forward<InfoTip term="fix_forward" /></h3>
-          <Chart height={120} label="Merged agent PRs per week that were later reverted or fixed forward"
-            spec={aligned(stackedBars({ labels, format: int, series: [
-              // a PR that was reverted and also fixed forward is one PR: it is in the reverted part only
-              { label: "reverted", colour: status("critical"), values: by.map((w) => w.reverts) }, { label: "fixed forward only", colour: status("warn"), values: by.map((w) => w.fixes - w.both) }] }))} />
-        </>
-      )}
-      <div className="chart-foot"><p>Weeks start on Monday (UTC), by merge date.{partial && ` ${partial}`}</p>
-        <ViewData id="weeks" title="Agent PRs merged per week" columns={WEEK(agents)} rows={by} keyOf={(w) => w.week} note={partial || "Every merged agent PR the report lists"} /></div>
-    </div>
+    <ChartRows
+      rows={[
+        { title: "Merged per week, by credited agent", height: 190, label: `Agent PRs merged per week over ${int(by.length)} weeks, stacked by the agent the server credits`,
+          chart: stackedBars({ labels, format: int, series: agents.map((a) => ({ label: a, colour: colour[a] ?? neutral(), values: by.map((w) => w.by[a] ?? 0) })) }) },
+        ...(followed ? [{
+          title: <>Of those, later reverted<InfoTip term="harm" /> or fixed forward<InfoTip term="fix_forward" /></>,
+          height: 120, label: "Merged agent PRs per week that were later reverted or fixed forward",
+          chart: stackedBars({ labels, format: int, series: [
+            // a PR that was reverted and also fixed forward is one PR: it is in the reverted part only
+            { label: "reverted", colour: status("critical"), values: by.map((w) => w.reverts) }, { label: "fixed forward only", colour: status("warn"), values: by.map((w) => w.fixes - w.both) }] }),
+        }] : []),
+      ]}
+      data={{ id: "weeks", title: "Agent PRs merged per week", columns: WEEK(agents), rows: by, keyOf: (w) => w.week, note: partial || "Every merged agent PR the report lists" }}>
+      <p>Weeks start on Monday (UTC), by merge date.{partial && ` ${partial}`}</p>
+    </ChartRows>
   );
 }
 
@@ -207,7 +205,7 @@ export function AgentPrsPage() {
   const { data: d, error } = useApi("/audit/trust/activity.json");
   useSection(!!d || !!error);
   return (
-    <div className="trust" id="agent-prs">
+    <div className="trust pr-trust" id="agent-prs">
       <PageHead title="Agent PRs" sub={d ? <>merged, and registered when opened · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></> : "merged, and registered when opened"} />
       <div className="grid">
         {!d ? <div className="span-12"><NotYet error={error} /></div> : (

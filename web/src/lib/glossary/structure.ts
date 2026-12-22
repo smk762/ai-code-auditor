@@ -3,7 +3,7 @@ import type { Terms } from "./terms";
 
 export const STRUCTURE = {
   // auditor/structure.py
-  module_cycle: "Modules inside one repo that use each other in a circle. One entry per circle, named by its members, and an import inside a function still counts.",
+  module_cycle: "Modules inside one repo that import each other in a circle: code, not waiting work, which is a dependency cycle. One entry per circle, named by its members, and an import inside a function still counts.",
   fewest_cuts: "The fewest imports whose removal leaves no circle. A hint, not a fix: it counts imports and cannot see which dependency is the real one.",
   lazy_import: "An import written inside a function, so it runs only when the function does. It still counts toward a cycle, and moving an import there removes nothing.",
   implicit_import: "An import the file never writes: importing from a package makes Python run that package's own module first, so the file depends on it all the same.",
@@ -12,7 +12,6 @@ export const STRUCTURE = {
   cycle_proposal: "An agent's suggestion for breaking a cycle: which imports to remove and add, why, and how confident it is. A person approves, edits or dismisses it; nothing is written until then.",
   // config/architecture_rules.yaml, auditor/ui_arch.py
   architecture_rule: "A rule about how repos may depend on each other, kept in the architecture rules file. The ecosystem run reports each place a repo breaks one.",
-  architecture_violation: "A place where a repo breaks an architecture rule, as the ecosystem run reported it. Each is filed as a pack, which the run closes once it no longer finds the violation.",
   // auditor/extraction.py
   extraction_candidate: "Logic duplicated across repos that could become one shared helper. It is a proposal, not work: it becomes a pack only when a person approves it and names where the shared code goes.",
   copy_risk: "How likely an agent is to copy the duplicated logic again, as a score. It rises with the number of copies outside tests, with how much they change, and with how many agent pull requests touched them.",

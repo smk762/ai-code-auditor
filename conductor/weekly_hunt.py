@@ -9,7 +9,7 @@ go to the one this pass reached longest ago (``<output_dir>/conductor/weekly_rot
 autonomy kill switch suspends is skipped, as in the nightly session.
 
 Each task is ``conductor.missions.bughunt_task`` run through ``conductor.hunter_loop.run_tool_loop`` with:
-- the weekly model and effort (``AI_AUDIT_WEEKLY_HUNT_MODEL`` / ``_EFFORT``, default Opus 5.5 @ medium);
+- the weekly model and effort (``AI_AUDIT_WEEKLY_HUNT_MODEL`` / ``_EFFORT``, default Opus 5.6 @ medium);
 - a larger turn budget, because Opus ran out of turns on 4 of 7 trial tasks;
 - its own ledger lane, ``hunter_weekly``, so it can't eat the nightly loop's budget.
 
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 LANE = "hunter_weekly"
 ROTATION = "weekly_rotation.json"
 LOG = "weekly_hunt.jsonl"
-DEFAULT_MODEL = "anthropic/claude-opus-5-5"
+DEFAULT_MODEL = "anthropic/claude-opus-5-6"
 DEFAULT_EFFORT = "medium"
 DEFAULT_REPOS = 6
 DEFAULT_DAYS = 7
@@ -99,7 +99,10 @@ def _index(output_dir: Path) -> list[dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return []
     items = data.get("packs") if isinstance(data, dict) else data
-    return [e for e in (items or []) if isinstance(e, dict)]
+    # A number, bool, or other non-list (top-level or under "packs") is malformed, not an index.
+    if not isinstance(items, list):
+        return []
+    return [e for e in items if isinstance(e, dict)]
 
 
 def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, repos: int = DEFAULT_REPOS,

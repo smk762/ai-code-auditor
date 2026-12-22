@@ -140,7 +140,7 @@ function Imports({ c }: { c: Cycle }) {
         ))}
       </ul>
       <div className="card-foot">
-        <p className="hint">{c.cuts.length > 0 && "The fewest cuts are a hint: they count imports and can't see the real dependency."}</p>
+        {c.cuts.length > 0 && <p className="hint">The fewest cuts are a hint: they count imports and can&apos;t see the real dependency.</p>}
         <ViewData id="imports" title={`Imports in ${c.id}`} columns={columns} rows={c.edges} keyOf={edgeKey} note={c.repo} />
       </div>
     </section>

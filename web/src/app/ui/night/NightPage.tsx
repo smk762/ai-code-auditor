@@ -2,10 +2,9 @@
 import "./night.css";
 import { Fragment, type MouseEvent } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { Chart } from "@/components/Chart";
+import { ChartRows } from "@/components/ChartCard";
 import { type Part, StackBar } from "@/components/StackBar";
 import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
-import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
 import { ago, int, money, plural } from "@/lib/format";
@@ -14,7 +13,6 @@ import type { Column } from "@/lib/table";
 import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { olderThan } from "./age";
-import { aligned } from "./aligned";
 import { byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings } from "./night";
 import { ClassCoverage } from "./ClassCoverage";
 
@@ -156,20 +154,19 @@ function History({ nights, shown, open }: { nights: Night["history"]; shown: str
   return (
     <>
       {byNight.length > 1 && (
-        <div className="night-series">
-          <h3>Missions, by how they ended</h3>
-          <Chart height={170} label={`Missions per night, stacked by how they ended, for the last ${int(byNight.length)} nights. The same numbers are in the table behind “View data”.`}
-            spec={aligned(stackedBars({ labels, format: int, series: missionParts(ended.some((c) => c.OTHER)).map((p) => ({ label: p.label, colour: p.color, values: ended.map((c) => c[p.key] ?? 0) })) }))} />
-          {priced && (
-            <>
-              <h3>Conductor spend<InfoTip label="About conductor spend">The conductor lane of the spend ledger between one session&apos;s start and the next.</InfoTip></h3>
-              <Chart height={110} label="Conductor spend per night. The same numbers are in the table behind “View data”."
-                spec={aligned(stackedBars({ labels, format: money, series: [{ label: "Spend", colour: neutral(), values: byNight.map((h) => h.spend?.usd ?? null) }] }))} />
-            </>
-          )}
-          <div className="chart-foot"><p>{int(byNight.length)} nights, the oldest on the left.</p>
-            <ViewData id="nights" title="Recent nights" columns={NIGHT} rows={nights} keyOf={(h) => h.run_id} note="Newest first" /></div>
-        </div>
+        <ChartRows
+          rows={[
+            { title: "Missions, by how they ended", height: 170, label: `Missions per night, stacked by how they ended, for the last ${int(byNight.length)} nights`,
+              chart: stackedBars({ labels, format: int, series: missionParts(ended.some((c) => c.OTHER)).map((p) => ({ label: p.label, colour: p.color, values: ended.map((c) => c[p.key] ?? 0) })) }) },
+            ...(priced ? [{
+              title: <>Conductor spend<InfoTip label="About conductor spend">The conductor lane of the spend ledger between one session&apos;s start and the next.</InfoTip></>,
+              height: 110, label: "Conductor spend per night",
+              chart: stackedBars({ labels, format: money, series: [{ label: "Spend", colour: neutral(), values: byNight.map((h) => h.spend?.usd ?? null) }] }),
+            }] : []),
+          ]}
+          data={{ id: "nights", title: "Recent nights", columns: NIGHT, rows: nights, keyOf: (h) => h.run_id, note: "Newest first" }}>
+          <p>{int(byNight.length)} nights, the oldest on the left.</p>
+        </ChartRows>
       )}
       <div className="table-wrap"><table>
         <thead><tr><Th>Started</Th><Th num term="night_checked">Findings</Th><Th num term="scanner_error">Scanner errors</Th><Th num>Draft PRs</Th>

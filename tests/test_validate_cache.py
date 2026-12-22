@@ -280,3 +280,97 @@ def test_cache_markers_are_read_only_inside_the_entry(tmp_path: Path) -> None:
     (tmp_path / "cache" / "proj-abc" / ".ready").unlink()
     (tmp_path / "cache" / "proj-abc" / ".ready").symlink_to(outside / ".ready")
     assert not validate_cache.is_cache_modules(fake)
+
+
+# ── pip's download cache (#1295) ────────────────────────────────────────────────────────────────────────────
+
+def _download(cache: Path, name: str, *, hours_ago: float, size: int = 1000, now: float) -> Path:
+    f = cache / "http-v2" / name[0] / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"x" * size)
+    t = now - hours_ago * 3600
+    os.utime(f, (t, t))
+    return f
+
+
+def test_the_oldest_downloads_go_until_the_cache_is_under_its_limit(tmp_path: Path) -> None:
+    now = time.time() + 5                                # the files' status times are this test's start
+    old, mid, new = (_download(tmp_path, n, hours_ago=h, now=now) for n, h in (("a", 72), ("b", 48), ("c", 24)))
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=3000, now=now + 2 * 3600) == 0   # under it: untouched
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=1500, now=now + 2 * 3600) == 2000
+    assert not old.exists() and not mid.exists() and new.exists()
+    assert old.parent.is_dir()                           # directories stay: pip may be writing into one
+
+
+def test_a_download_written_this_hour_stays_whatever_the_limit(tmp_path: Path) -> None:
+    now = time.time() + 5
+    fresh = _download(tmp_path, "fresh", hours_ago=0.2, now=now)   # an install that is running wrote it
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now) == 0 and fresh.exists()
+
+
+def test_a_file_dated_in_the_future_or_the_past_is_aged_by_when_it_was_really_written(tmp_path: Path) -> None:
+    """Build code runs with this cache writable. A time it sets can't keep its file past the limit: the status
+    time, which it can't set, is the other bound."""
+    now = time.time() + 5
+    planted = _download(tmp_path, "planted", hours_ago=-10 * 24, now=now)   # mtime ten days ahead
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now) == 0           # written this hour
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now + 2 * 3600) == 1000 and not planted.exists()
+
+
+def test_trimming_follows_no_link_out_of_the_cache(tmp_path: Path) -> None:
+    now = time.time() + 5
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    kept = outside / "keep.bin"
+    kept.write_bytes(b"x" * 5000)
+    os.utime(kept, (now - 90 * DAY, now - 90 * DAY))
+    cache = tmp_path / "cache"
+    _download(cache, "a", hours_ago=72, now=now)
+    (cache / "dirlink").symlink_to(outside, target_is_directory=True)
+    (cache / "filelink").symlink_to(kept)
+    validate_cache.trim_downloads(cache, limit_bytes=0, now=now + 2 * 3600)
+    assert kept.read_bytes() == b"x" * 5000 and not (cache / "filelink").is_symlink()   # the link went, not its target
+    link = tmp_path / "linked-cache"
+    link.symlink_to(outside, target_is_directory=True)
+    assert validate_cache.trim_downloads(link, limit_bytes=0, now=now + 2 * 3600) == 0 and kept.exists()
+
+
+def test_a_directory_swapped_for_a_link_mid_trim_deletes_nothing_outside(tmp_path: Path, monkeypatch) -> None:
+    """Build code runs with this cache writable while the trim, which is not confined, works through its list. A
+    directory it lists and then finds replaced by a link is not entered: the file of the same name beyond the link
+    stays."""
+    now = time.time() + 5
+    outside = tmp_path / "outside"
+    (outside / "v").mkdir(parents=True)
+    kept = outside / "v" / "victim"
+    kept.write_bytes(b"x" * 5000)
+    cache = tmp_path / "cache"
+    first = _download(cache, "a", hours_ago=72, now=now)
+    _download(cache, "victim", hours_ago=48, now=now)      # cache/http-v2/v/victim, listed before the swap
+    real_unlink = os.unlink
+    swapped: list[bool] = []
+
+    def unlink_then_swap(path, **kw) -> None:
+        real_unlink(path, **kw)
+        if not swapped:                                    # after the first file went: http-v2 becomes a link
+            swapped.append(True)
+            (cache / "http-v2").rename(cache / "moved")
+            (cache / "http-v2").symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(validate_cache.os, "unlink", unlink_then_swap)
+    assert validate_cache.trim_downloads(cache, limit_bytes=0, now=now + 2 * 3600) == 1000
+    assert swapped and not first.exists()
+    assert kept.read_bytes() == b"x" * 5000
+
+
+def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_entry(tmp_path: Path, set_limits) -> None:
+    now = time.time() + 5
+    set_limits({"validate.pip_cache_max_gb": 1500 / 1024 ** 3})
+    env = _entry(tmp_path, "env-1", used_days_ago=1, size=1000, now=now)
+    old = _download(tmp_path / validate_cache.PIP_CACHE, "a", hours_ago=72, now=now)
+    new = _download(tmp_path / validate_cache.PIP_CACHE, "b", hours_ago=24, now=now)
+    r = validate_cache.evict(tmp_path, now=now + 2 * 3600, force=True, age_days=30, limit_bytes=10 ** 9)
+    assert r["downloads_freed_bytes"] == 1000 and not old.exists() and new.exists()
+    assert r["removed"] == [] and env.exists() and r["kept_bytes"] == 1000 + len("k")   # the env alone
+    # a node_modules cache has no pip cache: nothing to trim, nothing raised
+    assert validate_cache.evict(tmp_path / "none", now=now, force=True)["removed"] == []

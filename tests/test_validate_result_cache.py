@@ -104,6 +104,17 @@ def test_a_change_in_the_validator_its_isolation_or_ci_python_is_a_miss(tmp_path
     assert _kept(tmp_path).get() is None
 
 
+def test_a_change_in_whether_pinned_torch_gets_its_cpu_build_is_a_miss(tmp_path, set_limits) -> None:
+    """``validate.torch_cpu`` picks which env a project that pins torch is tested in (#1295). The env the kept run
+    used is still in the cache after the setting changes, so only the key can tell the two apart."""
+    assert _kept(tmp_path).put(_passed(), [_env()])
+    assert _kept(tmp_path).get() is not None
+    set_limits({"validate.torch_cpu": True})
+    assert _kept(tmp_path).get() is None
+    set_limits({"validate.torch_cpu": False})
+    assert _kept(tmp_path).get() is not None
+
+
 @pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
 def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
     validate_result_cache.validator_version.cache_clear()

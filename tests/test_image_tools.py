@@ -103,11 +103,39 @@ def test_bandit_is_installed_with_the_package_and_runs_the_curated_rules(monkeyp
     monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
     found = static_tools._run_bandit("r", ["-r", "/r"])
     assert seen[0][seen[0].index("-t") + 1] == static_tools.DEFAULT_BANDIT_TESTS
-    assert not {"B603", "B110", "B112", "B608", "B107"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
+    assert not {"B603", "B110", "B112", "B608", "B107", "B105"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
     assert [f.file_path for f in found] == ["/r/app/db.py"]  # test files are the test's data
     monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", " B602, B608 ")
     static_tools._run_bandit("r", ["-r", "/r"])
     assert seen[1][seen[1].index("-t") + 1] == "B602,B608"
+
+
+def test_the_real_bandit_reports_a_password_argument_and_not_a_name_that_holds_no_secret(
+        tmp_path, monkeypatch, local_semgrep_rules) -> None:
+    # B105 is left out (#653): 0 of 44 packs was a hard-coded password. Its hits were the names of env vars, headers
+    # and files, messages and regexes. B106 still reports the real shape, a literal password passed to a call.
+    from auditor import static_tools
+
+    monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
+    src = tmp_path / "app" / "client.py"
+    src.parent.mkdir()
+    src.write_text(
+        'TOKEN_ENV = "EXAMPLE_API_TOKEN"\n'
+        'ADMIN_TOKEN_HEADER = "X-Example-Admin-Token"\n'
+        'NO_TOKEN = "EXAMPLE_API_TOKEN is not set, so every request is refused"\n'
+        "\n\n"
+        "def connect(db):\n"
+        '    return db.login(user="admin", password="correct horse battery staple")\n', encoding="utf-8")
+
+    def bandit_hits() -> list[tuple[str, int | None]]:
+        found = static_tools.run_static_checks_on_files("demo", [str(src)])
+        return sorted((f.id.split(":")[1], f.line) for f in found if f.source == "bandit")
+
+    assert bandit_hits() == [("B106", 7)]
+    assert "B105" in static_tools.bandit_left_out()
+    # the noisy shape is what B105 flags: turned back on, the three names come back
+    monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", "B105,B106")
+    assert bandit_hits() == [("B105", 1), ("B105", 2), ("B105", 3), ("B106", 7)]
 
 
 def test_the_real_bandit_flags_the_watchdog_canary(local_semgrep_rules) -> None:

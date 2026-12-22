@@ -161,12 +161,15 @@ def save_transcript(output_dir: str | Path | None, path: Path | None) -> str:
         return ""
     try:
         raw = b""
+        total = 0
         for part in (path, *_subagents(path)):
             with part.open("rb") as fh:
-                raw += fh.read(MAX_BYTES + 1 - len(raw)) + b"\n"
-            if len(raw) > MAX_BYTES:
+                chunk = fh.read(MAX_BYTES + 1 - total)
+            total += len(chunk)
+            if total > MAX_BYTES:
                 break
-        if len(raw) > MAX_BYTES:
+            raw += chunk + b"\n"
+        if total > MAX_BYTES:
             logger.warning("session archive: %s is over %d bytes, not kept", path.name, MAX_BYTES)
             return ""
         own, until = _own_secrets(), time.monotonic() + SCREEN_S

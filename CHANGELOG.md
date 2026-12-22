@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A live isolation probe of the agent box (#1158):** once a day, and when the box image, proxy or network changed,
+  the watchdog's new `box` check starts a real box as a session is started, with a probe script in place of the
+  session and dummy tokens, and tries from inside what the box must refuse: the host's environment and files (a
+  random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
+  list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
+  that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
+- **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
+  report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
+  <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are
+  unchanged.
 - **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
   why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
   come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an
@@ -20,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `evidence` alone and no `needs-human` is on it.
 - **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
   before it was fixed, apart from the rest. Report only; it changes no pack.
+- **Review findings per head (#1451):** each pre-merge review the pack loop runs now records what it found against
+  the commit it read (`pack_loop/review_findings.jsonl`, on the audit host only), so a review of a later head can be
+  compared with the earlier one (`python -m auditor.review_findings --repo R --pr N`). Information only: no status,
+  merge or trust decision reads it.
 - The README compares what the auditor catches with Bandit, Ruff and Skylos.
 - The hosted demo's content security policy allows the Cloudflare Web Analytics script.
 - **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up

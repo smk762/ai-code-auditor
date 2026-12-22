@@ -317,3 +317,16 @@ def test_suite_token_vars_covers_every_listed_model() -> None:
     for _, aid, var in agent_tokens.LISTED_MODELS:
         assert agent_tokens.suite_var(aid, "work") == var, aid
     assert agent_tokens.suite_var("claude-code:claude-7", "work") == "AUDIT_WORK_CLAUDE_CODE_CLAUDE_7"
+
+
+def test_a_versioned_line_is_only_its_own_models() -> None:
+    """Two Opus versions hold two lines: a model the list doesn't name gets its family's line, never the line of a
+    version whose number happens to be in its id."""
+    assert agent_tokens.suite_var("claude-code:claude-opus-5-6", "work") == "AUDIT_WORK_OPUS_5_6"  # either spelling
+    assert agent_tokens.suite_var("claude-code:claude-sonnet-5-6", "work") == "AUDIT_WORK_SONNET_5_6"
+    assert agent_tokens.suite_var("claude-code:claude-opus-5-5", "work") == "AUDIT_WORK_OPUS"
+    for unlisted, var in (("claude-code:claude-sonnet-4.6", "AUDIT_WORK_SONNET"),
+                          ("claude-code:claude-haiku-4.6", "AUDIT_WORK_HAIKU"),
+                          ("claude-code:claude-opus-6", "AUDIT_WORK_OPUS"),
+                          ("claude-code:claude-sonnet-4-20250614", "AUDIT_WORK_SONNET")):
+        assert agent_tokens.suite_var(unlisted, "work") == var, unlisted

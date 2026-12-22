@@ -48,6 +48,7 @@ Before all of these: a patch that re-lands what a recent revert removed (``audit
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -616,11 +617,13 @@ def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple
 
 
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
-                 timeout_s: int = 120) -> ReproResult:
+                 timeout_s: int = 120, changed: list[str] | None = None) -> ReproResult:
     """Run the patch's Python test files on the patched tree, then on dev with those files copied in."""
     from auditor.validator import (
         _has_project,
         ensure_test_venv,
+        ephemeral_venv_cache,
+        has_untrusted_deps,
         loose_test_deps,
         project_root,
         stub_version_files,
@@ -650,7 +653,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             for f in files:
                 per_dir.setdefault(str(Path(f).parent), []).append(f)
             groups += [(root, fs, True) for _, fs in sorted(per_dir.items())]
-    base = None
+    prepared: list[tuple[Path, str, str, list[str], bool, list[str] | None]] = []
     for root, files, loose in groups:
         root_label = _inside(root, tree_r) if root != tree_r else "."
         assert root_label is not None, root  # by_root holds only roots inside the tree
@@ -668,60 +671,82 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             continue
         if loose:
             label = str(Path(runnable[0]).parent) if label == "." else f"{label}/{Path(runnable[0]).parent}"
-        python, err = ensure_test_venv(root, cache_dir, loose_test_deps(root, runnable) if loose else None)
-        if python is None:
-            # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
-            logger.warning("repro: %s: test env did not build: %s", label, err[:300])
-            res.notes.append(f"{label}: test env did not build{public_cause(err)}")
-            continue
-        stub_version_files(root)
-        # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
-        patched, out_p, full_p = _pytest_run(root, python, runnable, timeout_s, keep_going=True)
-        if not patched:
-            res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
-            res.output += f"\n== patched {label}\n{out_p}"
-            continue
-        for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
-            why = _collection_error(f, full_p, out_p)
-            res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
-                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
-        runnable = [f for f in runnable if f in _files_of(patched)]
-        base = base or fresh_base()
-        if base is None:
-            res.notes.append("no dev tree to compare against")
-            break
-        base_root = base.resolve() / root_label
-        _copy_into(tree, base, material)
-        stub_version_files(base_root)
-        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s, keep_going=True)
-        if _dev_never_ran(out_b, full_b):
-            res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
-            continue
-        res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
-        uncollected = [f for f in runnable if f not in _files_of(base_out)]
-        for f in uncollected:
-            why = _collection_error(f, full_b, out_b)
-            guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
-            res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
-                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
-        compared, cmp_full_b = patched, full_b
-        collected = [f for f in runnable if f in _files_of(base_out)]
-        if uncollected and collected:
-            # both trees again with only the files dev imports: whatever the others did at import time on one tree
-            # and not the other must not decide a dev result
-            compared, out_p2, _ = _pytest_run(root, python, collected, timeout_s, keep_going=True)
-            base_out, out_b2, cmp_full_b = _pytest_run(base_root, python, collected, timeout_s, keep_going=True)
-            res.output += f"\n== patched {label}, files dev imports\n{out_p2}\n== dev {label}, same files\n{out_b2}"
-            if _dev_never_ran(out_b2, cmp_full_b):
-                res.notes.append(f"{label}: {out_b2}")
-                base_out = {}
-        prefix = "" if root_label == "." else f"{root_label}/"
-        res.patched.update({prefix + k: v for k, v in patched.items() if k.split("::")[0] in uncollected})
-        res.patched.update({prefix + k: v for k, v in compared.items()})
-        res.base.update({prefix + k: v for k, v in base_out.items()})
-        dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
-                        if base_out.get(k) == "failed" and compared.get(k) == "passed"}
-        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
+        extra = loose_test_deps(root, runnable) if loose else None
+        prepared.append((root, root_label, label, runnable, loose, extra))
+    base: Path | None = None
+    base_fetched = False
+
+    def get_base() -> Path | None:
+        nonlocal base, base_fetched
+        if not base_fetched:
+            base = fresh_base()
+            base_fetched = True
+        return base
+
+    # Decide cache isolation before _copy_into mutates base with patched test files.
+    untrusted_flags = [
+        has_untrusted_deps(root, tree, changed, get_base, extra=extra, loose_files=runnable if loose else None)
+        for root, _rl, _lbl, runnable, loose, extra in prepared
+    ]
+    copied = False
+    for (root, root_label, label, runnable, _loose, extra), isolate_cache in zip(prepared, untrusted_flags, strict=True):
+        with ephemeral_venv_cache() if isolate_cache else contextlib.nullcontext(cache_dir) as env_cache:
+            python, err = ensure_test_venv(root, env_cache, extra)
+            if python is None:
+                # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
+                logger.warning("repro: %s: test env did not build: %s", label, err[:300])
+                res.notes.append(f"{label}: test env did not build{public_cause(err)}")
+                continue
+            stub_version_files(root)
+            # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
+            patched, out_p, full_p = _pytest_run(root, python, runnable, timeout_s, keep_going=True)
+            if not patched:
+                res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
+                res.output += f"\n== patched {label}\n{out_p}"
+                continue
+            for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
+                why = _collection_error(f, full_p, out_p)
+                res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
+                                 + (f". pytest said: {without_host_dirs(why)}" if why else ""))
+            runnable = [f for f in runnable if f in _files_of(patched)]
+            base = get_base()
+            if base is None:
+                res.notes.append("no dev tree to compare against")
+                break
+            base_root = base.resolve() / root_label
+            if not copied:
+                _copy_into(tree, base, material)
+                copied = True
+            stub_version_files(base_root)
+            base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s, keep_going=True)
+            if _dev_never_ran(out_b, full_b):
+                res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
+                continue
+            res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
+            uncollected = [f for f in runnable if f not in _files_of(base_out)]
+            for f in uncollected:
+                why = _collection_error(f, full_b, out_b)
+                guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
+                res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
+                                 + (f". pytest said: {without_host_dirs(why)}" if why else ""))
+            compared, cmp_full_b = patched, full_b
+            collected = [f for f in runnable if f in _files_of(base_out)]
+            if uncollected and collected:
+                # both trees again with only the files dev imports: whatever the others did at import time on one tree
+                # and not the other must not decide a dev result
+                compared, out_p2, _ = _pytest_run(root, python, collected, timeout_s, keep_going=True)
+                base_out, out_b2, cmp_full_b = _pytest_run(base_root, python, collected, timeout_s, keep_going=True)
+                res.output += f"\n== patched {label}, files dev imports\n{out_p2}\n== dev {label}, same files\n{out_b2}"
+                if _dev_never_ran(out_b2, cmp_full_b):
+                    res.notes.append(f"{label}: {out_b2}")
+                    base_out = {}
+            prefix = "" if root_label == "." else f"{root_label}/"
+            res.patched.update({prefix + k: v for k, v in patched.items() if k.split("::")[0] in uncollected})
+            res.patched.update({prefix + k: v for k, v in compared.items()})
+            res.base.update({prefix + k: v for k, v in base_out.items()})
+            dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
+                            if base_out.get(k) == "failed" and compared.get(k) == "passed"}
+            _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
     return res
 
 
@@ -1276,9 +1301,9 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
 
 
 def run_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, venv_cache: Path,
-              node_cache: Path, timeout_s: int = 120) -> ReproResult:
+              node_cache: Path, timeout_s: int = 120, changed: list[str] | None = None) -> ReproResult:
     t0 = time.monotonic()
-    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s)
+    res = python_repro(tree, fresh_base, tests, cache_dir=venv_cache, timeout_s=timeout_s, changed=changed)
     res.merge(node_repro(tree, fresh_base, tests, cache_dir=node_cache, timeout_s=timeout_s))
     logger.info("repro run: %d test(s), %d repro, %.1fs", len(res.patched), len(res.repro), time.monotonic() - t0)
     return res

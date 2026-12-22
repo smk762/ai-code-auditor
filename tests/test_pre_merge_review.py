@@ -246,3 +246,188 @@ def test_an_ignored_app_marker_is_named(monkeypatch):
     assert pmr.ignored_markers(HEAD, [app, other, _marker(level="high")]) == ["argusauditagent[bot]"]
     monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]")
     assert pmr.ignored_markers(HEAD, [app]) == []
+
+
+def _paged(gh, pages):
+    """A ``_gh`` fake that answers ``_pages``' ``--paginate --slurp`` calls from *pages* (path -> items)."""
+    def call(*args):
+        if args[:2] == ("--paginate", "--slurp"):
+            return [pages(args[2])]
+        return gh(*args)
+    return call
+
+
+def test_generated_lines_and_a_stack_parents_lines_dont_make_a_pr_big(monkeypatch):
+    """The size floor counts the PR's own hand-written lines (auditor/diff_size.py): a regenerated lockfile or API
+    contract doesn't need a review, and a PR cut from another open PR is sized over that PR's head."""
+    from auditor import diff_size
+
+    big_but_generated = diff_size.Size(added=12, raw_added=40_000, spurious_added=39_988)
+    assert pmr.check(_pr(additions=40_000), ["web/openapi.json"], [], min_lines=400, size=big_but_generated).ok
+    small_over_parent = diff_size.Size(added=90, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    assert pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=small_over_parent).ok
+    own_big = diff_size.Size(added=600, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    r = pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=own_big)
+    assert not r.ok and "600 added lines over #976" in r.description
+
+
+def test_a_stack_that_cant_be_read_counts_the_whole_hand_written_diff(monkeypatch):
+    """A read failure never waives a review: the count falls back to every hand-written line of the diff."""
+    import subprocess
+
+    def boom(*a):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(pmr, "_gh", boom)
+    files = [{"filename": "auditor/x.py", "additions": 450}, {"filename": "uv.lock", "additions": 900}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1350), files)
+    assert (size.added, size.parent) == (450, None)
+    assert not pmr.check(_pr(additions=1350), ["auditor/x.py"], [], min_lines=400, size=size).ok
+
+
+def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
+    calls = []
+    routes = {"repos/o/r/pulls/9": {**_pr(additions=5000), "state": "open", "number": 9},
+              "repos/o/r/pulls/9/files?per_page=100": [{"filename": "web/package-lock.json", "additions": 4990},
+                                                       {"filename": "auditor/x.py", "additions": 10}],
+              "repos/o/r/issues/9/comments?per_page=100": []}
+
+    def gh(*args):
+        path = args[-1] if not args[0].startswith("repos/") else args[0]
+        calls.append(args)
+        if args[0].startswith("repos/") and "statuses" in args[0]:
+            return {}
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [] if "page=1" not in path else [{"number": 9, "head": {"sha": HEAD}}]
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": HEAD}] if "page=1" in path else []
+        return routes[path]
+
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: routes[path]))
+    monkeypatch.setattr(pmr, "min_added_lines", lambda: 400)
+    assert pmr.main(["--repo", "o/r", "--pr", "9"]) == 0
+    status = next(c for c in calls if "statuses" in c[0])
+    assert "state=success" in status
+
+
+@pytest.mark.parametrize("parent_base,parent_comments,want", [
+    ("dev", [_marker(sha="b" * 40)], (3, 976)),  # a reviewed parent into dev: only the child's own lines
+    ("dev", [], (1203, None)),  # an unreviewed parent's lines merge with the child: they count
+    ("dev", [_marker(sha="c" * 40)], (1203, None)),  # a marker on an older parent head reviews nothing here
+    ("feat/x", [_marker(sha="b" * 40)], (1203, None)),  # a PR into another base is no stack parent
+])
+def test_a_stack_parent_is_left_out_only_when_its_head_is_reviewed(monkeypatch, parent_base, parent_comments, want):
+    """A one-line child of a big unreviewed parent would otherwise turn green and merge the parent's lines with it."""
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": parent_base}}] \
+                if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path == f"/repos/o/r/compare/{phead}...{HEAD}":
+            return {"files": [{"filename": "auditor/x.py", "additions": 3}]}
+        raise AssertionError(path)
+
+    comments = {"repos/o/r/issues/976/comments?per_page=100": parent_comments}
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: comments[path]))
+    files = [{"filename": "auditor/x.py", "additions": 1203}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1203), files)
+    assert (size.added, size.parent) == want
+
+
+def test_a_stack_whose_compare_cant_be_read_counts_the_whole_diff(monkeypatch):
+    """The per-file estimate undercounts a child that rewrote its reviewed parent's lines: it never waives a
+    review, so the floor counts the whole hand-written diff instead."""
+    import subprocess
+
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": "dev"}}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/compare/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        if path.startswith("/repos/o/r/pulls/976/files"):
+            # the parent added 500 lines to x.py; the child rewrote them as 500 new ones
+            return [{"filename": "auditor/x.py", "additions": 500}] if path.endswith("page=1") else []
+        raise AssertionError(path)
+
+    monkeypatch.setattr(pmr, "_gh", _paged(gh, lambda path: [_marker(sha=phead)]))
+    size = pmr.own_size("o/r", 9, _pr(additions=500), [{"filename": "auditor/x.py", "additions": 500}])
+    assert (size.added, size.parent) == (500, None)
+    assert not pmr.check(_pr(additions=500), ["auditor/x.py"], [], min_lines=400, size=size).ok
+# ── what the review's cap dropped (#1451) ────────────────────────────────────
+
+def _capped(tail, sha=HEAD, assoc="OWNER"):
+    return {"author_association": assoc, "body": pmr.MARKER.format(sha=sha, level="high")
+            + f"\nPre-merge review: 20 findings; left for the nightly scan: 4 LOW; not real: 2{tail}"}
+
+
+@pytest.mark.parametrize("tail,said", [
+    ("; dropped by the review's cap: 7.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review's cap: unknown.", "its cap dropped unknown finding(s)"),
+    # a model's own spelling of the line is still its count: a sentence of its own, markdown, a typographic apostrophe
+    (". Dropped by the review's cap: **7**.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review\u2019s cap: `7`.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review's cap: Unknown.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: 0.", ""),
+    ("; dropped by the review's cap: 000.", ""),
+    ("; dropped by the review's cap: 007.", "its cap dropped 7 finding(s)"),
+    # a number too long to be a count can't end the check without a status, or fill the description
+    pytest.param("; dropped by the review's cap: " + "9" * 5000 + ".", "its cap dropped unknown finding(s)", id="5000-digits"),
+    ("; dropped by the review's cap: 1234567.", "its cap dropped unknown finding(s)"),
+    (".", ""),
+])
+def test_the_status_says_what_the_reviews_cap_dropped(tail, said):
+    """A capped review isn't read as a clean one: the count is in the status. It never changes the state."""
+    r = pmr.check(_pr(additions=900), ["a.py"], [_capped(tail)], min_lines=400)
+    assert r.ok and ("cap dropped" in r.description) == bool(said) and said in r.description
+    assert r.description.startswith(f"reviewed at high on {HEAD[:12]}")
+
+
+def test_the_caps_count_survives_the_description_cut_and_comes_only_from_the_marking_comment():
+    tail = "; dropped by the review's cap: 12."
+    long = pmr.check(_pr(additions=10), ["x" * 300 + "/auth.py"], [_capped(tail)], min_lines=400)
+    assert long.ok and len(long.description) <= 140 and "its cap dropped 12 finding(s)" in long.description
+    pr = _pr(additions=900)
+    # an earlier head's review, an outsider's comment and a line the reviewer quotes say nothing about this review
+    others = [_capped(tail, sha="b" * 40), _capped(tail, assoc="NONE"),
+              {"author_association": "OWNER", "body": "dropped by the review's cap: 9"}]
+    quoted = {"author_association": "OWNER", "body": pmr.MARKER.format(sha=HEAD, level="high")
+              + "\nPre-merge review: 1 findings.\n> dropped by the review's cap: 9"}
+    assert "cap dropped" not in pmr.check(pr, ["a.py"], [*others, _capped(".")], min_lines=400).description
+    assert "cap dropped" not in pmr.check(pr, ["a.py"], [quoted], min_lines=400).description
+    # a separator that markdown doesn't end a line at leaves the words in the quote
+    for sep in ("\u2028", "\x0c", "\x85"):
+        split = {**quoted, "body": quoted["body"].replace("\n> ", f"\n> someone wrote{sep}")}
+        assert "cap dropped" not in pmr.check(pr, ["a.py"], [split], min_lines=400).description
+    # and it marks nothing: a count with no marker for this head leaves the PR red
+    assert not pmr.check(pr, ["a.py"], others, min_lines=400).ok
+
+
+def test_the_reviewers_instructions_ask_for_the_caps_count_in_the_form_the_status_reads():
+    from auditor import pack_loop, unblock
+
+    line = "; dropped by the review's cap: <n>."
+    # the unblock hand-off words the marker comment itself, so it asks too
+    item = {"repo": "demo", "number": 3, "url": "https://github.com/o/demo/pull/3", "branch": "fix/x", "state": "review"}
+    sites = {"house rules": (ROOT / "auditor/house_rules.md").read_text(), "pack_loop.REVIEW": pack_loop.REVIEW,
+             "unblock.steps": " ".join(unblock.steps("https://a", item))}
+    for name, text in sites.items():
+        text = " ".join(text.split())
+        assert line in text, name
+        # it fires on what the reviewer can see: a list as long as the cap, not only a report that owns up to a cut
+        # (the skill may never say it left any out); exactly as long counts, and over-reporting is accepted
+        for said in ("list of findings is as long as that cap, or the report says it left some out",
+                     "is the number the report gives, else `unknown`",
+                     "A list exactly as long as the cap counts as capped, even when nothing was left out",
+                     "If you can't tell the cap and the review listed any finding, count it as capped",
+                     "the `--max-findings` you passed, else the limit the skill or its report states"):
+            assert said in text, (name, said)
+    assert pmr.CAP_RE.search(line.replace("<n>", "3")).group(1) == "3"

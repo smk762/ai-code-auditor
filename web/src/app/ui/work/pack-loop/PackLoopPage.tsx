@@ -164,7 +164,7 @@ function ClearPacks() {
         <label><input type="checkbox" checked={named} disabled={!repo} onChange={(e) => set({ named: e.target.checked ? "1" : "0" })} /> name the repo (else the agent takes its checkout&apos;s)</label>
       </div>
       {repos.error && <p className="err" role="alert">Could not load the repos: {repos.error}</p>}
-      {error && <p className="err usage" role="alert">{error}</p>}
+      {error && <p className="err how" role="alert">{error}</p>}
       {!data ? !error && <Waiting /> : (
         <>
           <p className="label-line">In any agent, paste this line:</p>

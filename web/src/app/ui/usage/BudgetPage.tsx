@@ -12,7 +12,7 @@ import { useUrlState } from "@/lib/location";
 import { token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { builtAt, day, laneLabel, left, ofCap } from "./format";
-import { Unread } from "./marks";
+import { Unread } from "@/components/marks";
 
 type Budget = Json<"/audit/usage/budget.json">;
 type Burn = Json<"/audit/usage/burn.json">;

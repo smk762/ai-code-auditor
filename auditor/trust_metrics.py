@@ -2077,21 +2077,31 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
 
 
 class LostInputs(RuntimeError):
-    """A build that read no scans, or no mirror history, where the last report had them."""
+    """A build whose scans fell under half the last report's, or that read no mirror history the last one had."""
 
 
 def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str]:
     """What *report* was built without that the *last* one had: the findings DB's scans (a DB that is
-    unreachable, empty or the wrong one) or the mirrors' history (a mount that is missing). Such a build is not
-    a measurement: with no scans every resolved pack that has any evidence against it reads as the whole
-    record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and gates and autonomy would be
-    judged on it."""
+    unreachable, empty, truncated or the wrong one) or the mirrors' history (a mount that is missing). Such a
+    build is not a measurement: with no scans, or under half the last count, every resolved pack whose scans
+    went missing reads as the whole record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and
+    gates and autonomy would be judged on it."""
     if not last:
         return []
     out = []
     had, has = (last.get("inputs") or {}).get("scans") or 0, (report.get("inputs") or {}).get("scans") or 0
-    if had and not has:
-        out.append(f"the findings DB returned no scans (the last report read {had})")
+    # Zero is an unreachable DB. Under half is the same false measurement: a truncated read, or the wrong DB
+    # still holding a few rows, mid-migration.
+    try:
+        short = int(has) * 2 < int(had)
+    except (TypeError, ValueError):
+        short = not has
+    if had and short:
+        if not has:
+            out.append(f"the findings DB returned no scans (the last report read {had})")
+        else:
+            noun = "scan" if has == 1 else "scans"
+            out.append(f"the findings DB returned {has} {noun}, down from {had} (under half the last report)")
     had = (last.get("pack_commits") or {}).get("commits") or 0
     if had and not (report.get("pack_commits") or {}).get("commits"):
         out.append(f"no mirror showed a pack commit (the last report read {had})")

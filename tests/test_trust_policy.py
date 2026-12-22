@@ -201,7 +201,7 @@ def test_the_tier_data_is_what_route_does() -> None:
     for sev in pack_loop.OPUS_SEVERITIES:
         assert pack_loop.route(pick("p", sev)).model == pack_loop.MODEL
     trial = comparisons.by_name("low-haiku-vs-sonnet-1")
-    assert [a.model for a in trial.arms if a.stop] == [pack_loop.SONNET]
+    assert [a.model for a in trial.arms if a.stop] == ["claude-sonnet-5-5"]  # the 5.5 arm, stopped before 5.6
     for sev in pack_loop.LOW_SEVERITIES:
         # repo r never opted in to outside models: every LOW pick falls to the trial, and from its stopped Sonnet arm
         # on to the tier's model

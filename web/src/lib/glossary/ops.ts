@@ -28,14 +28,14 @@ export const OPS = {
   not_reached: "Repos whose suite-rules workflow runs a version without this rule, or that have no such workflow. Nothing there stops the next copy, however clean the code is today.",
   // auditor/pr_intel.py, auditor/linchpin.py
   stacked: "A pull request whose base branch is another open pull request's branch. It can merge only after that one.",
-  wrong_base: "A pull request aimed at a branch that is neither the repo's default branch nor another open pull request's.",
+  wrong_base: "A pull request aimed at the wrong branch: one that is neither the repo's default branch nor another open pull request's, or the release branch when the pull request is not a release.",
   behind: "The pull request's branch lacks commits its base branch has gained. Updating the branch clears it.",
-  dependency_cycle: "Open work that waits on each other in a circle. It never clears by itself, so every member is a linchpin and the report suggests which link to cut.",
+  dependency_cycle: "Open work that waits on each other in a circle: work, not code, whose circles are module cycles. It never clears by itself, so every member is a linchpin and the report suggests which link to cut.",
   // auditor/pr_fixes.py, auditor/pr_scanner.py, auditor/issues_audit.py
   cleanup_crew: "The bots that each work one kind of agent pull request: a merge conflict, red CI, a missing review or a green one ready to merge. One more looks for open issues already fixed or stale.",
   fix_cleared: "The session got its pull request past the block: it merged, stayed green, or a red or conflicting one was left waiting only on its review.",
   handed_over: "The session could not fix the pull request and left it for a person.",
-  closable: "An open issue the issues audit found already fixed or stale, and labelled so a person can close it.",
+  closable: "An open issue the issues audit found already fixed or stale, listed so a person can close it. It carries the label on GitHub only where the audit is set to publish there.",
   // auditor/merge_trust.py, auditor/trust_metrics.py
   before_record: "Merged before the server began recording which token validated which diff, so no agent can be credited with it.",
   // auditor/watchdog.py, auditor/timers.py

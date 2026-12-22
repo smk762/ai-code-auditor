@@ -12,7 +12,7 @@
 // series colours in a fixed order (lib/palette.ts), a thing's own colour when the page gives one; text in the text
 // colours, never a series colour.
 import type { Chart, ChartConfiguration, Plugin } from "chart.js";
-import { pct } from "./format";
+import { int, pct } from "./format";
 import { DIVERGING, neutral, series as seriesToken, token, type Token } from "./palette";
 
 /** A chart to draw. `key` changes when its data does: the chart is drawn again only then. */
@@ -38,9 +38,12 @@ const legend = (count: number) => ({
   display: count > 1, position: "bottom" as const, align: "start" as const,
   labels: { boxWidth: 10, boxHeight: 10, useBorderRadius: true, borderRadius: 3, padding: 14 },
 });
-const valueAxis = (format: Format, more: object = {}) => ({
-  beginAtZero: true, border: { display: false }, ticks: { maxTicksLimit: 6, callback: (v: string | number) => format(Number(v)) }, ...more,
+/** The value axis. A count (`int`) gets whole ticks only: 0, 1, 2, never 0.5 printed as "1". */
+const valueAxis = (format: Format, more: object = {}, whole = false) => ({
+  beginAtZero: true, border: { display: false },
+  ticks: { maxTicksLimit: 6, ...(whole ? { precision: 0 } : {}), callback: (v: string | number) => format(Number(v)) }, ...more,
 });
+const whole = (o: Formats) => o.format === int;
 const categoryAxis = (more: object = {}) => ({ grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true }, ...more });
 const NAME = 40; // the most characters of a row's name, whatever room it has
 const BESIDE = 16; // what an axis keeps of its width beside the names: the tick mark, and the padding either side
@@ -117,7 +120,7 @@ export function timeSeries(o: { labels: readonly string[]; series: readonly Seri
     options: {
       interaction: { mode: "index" as const, intersect: false },
       layout: { padding: (c: { chart: Chart }) => ({ right: direct && c.chart.width >= 480 ? textWidth(o.series.map((s) => s.label)) : 0 }) },
-      scales: { x: categoryAxis(), y: valueAxis(o.tick ?? format, { beginAtZero: o.zero !== false }) },
+      scales: { x: categoryAxis(), y: valueAxis(o.tick ?? format, { beginAtZero: o.zero !== false }, whole(o)) },
       plugins: {
         legend: legend(o.series.length),
         tooltip: { callbacks: { label: (c: Tip) => ` ${c.dataset.label}: ${c.parsed.y == null ? "—" : format(c.parsed.y)}` } },
@@ -129,9 +132,21 @@ export function timeSeries(o: { labels: readonly string[]; series: readonly Seri
 
 // ── bars ────────────────────────────────────────────────────────────────
 
+/** The first `top` labels as given, and the rest added up under one last "Other (n)" label, part by part. */
+export function topped(labels: readonly string[], series: readonly Series[], top?: number): { labels: readonly string[]; series: readonly Series[] } {
+  if (!top || labels.length <= top) return { labels, series };
+  return {
+    labels: [...labels.slice(0, top), `Other (${labels.length - top})`],
+    series: series.map((s) => ({ ...s, values: [...s.values.slice(0, top), s.values.slice(top).reduce<number>((a, v) => a + (v ?? 0), 0)] })),
+  };
+}
+
 /** Stacked bars: parts of a total per label. Upright for days and short names; `horizontal` for long names, one row
- *  each. The tooltip lists a bar's parts and their total. Past eight series fold the tail into one "Other". */
-export function stackedBars(o: { labels: readonly string[]; series: readonly Series[]; horizontal?: boolean } & Formats): ChartSpec {
+ *  each. The tooltip lists a bar's parts and their total. `top` keeps that many labels, in the order given (rank
+ *  them first), and adds the rest up as "Other (n)"; the table behind the chart keeps every row. A series past the
+ *  palette's eighth is grey: fold the tail into one "Other" series before handing them over. */
+export function stackedBars(input: { labels: readonly string[]; series: readonly Series[]; horizontal?: boolean; top?: number } & Formats): ChartSpec {
+  const o = { ...input, ...topped(input.labels, input.series, input.top) };
   const format = o.format ?? plain;
   const flat = !!o.horizontal;
   const value = (c: Tip) => (flat ? c.parsed.x : c.parsed.y);
@@ -149,8 +164,8 @@ export function stackedBars(o: { labels: readonly string[]; series: readonly Ser
       indexAxis: flat ? ("y" as const) : ("x" as const),
       interaction: { mode: "index" as const, axis: flat ? ("y" as const) : ("x" as const), intersect: false },
       scales: flat
-        ? { x: valueAxis(o.tick ?? format, { stacked: true }), y: rowAxis({ stacked: true }) }
-        : { x: categoryAxis({ stacked: true }), y: valueAxis(o.tick ?? format, { stacked: true }) },
+        ? { x: valueAxis(o.tick ?? format, { stacked: true }, whole(o)), y: rowAxis({ stacked: true }) }
+        : { x: categoryAxis({ stacked: true }), y: valueAxis(o.tick ?? format, { stacked: true }, whole(o)) },
       plugins: {
         legend: legend(o.series.length),
         tooltip: {
@@ -205,7 +220,7 @@ export function rankedBars(o: { rows: readonly Ranked[]; top?: number; keepOrder
       indexAxis: "y" as const,
       interaction: { mode: "index" as const, axis: "y" as const, intersect: false },
       layout: { padding: { right: textWidth(words) } },
-      scales: { x: valueAxis(o.tick ?? format), y: rowAxis() },
+      scales: { x: valueAxis(o.tick ?? format, {}, whole(o)), y: rowAxis() },
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c: Tip) => ` ${format(c.parsed.x ?? 0)}` } } },
     },
     plugins: [tipLabels(words)],
@@ -288,6 +303,7 @@ export function dotInterval(o: {
       datasets: [
         {
           type: "line" as const, label: "Rate", data: o.rows.map((r) => r.rate), showLine: false, order: 0,
+          clip: false as const, // a dot at the end of the scale (a rate of 100%) is drawn whole, not cut at the plot's edge
           pointRadius: 5, pointHoverRadius: 6, pointHitRadius: 14, pointBackgroundColor: token(o.colour ?? seriesToken(0)),
           pointBorderColor: token("--surface-1"), pointBorderWidth: 2, // a ring of the card's colour keeps the dot clear of its bar
         },
@@ -312,4 +328,15 @@ export function dotInterval(o: {
     },
     plugins: o.reference ? [referenceLine(o.reference.value, `${o.reference.label} ${format(o.reference.value)}`)] : [],
   }), o.rows.length * ROW + (o.reference ? 66 : 48));
+}
+
+/** The same room for the value axis on charts stacked in one card, so a day's bars stand one under the other
+ *  whatever the widths of their axis labels. (Two measures never share an axis: each gets its own chart.) */
+export function aligned(spec: ChartSpec, width = 52): ChartSpec {
+  return { ...spec, make: () => {
+    const config = spec.make();
+    const y = (config.options as { scales?: { y?: { afterFit?: (scale: { width: number }) => void } } } | undefined)?.scales?.y;
+    if (y) y.afterFit = (scale) => { scale.width = width; };
+    return config;
+  } };
 }

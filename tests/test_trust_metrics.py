@@ -633,6 +633,46 @@ def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monk
     assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
 
 
+def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
+    """A findings DB that still returns some scans, but under half the last report, is not a measurement.
+
+    Nightly refresh (POST /audit/trust/refresh and ``ai-audit trust recompute``) used to write that build:
+    ``lost_inputs`` refused only a read of zero, so a truncated or wrong DB produced the same false regressions.
+    """
+    last = {"inputs": {"scans": 32}}
+    assert tm.lost_inputs(last, {"inputs": {"scans": 16}}) == []  # exactly half still counts
+    assert tm.lost_inputs(last, {"inputs": {"scans": 31}}) == []
+    assert tm.lost_inputs(last, {"inputs": {"scans": 40}}) == []
+    assert tm.lost_inputs(None, {"inputs": {"scans": 1}}) == []
+    [dropped] = tm.lost_inputs(last, {"inputs": {"scans": 15}})
+    assert "15" in dropped and "32" in dropped and "under half" in dropped
+    assert tm.lost_inputs(last, {"inputs": {"scans": 0}}) == [
+        "the findings DB returned no scans (the last report read 32)"]
+    [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
+    assert "1" in one_of_three and "3" in one_of_three
+    assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    now = datetime.now(UTC)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+    good = {"generated_at": at(0), "inputs": {"scans": 32}, "marker": "last good"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(good))
+    # one stored scan against the last report's 32: a partial read, not the zero the old guard caught
+    with pytest.raises(tm.LostInputs, match=r"1 scan, down from 32") as raised:
+        tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert "under half" in str(raised.value)
+    assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    quiet = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)
+    assert "refused" in quiet["error"] and "1 scan, down from 32" in quiet["error"]
+
+
 def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
     rows = [{"at": at(0), "recurrence_rate": 0.03, "recurrence_observed": 3656, "scan_persistence": 0.91},
             {"at": at(1), "recurrence_rate": 0.95, "recurrence_observed": 698, "scan_persistence": None},

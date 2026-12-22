@@ -18,9 +18,9 @@
 .flow-graph .node { transition: opacity .15s; }
 .flow-graph .node.dim { opacity: .3; }
 .flow-graph .marks { font-size: 11px; }
-.flow-graph .mark.merge, .flow-graph .mark.grant { fill: var(--ok); font-weight: 600; }
-.flow-graph .mark.report, .flow-graph .mark.suspended { fill: var(--critical); font-weight: 600; }
-.flow-graph .mark.pinned { fill: var(--text-primary); font-weight: 600; }
+.flow-graph .mark.m-merge, .flow-graph .mark.m-grant { fill: var(--ok); font-weight: 600; }
+.flow-graph .mark.m-report, .flow-graph .mark.m-suspended { fill: var(--critical); font-weight: 600; }
+.flow-graph .mark.m-pinned { fill: var(--text-primary); font-weight: 600; }
 .flow-graph .name-link:is(:hover, :focus-visible) text, .flow-graph .name-link[aria-current] text { fill: var(--link); text-decoration: underline; }
 .flow-graph .name-link:focus-visible { outline: none; }
 .flow-tip {

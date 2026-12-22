@@ -106,6 +106,19 @@ def test_the_helper_refuses_python_tags() -> None:
         yamlio.safe_load("!!python/object/apply:os.system ['true']\n")
 
 
+@pytest.mark.parametrize("libyaml", [yamlio.LIBYAML, False])
+def test_the_unique_reader_reads_the_same_and_refuses_a_repeated_key(monkeypatch, libyaml: bool) -> None:
+    monkeypatch.setattr(yamlio, "LIBYAML", libyaml)
+    text = "a: &x {k: 1}\nb: [*x, {k: 2}]\nwhen: 2026-12-15\n"
+    assert yamlio.safe_load_unique(text) == yaml.safe_load(text)
+    assert yamlio.safe_load_unique(b"") is None
+    for bad in ("a: 1\nb: 2\na: 3\n", "l:\n  - {k: 1, 'k': 2}\n"):
+        with pytest.raises(yaml.YAMLError, match="is given twice"):
+            yamlio.safe_load_unique(bad)
+    with pytest.raises(yaml.YAMLError):
+        yamlio.safe_load_unique("!!python/object/apply:os.system ['true']\n")
+
+
 def test_without_libyaml_the_pure_python_loader_reads_the_same(monkeypatch) -> None:
     text = "a: 1\nwhen: 2026-12-15\nlist: [1, two]\n"
     fast = yamlio.safe_load(text)

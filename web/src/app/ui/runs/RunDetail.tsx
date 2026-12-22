@@ -159,7 +159,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
       <Grid>
         <Card span={compact ? 12 : 6} title="Findings by severity" term="severity" hint="The change is against the previous run of this pipeline over the same repos.">
           {!findings.stored ? <Empty>No findings stored.</Empty> : (
-            <div className="split">
+            <div className="run-split">
               <StackBar parts={SEVERITY_PARTS} counts={findings.by_severity} />
               <div className="legend">
                 {SEVERITY_PARTS.map((p) => (
@@ -190,7 +190,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
             <Card span={6} title="Where the time went" term="stage" hint="Each part of the bar is one stage&apos;s share of the recorded time.">
               {!stages.length ? <Empty>No stage timings recorded.</Empty> : (
                 <>
-                  <div className="split">
+                  <div className="run-split">
                     <StageBar parts={stageParts} ms={run.stage_timings_ms} />
                     <div className="legend">
                       {stageParts.map((p) => (

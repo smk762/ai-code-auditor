@@ -82,7 +82,7 @@ export function AskRepo({ repo }: { repo: string }) {
   return (
     <>
       <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>Ask this repo…</button>
-      <dialog ref={dialog} className="ask" aria-labelledby="ask-title" onMouseDown={(e) => { if (outside(e)) e.currentTarget.close(); }}>
+      <dialog ref={dialog} className="wiki-ask" aria-labelledby="ask-title" onMouseDown={(e) => { if (outside(e)) e.currentTarget.close(); }}>
         <header>
           <h2 id="ask-title">Ask {repo}</h2>
           <button type="button" className="btn" aria-label="Close" onClick={() => dialog.current?.close()}><X size={14} aria-hidden="true" /></button>

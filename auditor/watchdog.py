@@ -35,7 +35,8 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
   by the merge identity that the route's log doesn't hold is a failure (its credential was used elsewhere); one by
   anyone but the identity and the owner, or whose merger couldn't be read, a notice once per set of merge shas. The
-  owner's merges, and everything before a merge identity is configured, never alert. A reconciliation over two days
+  owner's merges never alert, nor does anything before a merge identity is configured, except a notice once per PR
+  for a merge whose route call ended in error (who merged it is unproven until then). A reconciliation over two days
   old, or one that couldn't read a repo, is a warning.
 - ``night``: the nightly pack loop's last start that reached its work (``auditor/night_start.py``). None in 30 hours while
   Anthropic has a night budget is a warning, once per last start: a night with no loop is otherwise silent.
@@ -46,6 +47,10 @@ each only logged a warning. So these checks look for a signal that should be the
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
+- ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
+  image, proxy or network changed: a real box that reached what it must not (the host's environment and files, the
+  Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a failure, one
+  per property; so is a probe that couldn't run. Nothing with the box off. No model call.
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -82,7 +87,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals")
+          "refusals", "box")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -568,7 +573,7 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
         out.append(Check(f"prices:{model}", "warn",
                          f"{model} has no rate in PRICES ({'; '.join(said)}): its calls are charged the dearest "
                          "known rate, so its spend reads high against the caps",
-                         "Add its list price to PRICES in auditor/spend_ledger.py (from the provider's price page), "
+                         "Add its list price to config/models.yaml (from the provider's price page), "
                          "or change the config to a priced model", alert_key="unpriced"))
     notice = limits.number("watchdog.price_change_notice_days")
     today = datetime.fromtimestamp(now).date()
@@ -714,6 +719,10 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
                          "They bypassed the merge route: restrict dev (docs/deployment.md) and see "
                          "reports/merge_reconciliation.json",
                          alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
+    out += [Check(f"merges:unproven:{u.get('repo')}#{u.get('pr')}", "warn",
+                  f"{u.get('repo')}#{u.get('pr')} was merged into dev, but {merge_enforcement.UNPROVEN_WHY}",
+                  merge_enforcement.UNPROVEN_FIX, alert_key=f"unproven:{u.get('repo')}#{u.get('pr')}")
+            for u in merge_enforcement.unproven(rep)]
     if bad := merge_enforcement.unread(rep):
         why = "; ".join(f"{u['repo']}: {u['error']}" for u in bad[:8]) + (f"; {len(bad) - 8} more" if len(bad) > 8 else "")
         out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read every merge into dev ({why})",
@@ -1051,6 +1060,16 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
 
 
+def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
+    """The agent box's isolation, probed live once a day (``auditor/agent_box_probe.py``). Off: nothing to probe."""
+    from auditor import agent_box, agent_box_probe
+
+    if not agent_box.wanted():
+        return [Check("box", "ok", "the agent box is off: no session runs in one, so none is probed")]
+    report = agent_box_probe.nightly(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", **kw)
+    return [Check(**c) for c in agent_box_probe.checks(report)]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -1070,6 +1089,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "services": check_services,
     "jobs": check_jobs,
     "refusals": check_refusals,
+    "box": check_box,
 }
 
 
@@ -1147,6 +1167,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     ran = {_family(c.name) for c in checks}
     if any(c.name == "jobs:snapshot" for c in checks):  # no usable timers snapshot: no job was re-checked
         ran.discard("jobs")
+    if any(c.name == "box" and c.status == "fail" for c in checks):  # the box probe didn't run: no property re-tried
+        ran.discard("box")
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:
@@ -1172,7 +1194,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     for c in notes:
         seen[c.name] = {"reason": _reason(c), "at": now, "notice": True}
     for n in gone:
-        seen.pop(n, None)
+        if not n.startswith("merges:unproven:"):  # once per PR, though a stale or partial reconciliation drops it
+            seen.pop(n, None)
     atomic_write_text(path, json.dumps(seen, indent=1))
     return {"sent": [c.name for c in new], "recovered": recovered, "notices": [c.name for c in notes]}
 

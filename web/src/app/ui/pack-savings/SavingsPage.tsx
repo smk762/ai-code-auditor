@@ -12,7 +12,7 @@ import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { neutral, series } from "@/lib/palette";
 import type { Column } from "@/lib/table";
-import { Axis, ceilNice, IntervalMark } from "../usage/marks";
+import { Axis, ceilNice, IntervalMark } from "@/components/marks";
 import { by, pct, SORTS, type SortKey, tok } from "./savings";
 
 type Answer = Json<"/audit/pack-savings.json">;

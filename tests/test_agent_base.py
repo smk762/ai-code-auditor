@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "auditor/routes/review.py": "the MCP page shows a person the address their own browser reached (INVARIANTS.md)",
 }
-HANDOFFS = ["/audit/work/clear-packs", "/audit/work/unblock", "/audit/prs/opened/handoff?repo=demo&pr=3"]
+HANDOFFS = ["/audit/work/clear-packs", "/audit/work/unblock", "/audit/prs/opened/handoff?repo=demo&pr=3",
+            "/audit/prs/reviewed/handoff?repo=demo&pr=3"]
 
 
 @pytest.mark.parametrize("path", HANDOFFS)

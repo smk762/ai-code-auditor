@@ -252,6 +252,11 @@ def run() -> None:
     from auditor.merge_enforcement import reconcile_quietly as reconcile_merges
 
     logger.info("merge reconciliation: %s", reconcile_merges(cfg.output_dir))
+    # The size of each PR a session worked on, for the cost report's size bands: read-only on GitHub, before the lock
+    # (the report reads the cache, never the forge).
+    from auditor.pr_sizes import refresh_quietly as refresh_pr_sizes
+
+    logger.info("pr sizes: %s", refresh_pr_sizes(cfg.output_dir))
     from auditor.autonomy import refresh_quietly as refresh_autonomy
     from auditor.comparison_report import refresh_quietly as refresh_comparisons
     from auditor.cost_efficiency import refresh_quietly as refresh_cost
