@@ -138,6 +138,34 @@ def test_revalidate_and_awaiting_evidence_send_the_job_token(monkeypatch) -> Non
     assert sent == ["aat_job", "aat_job"]
 
 
+@pytest.mark.parametrize(("origin", "own", "job", "want"), [
+    ("revalidate", "aat_mine", "aat_job", "aat_mine"),
+    ("revalidate", "aat_mine", "", "aat_mine"),  # a worktree without .env: only the shared token is around
+    ("revalidate", " ", "aat_job", "aat_job"),  # set but blank is not a token
+    ("awaiting-evidence", "aat_mine", "aat_job", "aat_job"),  # another agent's PR: never credited to this session
+])
+def test_an_agent_sessions_revalidate_sends_its_own_token(monkeypatch, origin, own, job, want) -> None:
+    """A refusal of the session's token is raised: nothing is sent again with the job's token or the shared one."""
+    import io
+    import urllib.error
+
+    from auditor import http_open, validate_client
+
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setenv(agent_tokens.JOB_ENV_VAR, job)
+    monkeypatch.setenv(agent_tokens.ENV_VAR, own)
+    sent = []
+
+    def refuse(req, timeout=None):
+        sent.append(req.get_header("X-api-token"))
+        raise urllib.error.HTTPError(req.full_url, 401, "refused", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(http_open, "urlopen", refuse)
+    with pytest.raises(urllib.error.HTTPError):
+        validate_client.api_poster("http://api.test", timeout_s=1, origin=origin)({"repo": "r"})
+    assert sent == [want]
+
+
 @pytest.mark.parametrize(("job", "want"), [(True, "aat_job"), (False, SHARED)])
 def test_merge_poll_sends_the_job_token_and_a_persons_merge_refresh_the_shared_one(monkeypatch, job, want) -> None:
     import cli
