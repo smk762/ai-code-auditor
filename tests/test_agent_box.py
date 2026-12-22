@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import agent_box, merge_app, pack_loop
+from auditor import agent_box, error_signatures, merge_app, pack_loop
 
 CFG = agent_box.BoxConfig(egress=("github.com", "api.anthropic.com"), root="")
 
@@ -268,6 +268,7 @@ def test_a_network_with_a_host_address_is_refused_and_a_session_on_it_is_left_al
     for step in (f"label={agent_box.LABEL}.session", f"docker rm -f {CFG.proxy}", f"docker network rm {CFG.network}",
                  "ai-audit agent-box setup"):
         assert step in str(exc.value)
+    assert "`ai-audit agent-box setup`" in error_signatures.signature(f"BoxRefused: {exc.value}")  # a notice is cut
     assert [c[:2] for c in d.calls] == [["version", "-f"], ["network", "inspect"], ["network", "inspect"]]
 
 
@@ -294,8 +295,9 @@ def test_a_network_without_a_subnet_is_refused(tmp_path, network):
     Config[0], and must not hand an empty subnet to the proxy's BOX_ALLOW rule."""
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
     d = FakeDocker(network={"Options": NET["Options"], **network})
-    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet"):
+    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet") as exc:
         agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert all(f"-o {k}={v}" in str(exc.value) for k, v in agent_box.ISOLATED.items())  # else the next run refuses it
     assert not [c for c in d.calls if c[0] == "run"]
 
 

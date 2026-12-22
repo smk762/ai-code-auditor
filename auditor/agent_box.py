@@ -81,6 +81,7 @@ BOX_TMP = "/scratch"
 # Docker's gateway mode "isolated": the bridge of an --internal network gets no host address. Each IP version has its
 # own option, and both are always set: a daemon's default-network-opts can turn IPv6 on for a new network.
 ISOLATED = {f"com.docker.network.bridge.gateway_mode_{v}": "isolated" for v in ("ipv4", "ipv6")}
+_ISOLATED_ARGS = [a for k, v in ISOLATED.items() for a in ("-o", f"{k}={v}")]
 # The API version of Docker Engine 28.0, the first with that mode. Engine 27 refuses the value, but an older one
 # ignores an option it doesn't know and still shows it in ``network inspect``, so the engine is asked, not the network.
 ISOLATED_API = (1, 48)
@@ -248,7 +249,7 @@ def isolated_network(name: str, *, recreate: str, labels: tuple[str, ...] = (),
         raise BoxRefused(f"this Docker engine (API {api}) can't keep the host off a network: Docker Engine 28.0 or "
                          f"newer (API {'.'.join(map(str, ISOLATED_API))}) is needed")
     if _docker(["network", "inspect", name], run=run, check=False).returncode != 0:
-        _docker(["network", "create", "--internal", *(a for k, v in ISOLATED.items() for a in ("-o", f"{k}={v}")),
+        _docker(["network", "create", "--internal", *_ISOLATED_ARGS,
                  *(a for label in labels for a in ("--label", label)), name], run=run)
     net = json.loads(_docker(["network", "inspect", name], run=run).stdout)[0]
     if not net.get("Internal"):
@@ -279,8 +280,10 @@ def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.r
 
 def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: bool) -> None:
     # Before anything is built or replaced: a refusal here leaves a session already on the old network alone.
+    # The command comes first: a notice of a new error is cut before the last step (error_signatures.MAX_TEXT).
     net = isolated_network(cfg.network, labels=(f"{LABEL}=1",), run=run, recreate=(
-        f"once `docker ps -q --filter label={LABEL}.session` prints nothing, run `docker rm -f {cfg.proxy}`, "
+        "`ai-audit agent-box setup` prints these steps in full: once "
+        f"`docker ps -q --filter label={LABEL}.session` prints nothing, run `docker rm -f {cfg.proxy}`, "
         f"`docker network rm {cfg.network}` and `ai-audit agent-box setup`"))
     # A network created without an explicit subnet, or whose IPAM was altered, can have an empty Config.
     # Indexing it would crash; an empty subnet would also be wrong in the proxy's BOX_ALLOW rule.
@@ -288,7 +291,8 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: 
     first = configs[0] if isinstance(configs, list) and configs else None
     subnet = first.get("Subnet") if isinstance(first, dict) else None
     if not isinstance(subnet, str) or not subnet:
-        raise BoxRefused(f"docker network {cfg.network} has no subnet: remove it and recreate it with an explicit subnet")
+        raise BoxRefused(f"docker network {cfg.network} has no subnet: remove it and recreate it with an explicit subnet: "
+                         f"`docker network create --internal {' '.join(_ISOLATED_ARGS)} --subnet <subnet> {cfg.network}`")
     src = image_source()
     for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
         got = _docker(["image", "inspect", "-f", "{{index .Config.Labels \"" + LABEL + ".src\"}}", image], run=run,
