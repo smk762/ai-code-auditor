@@ -1,6 +1,9 @@
 """auditor/pre_merge_review.py: which PRs need a pre-merge review, and what counts as one (no network)."""
 from __future__ import annotations
 
+import json
+import re
+import time
 from pathlib import Path
 
 import pytest
@@ -9,6 +12,7 @@ from auditor import pre_merge_review as pmr
 
 HEAD = "a" * 40
 ROOT = Path(__file__).resolve().parents[1]
+PR_URL = "https://github.com/o/demo/pull/3"
 
 
 def _pr(*, additions=50, body="Adds a thing", base="dev", bot=False, title="Add a thing", head=HEAD,
@@ -29,6 +33,8 @@ def test_a_small_ordinary_pr_needs_nothing():
     (["auditor/x.py"], 400, "added lines"),
     (["alembic/versions/0042_x.py"], 10, "sensitive"),
     (["auditor/agent_tokens.py"], 10, "merge policy"),
+    (["config/models.yaml"], 10, "merge policy"),  # who may work packs (#1599)
+    (["auditor/model_registry.py"], 10, "merge policy"),
     ([".github/workflows/tests.yml"], 10, "CI workflow"),
 ])
 def test_a_sensitive_or_big_feature_pr_is_red_until_reviewed(paths, additions, why):
@@ -382,6 +388,18 @@ def _capped(tail, sha=HEAD, assoc="OWNER"):
     # a number too long to be a count can't end the check without a status, or fill the description
     pytest.param("; dropped by the review's cap: " + "9" * 5000 + ".", "its cap dropped unknown finding(s)", id="5000-digits"),
     ("; dropped by the review's cap: 1234567.", "its cap dropped unknown finding(s)"),
+    # a value the status can't read is a cut it can't count, never a clean review (#1597)
+    ("; dropped by the review's cap: at least 5.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: seven.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: 5-10.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: 0 or more.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: .", "its cap dropped unknown finding(s)"),  # a shell ran the backticked value
+    ("; dropped by the review's cap:\n7.", "its cap dropped unknown finding(s)"),
+    ("; dropped by the review's cap: none.", ""),
+    ("; dropped by the review's cap: 0 findings.", ""),
+    ("; dropped by the review's cap: 7 findings.", "its cap dropped 7 finding(s)"),
+    # a later line that gives a count wins over one that can't be read
+    ("; dropped by the review's cap: <n>.\nDropped by the review's cap: 3.", "its cap dropped 3 finding(s)"),
     (".", ""),
 ])
 def test_the_status_says_what_the_reviews_cap_dropped(tail, said):
@@ -411,23 +429,55 @@ def test_the_caps_count_survives_the_description_cut_and_comes_only_from_the_mar
     assert not pmr.check(pr, ["a.py"], others, min_lines=400).ok
 
 
-def test_the_reviewers_instructions_ask_for_the_caps_count_in_the_form_the_status_reads():
+def test_a_very_long_run_of_spaces_after_the_cap_phrase_is_read_quickly():
+    started = time.monotonic()
+    said = pmr.cap_dropped(HEAD, [_capped("; dropped by the review's cap:" + " " * 60_000 + "x")])
+    assert said == "unknown" and time.monotonic() - started < 2
+
+
+def _review_sites():
     from auditor import pack_loop, unblock
 
-    line = "; dropped by the review's cap: <n>."
-    # the unblock hand-off words the marker comment itself, so it asks too
-    item = {"repo": "demo", "number": 3, "url": "https://github.com/o/demo/pull/3", "branch": "fix/x", "state": "review"}
-    sites = {"house rules": (ROOT / "auditor/house_rules.md").read_text(), "pack_loop.REVIEW": pack_loop.REVIEW,
+    item = {"repo": "demo", "number": 3, "url": PR_URL, "branch": "fix/x", "state": "review"}
+    sites = {"house rules": (ROOT / "auditor/house_rules.md").read_text().replace("<pr url>", PR_URL),
+             "pack_loop.REVIEW": pack_loop.REVIEW.replace("{pr_url}", PR_URL),
              "unblock.steps": " ".join(unblock.steps("https://a", item))}
-    for name, text in sites.items():
-        text = " ".join(text.split())
-        assert line in text, name
-        # it fires on what the reviewer can see: a list as long as the cap, not only a report that owns up to a cut
-        # (the skill may never say it left any out); exactly as long counts, and over-reporting is accepted
-        for said in ("list of findings is as long as that cap, or the report says it left some out",
-                     "is the number the report gives, else `unknown`",
-                     "A list exactly as long as the cap counts as capped, even when nothing was left out",
-                     "If you can't tell the cap and the review listed any finding, count it as capped",
-                     "the `--max-findings` you passed, else the limit the skill or its report states"):
-            assert said in text, (name, said)
-    assert pmr.CAP_RE.search(line.replace("<n>", "3")).group(1) == "3"
+    return {name: " ".join(text.split()) for name, text in sites.items()}
+
+
+def test_every_site_gives_the_one_review_command_and_the_same_cap_and_nit_rules():
+    """The house rules are a markdown file, so this check is what keeps them equal to the constant."""
+    command = pmr.review_command(PR_URL)
+    assert command == f"/code-review high --fix --max-findings 20 {PR_URL} --include-nits"
+    for name, text in _review_sites().items():
+        assert text.count(command) == 1 and "through the Skill tool" in text, name
+        # no other cap and no other form of the command beside it (the release step names the level alone)
+        assert re.findall(r"--max-findings (\S+)", text) == [str(pmr.REVIEW_CAP)], name
+        assert "/code-review high --fix" not in text.replace(command, ""), name
+        assert pmr.CAP_RULE in text and pmr.NIT_RULE in text, name
+
+
+def test_the_cap_rule_asks_for_a_line_the_status_reads_and_no_backticks_a_shell_would_run():
+    line = "; dropped by the review's cap: <n>."
+    assert f"lists {pmr.REVIEW_CAP} findings" in pmr.CAP_RULE and line in pmr.CAP_RULE
+    for said, read in (("3", "3"), ("unknown", "unknown")):
+        assert pmr.cap_dropped(HEAD, [_capped(line.replace("<n>", said))]) == read
+    for name, text in _review_sites().items():
+        assert "`unknown`" not in text and "`<n>`" not in text, name
+
+
+def test_an_interactive_reviewer_records_its_review_with_its_own_token_and_the_pack_loops_does_not():
+    """The loop writes its own reviews' rows (``pack_loop.fix_pr``): a session's record would be a second one."""
+    from auditor import agent_tokens
+
+    sites = _review_sites()
+    assert "/audit/prs/reviewed" not in sites["pack_loop.REVIEW"]
+    assert ("POST", "/audit/prs/reviewed") in agent_tokens.WORK_ROUTES
+    for name in ("house rules", "unblock.steps"):
+        text = sites[name]
+        call = text[text.index("curl -s -X POST", text.index("Last, marker or not")):]
+        assert "/audit/prs/reviewed" in call[:120] and "X-API-Token: $AI_AUDIT_AGENT_TOKEN" in call[:200], name
+        body = json.loads(re.search(r"-d '(\{.*?\})'", call).group(1).replace("<pr>", "3"))
+        assert set(body) == {"repo", "pr", "head", "level"} and body["pr"] == 3, name
+        assert "carry on: the marker decides. Never use the shared API token" in text, name
+        assert text.index("pre-merge-review head=") < text.index("Last, marker or not"), name

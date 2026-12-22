@@ -1,16 +1,20 @@
-"""What each model costs, which one works each pack-loop tier and which one, or which mix, runs each job, read from
-``config/models.yaml`` (#1599).
+"""What each model costs, which one works each pack-loop tier, which may work packs and which one, or which mix, runs
+each job, read from ``config/models.yaml`` (#1599).
 
 ``REGISTRY`` is loaded once, at import. ``spend_ledger`` builds ``PRICES``, ``PRICE_CHANGES`` and ``CACHE_READ_MULT``
-from it and ``pack_loop`` its tier constants; other code reads those names, not this module. A job asks ``auditor/job_models.py`` for its model.
+from it, ``pack_loop`` its tier constants and ``agent_tokens`` its ``LISTED_MODELS``; other code reads those
+names, not this module. A job asks ``auditor/job_models.py`` for its model.
 
 Unlike ``config/limits.yaml``, nothing here has a code default: a missing or bad file raises :class:`ModelsError`
 naming the entry, so no process starts on a price nobody reviewed. Dicts keep the file's order. The file is the
 checkout's for every audit profile, since the ledger is one bill.
+
+Both the file and this module are merge policy (``autonomy.POLICY_PATHS``): they decide who may work packs.
 """
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -21,6 +25,7 @@ import yaml
 
 from auditor.profile import REPO_ROOT
 from auditor.providers import is_outside, provider_of
+from auditor.trailers import CLAUDE_CODE_TOOL, agent_for
 from auditor.yamlio import safe_load_unique
 
 PATH = REPO_ROOT / "config" / "models.yaml"
@@ -28,6 +33,7 @@ TIERS = ("HIGH", "MEDIUM", "LOW")
 EFFORTS = ("low", "medium", "high")  # what every provider a job may use accepts
 
 Rates = tuple[float, float]  # $ per 1M (input, output) tokens
+Listed = tuple[str, str, str]  # what a model that may work packs is called, its agent id, its suite file line
 
 
 class ModelsError(ValueError):
@@ -81,6 +87,7 @@ class Registry:
     price_changes: dict[str, list[tuple[date, Rates]]]
     cache_read: dict[str, float]
     pack_loop_tiers: dict[str, str]
+    listed_models: tuple[Listed, ...]
     mixes: dict[str, Mix]
     jobs: dict[str, Job]
 
@@ -134,6 +141,53 @@ def _changes(raw: Any, where: str) -> list[tuple[date, Rates]]:
             raise ModelsError(f"{at}.from: must be a date (YYYY-MM-DD), not {since!r}")
         out.append((since, _rates(entry, at)))
     return out
+
+
+def _suite_lines(agent: str) -> tuple[str, str]:
+    """The suite file lines *agent*'s work token may be kept under: its own, and its family's legacy one ("" for an
+    agent that has none). ``agent_tokens.suite_var`` can't be asked: it reads the list this module builds."""
+    tool, _, model = agent.partition(":")
+    claude = re.match(r"claude-([a-z]+)-", model) if tool == CLAUDE_CODE_TOOL else None
+    own = model.removeprefix("claude-") if claude else agent
+    return ("AUDIT_WORK_" + re.sub(r"[^A-Z0-9]+", "_", own.upper()).strip("_"),
+            f"AUDIT_WORK_{claude[1].upper()}" if claude else "")
+
+
+def _listed(raw: Any, where: str, prices: dict[str, Rates]) -> tuple[Listed, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ModelsError(f"{where}: must be a list with at least one entry")
+    out: list[Listed] = []
+    for i, item in enumerate(raw):
+        at = f"{where}[{i}]"
+        fields = ("name", "model", "harness", "agent", "line")
+        entry = _mapping(item, at, fields, ("legacy_line",))
+        for key in fields:
+            # one line of text: the name goes into the agents' instructions as it stands
+            text = entry[key]
+            if not isinstance(text, str) or not text.strip() or text != text.strip() or not text.isprintable():
+                raise ModelsError(f"{at}.{key}: must be one line of text, not {text!r}")
+        name, model, harness, agent, line = (entry[key] for key in fields)
+        if model not in prices:
+            raise ModelsError(f"{at}.model: {model!r} has no entry under prices")
+        try:
+            want = agent_for(model, harness)
+        except ValueError as exc:
+            raise ModelsError(f"{at}.harness: {exc}") from exc
+        if agent != want:
+            raise ModelsError(f"{at}.agent: {model} in {harness} is credited as {want!r}, not {agent!r}")
+        legacy = entry.get("legacy_line", False)
+        if not isinstance(legacy, bool):
+            raise ModelsError(f"{at}.legacy_line: must be true or false, not {legacy!r}")
+        own_line, family_line = _suite_lines(agent)
+        if legacy and not family_line:
+            raise ModelsError(f"{at}.legacy_line: only a Claude model in Claude Code has a legacy line")
+        if line != (expected := family_line if legacy else own_line):
+            raise ModelsError(f"{at}.line: {agent}'s {'legacy ' if legacy else ''}line is {expected}, not {line!r}")
+        for column, key in enumerate(("name", "agent", "line")):
+            if any(row[column] == entry[key] for row in out):
+                raise ModelsError(f"{at}.{key}: {entry[key]!r} is listed twice")
+        out.append((name, agent, line))
+    return tuple(out)
 
 
 def _mix(name: str, raw: Any, where: str, prices: dict[str, Rates]) -> Mix:
@@ -193,7 +247,7 @@ def load(path: Path = PATH) -> Registry:
         raw = safe_load_unique(path.read_bytes())
     except (OSError, yaml.YAMLError, ValueError) as exc:  # ValueError: a date like 2027-13-01
         raise ModelsError(f"{path}: can't be read: {exc}") from exc
-    top = _mapping(raw, str(path), ("prices", "cache_read", "pack_loop_tiers", "mixes", "jobs"))
+    top = _mapping(raw, str(path), ("prices", "cache_read", "pack_loop_tiers", "listed_models", "mixes", "jobs"))
 
     prices: dict[str, Rates] = {}
     changes: dict[str, list[tuple[date, Rates]]] = {}
@@ -222,11 +276,12 @@ def load(path: Path = PATH) -> Registry:
         if is_outside(model):
             raise ModelsError(f"{path}: pack_loop_tiers.{tier}: {model!r} is an outside model; give it a comparison "
                               "in config/comparisons.yaml")
+    listed = _listed(top["listed_models"], f"{path}: listed_models", prices)
     mixes = {name: _mix(name, item, f"{path}: mixes.{name}", prices)
              for name, item in _mapping(top["mixes"], f"{path}: mixes").items()}
     jobs = {name: _job(name, item, f"{path}: jobs.{name}", prices, mixes)
             for name, item in _mapping(top["jobs"], f"{path}: jobs", JOB_SPECS).items()}
-    return Registry(prices, changes, cache_read, dict(tiers), mixes, jobs)
+    return Registry(prices, changes, cache_read, dict(tiers), listed, mixes, jobs)
 
 
 REGISTRY = load()

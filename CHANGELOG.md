@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
   list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
   that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
+- **Pre-merge reviews report up to 20 findings, minor ones included (#1597):** the pack loop, the unblock steps and the
+  house rules give one review command, from one constant (`pre_merge_review.REVIEW_CAP`). Nits never hold back the
+  marker. A cap count the status can't read shows as `unknown`, not as no cap. A reviewer that isn't the pack loop's
+  also records its review through `POST /audit/prs/reviewed`.
 - **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
   report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
   <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are
@@ -106,6 +110,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The host has no address on the agent box's network:** `ai-audit agent-box setup` creates it with Docker's
+  `isolated` gateway mode, and the fixer eval's `--up` does the same for its own. This needs Docker Engine 28.0 or
+  newer. An existing network without the mode is refused, and the message says how to recreate it. Until then no box
+  session starts, and none runs on the host instead.
 - argus-cortex 0.23 (from 0.21) and argus-ci v1.4.0 (from v1.2.0). The suite rules new since v1.2.0
   (`inter-path-join`, `subprocess-timeout`, `unbounded-read`) start with today's hits in the baseline. A directory
   fsync that really fails now raises instead of being ignored.

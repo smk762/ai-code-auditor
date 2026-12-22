@@ -135,6 +135,7 @@ from auditor import (
     pack_preflight,
     pr_labels,
     pr_lease,
+    pre_merge_review,
     review_findings,
     risk,
     rule_hold,
@@ -327,23 +328,18 @@ head before it merges (it touches a sensitive path, the merge policy or the work
 {attempt} of at most {max_reviews} for this PR.
 
 1. `git fetch origin`, then run the code-review skill on this PR, at high with --fix, naming the PR as its target
-   (`/code-review high --fix {pr_url}`, through the Skill tool), so it reviews the PR's diff against its base (dev),
-   not against whatever origin/HEAD names.
+   (`""" + pre_merge_review.review_command("{pr_url}") + """`, through the Skill tool), so it
+   reviews the PR's diff against its base (dev), not against whatever origin/HEAD names.
 2. Before fixing, re-check each finding's severity against the code: the review over-grades. Fix what stays MEDIUM
-   or above on this branch; leave LOWs to the nightly scan. Run only the tests of the files you changed, once.
-   Commit (TZ=UTC) and push.
+   or above on this branch; leave LOWs to the nightly scan. """ + pre_merge_review.NIT_RULE + """
+   Run only the tests of the files you changed, once. Commit (TZ=UTC) and push.
 3. Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record
    the marker on that new head: those commits have not been reviewed. Say so in the result and stop; a second
    reviewer records the marker. If you changed nothing, record it on the head you reviewed, from this worktree (its
    own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
    gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
    Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
-   The review reports at most a set number of findings: its cap (the `--max-findings` you passed, else the limit
-   the skill or its report states for the level you ran). If its list of findings is as long as that cap, or the
-   report says it left some out, end that line with `; dropped by the review's cap: <n>.`, where `<n>` is the number
-   the report gives, else `unknown`. A list exactly as long as the cap counts as capped, even when nothing was left
-   out. If you can't tell the cap and the review listed any finding, count it as capped. A capped review must not
-   read as a clean one.
+   """ + pre_merge_review.CAP_RULE + """
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,13 +12,22 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fixer_eval_run as fr
 
+from auditor import agent_box
+
+
+def _network(cmd: list[str], options: dict[str, str] = agent_box.ISOLATED) -> str:
+    """What docker prints for the calls that check the fixers' network; "" for any other."""
+    if cmd[:2] == ["docker", "version"]:
+        return "1.48\n"
+    return json.dumps([{"Internal": True, "Options": options}]) if cmd[:3] == ["docker", "network", "inspect"] else ""
+
 
 def _docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, running: str) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kw):
         calls.append(list(cmd))
-        out = running if cmd[:2] == ["docker", "inspect"] else ""
+        out = running if cmd[:2] == ["docker", "inspect"] else _network(cmd)
         err = "KeyError: 'ANTHROPIC_API_KEY'" if cmd[:2] == ["docker", "logs"] else ""
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=err)
 
@@ -43,6 +53,50 @@ def test_up_returns_once_the_proxy_stays_running(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(fr.time, "monotonic", lambda: float(next(clock)))
     fr.up(_args(tmp_path), "claude-opus-5-5")
     assert sum(c[:2] == ["docker", "inspect"] for c in calls) >= 2  # polled through the settle window
+
+
+def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=_network(cmd, {}), stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit, match=f"docker network rm {fr.NET}"):
+        fr.up(_args(tmp_path), "claude-opus-5-5")
+    assert not [c for c in calls if c[1] in ("rm", "run")]
+
+
+@pytest.mark.parametrize("flags", [[], ["--up"]])
+def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                          flags: list[str]) -> None:
+    """Without --up a run uses the network an earlier --up made, so it is checked there too, before any fixer starts."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=_network(cmd, {}), stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr, "load_tasks", lambda _path: [])
+    monkeypatch.setattr(fr, "pilot_per_run", lambda *_a: [0.1])
+    with pytest.raises(SystemExit, match="gives the host an address"):
+        fr.main(["--tasks", str(tmp_path), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--yes", *flags])
+    assert {c[1] for c in calls} == {"version", "network"} and not (tmp_path / "o").exists()
+
+
+def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(cmd, **kw):
+        if cmd[1] == "version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="1.48\n", stderr="")
+        if kw.get("check"):
+            raise subprocess.CalledProcessError(1, cmd, stderr="all predefined address pools have been fully subnetted\n")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit, match="fully subnetted"):
+        fr.network()
 
 
 def _venv_task(tmp_path: Path, venv: str):
@@ -89,7 +143,7 @@ def test_docker_commands_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPat
 
     def fake_run(cmd, **kw):
         seen.append((list(cmd), kw.get("timeout")))
-        out = "true\n" if cmd[:2] == ["docker", "inspect"] else "sha256:abc\n"
+        out = "true\n" if cmd[:2] == ["docker", "inspect"] else _network(cmd) or "sha256:abc\n"
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
