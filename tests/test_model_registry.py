@@ -115,8 +115,8 @@ def test_the_listed_models_are_the_frozen_ones_in_the_same_order() -> None:
 
 def test_a_model_taken_off_the_list_keeps_its_live_token(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Unlisting stops new work tokens and revokes none: the token still resolves, and `agent-token list` names it and
-    says it still works. The file a person edits to unlist a model says the same."""
+    """Unlisting stops a person issuing new work tokens and revokes none: the token still resolves, and `agent-token
+    list` names it and says it still works. The file a person edits to unlist a model says the same."""
     import argparse
 
     import cli
@@ -139,6 +139,13 @@ def test_a_model_taken_off_the_list_keeps_its_live_token(
     assert f"{agent} ({sha})" in warned and "They still work; revoke one with" in warned
     text = " ".join(model_registry.PATH.read_text(encoding="utf-8").replace("\n#", " ").split())
     assert "Taking a model out revokes nothing" in text and "still work until a person revokes each one" in text
+    # nor does it stop the pack loop: its sessions' tokens are minted unlisted, again after a revoke
+    monkeypatch.setenv("AI_AUDIT_AGENT_SESSION_TOKENS", str(tmp_path / "sessions.yaml"))
+    session = agent_tokens.session_token(agent)
+    agent_tokens.revoke(sha_prefix=agent_tokens.digest(session))
+    again = agent_tokens.resolve(agent_tokens.session_token(agent))
+    assert again is not None and again.agent == agent
+    assert "It doesn't stop the pack loop either" in text and "take the model out of those too" in text
 
 
 @pytest.mark.parametrize("severity", FROZEN_ROUTES)

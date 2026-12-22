@@ -123,7 +123,8 @@ USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as th
 # The models that may work packs: what each is, its agent id, and the suite file line that holds its token, from
 # config/models.yaml (listed_models), where a person lists one. An agent running as any other model stops and asks the
 # user to switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named
-# which models were meant). Taking a model out revokes nothing: unlisted_holders names the tokens it still holds.
+# which models were meant). Taking a model out revokes nothing: unlisted_holders names the tokens a person gave it that
+# still work, and session_token goes on minting for it while a pack-loop tier or comparison arm names it.
 LISTED_MODELS: tuple[tuple[str, str, str], ...] = REGISTRY.listed_models
 SUITE_TOKEN_VARS: tuple[str, ...] = tuple(var for _, _, var in LISTED_MODELS)
 
