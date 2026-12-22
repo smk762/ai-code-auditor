@@ -1878,10 +1878,11 @@ def _gh_labels(cwd: Path, slug: str, number: int, names: list[str]) -> None:
                    cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True)
 
 
-def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
+def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: bool = False) -> None:
     """Hand PR *url* to a person: ``needs-human`` and *reason* (default ``fix-attempts-exhausted``; #1456) through
     the REST API, then a comment saying why. ``gh pr edit --add-label`` exits 1 on these repos and changes nothing,
-    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes."""
+    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes.
+    With *must_label* it raises :class:`OSError` instead, with no comment: the caller keeps the PR and tries again."""
     from auditor import secret_screen
 
     reason = reason or pr_labels.FIX_ATTEMPTS_EXHAUSTED
@@ -1901,12 +1902,19 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
                 _gh_labels(cwd, slug, number, names)
             else:
                 pr_labels.apply(hub, slug, number, add=names)
-        except Exception:  # the comment still tells a person; the nightly sweep can't add this one
+        except Exception as exc:  # the comment still tells a person; the nightly sweep can't add this one
+            if must_label:
+                raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: {type(exc).__name__}") from exc
             logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
     else:
         logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
     subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,
                    timeout=60, check=False)
+
+
+def hand_over_parked(cwd: Path, url: str, why: str) -> None:
+    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before ``blocked-by-dev`` comes off."""
+    needs_human(url, cwd, why, must_label=True)
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
@@ -1987,6 +1995,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             r.action = "needs_human"
         elif pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}:
             r.action, r.error = "left", f"{pr_labels.BLOCKED_BY_DEV}: it waits for a fix on dev (auditor/dev_blocked.py)"
+            if kinds is None and state not in _TERMINAL_PR_STATES and not (read := _read_leases(out))[1]:  # one bot's pass leaves it to the conflict bot
+                came = dev_blocked.release(
+                    out, [{"url": url, "head": str(v.get("headRefOid") or ""), "lease": read[0].get(url)}],
+                    now=datetime.now(UTC), hand_over=partial(hand_over_parked, Path.home()))
+                r.error = f"{pr_labels.BLOCKED_BY_DEV}: {came[url]}"[:500] if url in came else r.error
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():

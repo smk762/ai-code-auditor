@@ -47,6 +47,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -319,7 +320,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed. One let go is worked next pass
         parked = unblock.selection(out, view=view, now=now, states=(dev_blocked.STATE,), with_head=True)
         for url, came in dev_blocked.release(
-                out, parked, now=now, hand_over=lambda u, why: pack_loop.needs_human(u, Path.home(), why)).items():
+                out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
             rep.left[url] = f"blocked-by-dev: {came}"
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []

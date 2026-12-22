@@ -57,6 +57,8 @@ FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
      [_run("bake", "success", "07:57")], 27, "wait"),  # it passed between: a new failure
     ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
     ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
+    # another check that never ends doesn't hold back the one dev has fixed
+    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "merge"),
 ])
 def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
@@ -137,9 +139,49 @@ def _never(*_a, **_k):
     raise AssertionError("a parked PR got a session")
 
 
+def test_a_rerun_that_never_ends_goes_to_a_person_after_the_wait() -> None:
+    api = _api([*FAILED, _run("bake", "", "07:00", "queued")], [])
+    failed = datetime(2026, 12, 22, 6, 46, 30, tzinfo=UTC)
+    assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
+
+
+def test_a_pr_a_person_could_not_be_given_stays_parked(out: Path, monkeypatch) -> None:
+    """needs-human first, or neither label is on and the PR gets paid sessions again."""
+    def refused(*_a, **_k):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub", lambda: (_ for _ in ()).throw(RuntimeError("no token")))
+    monkeypatch.setattr(pack_loop, "_gh_labels", refused)
+    monkeypatch.setattr(subprocess, "run", _never)  # no comment either: the next pass would post it again
+    old = [{**_run("bake", "failure", "06:46"), "completed_at": "2026-12-19T06:46:30Z"}]
+    got = dev_blocked.release(out, [{"url": URL, "head": "h1"}], now=NOW, api=_api(old, []), unlabel=_never,
+                              hand_over=functools.partial(pack_loop.hand_over_parked, out))
+    assert got[URL].startswith("wait")
+
+
+def test_the_pack_loops_own_pass_lets_a_parked_pr_go_too(out: Path, monkeypatch) -> None:
+    """The conflict bot may be off, or its term over, while the loop goes on parking PRs."""
+    api = _api(FAILED, [_run("bake", "success", "07:57")])
+    off: list[str] = []
+    monkeypatch.setattr(dev_blocked, "gh_api", api)
+    monkeypatch.setattr(dev_blocked.release, "__kwdefaults__", {**dev_blocked.release.__kwdefaults__, "unlabel": off.append})
+    ci = functools.partial(pack_loop.ci_pass, out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0,
+                           view=lambda _u: PARKED, fixer=_never, sync=lambda _r: "")
+    assert ci(states_only=["red"])[0].action == "left" and off == []
+    assert "merge: " in ci()[0].error and off == [URL]
+    assert dev_moved.shown(out, URL, "h1", "red") == "conflict"
+
+
+def test_an_agent_that_parks_a_pr_is_not_told_to_hand_it_over() -> None:
+    last = unblock.steps("https://audit.example", {"repo": "demo", "number": 1, "url": URL, "branch": "fix/x",
+                                                   "state": "red"})[-1]
+    assert last.index("blocked-by-dev, only release") < last.index("for any other reason") < last.index("needs-human and")
+
+
 def test_no_session_runs_on_a_parked_pr(out: Path, monkeypatch) -> None:
     assert unblock.state_of(PARKED) == dev_blocked.STATE and dev_blocked.STATE not in unblock.STATES
     assert unblock.state_of({**PARKED, "labels": [{"name": n} for n in ("blocked-by-dev", "human-only")]}) == "needs_human"
+    monkeypatch.setattr(dev_blocked, "gh_api", _api(FAILED, []))
     r = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: PARKED,
                           fixer=_never, sync=lambda _r: "")[0]
     assert r.action == "left" and "blocked-by-dev" in r.error

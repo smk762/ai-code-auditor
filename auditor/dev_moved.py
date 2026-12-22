@@ -88,17 +88,19 @@ def blocks(out: Path, url: str, head: str) -> bool:
 def shown(out: Path, url: str, head: str, state: str) -> str:
     """*state*, or ``conflict`` where *url* at *head* waits for dev to be merged in: a green PR the merge route refused,
     or a red one dev has the fix for. A refused PR that has since gone red is red."""
-    if not blocks(out, url, head):
+    row = load(out).get(url) or {}  # read once: the merge bot may clear the mark at any time
+    if not head or row.get("head") != head:
         return state
-    fixed = load(out)[url].get("code") == DEV_FIXED
+    fixed = row.get("code") == DEV_FIXED
     return "conflict" if state == ("red" if fixed else "green") else state
 
 
 def problem(out: Path, url: str, head: str) -> str:
     """What to tell the session that merges dev into *url*, or "" when it isn't marked."""
-    if not blocks(out, url, head):
+    row = load(out).get(url) or {}
+    if not head or row.get("head") != head:
         return ""
-    return FIXED_PROBLEM if load(out)[url].get("code") == DEV_FIXED else PROBLEM
+    return FIXED_PROBLEM if row.get("code") == DEV_FIXED else PROBLEM
 
 
 def due(out: Path, url: str, head: str) -> str:

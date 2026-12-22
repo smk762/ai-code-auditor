@@ -7,7 +7,8 @@ off. ``dev`` was fixed 70 minutes later and the five stayed where they were.
 
 ``blocked-by-dev`` says "not this PR's fault, and nothing to fix here". The loop's fix session answers it
 (``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). While it is on, no session is paid for
-(:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot asks :func:`verdict`:
+(:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot, and each whole CI pass
+of the pack loop (it parks PRs too, and goes on when the bot is off or its term has ended), asks :func:`verdict`:
 
 * ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that started after the
   check first failed on the PR (a rerun that fails again doesn't move that). A run from before it proves nothing:
@@ -98,12 +99,17 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     """``(merge | clear | person | wait, why)`` for the PR of *slug* at commit *head*."""
     runs = _checks(slug, head, api)
     mine = _newest(runs)
-    if any(r.get("status") != "completed" for r in mine.values()):
-        return "wait", "its checks are still running"
-    red = sorted(n for n, r in mine.items() if r.get("conclusion") in _FAILED)
-    if not red:
+    running = sorted(n for n, r in mine.items() if r.get("status") != "completed")
+    red = sorted(n for n, r in mine.items() if r.get("conclusion") in _FAILED and n not in running)
+    if not red and not running:
         return "clear", "none of its checks is red any more"
-    failed = {n: _failing_since(runs, n) for n in red}
+    failed = {n: _failing_since(runs, n) for n in red or running}
+    since = min((t for t in failed.values() if t), default=None)
+    overdue = since is not None and now - since >= WAIT
+    hours = int(WAIT.total_seconds() // 3600)
+    if not red:  # a rerun that never ends (no runner, an approval nobody gives) must not hold the PR for good
+        why = f"{', '.join(running)} still running"
+        return ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
     devs = _newest(_checks(slug, "dev", api))
     unmet = []
     for name in red:
@@ -119,10 +125,7 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
             return "clear", f"the branch already holds all of dev, so what is red is its own: {', '.join(red)}"
         return "merge", f"dev has passed {', '.join(red)} since"
     why = f"{', '.join(unmet)} hasn't passed on dev since it failed here"
-    since = min((t for t in failed.values() if t), default=None)
-    if since is not None and now - since >= WAIT:
-        return "person", f"{why}, {int(WAIT.total_seconds() // 3600)} hours on: dev has to be fixed"
-    return "wait", why
+    return ("person", f"{why}, {hours} hours on: dev has to be fixed") if overdue else ("wait", why)
 
 
 def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list[str]], None]) -> bool:
@@ -163,7 +166,8 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             unlabel: Callable[[str], None] = _unlabel) -> dict[str, str]:
     """Ask :func:`verdict` about each parked agent PR in *items* (``unblock.selection`` in :data:`STATE`, with heads)
     and act on it: ``{url: what came of it}``. One PR's failure leaves it parked and the rest go on. The caller's next
-    read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason."""
+    read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
+    raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
     for item in items:
         url, head = item["url"], item["head"]
