@@ -101,3 +101,11 @@ def test_documents_never_read_an_index_outside_the_wiki_dir(tmp_path: Path) -> N
     (outside / "overview.md").write_text("# O\n\n## Setup\nleaked\n")
     (tmp_path / "wiki").mkdir()
     assert rag.documents_for_repo(tmp_path, "../outside") == []
+
+
+def test_documents_for_repo_refuses_symlinked_page_outside_wiki_dir(tmp_path: Path) -> None:
+    outside = tmp_path / "secret.md"
+    outside.write_text("# Secret\n\n## Leaked\nprivate data\n", encoding="utf-8")
+    d = _wiki(tmp_path, [{"slug": "overview", "title": "Overview", "file": "overview.md"}], {})
+    (d / "overview.md").symlink_to(outside)
+    assert rag.documents_for_repo(tmp_path, "svc") == []

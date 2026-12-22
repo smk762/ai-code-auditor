@@ -35,6 +35,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 logger = logging.getLogger(__name__)
 
 HOOK_MODULE = "auditor.stranded"
@@ -162,7 +164,10 @@ def _tip_blob(path: Path, base: str, rel: str) -> str:
 
 def _work_blob(path: Path, rel: str) -> str | None:
     """The working-tree blob of *rel*, "" when it is gone, None when it isn't a file we can hash."""
-    file = path / rel
+    try:
+        file = safe_join(path, rel, label="working-tree file")
+    except PathRefused:
+        return None
     if file.is_file():
         try:
             return _git(path, "hash-object", "--", rel).strip()

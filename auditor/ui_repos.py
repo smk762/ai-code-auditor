@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.fs import PathRefused, safe_join
 from sqlalchemy import select
 
 from auditor import ui
@@ -17,6 +18,13 @@ from auditor.db import AuditRun, FindingRecord, RepoRun
 PACK_STATUSES = ui.PACK_STATUSES
 SEVERITIES = ui.SEVERITIES
 BOARD_PER_COLUMN = 50
+
+
+def _has_wiki(out_dir: Path, repo_name: str) -> bool:
+    try:
+        return safe_join(out_dir / "wiki", f"{repo_name}/INDEX.json", label="wiki index").is_file()
+    except PathRefused:
+        return False
 
 
 def _sev_rank(sev: str) -> int:
@@ -323,7 +331,7 @@ def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
             "findings": findings["by_repo"].get(repo.name) if findings else None,
             "packs": {st: packs[repo.name].get(st, 0) for st in PACK_STATUSES} | {"open_high": open_high[repo.name]},
             "violations": violations.get(repo.name, 0) if violations is not None else None,
-            "wiki": (out_dir / "wiki" / repo.name / "INDEX.json").is_file(),
+            "wiki": _has_wiki(out_dir, repo.name),
             # None: the check hasn't run (or skipped this repo); see auditor/test_env_readiness.py
             "test_env": (test_env or {}).get(repo.name),
             # None: the readiness check hasn't run (or skipped this repo); see auditor/repo_readiness.py

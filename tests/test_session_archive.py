@@ -196,3 +196,19 @@ def test_the_prompt_version_changes_with_the_template_and_not_with_the_pack() ->
     sha = session_archive.prompt_sha
     assert sha(fix_loop.SYSTEM, "[]") == sha(fix_loop.SYSTEM, "[]") != sha(fix_loop.SYSTEM + " ", "[]")
     assert sha("ab", "c") != sha("a", "bc")
+
+
+def test_save_transcript_does_not_read_sibling_subagents_for_dot_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    monkeypatch.setattr(session_archive, "MAX_BYTES", 20)
+    src = tmp_path / "..jsonl"
+    src.write_bytes(b'{"n": 1}\n')
+    sibling_subs = tmp_path / "subagents"
+    sibling_subs.mkdir()
+    (sibling_subs / "agent-other.jsonl").write_bytes(b'{"n": "' + b"x" * 40 + b'"}\n')
+    with caplog.at_level(logging.WARNING, logger="auditor.session_archive"):
+        session_archive.save_transcript(tmp_path / "out", src)
+    assert "is over 20 bytes" not in caplog.text

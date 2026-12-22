@@ -32,6 +32,8 @@ from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor import rule_fixes
 from auditor.contracts import Finding
 
@@ -119,6 +121,10 @@ def tool_path(name: str) -> str | None:
     """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
     PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
     without a word until the watchdog's canary (#364) said so."""
+    try:
+        name = safe_name(name, label="tool name")
+    except PathRefused:
+        return None
     found = shutil.which(name)
     if found:
         return found

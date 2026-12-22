@@ -331,9 +331,9 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         # model prose, served and exported: a credential that slipped past the request screen stops here (#759)
         raw_text = secret_screen.redact(r.text or "", where=f"wiki {name}/{page}")
         if not public:
-            raw_dir = wiki_dir(out) / "_raw" / name
+            raw_dir = safe_join(wiki_dir(out) / "_raw", name, label="wiki raw repo")
             raw_dir.mkdir(parents=True, exist_ok=True)
-            (raw_dir / f"{page}.md").write_text(raw_text, encoding="utf-8")
+            safe_join(raw_dir, f"{page}.md", label="wiki raw page").write_text(raw_text, encoding="utf-8")
         md, dropped = citations.drop_failed_claims(raw_text, root)
         rep = citations.check(md, root)
         (d / f"{page}.md").write_text(md, encoding="utf-8")

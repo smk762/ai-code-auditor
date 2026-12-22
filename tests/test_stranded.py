@@ -352,3 +352,13 @@ def test_uncommitted_work_is_kept_when_the_base_cannot_be_compared(repo: Path, t
     assert answer and answer["decision"] == "block" and "README.md" in answer["reason"]
     rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
     assert any(i.kind == "uncommitted" for i in rep.items)
+
+
+def test_escaping_symlink_matching_tip_content_is_not_dropped_as_stale(repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text((repo / "README.md").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "README.md").unlink()
+    (repo / "README.md").symlink_to(outside)
+    wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
+    items = st.check_worktree("proj", wt, base="dev", pr_lookup=no_pr)
+    assert [i.kind for i in items] == ["uncommitted"]

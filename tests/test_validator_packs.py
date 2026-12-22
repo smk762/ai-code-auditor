@@ -606,3 +606,13 @@ def test_mixed_ephemeral_and_shared_run_is_not_kept_in_result_cache(
         pinned=False, patch="diff", timeout_s=60, repo_cfg={"name": "demo"}, caller="agent:x|x|1",
     )
     assert not kept.put(res, suite_envs, identities=validate_result_cache.snapshot(suite_envs))
+
+
+def test_stub_version_files_refuses_absolute_and_backslash_targets(tmp_path: Path) -> None:
+    abs_target = tmp_path / "pkg" / "_version.py"
+    (tmp_path / "pyproject.toml").write_text(
+        f'[tool.setuptools_scm]\nwrite_to = "{abs_target}"\n',
+        encoding="utf-8",
+    )
+    assert validator.stub_version_files(tmp_path) == []
+    assert not abs_target.exists()

@@ -189,3 +189,19 @@ def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypat
     res = sc.run_scanners(tmp_path, tmp_path / "out")
     assert "timed out" in res.error
     assert len(timeouts) == 3 and all(t is not None and t > 0 for t in timeouts)
+
+
+def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path: Path) -> None:
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "exit-codes.txt").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, out_dir)
+    assert outside.read_text(encoding="utf-8") == "keep"
