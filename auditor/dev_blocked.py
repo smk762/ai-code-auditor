@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import dev_moved, pr_labels
+from auditor import check_runs, dev_moved, pr_labels
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,6 @@ _RUNS = ".check_runs[] | {name, status, conclusion, started_at, completed_at}"
 # A commit status in a check run's shape: CI reads as red on one too (pack_loop.ci_state)
 _STATUSES = ('.[] | {name: .context, status: (if .state == "pending" then "in_progress" else "completed" end), '
              'conclusion: .state, started_at: .created_at, completed_at: .updated_at}')
-_FAILED = frozenset({"failure", "error", "timed_out", "startup_failure", "action_required", "cancelled"})
 
 
 def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
@@ -90,7 +89,7 @@ def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
     for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
         if r.get("conclusion") == "success":
             since = None
-        elif r.get("conclusion") in _FAILED:
+        elif check_runs.is_red(r):
             since = since or _at(r.get("completed_at"))
     return since
 
@@ -100,7 +99,7 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     runs = _checks(slug, head, api)
     mine = _newest(runs)
     running = sorted(n for n, r in mine.items() if r.get("status") != "completed")
-    red = sorted(n for n, r in mine.items() if r.get("conclusion") in _FAILED and n not in running)
+    red = sorted(n for n, r in mine.items() if check_runs.is_red(r) and n not in running)
     if not red and not running:
         return "clear", "none of its checks is red any more"
     failed = {n: _failing_since(runs, n) for n in red or running}

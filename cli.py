@@ -915,6 +915,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--repo", default="", help="With check: mint the agent App's token for this repo's GitHub slug")
     ab.add_argument("--json", action="store_true", help="Print the result as JSON")
 
+    au = sub.add_parser("agent-user", help="The OS user interactive agents run as (auditor/agent_user.py): check, run as "
+                        "that user, tries what it must not be able to do to the owner's account (no LLM)")
+    au.add_argument("action", choices=["check"])
+    au.add_argument("--owner", required=True, help="The owner's user name on this host")
+    au.add_argument("--repo", action="append", required=True, metavar="OWNER/NAME",
+                    help="A GitHub repo agents push to: its login must be able to push and not administer it (repeatable)")
+    au.add_argument("--json", action="store_true", help="Print the results as JSON")
+
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
                         "unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM)")
@@ -1562,6 +1570,19 @@ def _run_agent_box(args) -> None:
     print(json.dumps(got, indent=1) if args.json else "\n".join(f"{k}: {v}" for k, v in got.items()))
     if not ok:
         sys.exit(1)
+
+
+def _run_agent_user(args) -> None:
+    from auditor import agent_user
+
+    try:
+        results = agent_user.check(args.owner, args.repo)
+    except agent_user.NotTheAgentUser as exc:
+        sys.exit(str(exc))
+    except KeyError:
+        sys.exit(f"no user {args.owner!r} on this host")
+    print(json.dumps([asdict(r) for r in results], indent=1) if args.json else agent_user.render(results))
+    sys.exit(0 if all(r.ok for r in results) else 1)
 
 
 @contextlib.contextmanager
@@ -4470,6 +4491,8 @@ def main() -> None:
         _run_watchdog(args, _output_dir_default())
     elif args.command == "agent-box":
         _run_agent_box(args)
+    elif args.command == "agent-user":
+        _run_agent_user(args)
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "verification-targets":
