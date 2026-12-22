@@ -65,7 +65,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from argus_cortex.fs import is_within
+from argus_cortex.fs import PathRefused, is_within, safe_join
 
 from auditor import netns, validate_cache
 from auditor.install_cause import public_cause, without_host_dirs
@@ -616,6 +616,21 @@ def _pytest(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple
     return outcomes, tail
 
 
+def _inside_tree(tree: Path, tests: list[str]) -> tuple[list[str], list[str]]:
+    """The patch's *tests* that are files under *tree*, and those refused because they lead out of it (an absolute or
+    ``..`` path, a link the patch adds): never copied or run."""
+    files, refused = [], []
+    for t in tests:
+        try:
+            path = safe_join(tree, t, label="test path")
+        except PathRefused:
+            refused.append(t)
+            continue
+        if path.is_file():
+            files.append(t)
+    return files, refused
+
+
 def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
                  timeout_s: int = 120, changed: list[str] | None = None) -> ReproResult:
     """Run the patch's Python test files on the patched tree, then on dev with those files copied in."""
@@ -631,10 +646,11 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
     )
 
     res = ReproResult(tool="pytest")
-    py_tests = [t for t in tests if t.endswith(".py") and (tree / t).is_file()]
+    material, refused = _inside_tree(tree, tests)
+    res.notes += [f"{t}: resolves outside the tree, not run" for t in refused if t.endswith(".py")]
+    py_tests = [t for t in material if t.endswith(".py")]
     if not py_tests:
-        return ReproResult()
-    material = [t for t in tests if (tree / t).is_file()]
+        return res if res.notes else ReproResult()
     tree_r = tree.resolve()
     by_root: dict[Path, list[str]] = {}
     for t in py_tests:
@@ -1192,12 +1208,15 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
     from auditor.validate_node import _link_modules, ensure_node_modules, node_root
 
     # _JS_TEST_RE alone takes anything under __tests__/ (snapshots, JSON fixtures): only JS/TS files are run
-    js_tests = [t for t in tests if (_JS_TEST_RE.search(t) or _TEST_DIR_JS_RE.search(t)) and _JS_SRC_RE.search(t)]
-    js_tests = [t for t in js_tests if (tree / t).is_file()]
-    if not js_tests:
-        return ReproResult()
-    material = [t for t in tests if (tree / t).is_file()]
+    def runs(t: str) -> bool:
+        return bool((_JS_TEST_RE.search(t) or _TEST_DIR_JS_RE.search(t)) and _JS_SRC_RE.search(t))
+
     res = ReproResult(tool="vitest")
+    material, refused = _inside_tree(tree, tests)
+    res.notes += [f"{t}: resolves outside the tree, not run" for t in refused if runs(t)]
+    js_tests = [t for t in material if runs(t)]
+    if not js_tests:
+        return res if res.notes else ReproResult()
     if shutil.which("node") is None:
         res.notes.append("node not installed: TS/JS tests not run")
         return res

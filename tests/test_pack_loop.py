@@ -1309,6 +1309,26 @@ def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
 
 
+def test_a_corrupt_lease_file_keeps_the_paid_results_and_starts_no_session(tmp_path):
+    """The file goes bad while the first PR's session runs: its result stays, and the next PR waits."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    ran = []
+
+    def fixer(r, p, v, **_kw):
+        ran.append(r.url)
+        (out / "pack_loop" / "pr_leases.json").write_text("{not json")
+        r.result_line, r.cost_usd = "RESULT: pushed", 0.5
+        return r
+
+    res = {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10,
+                                               view=lambda _u: red, fixer=fixer)}
+    assert ran == ["u/1"] and set(res) == {"u/1", "u/2"}
+    assert (res["u/1"].result_line, res["u/1"].cost_usd, res["u/1"].error) == ("RESULT: pushed", 0.5, "")
+    assert res["u/2"].error.startswith("lease: ")
+
+
 def test_a_session_runs_at_the_loops_effort_whatever_the_host_set(tmp_path, monkeypatch):
     seen = {}
 
