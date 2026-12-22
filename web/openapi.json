@@ -6313,6 +6313,17 @@
             "title": "Repro",
             "type": "array"
           },
+          "tests_from": {
+            "enum": [
+              "named",
+              "matched",
+              "whole_run",
+              "not_recorded",
+              ""
+            ],
+            "title": "Tests From",
+            "type": "string"
+          },
           "tool": {
             "title": "Tool",
             "type": "string"
@@ -6329,6 +6340,7 @@
           "tool",
           "at",
           "base_sha",
+          "tests_from",
           "repro",
           "others",
           "notes"

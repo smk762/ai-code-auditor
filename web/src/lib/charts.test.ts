@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aligned, cut, divergingBars, dotInterval, ranked, rankedBars, stackedBars, timeSeries, topped } from "./charts";
 import { int, money } from "./format";
+import { neutral } from "./palette";
 
 // With no page to read colours from, a token's name stands for its colour (lib/palette.ts).
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -59,6 +60,15 @@ describe("timeSeries", () => {
 });
 
 describe("stackedBars", () => {
+  it("folds series past eight into one grey Other", () => {
+    const many = Array.from({ length: 10 }, (_, i) => ({ label: `s${i}`, values: [i, null, 1] }));
+    const c = made(stackedBars({ labels: LABELS, series: many }));
+    expect(c.data.datasets).toHaveLength(9);
+    const other = c.data.datasets[8];
+    expect(other.label).toBe("Other (2)");
+    expect(other.data).toEqual([17, null, 2]);
+    expect(other.backgroundColor).toBe(neutral());
+  });
   it("stacks both axes, and its tooltip adds a bar's parts up", () => {
     const c = made(stackedBars({ labels: LABELS, series: TWO, format: money, tick: (n) => `$${n}` }));
     expect([c.options.scales.x.stacked, c.options.scales.y.stacked]).toEqual([true, true]);

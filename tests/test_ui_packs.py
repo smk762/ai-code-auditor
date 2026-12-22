@@ -73,6 +73,7 @@ def test_evidence_says_which_tests_proved_the_fix(client: TestClient, packs: Pat
         "kind": "repro", "reason": "fails on dev, passes with the fix", "at": "2026-01-04T00:00:00Z", "repro": {
             "repro": ["t::new"], "base": {"t::new": "failed", "t::old": "passed"},
             "patched": {"t::new": "passed", "t::old": "passed", "t::other": "passed"}, "notes": ["ran twice"]}}})
+    assert _get(client, "/audit/packs/proven/detail.json")["evidence"]["tests_from"] == "not_recorded"
     ev = _get(client, "/audit/packs/proven/detail.json")["evidence"]
     assert ev["repro"] == ["t::new"] and ev["notes"] == ["ran twice"] and ev["waiver"] == ""
     assert ev["others"] == [{"test": "t::old", "patched": "passed", "base": "passed"},

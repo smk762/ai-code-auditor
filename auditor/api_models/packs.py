@@ -1,6 +1,8 @@
 """Packs: one pack, the packs near it, and a status change (``auditor/ui_packs.py``)."""
 from __future__ import annotations
 
+from typing import Literal
+
 from auditor.api_models import Shape
 from auditor.api_models.findings import MergedPr, WikiPage
 
@@ -25,6 +27,7 @@ class Evidence(Shape):
     tool: str
     at: str
     base_sha: str
+    tests_from: Literal["named", "matched", "whole_run", "not_recorded", ""]
     repro: list[str]
     others: list[PatchTest]
     notes: list[str]
