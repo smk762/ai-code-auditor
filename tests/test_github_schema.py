@@ -512,6 +512,28 @@ def test_post_pr_body_and_issue_body_require_auth_when_token_configured(
     assert client.post("/audit/issue-body", json={"problem": "x"}, headers=headers).status_code == 200
 
 
+def _evidence_cell(evidence: str) -> str:
+    body = gs.render_pr_body(gs.PrDocument(summary="- s.", kind="bugfix", evidence=evidence))
+    row = next(line for line in body.splitlines() if line.startswith("| **Evidence** |"))
+    return row[len("| **Evidence** | "):-len(" |")]
+
+
+def test_clean_cell_escapes_backslashes_before_pipes_and_stays_bounded() -> None:
+    # A backslash before a pipe must not leave that pipe with an even run of backslashes (pack-ai-code-auditor-54a30676ce).
+    for raw in ("a\\|b", "ends with \\", "C:\\dir\\|x", "\\\\|"):
+        cell = _evidence_cell(raw)
+        for m in re.finditer(r"(\\*)\|", cell):
+            assert len(m.group(1)) % 2 == 1, (raw, cell)
+        assert not re.search(r"(?<!\\)(\\\\)*\\$", cell), (raw, cell)  # no dangling escape at the end
+        body = gs.render_pr_body(gs.PrDocument(summary="- s.", kind="bugfix", evidence=raw))
+        assert gs.parse_pr_body(body).fields["Evidence"] == raw
+    # The limit (240 for evidence) bounds the escaped output, and truncation never splits an escape pair.
+    for raw in ("|" * 300, "\\" * 300, "a|" * 200):
+        cell = _evidence_cell(raw)
+        assert len(cell) <= 240, (raw[:4], len(cell))
+        assert not re.search(r"(?<!\\)(\\\\)*\\…$", cell), cell
+
+
 def test_parse_sections_accumulates_duplicate_headings() -> None:
     text = (
         "## Summary\n\nFirst part of summary.\n\n"
@@ -521,4 +543,3 @@ def test_parse_sections_accumulates_duplicate_headings() -> None:
     parsed = gs.parse_pr_body(text)
     assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
     assert parsed.sections["Details"] == ["Some details."]
-
