@@ -129,15 +129,13 @@ def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> se
             with closing(_ro(db)) as conn:
                 for (key,) in conn.execute("SELECT request_key FROM spend WHERE request_key IS NOT NULL"):
                     ids.update(p for p in str(key).split(":") if _UUID.fullmatch(p))
-        logs = Path(output_dir) / "pack_loop"
-        try:
-            names = sorted(os.listdir(logs))  # not glob, which reads a folder it may not open as an empty one
+        try:  # not glob, which reads a folder it may not open as an empty one
+            with os.scandir(Path(output_dir) / "pack_loop") as entries:
+                logs = sorted(e.path for e in entries if e.name.endswith(".jsonl"))
         except FileNotFoundError:  # the loop never ran here
-            names = []
-        for name in names:
-            if not name.endswith(".jsonl"):
-                continue
-            with (logs / name).open("rb") as fh:
+            logs = []
+        for log in logs:
+            with open(log, "rb") as fh:
                 for line in fh:
                     try:
                         row = json.loads(line)
