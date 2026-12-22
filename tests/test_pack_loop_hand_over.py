@@ -937,22 +937,24 @@ def test_sessions_side_by_side_hand_over_inside_every_cap(night):
 
 
 @pytest.mark.parametrize(("row", "want"), [
-    ({"refused": True, "error": "HTTPError: 402", "outage": "no_credit", "ended_night": "no_credit"}, ["fail"]),
-    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "provider_failing"}, ["fail"]),  # nobody refused
-    ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, ["fail"]),
-    ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, []),  # it ended nothing
-    ({"error": "BudgetExceeded", "outage": "our_budget", "ended_night": "month_budget"}, []),
-    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "month_budget"}, []),  # ours ended it, not this
-    ({"error": "turns", "outage": "", "ended_night": "provider_failing", "cost_usd": 0.4}, []),  # three packs that went wrong
+    ({"refused": True, "error": "HTTPError: 402", "outage": "no_credit", "ended_night": "no_credit"}, "fail"),
+    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "provider_failing"}, "fail"),  # nobody refused
+    ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, "fail"),
+    ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, "ok"),  # it ended nothing
+    ({"error": "BudgetExceeded", "outage": "our_budget", "ended_night": "month_budget"}, "ok"),
+    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "month_budget"}, "ok"),  # ours ended it, not this
+    ({"error": "turns", "outage": "", "ended_night": "provider_failing", "cost_usd": 0.4}, "ok"),  # three packs that went wrong
 ])
 def test_the_session_that_ended_a_providers_night_is_an_alert(tmp_path, row, want):
-    """The loop stops there, so the watchdog can't wait for a second."""
+    """The loop stops there, so the watchdog can't wait for a second. A non-alert is an explicit ok, not a missing check."""
     d = tmp_path / "pack_loop"
     d.mkdir()
     now = datetime(2026, 12, 22, 6, 0, tzinfo=UTC)
     (d / "2026-12-22.jsonl").write_text(json.dumps(
         {"started_at": "2026-12-22T05:00:00+00:00", "model": GROK, "cost_usd": 0, **row}) + "\n")
-    assert [c.status for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:xai"] == want
+    checks = [c for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:xai"]
+    assert len(checks) == 1
+    assert checks[0].status == want
 
 
 def test_the_loop_marks_the_one_session_that_ended_the_night(night):
@@ -970,7 +972,8 @@ def test_a_siblings_answer_doesnt_clear_the_alert_for_a_model_that_is_down(tmp_p
     def alerts(*rows: dict[str, Any]) -> list[str]:
         (d / "2026-12-22.jsonl").write_text("".join(
             json.dumps({"started_at": f"2026-12-22T0{i}:00:00+00:00", **row}) + "\n" for i, row in enumerate(rows)))
-        return [c.detail for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:gemini"]
+        return [c.detail for c in watchdog.check_refusals(output_dir=tmp_path, now=now)
+                if c.name == "refusals:gemini" and c.status == "fail"]
 
     (said,) = alerts(down, {"model": NEON, "cost_usd": 0.2})
     assert flash in said
