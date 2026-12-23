@@ -370,6 +370,18 @@ def test_a_takers_own_limit_passes_a_unit_on_and_its_own_units_wait(world, monke
     _adds_up(stats)
 
 
+def test_grok_reviews_its_own_units_before_those_it_took_over(world, monkeypatch) -> None:
+    """Else a risky unit of a model that is out could use up the share that a unit of its own then waits for."""
+    for i in range(0, 60, 2):
+        (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
+    monkeypatch.setattr(br, "XAI_WORKERS", 1)
+    monkeypatch.delenv("AI_AUDIT_GEMINI_API_KEY")
+    world.night()
+    want = _dealt(world)
+    order = [(want[t] != GROK, "password" not in t) for t, m in _got(world).items() if m == GROK]
+    assert order == sorted(order) and len(set(order)) == 4  # both kinds, risky and harmless
+
+
 @pytest.mark.parametrize("found", ["before", "while sending"])
 def test_an_outage_moves_only_what_the_share_would_have_paid_for(world, monkeypatch, found: str) -> None:
     arm = world.night(dry_run=True).arms[GROK]
@@ -426,6 +438,7 @@ def test_a_short_share_goes_to_risky_units_first_and_then_by_the_hash(world) -> 
 @pytest.mark.parametrize(("model", "status", "says", "reason"), [
     (GROK, 401, "", "offline"), (GROK, 429, "Your team has used all available credits", "exhausted"),
     (GROK, 402, "", "exhausted"), (HELIUM, 429, "Your prepayment credits are depleted", "exhausted"),
+    (NEON, 400, "FAILED_PRECONDITION: please enable billing on your project", "exhausted"),
     (GROK, 429, "You exceeded your current quota, check your plan and billing details", "offline"),
     (GROK, 503, "", "offline"), (GROK, requests.ConnectTimeout("no route"), "", "offline"),
     (GROK, 400, DEAD[1], "offline"), (NEON, 400, DEAD[0], "offline"),

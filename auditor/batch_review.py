@@ -960,7 +960,8 @@ def _grok_answered(text: str, unit: CodeUnit) -> bool:
 def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
     """Review *mine* with single calls, :data:`XAI_WORKERS` at a time, until they are done, a limit of ours is used up, or
     the model is out: it is refused, or ``FAILURES_IN_A_ROW`` calls in a row failed. Returns the units it then has left,
-    the ones it turned away in that row included. Security-relevant units go first: what a limit leaves waits."""
+    the ones it turned away in that row included. Its own units go before those it took over, and
+    security-relevant ones first in each: what a limit leaves waits."""
     lock = threading.Condition()
     active = ended = failures = 0
     turned_away: list[_Candidate] = []  # since the last answer: failed, and certainly not taken
@@ -1070,7 +1071,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 stats.errored += why != UNREADABLE
 
     with ThreadPoolExecutor(max_workers=XAI_WORKERS) as pool:
-        list(pool.map(one, sorted(mine, key=_Candidate.turn)))
+        list(pool.map(one, sorted(mine, key=lambda c: (c.own is not None, *c.turn()))))
     if not stop:
         return []
     night.was_sent(turned_away, back=True)
