@@ -176,7 +176,7 @@ say so in its body.
 - A PR that can't go on until another PR merges, because an open PR has the fix for your red check or yours builds on
   it: write `Waiting for #<that PR>` in your PR's description first, then add `waiting-for-pr`, not `needs-human`. Once
   every PR named there has merged, the server takes the label off, and `dev` gets merged into your branch if it was red.
-  If one is closed unmerged, or after 7 days, a person is asked.
+  If one is closed unmerged, after 7 days, or if your PR is still a draft once they have merged, a person is asked.
 - A real failure: fix it on the same branch and push. Up to 3 attempts.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
   a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.

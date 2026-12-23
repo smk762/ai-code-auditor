@@ -22,13 +22,15 @@ _REF = (
     r"|#(?P<h_n>\d+))"
 )
 # "PR #12", and "PR#12" / "issue#7" with no space, which would otherwise read as a repo named "PR" or "issue".
-_PREFIX = r"(?:(?:PR|pull request|issue)(?:\s+|(?=#)))?"
+_PREFIX = r"(?:(?:PR|pull request|issue)s?(?:\s+|(?=#)))?"
 # A bare "after" is not a dependency ("regression introduced after #120"): only "merge/land after".
 _DEP_RE = re.compile(
     r"(?<![\w-])(?P<verb>stacked on(?: top of)?|depends on|blocked (?:by|on)|requires|waiting (?:for|on)"
-    r"|(?:merge|land)s? after)(?:\s*[:\-–—]\s*|\s+)" + _PREFIX + r"[\[`(]*" + _REF,
+    r"|(?:merge|land)s? after)(?:\*{0,2}\s*[:\-–—]\s*\*{0,2}\s*|\*{0,2}\s+)" + _PREFIX + r"[\[`(*]*" + _REF,
     re.I,
 )
+# The rest of a list: "#12, #13 and #14" names three.
+_MORE_RE = re.compile(r"[\])`*]*(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)" + _PREFIX + r"[\[`(*]*" + _REF, re.I)
 
 
 def parse_dependencies(body: str, *, owner: str, repo: str) -> list[dict[str, Any]]:
@@ -36,13 +38,15 @@ def parse_dependencies(body: str, *, owner: str, repo: str) -> list[dict[str, An
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     for m in _DEP_RE.finditer(body or ""):
-        slug, n = _ref_from_match(m.groupdict(), owner, repo)
-        key = (slug.lower(), n)
-        if key in seen:
-            continue
-        seen.add(key)
-        verb = m.group("verb").lower()
-        out.append({"slug": slug, "number": int(n), "verb": "stacked" if verb.startswith("stacked") else "depends"})
+        verb = "stacked" if m.group("verb").lower().startswith("stacked") else "depends"
+        ref: re.Match[str] | None = m
+        while ref:
+            slug, n = _ref_from_match(ref.groupdict(), owner, repo)
+            key = (slug.lower(), n)
+            if key not in seen:
+                seen.add(key)
+                out.append({"slug": slug, "number": int(n), "verb": verb})
+            ref = _MORE_RE.match(body, ref.end())
     return out
 
 

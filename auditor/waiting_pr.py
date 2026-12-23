@@ -13,7 +13,8 @@ Both are parked and let go by the same code, :func:`auditor.dev_blocked.release`
   lacks some of ``dev``. The conflict bot merges dev in.
 * ``clear``: they have all merged and there is nothing to merge in for, or the description names no PR. The label comes
   off and the PR is worked like any other.
-* ``person``: one was closed without merging, or the label has been on for :data:`WAIT`.
+* ``person``: one was closed without merging, the label has been on for :data:`WAIT`, or they have all merged and this
+  PR is a draft (``Draft: blocked``, house rules §2): no bot works a draft or marks one ready, so it would stay there.
 * ``wait``: anything else, an unreadable forge included.
 
 An issue it names is not waited for: only a PR says when it is done. The label never makes a red check pass, and the
@@ -64,7 +65,8 @@ def _other(slug: str, other: str, number: int, api: dev_blocked.Api) -> str:
 def verdict(slug: str, number: int, head: str, api: dev_blocked.Api, now: datetime) -> tuple[str, str]:
     """``(merge | clear | person | wait, why)`` for PR *number* of *slug* at commit *head*."""
     owner, repo = slug.split("/", 1)
-    body = str(api(f"repos/{slug}/pulls/{number}", "{body}")[0].get("body") or "")
+    pr = api(f"repos/{slug}/pulls/{number}", "{body, draft}")[0]
+    body = str(pr.get("body") or "")
     waits: list[str] = []
     merged: list[str] = []
     for dep in parse_dependencies(body, owner=owner, repo=repo):
@@ -93,6 +95,8 @@ def verdict(slug: str, number: int, head: str, api: dev_blocked.Api, now: dateti
     if not merged:
         return "clear", "its description names no PR it waits for"
     why = f"{', '.join(merged)} merged"
+    if pr.get("draft"):
+        return "person", f"{why}, but this PR is still a draft: merge dev in if it needs it, then mark it ready"
     if dev_blocked.red_checks(slug, head, api) and \
             api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")[0].get("behind_by") != 0:
         return "merge", why

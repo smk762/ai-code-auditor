@@ -25,12 +25,12 @@ ISSUE = {"state": "open", "pr": False, "merged_at": None}
 
 
 def _api(others: dict[str, dict], *, body: str = "Waiting for #1590", red: bool = True, behind: int = 27,
-         labelled: str = "2026-12-22T01:33:44Z", in_dev: bool = True):
+         labelled: str = "2026-12-22T01:33:44Z", in_dev: bool = True, draft: bool = False):
     """A forge holding *others* (``slug#N``); a PR it doesn't hold can't be read, as a 404 can't."""
     def api(path: str, _jq: str) -> list[dict]:
         rest = path.removeprefix("repos/")
         if rest == f"{SLUG}/pulls/1592":
-            return [{"body": body}]
+            return [{"body": body, "draft": draft}]
         if rest.startswith(f"{SLUG}/issues/1592/events"):
             return [{"name": "waiting-for-pr", "at": labelled}, {"name": "needs-human", "at": "2026-12-01T00:00:00Z"}]
         if "/issues/" in rest:
@@ -63,6 +63,11 @@ FIX = f"{SLUG}#1590"
     (_api({FIX: MERGED}, behind=0), "clear"),  # it already holds all of dev: what is red is its own
     (_api({FIX: MERGED}, red=False), "clear"),
     (_api({FIX: CLOSED}), "person"),
+    (_api({FIX: MERGED}, draft=True), "person"),  # no bot works a draft: let go, it would be nobody's
+    (_api({FIX: MERGED}, draft=True, red=False), "person"),
+    (_api({FIX: OPEN}, draft=True), "wait"),
+    (_api({FIX: MERGED, f"{SLUG}#7": OPEN}, body="Waiting for #1590 and #7"), "wait"),  # each PR of a list counts
+    (_api({FIX: OPEN}, body="**Waiting for:** #1590"), "wait"),
     (_api({FIX: MERGED, f"{SLUG}#7": OPEN}, body="Waiting for #1590. Depends on #7."), "wait"),  # one of two
     (_api({FIX: MERGED, f"{SLUG}#7": ISSUE}, body="Waiting for #1590. Depends on #7."), "merge"),
     (_api({f"{SLUG}#7": ISSUE}, body="Depends on #7."), "clear"),  # an issue is not waited for

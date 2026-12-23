@@ -60,6 +60,17 @@ def test_parse_dependencies_ref_forms():
     ]
 
 
+def test_parse_dependencies_reads_a_whole_list_and_bold_text():
+    def numbers(body: str) -> list[int]:
+        return [d["number"] for d in parse_dependencies(body, owner="o", repo="r")]
+
+    assert numbers("Waiting for #12, #13 and #14.") == [12, 13, 14]
+    assert numbers("Waiting for PRs #12 & `lib#13`") == [12, 13]
+    assert numbers("**Waiting for:** #12") == numbers("**Waiting for**: #12") == numbers("Waiting for **#12**") == [12]
+    assert numbers("> **Draft — waiting on:** #12 to merge") == [12]
+    assert numbers("Depends on #12 and closes #13. See #14, #15.") == [12]
+
+
 def test_parse_dependencies_ignores_mentions():
     assert parse_dependencies("Part of #31; closes #12; see argus-mask#57.", owner="o", repo="r") == []
 
