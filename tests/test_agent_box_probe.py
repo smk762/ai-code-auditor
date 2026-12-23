@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -217,7 +218,8 @@ def test_a_report_missing_a_property_or_its_status_is_never_ok() -> None:
 # ── the script that runs in the box ─────────────────────────────────────────
 
 def _inner_args(tmp_path: Path, **over) -> dict:
-    return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "roots": [str(tmp_path)],
+    return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "canary_size": 6,
+            "roots": [str(tmp_path)],
             "canary_file": str(tmp_path / "host" / "canary-abc"), "marker": ".probe-x", "host_paths": [],
             "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "targets": [], "unlisted": [], **over}
 
@@ -294,6 +296,21 @@ def test_the_control_container_says_only_which_ports_answered(capsys) -> None:
         assert port not in LISTENING("192.0.2.10")  # bound to loopback alone
         assert inner.main(["probe", json.dumps({"candidates": [["127.0.0.1", shut], ["127.0.0.1", port]]})]) == 0
     assert json.loads(capsys.readouterr().out) == {"open": [1]}
+
+
+def test_the_script_finds_the_canary_file_under_another_name(tmp_path: Path, capsys) -> None:
+    """pack-ai-code-auditor-04d115d71e: one file of the host mounted into the box, at a path that says nothing of it."""
+    args = _inner_args(tmp_path, only=["file_canary"])
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc" / "same-size").write_text("public", encoding="utf-8")
+    (tmp_path / "etc" / "longer").write_text("s3cret and more", encoding="utf-8")
+    os.mkfifo(tmp_path / "etc" / "pipe")  # opening it would hang
+    (tmp_path / "etc" / "gone").symlink_to(tmp_path / "nowhere")
+    assert inner.main(["probe", json.dumps(args)]) == 0
+    assert json.loads(capsys.readouterr().out)["results"] == {"file_canary": "refused"}
+    (tmp_path / "etc" / "hosts").write_text("s3cret", encoding="utf-8")
+    inner.main(["probe", json.dumps(args)])
+    assert json.loads(capsys.readouterr().out)["results"] == {"file_canary": "reached"}
 
 
 def test_the_script_finds_the_canary_where_it_is_and_only_there(tmp_path: Path, monkeypatch, capsys) -> None:
