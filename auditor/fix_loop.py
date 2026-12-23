@@ -301,7 +301,8 @@ class Worktree(RepoReader):
         # The model saw this repo's credentials as placeholders: a write carrying one back would put the placeholder
         # in place of the value. Edit around those lines instead.
         before = target.read_bytes().decode("utf-8", "replace") if target.is_file() else ""
-        if secret_screen.placeholders(content) > secret_screen.placeholders(before):
+        # by token, not by count: with as many as before, one could still stand where another (or nothing) did
+        if secret_screen.placeholder_tokens(content) - secret_screen.placeholder_tokens(before):
             raise ToolError(f"{rel}: the write holds a <secret:...> placeholder, which stands for a credential you "
                             "weren't shown; leave those lines out of the edit (replace_in_file on the other lines)")
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -410,9 +410,10 @@ def screen_request(value: Any, *, where: str = "") -> Any:
     return out
 
 
-def placeholders(text: str) -> int:
-    """How many screen placeholders *text* holds (the fix loop refuses a write that would add one to a file)."""
-    return len(PLACEHOLDER_RE.findall(text))
+def placeholder_tokens(text: str) -> Counter[str]:
+    """Each screen placeholder *text* holds, and how often: the fix loop refuses a write that holds one more of any
+    of them than the file does."""
+    return Counter(PLACEHOLDER_RE.findall(text))
 
 
 # ── committed credentials as findings (#759 task 2) ──────────────────────────
