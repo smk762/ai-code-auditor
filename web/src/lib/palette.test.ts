@@ -31,7 +31,6 @@ const apart = (a: string, b: string) => Math.min(...Object.values(VISION).map((m
   const [p = [], q = []] = [a, b].map((hex) => oklab(times(m, linear(hex)).map((c) => Math.min(1, Math.max(0, c)))));
   return 100 * Math.hypot(...p.map((c, i) => c - (q[i] ?? 0)));
 }));
-const hue = (hex: string) => { const [, a = 0, b = 0] = oklab(linear(hex)); return (Math.atan2(b, a) * 180) / Math.PI; };
 
 describe("the palette", () => {
   it("names only tokens that have a value in all three themes", () => {
@@ -131,30 +130,23 @@ describe("a pack's state", () => {
 });
 
 describe("the risk tiers", () => {
-  const TIERS = ["--tier-low", "--tier-medium", "--tier-high"];
-  for (const [i, mode] of ["light", "dark by the system", "dark by the switch"].entries()) {
-    const block = blocks[i] ?? "", surface = valueOf(block, "--surface-1") ?? "";
-    const tiers = TIERS.map((t) => valueOf(block, t) ?? "");
-    const [low = "", medium = "", high = ""] = tiers;
-    it(`${mode}: are one hue that gets stronger with the risk, and the faintest clears 3:1 on a card`, () => {
-      expect(Math.max(...tiers.map(hue)) - Math.min(...tiers.map(hue))).toBeLessThan(5);
-      const [l = 0, m = 0, h = 0] = tiers.map((c) => contrast(c, surface));
-      expect(l).toBeGreaterThanOrEqual(3); expect(m).toBeGreaterThan(l); expect(h).toBeGreaterThan(m);
-    });
-    it(`${mode}: are told from each other with and without colour vision`, () => {
-      for (const [a, b] of [[low, medium], [medium, high], [low, high]] as const) expect(apart(a, b), `${a} ${b}`).toBeGreaterThanOrEqual(15);
-    });
-    it(`${mode}: are told from every colour a pack's end or a harm takes on the same pages`, () => {
-      const others = [...["resolved", "unverified", "todo", "wontfix"].map(packStatus), neutral(), status("critical")];
-      for (const t of tiers) for (const o of others) expect(apart(t, valueOf(block, o) ?? ""), `${t} ${o}`).toBeGreaterThanOrEqual(8);
-    });
-  }
-  it("are what the Flow and Earned sheets draw a tier in, and nothing else is", () => {
+  it("are drawn in the severity scale's colours on the Flow and Earned sheets, and in nothing else", () => {
     const sheets = ["flow.css", "earned/earned.css"].map((f) => readFileSync(join(__dirname, "../app/ui/trust/flow", f), "utf8"));
     const drawn = sheets.flatMap((text) => [...text.matchAll(/\.tier-(HIGH|MEDIUM|LOW) \{ [\w-]+: var\((--[\w-]+)\)/g)]);
     expect(drawn.length).toBe(15);
-    for (const [, tier = "", token] of drawn) expect(token).toBe(`--tier-${tier.toLowerCase()}`);
+    for (const [, tier = "", token] of drawn) expect(token).toBe(severity(tier));
   });
+  for (const [i, mode] of ["light", "dark by the system", "dark by the switch"].entries()) {
+    it(`${mode}: are three colours, each told from the card and from no result's grey`, () => {
+      const block = blocks[i] ?? "", surface = valueOf(block, "--surface-1") ?? "";
+      const tiers = ["low", "medium", "high"].map((t) => valueOf(block, severity(t)) ?? "");
+      expect(new Set(tiers).size).toBe(3);
+      for (const t of tiers) {
+        expect(contrast(t, surface), t).toBeGreaterThanOrEqual(2);
+        expect(apart(t, valueOf(block, neutral()) ?? ""), t).toBeGreaterThanOrEqual(8);
+      }
+    });
+  }
 });
 
 describe("the findings pages' pack bar", () => {

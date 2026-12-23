@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { policy, withCsp } from "../../scripts/csp.mjs";
 import { apiUrl } from "./api";
-import { ago, compact, duration, money, until } from "./format";
+import { ago, compact, duration, money, rankLevel, severityLevel, spanSeconds, tierLevel, until } from "./format";
 import { isAppPage, safeUrl } from "./links";
 import { idParts, patched } from "./location";
 import { around, listUrl, parseTrail } from "./trail";
@@ -36,6 +36,20 @@ describe("format", () => {
     expect([950, 1_234, 12_940, 129_400, 1_250_000, 1_500_000, 4_200_000, 34_538_000, 1_500_000_000].map(compact))
       .toEqual(["950", "1.2K", "12.9K", "129K", "1.3M", "1.5M", "4.2M", "34.5M", "1.5B"]);
     expect([compact(99_950), compact(999_950), compact(-1_500_000), compact(0), compact(null), compact(NaN)]).toEqual(["100K", "1M", "-1.5M", "0", "—", "—"]);
+  });
+});
+
+describe("what a table sorts by", () => {
+  it("reads a systemd span as seconds, and words that aren't one as nothing", () => {
+    expect(["912ms", "1.5s", "1min 23.4s", "2h 3min", "1d 2h 3min 4s", "500us"].map(spanSeconds)).toEqual([0.912, 1.5, 83.4, 7380, 93_784, 0.0005]);
+    expect(["", null, undefined, "n/a", "12", "3 parsecs", "1min oops"].map(spanSeconds)).toEqual([null, null, null, null, null, null, null]);
+    // as words these sort "1min 23.4s" before "912ms"
+    expect(["1min 23.4s", "912ms", "2s"].sort((a, b) => spanSeconds(a)! - spanSeconds(b)!)).toEqual(["912ms", "2s", "1min 23.4s"]);
+  });
+  it("puts a severity, a tier and a rank on a scale, the most highest, and one it doesn't know nowhere", () => {
+    expect(["info", "LOW", "Medium", "HIGH", "critical", "odd", null].map(severityLevel)).toEqual([1, 2, 3, 4, 5, null, null]);
+    expect(["low", "MEDIUM", "HIGH", "", null].map(tierLevel)).toEqual([1, 2, 3, null, null]);
+    expect(["report", "pr", "MERGE", "admin", undefined].map(rankLevel)).toEqual([1, 2, 3, null, null]);
   });
 });
 

@@ -1,11 +1,18 @@
 "use client";
+import { type Column, DataTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
 import { Card, StaleNote, Waiting } from "@/components/ui";
-import { useApi } from "@/lib/api";
+import { type Json, useApi } from "@/lib/api";
 import { int } from "@/lib/format";
 import { series } from "@/lib/palette";
-import { Code, Table } from "../../trust/parts";
+import { Code } from "../../trust/parts";
 import { useSection } from "../../trust/sections";
+
+const REFUSED: Column<Json<"/audit/actions.json">["refused"][number]>[] = [
+  { key: "day", label: "Day", className: "nowrap" },
+  { key: "route", label: "Refused route (4xx)", render: (x) => <Code>{x.route}</Code> },
+  { key: "count", label: "Refused", num: true, render: (x) => int(x.count) },
+];
 
 /** One count across a few names, most first, with each share of the whole in words. */
 function Split({ title, of, total }: { title: string; of: Record<string, number>; total: number }) {
@@ -39,8 +46,7 @@ export function Writes() {
             <Split title="By where it came from" of={d.by_origin} total={d.requests} />
           </div>
           <h3 className="refused">Refused</h3>
-          <Table heads={["Day", "Refused route (4xx)", { num: "Refused" }]} rows={d.refused} empty="No refused requests."
-            cells={(x) => [<span key="" className="nowrap">{x.day}</span>, <Code key="">{x.route}</Code>, int(x.count)]} />
+          <DataTable label="Refused requests" columns={REFUSED} rows={d.refused} empty="No refused requests." />
         </>
       )}
     </Card>

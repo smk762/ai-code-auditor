@@ -168,7 +168,7 @@ export function FixesPage() {
                 options={Object.fromEntries(Object.keys(OUTCOME).map((o) => [o, d.totals[o as Outcome]]))}
                 names={Object.fromEntries(Object.entries(OUTCOME).map(([k, o]) => [k, o.label]))} />
             </div>
-            <DataTable id="fixes" columns={FIX} rows={d.fixes} keyOf={(f) => `${f.url} ${f.started_at}`} empty="No sessions match." />
+            <DataTable id="fixes" filter={false} columns={FIX} rows={d.fixes} keyOf={(f) => `${f.url} ${f.started_at}`} empty="No sessions match." />
             <Pager offset={offset} limit={LIMIT} total={d.total} go={(o) => set({ offset: String(o) })} />
           </Card>
           <Crew of={d.bots} />

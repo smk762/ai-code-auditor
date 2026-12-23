@@ -1,5 +1,6 @@
 "use client";
 import { AppLink } from "@/components/AppLink";
+import { DataTable } from "@/components/DataTable";
 import { Dot } from "@/components/marks";
 import { Card, Empty, FoldCard, Grid, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
@@ -59,6 +60,17 @@ function lines(rows: Usage["rows"], w: Window): Line[] {
   ]);
 }
 
+type Machine = NonNullable<Usage["rows"][number]["by_label"]>[number];
+const machineColumns = (w: Window): TableColumn<Machine>[] => [
+  { key: "label", label: "Machine", value: (m) => machine(m.label) },
+  ...([["api_calls", "API calls"], ["claims", "Claims"], ["validate_passed", "Passed"], ["resolved", "Resolved"]] as const).map(([k, label]): TableColumn<Machine> => (
+    { key: k, label, num: true, value: (m) => m.windows[w][k], render: (m) => { const n = m.windows[w][k]; return n == null ? "—" : int(n); } })),
+];
+const SOURCES: TableColumn<[string, string]>[] = [
+  { key: "column", label: "Column", value: ([k]) => k, render: ([k]) => <span className="mono">{k}</span> },
+  { key: "source", label: "Source", value: ([, v]) => v },
+];
+
 /** What fell out along the way, in words: these are not steps, so they are not bars. */
 function Aside({ c }: { c: Counts }) {
   const parts = [
@@ -86,13 +98,7 @@ function Agent({ row, w, max, token }: { row: Usage["rows"][number]; w: Window; 
       {!!row.by_label?.length && (
         <details className="machines">
           <summary>By machine ({int(row.by_label.length)})</summary>
-          <div className="table-wrap"><table>
-            <thead><tr><th>Machine</th><th className="num">API calls</th><th className="num">Claims</th><th className="num">Passed</th><th className="num">Resolved</th></tr></thead>
-            <tbody>{row.by_label.map((m) => {
-              const n = m.windows[w];
-              return <tr key={m.label}><td>{machine(m.label)}</td>{(["api_calls", "claims", "validate_passed", "resolved"] as const).map((k) => <td key={k} className="num">{n[k] == null ? "—" : int(n[k])}</td>)}</tr>;
-            })}</tbody>
-          </table></div>
+          <DataTable label={`Machines of ${row.label}`} columns={machineColumns(w)} rows={row.by_label} keyOf={(m) => m.label} />
         </details>
       )}
     </section>
@@ -149,10 +155,7 @@ export function ActivityPage() {
               {data.caveats.filter(notSpend).map((c) => <li key={c}>{c}</li>)}
               <li>Same data: <code>ai-audit agents usage --json</code></li>
             </ul>
-            <div className="table-wrap"><table>
-              <thead><tr><th>Column</th><th>Source</th></tr></thead>
-              <tbody>{Object.entries(data.sources).filter(([k]) => notSpend(k)).map(([k, v]) => <tr key={k}><td className="mono">{k}</td><td>{v}</td></tr>)}</tbody>
-            </table></div>
+            <DataTable label="Sources" columns={SOURCES} rows={Object.entries(data.sources).filter(([k]) => notSpend(k))} keyOf={([k]) => k} />
           </FoldCard>
         </Grid>
       )}

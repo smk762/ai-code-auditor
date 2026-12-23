@@ -2,7 +2,8 @@
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { InfoTip } from "@/components/ui";
 import { send, useApi } from "@/lib/api";
-import { int } from "@/lib/format";
+import { int, words } from "@/lib/format";
+import { packUrl } from "@/lib/links";
 import { Code, LabelPage, Meta, numbered } from "../labelling/LabelPage";
 import { useLabelQueue } from "../labelling/queue";
 
@@ -19,7 +20,8 @@ export function HarmPage() {
   const id = q.current?.id ?? "";
   const one = useApi(PATH, { query: { id } }, { skip: !id });
   useApi(PATH, { query: { id: q.next?.id ?? "" } }, { skip: !q.next });
-  const c = one.data?.items.find((x) => x.id === id);
+  const c = one.data?.items.find((it) => it.id === id);
+  const x = c?.context;
   return (
     <LabelPage q={q} title="Did the PR break something that worked?" error={error} clears={false} notes save={save}
       missing="No trust report yet." empty="Nothing waits for a label: no merged agent PR has a later fix that names it."
@@ -43,10 +45,40 @@ export function HarmPage() {
           <span className="muted">{[c.agent, c.tier, c.attribution].filter(Boolean).join(" · ")}</span>
         </Meta>
         {!c.counts && <p className="muted">Not verified: this one can&apos;t move a rank.</p>}
+        {x?.pr_title && <p className="said">{x.pr_title}</p>}
+        {!!x?.packs.length && <>
+          <h3>The PR&apos;s packs</h3>
+          <ul className="packs">
+            {x.packs.map((k) => (
+              <li key={k.id}>
+                <AppLink href={packUrl(k.id)} className="mono">{k.id}</AppLink> {k.title}
+                {k.came_back && <div className="warn">Came back ({words(k.came_back)}){k.later && <> as <AppLink href={packUrl(k.later)} className="mono">{k.later}</AppLink></>}{k.later_in_commit && ", which the later commit works"}.</div>}
+              </li>
+            ))}
+          </ul>
+        </>}
         <h2>Later commit <span className="mono">{(c.sha ?? "").slice(0, 12)}</span> <span className="muted">{day(c.at)}</span></h2>
-        <p className="muted">Untrusted repo data below: the commit&apos;s own text, shown as written.</p>
+        <p className="muted">Untrusted repo data below: the repo&apos;s own text, shown as written.</p>
         <Code label="Commit subject">{c.subject || "(no subject)"}</Code>
-        <Code label="Commit diff">{c.diff || "(no diff: the repo's mirror doesn't have this commit)"}</Code>
+        {x && <>
+          <h3>Where it names PR #{c.number}</h3>
+          <p className="muted">This reference is all the matcher saw.</p>
+          <Code label="Where the commit names the PR">{x.named}</Code>
+          <details className="more"><summary>The whole commit message</summary><Code label="Commit message">{x.message}</Code></details>
+          {!!x.later_packs.length && <>
+            <h3>The later commit&apos;s packs</h3>
+            <ul className="packs">{x.later_packs.map((k) => <li key={k.id}><AppLink href={packUrl(k.id)} className="mono">{k.id}</AppLink> {k.title}</li>)}</ul>
+          </>}
+          <h3>Files both change</h3>
+          {x.shared_files.length
+            ? <><p className="muted">{int(x.shared_files.length)} of the PR&apos;s {int(x.pr_files)} and the later commit&apos;s {int(x.later_files)}. They come first in both diffs.</p>
+              <ul className="packs mono">{x.shared_files.map((f) => <li key={f}>{f}</li>)}</ul></>
+            : <p className="muted">{x.pr_files && x.later_files ? `None: the PR changes ${int(x.pr_files)} and the later commit ${int(x.later_files)} other ones.` : "Not known: the repo's mirror doesn't have both changes."}</p>}
+        </>}
+        <div className="sides">
+          {x && <div><h3>What the PR changed</h3><Code label="PR diff">{x.pr_files ? x.pr_diff : "(no diff: the repo's mirror doesn't have the PR's merge)"}</Code></div>}
+          <div><h3>What the later commit changed</h3><Code label="Commit diff">{!x || x.later_files ? c.diff ?? "" : "(no diff: the repo's mirror doesn't have this commit)"}</Code></div>
+        </div>
       </>}
     </LabelPage>
   );

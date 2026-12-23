@@ -26,6 +26,15 @@ def test_a_module_that_source_imports_and_that_holds_no_test_is_source(tmp_path:
     assert structure.sources_named_as_tests(tmp_path) == {"pkg/test_env.py"}
 
 
+def test_a_name_no_runner_can_reach_leaves_it_source(tmp_path: Path) -> None:
+    # an except's name is unbound when its handler ends; a function's own attribute stores and captures are its own
+    text = (SOURCE + "\n\ntry:\n    import json\nexcept ImportError as test_error:\n    json = None\n"
+            "\n\ndef mark(obj, value):\n    obj.tests = 3\n    match value:\n        case [test_first, *test_rest]:\n"
+            "            return test_first, test_rest\n        case {**tests}:\n            return tests\n")
+    _write(tmp_path, {**USED, "pkg/test_env.py": text})
+    assert structure.sources_named_as_tests(tmp_path) == {"pkg/test_env.py"}
+
+
 REAL_TESTS = {
     "function": "def test_a():\n    assert True\n",
     "async": "async def test_a():\n    assert True\n",
@@ -40,6 +49,12 @@ REAL_TESTS = {
     "global_name": "def make():\n    global test_a\n    test_a = lambda: None\n\n\nmake()\n",
     "helper": "import pytest\n\n\n@pytest.fixture\ndef client():\n    return 1\n",
     "unparsable": "def broken(:\n",
+    "attribute": "from pkg.model import Helpers\n\nHelpers.test_a = lambda self: None\n",
+    "class_attribute": "from pkg.model import Helpers\n\n\nclass More:\n    Helpers.test_a = lambda self: None\n",
+    "case_capture": "from pkg.model import pick\n\nmatch pick():\n    case test_a:\n        pass\n",
+    "case_as": "from pkg.model import pick\n\nmatch pick():\n    case int() as test_a:\n        pass\n",
+    "case_star": "from pkg.model import pick\n\nmatch pick():\n    case [first, *tests]:\n        pass\n",
+    "case_rest": "from pkg.model import pick\n\nmatch pick():\n    case {'a': 1, **tests}:\n        pass\n",
 }
 
 

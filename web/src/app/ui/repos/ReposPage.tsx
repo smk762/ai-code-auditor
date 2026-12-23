@@ -1,8 +1,9 @@
 "use client";
 import { AppLink } from "@/components/AppLink";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { SearchBox } from "@/components/SearchBox";
-import { Empty, FoldCard, Grid, InfoTip, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { Empty, FoldCard, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, pct, plural, SEVERITIES } from "@/lib/format";
@@ -126,21 +127,27 @@ const REPO: Column<Repo>[] = [
   { key: "level_name", label: "Readiness", value: (r) => r.readiness?.name },
 ];
 
-function Row({ r, packs, findings, children }: { r: Repo; packs: number; findings: number; children: React.ReactNode }) {
-  return (
-    <>
-      <td className="name">{children}</td>
-      <td className="bar"><PacksCell r={r} max={packs} /></td>
-      <td className="bar"><FindingsCell r={r} max={findings} /></td>
-      <td><GithubLine r={r} kind="prs" short /></td>
-      <td><GithubLine r={r} kind="issues" short /></td>
-      <td><AuditLine r={r} /></td>
-      <td><TipLine r={r} /></td>
-      <td><TestEnvLine r={r} short /></td>
-      <td><ReadinessLine r={r} short /></td>
-    </>
-  );
-}
+/** The list on screen: a cell per subject, each sorted by the number it leads with. `packs` and `findings` are the
+ *  bars' scales. */
+const listColumns = (panel: ListPanel, packs: number, findings: number): Column<Repo>[] => [
+  { key: "name", label: "Repo", className: "name", render: (r) => <RowLink panel={panel} id={r.name}>{r.name}</RowLink> },
+  { key: "packs", label: "Open packs", className: "bar", first: "desc", value: openWork, render: (r) => <PacksCell r={r} max={packs} />,
+    info: <>{define("pack")} The bar is the open work: to do, in flight ({define("in_flight").toLowerCase().replace(/\.$/, "")}) and unverified. High+ is critical or high.</> },
+  { key: "findings", label: "Findings", className: "bar", first: "desc", value: (r) => r.findings?.total, render: (r) => <FindingsCell r={r} max={findings} />,
+    info: <>{define("finding")} The count is from the newest run that scanned the repo; the bar splits it by severity.</> },
+  { key: "prs", label: "Pull requests", first: "desc", value: (r) => r.github?.prs?.open, render: (r) => <GithubLine r={r} kind="prs" short />,
+    info: "Open pull requests on GitHub, and how many are blocked: by conflicts, failing checks, a wait for review or another pull request. A dash is a repo the hourly GitHub read has not covered: unknown, not zero." },
+  { key: "issues", label: "Issues", first: "desc", value: (r) => r.github?.issues?.open, render: (r) => <GithubLine r={r} kind="issues" short />,
+    info: "Open issues on GitHub, and how many are blocked: waiting on another open item." },
+  { key: "last_audit", label: "Last audit", value: (r) => r.last_audit?.status, sort: (r) => r.last_audit?.at, render: (r) => <AuditLine r={r} />,
+    info: "How the newest audit run that scanned this repo ended, and when." },
+  { key: "tip", label: "Dev tip", value: (r) => r.tip?.sha.slice(0, 8), sort: (r) => r.tip?.committed_at ?? r.tip?.checked_at, render: (r) => <TipLine r={r} />,
+    info: <>{define("dev_tip")} “Mirror behind”: {define("mirror_behind").replace(/^The/, "the")}</> },
+  { key: "test_env", label: "Test env", value: (r) => (r.test_env && !r.test_env.error ? `${r.test_env.ready} of ${r.test_env.projects}` : null),
+    sort: (r) => (r.test_env && !r.test_env.error && r.test_env.projects ? r.test_env.ready / r.test_env.projects : null), render: (r) => <TestEnvLine r={r} short />,
+    info: <>{define("test_env")} The meter is the projects ready, of the repo&apos;s projects.</> },
+  { key: "readiness", label: "Readiness", term: "readiness", value: (r) => r.readiness?.name, sort: (r) => r.readiness?.level ?? r.readiness?.at_least, render: (r) => <ReadinessLine r={r} short /> },
+];
 
 export function ReposPage() {
   const { state: f, set } = useUrlState(FILTERS);
@@ -173,28 +180,7 @@ export function ReposPage() {
               <Key parts={HIGH_PARTS} label="Findings bar" />
               <span className="muted">Bars share one scale down each column.</span>
             </p>
-            <div className="table-wrap">
-              <table className="rows">
-                <thead><tr>
-                  <Th>Repo</Th>
-                  <Th info={<>{define("pack")} The bar is the open work: to do, in flight ({define("in_flight").toLowerCase().replace(/\.$/, "")}) and unverified. High+ is critical or high.</>}>Open packs</Th>
-                  <Th info={<>{define("finding")} The count is from the newest run that scanned the repo; the bar splits it by severity.</>}>Findings</Th>
-                  <Th info="Open pull requests on GitHub, and how many are blocked: by conflicts, failing checks, a wait for review or another pull request. A dash is a repo the hourly GitHub read has not covered: unknown, not zero.">Pull requests</Th>
-                  <Th info="Open issues on GitHub, and how many are blocked: waiting on another open item.">Issues</Th>
-                  <Th info="How the newest audit run that scanned this repo ended, and when.">Last audit</Th>
-                  <Th info={<>{define("dev_tip")} “Mirror behind”: {define("mirror_behind").replace(/^The/, "the")}</>}>Dev tip</Th>
-                  <Th info={<>{define("test_env")} The meter is the projects ready, of the repo&apos;s projects.</>}>Test env</Th>
-                  <Th term="readiness">Readiness</Th>
-                </tr></thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.name} {...rowProps(panel, r.name)}>
-                      <Row r={r} packs={mostPacks} findings={mostFindings}><RowLink panel={panel} id={r.name}>{r.name}</RowLink></Row>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable tableClass="rows" label="Repos" filter={false} columns={listColumns(panel, mostPacks, mostFindings)} rows={rows} keyOf={(r) => r.name} row={(r) => rowProps(panel, r.name)} order={panel.order} />
           </>
         )}
       </section>

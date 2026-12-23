@@ -1,12 +1,13 @@
 "use client";
 import "./runs.css";
 import { ChartCard } from "@/components/ChartCard";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Dot } from "@/components/marks";
 import { Pager } from "@/components/Pager";
-import { Empty, Grid, PageHead, Pick, RunStatus, StaleNote, Th, Waiting } from "@/components/ui";
+import { Empty, Grid, PageHead, Pick, RunStatus, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { ago, duration, int, when } from "@/lib/format";
+import { ago, duration, int, when, words } from "@/lib/format";
 import { runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import type { Column } from "@/lib/table";
@@ -31,6 +32,23 @@ const RUN: Column<Run>[] = [
   { key: "findings", label: "Findings counted", num: true, info: "What the pipeline itself counted as it ended." },
   { key: "violations", label: "Violations", num: true, term: "violation" },
   { key: "run_id", label: "Run" },
+];
+
+/** The list on screen: fewer columns than the data behind the charts, and a link in each row. */
+const listColumns = (panel: ListPanel): Column<Run>[] => [
+  { key: "started_at", label: "Started", render: (r) => <span title={r.started_at ?? ""}>{when(r.started_at)} <span className="muted">· {ago(r.started_at)}</span></span> },
+  { key: "pipeline", label: "Pipeline", term: "pipeline" },
+  { key: "status", label: "Status", value: (r) => words(r.status), render: (r) => <RunStatus value={r.status} /> },
+  { key: "duration_ms", label: "Duration", num: true, render: (r) => duration(r.duration_ms) },
+  { key: "repos", label: "Repos", num: true, value: (r) => r.scanned_repos.length, render: (r) => int(r.scanned_repos.length) },
+  { key: "findings_stored", label: "Findings", num: true, term: "findings_stored", render: (r) => (
+    <>
+      {int(r.findings_stored)}
+      {!!r.findings && r.findings !== r.findings_stored && <span className="muted" title="counted by the pipeline"> / {int(r.findings)}</span>}
+    </>
+  ) },
+  { key: "violations", label: "Violations", num: true, term: "violation", render: (r) => int(r.violations) },
+  { key: "run_id", label: "Run", render: (r) => <RowLink panel={panel} id={r.run_id} className="mono">{r.run_id}</RowLink> },
 ];
 
 /** The loaded runs as two pictures. They show this page of the list and no more, and say so. */
@@ -81,31 +99,7 @@ export function RunsPage() {
       <section className="card">
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.runs.length ? <Empty>No runs match these filters.</Empty> : (
-          <div className="table-wrap">
-            <table className="rows">
-              <thead><tr>
-                <Th>Started</Th><Th term="pipeline">Pipeline</Th><Th>Status</Th><Th num>Duration</Th><Th num>Repos</Th>
-                <Th num term="findings_stored">Findings</Th><Th num term="violation">Violations</Th><Th>Run</Th>
-              </tr></thead>
-              <tbody>
-                {data.runs.map((r) => (
-                  <tr key={r.run_id} {...rowProps(panel, r.run_id)}>
-                    <td title={r.started_at ?? ""}>{when(r.started_at)} <span className="muted">· {ago(r.started_at)}</span></td>
-                    <td>{r.pipeline}</td>
-                    <td><RunStatus value={r.status} /></td>
-                    <td className="num">{duration(r.duration_ms)}</td>
-                    <td className="num">{int(r.scanned_repos.length)}</td>
-                    <td className="num">
-                      {int(r.findings_stored)}
-                      {!!r.findings && r.findings !== r.findings_stored && <span className="muted" title="counted by the pipeline"> / {int(r.findings)}</span>}
-                    </td>
-                    <td className="num">{int(r.violations)}</td>
-                    <td><RowLink panel={panel} id={r.run_id} className="mono">{r.run_id}</RowLink></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable tableClass="rows" label="Runs" filter={false} columns={listColumns(panel)} rows={data.runs} keyOf={(r) => r.run_id} row={(r) => rowProps(panel, r.run_id)} order={panel.order} />
         )}
         {data && <Pager offset={offset} limit={limit} total={data.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>

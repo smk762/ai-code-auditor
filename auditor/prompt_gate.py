@@ -291,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         issues, fps = read_outcomes(d)
         retention = read_retention(d)
         waivers = dict(prev.get("waivers") or {})
+        kept = sorted(waivers)  # nothing here can tell who wrote these: every run says which it applied (below)
         for w in args.waive:
             key, sep, why = w.partition("=")
             if not sep:
@@ -302,8 +303,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"prompt-gate: {exc}", file=sys.stderr)
         return 2
     write(d, issues, fps, result, extra={k: prev[k] for k in KEPT if k in prev})
-    print(json.dumps({k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
-                                              "medium_recall", "blocking") if k in result}, indent=1))
+    for key in kept:
+        print(f"prompt-gate: applied a waiver kept in {d / GATE_NAME}, not given on this run: {key}: {waivers[key]}",
+              file=sys.stderr)
+    print(json.dumps({**{k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
+                                                 "medium_recall", "blocking") if k in result},
+                      "waivers": waivers, "waivers_from_gate_file": kept}, indent=1))
     return 0 if result["status"] == "pass" else 1
 
 

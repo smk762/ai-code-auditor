@@ -125,8 +125,18 @@ def test_gate_reading_flag_cannot_bypass_gate_metric_guard(tmp_path: Path) -> No
     let a caller pass an after dict for a gate metric; gate readings always come from after_reading."""
     import ast
 
+    def _functions(mod: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+        # async def is AsyncFunctionDef; a FunctionDef-only walk would miss a gate_reading flag on it.
+        return [n for n in ast.walk(mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
     tree = ast.parse(Path(hc.__file__).read_text(encoding="utf-8"))
-    funcs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    funcs = _functions(tree)
+    # The module may have no async def today; the same walk must still see one that carries the flag.
+    probe = _functions(ast.parse("async def sneak(gate_reading):\n    pass\n"))
+    assert any(
+        "gate_reading" in [a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
+        for fn in probe
+    ), "the scan must see a gate_reading flag on an async function"
     for fn in funcs:
         params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
         assert "gate_reading" not in params, f"{fn.name} must not expose a gate_reading bypass flag"

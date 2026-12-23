@@ -32,6 +32,8 @@ from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor import rule_fixes
 from auditor.contracts import Finding
 
@@ -119,6 +121,10 @@ def tool_path(name: str) -> str | None:
     """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
     PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
     without a word until the watchdog's canary (#364) said so."""
+    try:
+        name = safe_name(name, label="tool name")
+    except PathRefused:
+        return None
     found = shutil.which(name)
     if found:
         return found
@@ -181,11 +187,34 @@ def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) 
     return [f for f in findings if not excluded(rel(str(f.file_path or "")), exclude)]
 
 
+def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
+    """Whether a semgrep *path* is a file this named scan was asked to read.
+
+    Absolute and root-relative spellings of one file match. A blank path, or a relative path when there is
+    no *root* to place it against absolute targets, is kept: more findings, never fewer."""
+    if not path:
+        return True
+    wanted = {os.path.normpath(p) for p in file_paths}
+    norm = os.path.normpath(path)
+    if norm in wanted:
+        return True
+    if not root:
+        return not os.path.isabs(path)
+    base = os.path.abspath(root)
+
+    def placed(p: str) -> str:
+        p = os.path.normpath(p)
+        return p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+
+    return placed(path) in {placed(p) for p in file_paths}
+
+
 def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None,
                                exclude: tuple[str, ...] = ()) -> list[Finding]:
     """Run static analysis on specific files (for diff-targeted auditing). With *root*, the suite
     rules run too (they key hits by path relative to the repo root), and files the repo's *exclude*
-    globs name are not scanned."""
+    globs name are not scanned. A semgrep hit on a file that was not requested is not a finding of
+    this scan."""
     if root and exclude:
         from auditor.repo_paths import excluded
 
@@ -204,7 +233,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         findings.extend(suite_rules.scan(repo_name, root, rel))
         findings.extend(workaround.scan(repo_name, root, rel))
         findings.extend(_run_secrets(repo_name, root, rel))
-    return findings
+    return [f for f in findings if f.source != "semgrep" or _semgrep_named(str(f.file_path or ""), file_paths, root)]
 
 
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
