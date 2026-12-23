@@ -2,18 +2,34 @@
 
 Pack comparisons (``auditor/comparisons.py``) and model mixes (``auditor/job_models.py``) both deal from here. The
 salt and the id alone decide a deal, so it is the same on every retry, night and host, and anyone with the id can
-check it. Changing anything in this file moves work between arms in the middle of a comparison.
+check it. Changing anything in this file moves work between arms in the middle of a comparison. An id that contains
+``:`` is hashed from a length-prefixed encoding instead, so it cannot spell another salt's deal; an id with no ``:``
+is unchanged.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 from collections.abc import Sequence
 
 BAND_POINTS = 10000  # a point is sha256 mod this, / 100, in percent
 
 
+def _deal_bytes(salt: str, key: str) -> bytes:
+    """Bytes hashed for ``(salt, key)``, injectively.
+
+    A key with no ``:`` stays ``f"{salt}:{key}"``. The last colon is the split, so a salt may contain ``:`` (a
+    derived salt is ``f"{salt}:may-see"`` or ``f"{salt}:draw"``) and every deal already run keeps its arm. A key
+    that itself contains ``:`` would make that one string two ways (``"s:a"`` / ``"b"`` and ``"s"`` / ``"a:b"``),
+    so those are length-prefixed and base64-encoded: base64 has no ``:``, so it cannot meet the old form.
+    """
+    if ":" not in key:
+        return f"{salt}:{key}".encode()
+    return base64.b64encode(f"{len(salt)}:{salt}:{key}".encode())
+
+
 def hash_int(salt: str, key: str) -> int:
-    return int(hashlib.sha256(f"{salt}:{key}".encode()).hexdigest(), 16)
+    return int(hashlib.sha256(_deal_bytes(salt, key)).hexdigest(), 16)
 
 
 def point(salt: str, key: str) -> float:
