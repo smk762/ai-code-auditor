@@ -173,6 +173,45 @@ class HarmContext(Shape):
     pr_diff: str
 
 
+class HarmCouncilAnswer(Shape):
+    model: str
+    label: str
+    confidence: float | None
+    reason: str
+
+
+class HarmCouncil(Shape):
+    """``harm_council.shown``: hidden until a person has labelled the candidate."""
+
+    answered: int
+    hidden: bool
+    label: str  # "", a harm label, or ``split``
+    unanimous: bool
+    agrees: bool | None  # with the person's first label; None when hidden or nobody answered
+    answers: list[HarmCouncilAnswer]
+
+
+class HarmCouncilTally(Shape):
+    n: int
+    agree: int
+    harmful_missed: int
+    false_harm: int
+    split: int
+
+
+class HarmCouncilMember(HarmCouncilTally):
+    model: str
+
+
+class HarmCouncilScore(Shape):
+    prompt: str
+    seats: int
+    labelled: int
+    waiting: int
+    council: HarmCouncilTally
+    members: list[HarmCouncilMember]
+
+
 class HarmCandidate(Shape):
     id: str
     pr: str | None
@@ -192,6 +231,7 @@ class HarmCandidate(Shape):
     labelled_at: str | None
     diff: str | None = None  # left out past the first 50 (``harm_labels.DIFF_ITEMS``), as is the context
     context: HarmContext | None = None
+    council: HarmCouncil | None = None
 
 
 class HarmQueue(Shape):
