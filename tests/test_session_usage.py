@@ -580,3 +580,22 @@ def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 1
+
+
+def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
+    cutoff = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    host.write(A, said("m1", "2026-12-21T10:00:00.000Z", o=10),
+               said("m2", "2026-12-21T14:00:00.000Z", o=20),
+               said("m3", "2026-12-22T10:00:00.000Z", o=30))
+    s = su.scan(host.root, now=cutoff)
+    assert set(s.messages) == {"m1"}
+    assert s.last_answer == datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+    assert s.days == {date(2026, 12, 21)}
+    assert s.last_line == datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+
+    host.collect(now=cutoff)
+    assert host.usage() == [(A, "2026-12-21", "main", 1, 10)]
+
+    host.collect(now=NOW)
+    assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
+
