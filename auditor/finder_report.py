@@ -479,7 +479,7 @@ class Side:
         units = [u for u in self.units if keep(u)]
         keys = {u.key for u in units}
         packs = [p for p in self.packs if p.unit in keys]
-        return Side(self.row, units, packs, self.nights, _decided_fast(packs, now), [u for u in self.failed if keep(u)])
+        return Side(self.row, units, packs, Counter(self.nights), _decided_fast(packs, now), [u for u in self.failed if keep(u)])
 
     def over(self, nights: set[date], now: float) -> Side:
         side = self.only(lambda u: u.night in nights, now)
