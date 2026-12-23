@@ -851,6 +851,18 @@ def test_a_timed_out_xai_call_is_charged_and_not_repeated(world, monkeypatch) ->
     assert _keys()[0].startswith("xai:") and _keys()[0].endswith(":the-unit")
 
 
+def test_an_xai_reply_that_names_no_usage_is_charged_as_held(world) -> None:
+    """Answered, so billed: a reply with no usage block (or a null one) is never a $0 row."""
+    held = (100 * 2 + outside_models.MAX_OUTPUT_TOKENS * 6) / 1e6
+    for n, usage in enumerate(({}, {"usage": None}, {"usage": {}}), 1):
+        reply = {"choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}], **usage}
+        got = outside_models.xai_review(GROK, "medium", "open", "p" * 350, lane=br.LANE, note="n", review_key=f"u{n}",
+                                        post=lambda *a, reply=reply, **k: _Resp(reply), readable=bool)
+        assert got.text == "[]" and got.usd == pytest.approx(held)
+        assert get_ledger().spent(br.LANE) == pytest.approx(n * held)
+    assert all(k.startswith("xai:") for k in _keys()) and [k.rsplit(":", 1)[-1] for k in _keys()] == ["u1", "u2", "u3"]
+
+
 def _keys() -> list[str]:
     with get_ledger()._conn as conn:
         return [r[0] for r in conn.execute("SELECT request_key FROM spend ORDER BY rowid")]

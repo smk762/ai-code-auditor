@@ -127,13 +127,17 @@ def test_the_workflow_checks_every_pr_into_dev_on_its_full_history() -> None:
     assert "continue-on-error" not in text  # that would also pass a check that could not run
 
 
-def run_step(repo: Path, tmp_path: Path) -> tuple[int, str, str]:
-    """Run the workflow's own step in *repo* as Actions does (``bash -eo pipefail``): exit code, output, summary."""
+def run_step(repo: Path, tmp_path: Path, script: str = "") -> tuple[int, str, str]:
+    """Run the workflow's own step in *repo* as Actions does (``bash -eo pipefail``): exit code, output, summary.
+    *script* stands in for the check script, to give the step an answer the real one doesn't give today."""
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["commit-utc"]
     assert job["name"] == "Commits in UTC (advisory)"
     step = job["steps"][-1]
     (repo / "scripts").mkdir(exist_ok=True)
-    shutil.copy(ROOT / "scripts" / "check_commit_utc.py", repo / "scripts")
+    if script:
+        (repo / "scripts" / "check_commit_utc.py").write_text(script, encoding="utf-8")
+    else:
+        shutil.copy(ROOT / "scripts" / "check_commit_utc.py", repo / "scripts")
     summary = tmp_path / "summary.md"
     summary.write_text("")
     env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin", "GITHUB_STEP_SUMMARY": str(summary),
@@ -141,6 +145,18 @@ def run_step(repo: Path, tmp_path: Path) -> tuple[int, str, str]:
     done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env,
                           capture_output=True, text=True, check=False)
     return done.returncode, done.stdout + done.stderr, summary.read_text()
+
+
+def test_a_miss_listed_in_a_form_the_step_does_not_parse_is_still_advisory(tmp_path: Path) -> None:
+    """The step picks the miss lines out with a pattern. A listing it matches nothing in (another indent, a longer
+    sha) is still a miss, not a check that could not run: the summary is written and the PR is not failed."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    listing = "1 commit not dated in UTC:\n\tABCDEF0123456789 committer +0800: a subject"
+    code, out, summary = run_step(repo, tmp_path, f"import sys\nprint({listing!r}, file=sys.stderr)\nsys.exit(1)\n")
+    assert code == 0, out
+    assert "::warning" not in out and "ABCDEF0123456789 committer +0800" in summary
+    assert "nothing here blocks the merge" in summary
 
 
 def merge_as_the_forge(repo: Path) -> None:

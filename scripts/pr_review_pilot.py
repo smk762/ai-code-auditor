@@ -101,6 +101,8 @@ def added_lines(diff: str) -> dict[str, set[int]]:
     ``+++ ...`` and must not reset the path or retarget later hunks.
     Git C-quotes names with non-ASCII bytes or special characters; those
     headers are unquoted before the ``b/`` prefix is stripped.
+    Git also appends a trailing tab to ``--- ``/``+++ `` headers when a path
+    contains a space; strip it before unquoting and stripping ``b/``.
     """
     out: dict[str, set[int]] = {}
     path = ""
@@ -127,7 +129,7 @@ def added_lines(diff: str) -> dict[str, set[int]]:
             saw_old = True
             continue
         if saw_old and line.startswith("+++ "):
-            raw = _git_unquote(line[4:])
+            raw = _git_unquote(line[4:].rstrip("\t"))
             path = raw[2:] if raw.startswith("b/") else ""
             saw_old = False
             continue

@@ -119,6 +119,22 @@ def test_the_cli_decides_again_with_waivers(tmp_path: Path) -> None:
     assert rep["first_run_medium_recall"] == {"v3": 0.9}  # what the harness change was told stays
 
 
+def test_every_run_says_which_waivers_it_took_from_the_gate_file(tmp_path: Path, capsys) -> None:
+    """A waiver kept in the file is applied with no --waive: the run names it, so a reviewer sees what it rests on."""
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2"), _issue("b", "won", "CRITICAL", "v3")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    assert pg.main([str(tmp_path)]) == 1
+    said = capsys.readouterr()
+    assert json.loads(said.out)["waivers_from_gate_file"] == [] and "applied a waiver" not in said.err
+    gate = json.loads((tmp_path / pg.GATE_NAME).read_text())
+    (tmp_path / pg.GATE_NAME).write_text(json.dumps({**gate, "waivers": {"a::lost": WHY}}))
+    assert pg.main([str(tmp_path)]) == 0
+    said = capsys.readouterr()
+    out = json.loads(said.out)
+    assert out["status"] == "pass" and out["waivers"] == {"a::lost": WHY} and out["waivers_from_gate_file"] == ["a::lost"]
+    assert "applied a waiver kept in" in said.err and "a::lost" in said.err and WHY in said.err
+
+
 def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path: Path) -> None:
     assert "prompts.promotion" in trust_eval.INFORMATIONAL
     none = {g.id: g for g in trust_eval.build_gates({}, None)}["prompts.promotion"]
