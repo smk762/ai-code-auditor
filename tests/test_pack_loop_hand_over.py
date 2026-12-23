@@ -261,10 +261,30 @@ def test_a_repo_that_hasnt_opted_in_is_never_handed_outside(night, monkeypatch):
 def test_a_taker_stays_inside_its_own_budgets_and_with_nobody_left_the_pack_waits(night):
     ids = _dealt(GROK, 14)
     night.says["xai"] = NO_CREDIT
-    # Gemini has $0.45: two $0.10 sessions, then less than a session needs. Claude: $3.15, so two $3-capped ones
-    rep = night.run(_packs(ids), budget_usd=3.15, provider_budgets={"xai": 50, "gemini": 0.45})
+    # Gemini has $0.45. The fake charges $0.10 a session, but an outside one starts only while
+    # OUTSIDE_MIN_SESSION_USD ($0.25) remains, so three fit (left 0.45, 0.35, 0.25) and $0.15 after
+    # the third is under a session — not two, and not the four $0.10 alone would buy. Claude has
+    # $3.15, so two $3-capped ones (each spends $0.10; the third's $3 cap would pass $3.15).
+    gemini_usd, claude_usd, session_usd, cap_usd = 0.45, 3.15, 0.10, 3.0
+    floor = pack_loop.OUTSIDE_MIN_SESSION_USD
+    gemini_fits, left = 0, gemini_usd
+    while left + 1e-9 >= floor:  # admit() refuses an outside session under this floor
+        gemini_fits += 1
+        left = round(left - session_usd, 4)
+    claude_fits, claude_spent = 0, 0.0
+    while claude_spent + cap_usd <= claude_usd + 1e-9:  # a Claude session reserves its whole cap
+        claude_fits += 1
+        claude_spent = round(claude_spent + session_usd, 4)
+    assert floor == 0.25 and session_usd == 0.10
+    assert int(gemini_usd // session_usd) == 4  # dollars alone cover four $0.10 sessions
+    assert gemini_fits == 3 and round(gemini_usd - 2 * session_usd, 2) >= floor
+    assert round(gemini_usd - gemini_fits * session_usd, 2) == 0.15 < floor
+    assert claude_fits == 2 and claude_spent + cap_usd > claude_usd
+    rep = night.run(_packs(ids), budget_usd=claude_usd, provider_budgets={"xai": 50, "gemini": gemini_usd})
     spent = Counter(pack_loop.provider_of(m) for _p, m in night.ran)
-    assert spent == {"xai": 1, "gemini": 3, "anthropic": 2}
+    assert spent == {"xai": 1, "gemini": gemini_fits, "anthropic": claude_fits}
+    gemini_paid = [o.cost_usd for o in rep.outcomes if pack_loop.provider_of(o.model) == "gemini"]
+    assert gemini_paid == [session_usd] * gemini_fits  # the fake's price, which the floor, not the dollars, caps at 3
     assert len(rep.outcomes) == 6 and night.skipped()[(GROK, "no_credit")] == 14 - 5  # all but what the takers had
     # its per-severity cap, and the month's money, bind a taker too
     night.run(per_severity={"anthropic": 1, "xai": 20, "gemini": 2})
@@ -634,6 +654,8 @@ def test_a_pack_with_any_recorded_attempt_is_never_handed_over(night, monkeypatc
     monkeypatch.setattr(ap, "load_pack", lambda _o, pid: tried if pid == ids[2] else {"status": "open"})
     night.says["xai"] = NO_CREDIT
     night.run(_packs(ids))
+    # every run, not only the handed-over ones: filtering out GROK would hide it starting the tried pack
+    assert not any(p == ids[2] for p, _m in night.ran)
     assert {p for p, m in night.ran if m != GROK} == set(ids) - {ids[2]}
 
 
@@ -819,11 +841,16 @@ def test_sessions_side_by_side_never_pass_the_room(night):
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    three_in = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
+            if now[0] >= 3:
+                three_in.set()
+        if not three_in.wait(5):
+            three_in.set()
         threading.Event().wait(0.02)
         o = pack_loop.work_one(pick, **kw)
         with lock:
@@ -937,22 +964,24 @@ def test_sessions_side_by_side_hand_over_inside_every_cap(night):
 
 
 @pytest.mark.parametrize(("row", "want"), [
-    ({"refused": True, "error": "HTTPError: 402", "outage": "no_credit", "ended_night": "no_credit"}, ["fail"]),
-    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "provider_failing"}, ["fail"]),  # nobody refused
-    ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, ["fail"]),
-    ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, []),  # it ended nothing
-    ({"error": "BudgetExceeded", "outage": "our_budget", "ended_night": "month_budget"}, []),
-    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "month_budget"}, []),  # ours ended it, not this
-    ({"error": "turns", "outage": "", "ended_night": "provider_failing", "cost_usd": 0.4}, []),  # three packs that went wrong
+    ({"refused": True, "error": "HTTPError: 402", "outage": "no_credit", "ended_night": "no_credit"}, "fail"),
+    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "provider_failing"}, "fail"),  # nobody refused
+    ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, "fail"),
+    ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, "ok"),  # it ended nothing
+    ({"error": "BudgetExceeded", "outage": "our_budget", "ended_night": "month_budget"}, "ok"),
+    ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "month_budget"}, "ok"),  # ours ended it, not this
+    ({"error": "turns", "outage": "", "ended_night": "provider_failing", "cost_usd": 0.4}, "ok"),  # three packs that went wrong
 ])
 def test_the_session_that_ended_a_providers_night_is_an_alert(tmp_path, row, want):
-    """The loop stops there, so the watchdog can't wait for a second."""
+    """The loop stops there, so the watchdog can't wait for a second. A non-alert is an explicit ok, not a missing check."""
     d = tmp_path / "pack_loop"
     d.mkdir()
     now = datetime(2026, 12, 22, 6, 0, tzinfo=UTC)
     (d / "2026-12-22.jsonl").write_text(json.dumps(
         {"started_at": "2026-12-22T05:00:00+00:00", "model": GROK, "cost_usd": 0, **row}) + "\n")
-    assert [c.status for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:xai"] == want
+    checks = [c for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:xai"]
+    assert len(checks) == 1
+    assert checks[0].status == want
 
 
 def test_the_loop_marks_the_one_session_that_ended_the_night(night):
@@ -970,7 +999,8 @@ def test_a_siblings_answer_doesnt_clear_the_alert_for_a_model_that_is_down(tmp_p
     def alerts(*rows: dict[str, Any]) -> list[str]:
         (d / "2026-12-22.jsonl").write_text("".join(
             json.dumps({"started_at": f"2026-12-22T0{i}:00:00+00:00", **row}) + "\n" for i, row in enumerate(rows)))
-        return [c.detail for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.name == "refusals:gemini"]
+        return [c.detail for c in watchdog.check_refusals(output_dir=tmp_path, now=now)
+                if c.name == "refusals:gemini" and c.status == "fail"]
 
     (said,) = alerts(down, {"model": NEON, "cost_usd": 0.2})
     assert flash in said

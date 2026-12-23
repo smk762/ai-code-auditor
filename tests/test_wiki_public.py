@@ -715,3 +715,23 @@ def test_publish_discards_dirty_checkout_when_remote_branch_does_not_exist(wiki:
         ["git", "-C", remote, "show", "main:manifest.json"], check=True, capture_output=True, text=True
     ).stdout)
     assert pushed_manifest["bundle_sha256"] == res["bundle_sha256"]
+
+
+def test_export_refuses_nested_repo_name_with_slash(wiki: Path, monkeypatch) -> None:
+    from argus_cortex.fs import PathRefused
+
+    nested_dir = wiki / "wiki" / "argus-good" / "nested"
+    nested_dir.mkdir(parents=True)
+    (nested_dir / "overview.md").write_text("# Nested\n\nFine.\n", encoding="utf-8")
+    (nested_dir / "INDEX.json").write_text(json.dumps({
+        "repo": "argus-good/nested", "source_sha": "abc123", "branch": "dev", "built_at": "t",
+        "pages": [{"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}],
+    }), encoding="utf-8")
+
+    class _Cfg:
+        repos = [RepoConfig("argus-good", "/x"), RepoConfig("argus-good/nested", "/x")]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    vis = {"argus-good": "public", "argus-good/nested": "public"}
+    with pytest.raises(PathRefused):
+        public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)

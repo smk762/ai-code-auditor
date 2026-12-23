@@ -137,6 +137,8 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
     word = m.group(1) if (m := _RESULT.match(str(run.get("result_line") or ""))) else ""
     if run.get("action") == "needs_human" or word == "cant_fix":
         return "handed_over", None
+    if word == "blocked_by_dev":  # it found nothing of the PR's to fix (auditor/dev_blocked.py)
+        return "unknown", None
     if (run.get("refused") or run.get("limited") or run.get("box_refused")) and not run.get("cost_usd"):
         # pack_loop.CiResult.untried
         return "unknown", None
