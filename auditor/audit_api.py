@@ -3524,6 +3524,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
         if request.python and (others := other_pythons()):  # after the repro runs, which build envs too
             response["python_other"] = others
+        if hold := reland_hold(repro_cache.get("relands", ([], ""))[0], request.reland_reviewed or ""):
+            response["reland_hold"] = hold  # about the patch, not a pack: only a person's review clears it
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:

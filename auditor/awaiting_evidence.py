@@ -38,7 +38,7 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
    ``test-env-error``, ``evidence-stale``: :func:`verdict_labels`) and ``sweeper-unblock-failed``, and keeps
    ``needs-evidence`` on, so the PR shows all three: a person to act, the evidence still missing, and that the sweeper
    has tried. Two get no ``needs-human``: a **weak** one, because agents work no PR a person holds and what it mostly
-   lacks is a test one could write, and one with ``hold-lifted``, where a person has said not to put it back.
+   lacks is a test one could write (not one that re-lands a revert: only a person's review clears that), and one with ``hold-lifted``, where a person has said not to put it back.
 
 A new commit on the PR resets its count, and a PR the sweeper gave up on is taken again. ``sweeper-unblock-failed``
 comes off with the evidence labels once the PR is proven; ``needs-human`` is a person's to take off. A draft is marked ready on proof only when it
@@ -114,6 +114,7 @@ class Outcome:
     evidence: dict[str, str] = field(default_factory=dict)
     env_failures: int = 0
     held: dict[str, str] = field(default_factory=dict)  # sensitive labels a proven draft keeps it a draft for
+    relands: bool = False  # the change puts back reverted work: no test clears it, only a person's review
     unposted: bool = False  # GitHub refused the labels or the comment: tried again the next night
     kept_draft: bool = False  # a proven draft left a draft: its Draft: line waits on more than evidence
 
@@ -185,8 +186,9 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
 
 def _to_person(o: Outcome, have_lower: set[str]) -> bool:
     """Whether giving up on a PR puts ``needs-human`` on: not when it only lacks proof (``weak``), which would stop the
-    agents who could write the test, and never after a person's ``hold-lifted`` (house rules §8)."""
-    return o.result != "weak" and pr_labels.HOLD_LIFTED not in have_lower
+    agents who could write the test, unless it re-lands a revert, which only a person can clear; and never after a
+    person's ``hold-lifted`` (house rules §8)."""
+    return (o.result != "weak" or o.relands) and pr_labels.HOLD_LIFTED not in have_lower
 
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
@@ -239,6 +241,11 @@ def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_ho
         return (f"{SWEEP_FAILED}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has labelled this PR "
                 f"`{SWEEP_FAILED}` and leaves this commit alone.{held}\n\n{o.detail}\n\nThe way past: fix the cause and "
                 "push (the next night re-validates a new head), or re-run validate_patch by hand.")
+    if o.relands and o.result == "weak":
+        return (f"{NEEDS_HUMAN}: this PR puts back reverted work, so the nightly sweeper (`ai-audit awaiting-evidence`) "
+                f"has handed it to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: a person "
+                "reviews the change against the reason for the revert, then re-runs validate_patch with "
+                f"`reland_reviewed` and takes `{NEEDS_HUMAN}` off; or drop the reverted part and push.")
     return (f"{NEEDS_HUMAN}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has handed this "
             f"PR to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
             f"a new head), or re-run validate_patch by hand; a person takes `{NEEDS_HUMAN}` off.")
@@ -323,6 +330,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                     return o
             else:
                 o.result, o.detail, o.evidence = classify(body, o.packs)
+                o.relands = bool(body.get("reland_hold"))
                 if o.result == "env":
                     o.env_failures += 1
                     if o.env_failures >= MAX_ENV_FAILURES:

@@ -186,11 +186,13 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
                  evidence_waiver="an agent's waiver must not answer a person's revert")
     assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
     assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]} (\"Revert \"extras\"\", {EXTRA_LINES} of its")
+    assert body["reland_hold"] == body["pack"]["reason"]  # what the nightly sweeper hands to a person
     assert load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["relands"][0]["sha"] == revert
 
     reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],
                      reland_reviewed="a person checked the extras against the revert's reason; it no longer applies")
     assert reviewed["pack"]["status"] == "resolved" and reviewed["pack"]["evidence"] == "repro", reviewed["pack"]
+    assert "reland_hold" not in reviewed
 
 
 @pytest.mark.parametrize("bar", ["1", "0"])
@@ -303,7 +305,7 @@ def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_pat
 
     body = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"])
     assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
-    assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]}")
+    assert body["pack"]["reason"].startswith(f"re-lands {revert[:7]}") and body["reland_hold"] == body["pack"]["reason"]
     assert load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["relands"][0]["sha"] == revert
 
     reviewed = _post(patch=FIX + NEW_TEST + re_add, pack_id=mono["pack"],

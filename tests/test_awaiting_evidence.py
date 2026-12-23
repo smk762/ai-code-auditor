@@ -319,7 +319,18 @@ def test_a_pr_that_only_lacks_proof_stays_with_the_agents(tmp_path):
     assert _run(tmp_path, hub, lambda b: WEAK)["outcomes"] == []  # still one try per commit
 
 
-@pytest.mark.parametrize("answer", [WEAK, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]},
+RELANDS = {**WEAK, "reland_hold": 're-lands abc1234 ("Revert x", 9 of its removed lines)'}
+
+
+def test_a_pr_that_re_lands_a_revert_goes_to_a_person(tmp_path):
+    """No test an agent writes clears a person's revert."""
+    hub = FakeHub([_pr()])
+    assert _run(tmp_path, hub, lambda b: RELANDS)["counts"] == {"weak": 1}
+    assert hub.label_calls == _handed("test-missing")
+    assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN) and "reland_reviewed" in hub.comments[0][1]
+
+
+@pytest.mark.parametrize("answer", [WEAK, RELANDS, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]},
                                     {"passed": False, "patch_applied": False, "patch_error": "does not apply"}])
 def test_a_failed_sweep_never_puts_a_lifted_hold_back(tmp_path, answer):
     hub = FakeHub([_pr(labels=(ae.LABEL, "hold-lifted"))])
