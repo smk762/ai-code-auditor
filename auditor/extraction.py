@@ -152,7 +152,11 @@ def _merge(members: list[dict[str, Any]]) -> dict[str, Any]:
             repo, syms = str(u["repo"]), u.get("symbols") or []
             unit = files.setdefault((repo, rel_path(repo, str(u.get("path") or ""))),
                                     {**u, "symbols": []})
-            unit["symbols"] += [s for s in (syms if isinstance(syms, list) else [syms]) if s not in unit["symbols"]]
+            # Append one by one: a comprehension would filter against the list from before this
+            # unit, so a name repeated inside one source unit's symbols would be kept twice.
+            for s in (syms if isinstance(syms, list) else [syms]):
+                if s not in unit["symbols"]:
+                    unit["symbols"].append(s)
     out["source_units"] = list(files.values())
     names = sorted(f"{repo}/{path.rsplit('/', 1)[-1]}" for repo, path in files)
     shown = " and ".join(names) if len(names) <= 2 else f"{names[0]} and {len(names) - 1} more files"
