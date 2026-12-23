@@ -2,6 +2,7 @@
 import "../packs/packs.css";
 import { useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
+import { type Column, useTable } from "@/components/DataTable";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
@@ -10,7 +11,7 @@ import { Meter } from "@/components/marks";
 import { Empty, FoldCard, Grid, InfoTip, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, send, useApi } from "@/lib/api";
-import { ago, int, plural, when, words } from "@/lib/format";
+import { ago, int, plural, SEVERITIES, when, words } from "@/lib/format";
 import { packsUrl } from "@/lib/links";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -37,6 +38,8 @@ const OLD_SORTS: Record<string, Sort> = { priority: "severity", moved: "updated"
 const isSort = (s: string): s is Sort => s in SORTS;
 const LAYERS = { world_model: null };
 const LAYER_NAMES = { world_model: "world model" }; // reference for agents, not work
+/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
+const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, null]));
 
 /** Every pack to do, in one repo or all of them: select some and hand them to an agent, or move one by hand. */
@@ -78,6 +81,17 @@ export function QueuePage() {
   const [ticks, setTicks] = useState<{ repo: string; ids: ReadonlyMap<string, string> }>({ repo: "", ids: new Map() });
   // One that has been claimed or closed since it was ticked can't be handed over, nor its box unticked: it is dropped.
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
+  // The headings sort the page in view; Order, above, sorts the whole list on the server.
+  const columns = {
+    severity: { key: "severity", label: "Severity", sort: (r) => level(r.severity) },
+    title: { key: "title", label: "Pack" },
+    kind: { key: "kind_label", label: "Kind" },
+    location: { key: "location", label: "Location", value: (r) => (r.path ? place(r) : null) },
+    score: { key: "score", label: "Score", num: true },
+    status: { key: "status", label: "Status", value: rowStatus },
+    updated: { key: "updated", label: "Updated", value: (r) => r.status_updated_at || r.detected_at },
+  } satisfies Record<string, Column<Row>>;
+  const { shown: drawn, head } = useTable<Row>(Object.values(columns), shown?.rows ?? [], { filter: false });
   const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
   const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
   // next_up's may be off this page; an id can't be read for its repo (`pack-<finding id>`, a slugged repo name)
@@ -206,13 +220,14 @@ export function QueuePage() {
               <thead><tr>
                 <th className="pick"><input type="checkbox" aria-label="Select every open pack on this page" checked={allHere} disabled={!here.length}
                   onChange={(e) => tick(here, e.target.checked)} /></th>
-                <Th term="severity">Severity</Th><Th term="pack">Pack</Th><Th className="wide" term="kind">Kind</Th><Th className="wide">Location</Th>
-                <Th className="wide" num term="score">Score</Th>
-                <Th info="Where the pack stands. Choosing another status here moves it; resolving asks for a reason in the pack's own form.">Status</Th>
-                <Th className="wide" info="When the pack's status last changed, or for one never touched, when it was found.">Updated</Th>
+                <Th term="severity" sort={head(columns.severity)}>Severity</Th><Th term="pack" sort={head(columns.title)}>Pack</Th>
+                <Th className="wide" term="kind" sort={head(columns.kind)}>Kind</Th><Th className="wide" sort={head(columns.location)}>Location</Th>
+                <Th className="wide" num term="score" sort={head(columns.score)}>Score</Th>
+                <Th info="Where the pack stands. Choosing another status here moves it; resolving asks for a reason in the pack's own form." sort={head(columns.status)}>Status</Th>
+                <Th className="wide" info="When the pack's status last changed, or for one never touched, when it was found." sort={head(columns.updated)}>Updated</Th>
               </tr></thead>
               <tbody>
-                {shown.rows.map((r) => {
+                {drawn.map((r) => {
                   const now = rowStatus(r);
                   const handable = canHandOver(now, r.kind);
                   return (

@@ -1,11 +1,12 @@
 "use client";
 import { ChartCard } from "@/components/ChartCard";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
-import { Card, Delta, Empty, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Delta, Empty, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { ago, int, when } from "@/lib/format";
+import { ago, int, SEVERITIES, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import type { Column } from "@/lib/table";
@@ -20,6 +21,21 @@ type History = Json<"/audit/work/history.json">;
 const CLOSED = "resolved,wontfix,duplicate,obsolete";
 const FILTERS = { outcome: "", offset: "0" };
 const LIMIT = 50;
+
+type Closed = Json<"/audit/work/queue.json">["rows"][number];
+/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
+const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
+const closedColumns = (panel: ListPanel): Column<Closed>[] => [
+  { key: "status_updated_at", label: "Moved", className: "nowrap", info: "When the pack moved to the status it closed with.",
+    render: (r) => <span className="muted" title={when(r.status_updated_at)}>{ago(r.status_updated_at)}</span> },
+  { key: "outcome", label: "Outcome", className: "nowrap", info: "How the pack closed: resolved with a fix that showed its evidence, wontfix by a decision, a duplicate of another pack, or obsolete because the scanners stopped reporting it.",
+    value: (r) => (r.group === "duplicate" ? "duplicate" : r.status),
+    render: (r) => <>{r.group === "duplicate" ? <span className="muted">duplicate</span> : <PackStatus value={r.status} />}<PrLink url={r.draft_pr_url} /></> },
+  { key: "title", label: "Pack", term: "pack", className: "title", render: (r) => <><RowLink panel={panel} id={r.id}>{r.title}</RowLink><div className="muted mono">{r.id}</div></> },
+  { key: "severity", label: "Severity", term: "severity", sort: (r) => level(r.severity), render: (r) => (r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>) },
+  { key: "kind_label", label: "Kind", term: "kind" },
+  { key: "location", label: "Location", className: "loc", value: place, render: (r) => <span className="mono">{place(r)}</span> },
+];
 
 export function HistoryPage() {
   const [repo, choose] = useRepo();
@@ -48,25 +64,7 @@ export function HistoryPage() {
             </div>
             {list.data && <StaleNote error={list.error} />}
             {!list.data ? <Waiting error={list.error} /> : !list.data.rows.length ? <Empty>No closed packs{f.outcome ? " with this outcome" : ""}.</Empty> : (
-              <div className="table-wrap"><table className="rows">
-                <thead><tr>
-                  <Th info="When the pack moved to the status it closed with.">Moved</Th>
-                  <Th info="How the pack closed: resolved with a fix that showed its evidence, wontfix by a decision, a duplicate of another pack, or obsolete because the scanners stopped reporting it.">Outcome</Th>
-                  <Th term="pack">Pack</Th><Th term="severity">Severity</Th><Th term="kind">Kind</Th><Th>Location</Th>
-                </tr></thead>
-                <tbody>
-                  {list.data.rows.map((r) => (
-                    <tr key={r.id} {...rowProps(panel, r.id)}>
-                      <td className="nowrap muted" title={when(r.status_updated_at)}>{ago(r.status_updated_at)}</td>
-                      <td className="nowrap">{r.group === "duplicate" ? <span className="muted">duplicate</span> : <PackStatus value={r.status} />}<PrLink url={r.draft_pr_url} /></td>
-                      <td className="title"><RowLink panel={panel} id={r.id}>{r.title}</RowLink><div className="muted mono">{r.id}</div></td>
-                      <td>{r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>}</td>
-                      <td>{r.kind_label}</td>
-                      <td className="mono loc">{place(r)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <DataTable tableClass="rows" label="Closed packs" filter={false} columns={closedColumns(panel)} rows={list.data.rows} keyOf={(r) => r.id} row={(r) => rowProps(panel, r.id)} />
             )}
             {list.data && <Pager offset={offset} limit={LIMIT} total={list.data.total} go={(o) => { panel.close(); set({ offset: String(o) }); }} />}
           </Card>

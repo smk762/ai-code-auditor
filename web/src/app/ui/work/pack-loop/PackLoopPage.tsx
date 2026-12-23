@@ -2,13 +2,14 @@
 import { ExtLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { CopyLine } from "@/components/Handoff";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { StackBar } from "@/components/StackBar";
-import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { apiUrl, type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { ago, int, money, plural, when, words } from "@/lib/format";
+import { ago, int, money, plural, SEVERITIES, when, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { neutral } from "@/lib/palette";
@@ -66,6 +67,30 @@ const CI: Column<CiFix>[] = [
   { key: "cost_usd", label: "Cost", num: true, render: (c) => money(c.cost_usd) },
 ];
 
+/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
+const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
+const outcomeColumns = (panel: ListPanel): Column<Outcome>[] => [
+  { key: "pack", label: "Pack", term: "pack", className: "title", value: (o) => [o.title || o.id, o.repo, o.model].filter(Boolean).join(" · "), render: (o) => (
+    <>{o.id ? <RowLink panel={panel} id={o.id}>{o.title || o.id}</RowLink> : o.title || "—"}<div className="muted mono">{[o.repo, o.model, o.billing === "plan" ? "plan-billed" : ""].filter(Boolean).join(" · ")}</div></>
+  ) },
+  { key: "severity", label: "Severity", term: "severity", sort: (o) => level(o.severity), render: (o) => (o.severity ? <Severity value={o.severity} /> : "—") },
+  { key: "status_after", label: "After", className: "nowrap", info: "The pack's status when its session ended. Only the server's check of the patch resolves a pack.",
+    render: (o) => <><PackStatus value={o.status_after} /><PrLink url={o.pr_url} /></> },
+  { key: "cost_usd", label: "Cost", num: true, info: "What the session cost. A plan-billed session's figure is the tool's own estimate, not money.", render: (o) => money(o.cost_usd) },
+  { key: "minutes", label: "Min", num: true, info: "Minutes the session ran.", render: (o) => o.minutes },
+  { key: "result", label: "Result", className: "why", info: "The session's own closing line, and under it any breach of the loop's rules on running tests, read from its transcript.",
+    value: (o) => [o.result, ...o.breaches].filter(Boolean).join("; "),
+    render: (o) => <div className="muted">{o.result}{!!o.breaches.length && <div className="status warn">{o.breaches.join("; ")}</div>}</div> },
+];
+type Blocked = Json<"/audit/work/unblock">["items"][number];
+const BLOCKED: Column<Blocked>[] = [
+  { key: "pr", label: "PR", value: (i) => `${i.repo}#${i.number}`, render: (i) => <span className="mono"><ExtLink href={i.url}>{`${i.repo}#${i.number}`}</ExtLink></span> },
+  { key: "state", label: "Waits on", info: "What blocks the pull request: red checks, a conflict with dev, or only the pre-merge review.", render: (i) => words(i.state) },
+  { key: "author", label: "Opened by", info: "The agent that opened the pull request.", render: (i) => <span className="mono">{i.author}</span> },
+  { key: "lease", label: "Lease", term: "lease", value: (i) => (i.lease ? `${i.lease.agent} until ${i.lease.until}` : "free"),
+    render: (i) => <span className="muted">{i.lease ? `${i.lease.agent} until ${when(i.lease.until)}` : "free"}</span> },
+];
+
 /** How the run's sessions left their packs, as one bar: the statuses in the order a pack moves through them. */
 function OutcomeSplit({ outcomes }: { outcomes: readonly Outcome[] }) {
   const counts: Record<string, number> = {};
@@ -78,10 +103,9 @@ function OutcomeSplit({ outcomes }: { outcomes: readonly Outcome[] }) {
   return <div className="split"><StackBar parts={parts} counts={counts} legend /></div>;
 }
 
-function LastRun({ run, panel }: { run: Run; panel: ReturnType<typeof useListPanel> }) {
+function LastRun({ run, panel }: { run: Run; panel: ListPanel }) {
   const resolved = run.outcomes.filter((o) => o.status_after === "resolved").length;
   const prs = run.outcomes.filter((o) => o.pr_url).length;
-  const name = (id: string | null, text: string) => (id ? <RowLink panel={panel} id={id}>{text}</RowLink> : text);
   return (
     <>
       <Grid label="Last run">
@@ -98,26 +122,7 @@ function LastRun({ run, panel }: { run: Run; panel: ReturnType<typeof useListPan
           {!run.outcomes.length ? <Empty>No session ran.</Empty> : (
             <>
               <OutcomeSplit outcomes={run.outcomes} />
-              <div className="table-wrap"><table className="rows">
-                <thead><tr>
-                  <Th term="pack">Pack</Th><Th term="severity">Severity</Th>
-                  <Th info="The pack's status when its session ended. Only the server's check of the patch resolves a pack.">After</Th>
-                  <Th num info="What the session cost. A plan-billed session's figure is the tool's own estimate, not money.">Cost</Th>
-                  <Th num info="Minutes the session ran.">Min</Th>
-                  <Th info="The session's own closing line, and under it any breach of the loop's rules on running tests, read from its transcript.">Result</Th>
-                </tr></thead>
-                <tbody>
-                  {run.outcomes.map((o, i) => (
-                    <tr key={`${o.id}:${i}`} {...(o.id ? rowProps(panel, o.id) : {})}>
-                      <td className="title">{name(o.id, o.title || o.id || "—")}<div className="muted mono">{[o.repo, o.model, o.billing === "plan" ? "plan-billed" : ""].filter(Boolean).join(" · ")}</div></td>
-                      <td>{o.severity ? <Severity value={o.severity} /> : "—"}</td>
-                      <td className="nowrap"><PackStatus value={o.status_after} /><PrLink url={o.pr_url} /></td>
-                      <td className="num">{money(o.cost_usd)}</td><td className="num">{o.minutes}</td>
-                      <td className="muted why">{o.result}{!!o.breaches.length && <div className="status warn">{o.breaches.join("; ")}</div>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <DataTable tableClass="rows" label="Sessions" columns={outcomeColumns(panel)} rows={run.outcomes} row={(o) => (o.id ? rowProps(panel, o.id) : undefined)} />
             </>
           )}
           {(!!run.preflight.length || !!run.ci.length) && (
@@ -193,24 +198,7 @@ function Unblock() {
           <p className="label-line">In your agent, paste this line:</p>
           <CopyLine text={data.instruction} label="Unblock instruction" />
           {!data.items.length ? <Empty>No agent PR is blocked.</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr>
-                <Th>PR</Th>
-                <Th info="What blocks the pull request: red checks, a conflict with dev, or only the pre-merge review.">Waits on</Th>
-                <Th info="The agent that opened the pull request.">Opened by</Th>
-                <Th term="lease">Lease</Th>
-              </tr></thead>
-              <tbody>
-                {data.items.map((i) => (
-                  <tr key={i.url}>
-                    <td className="mono"><ExtLink href={i.url}>{`${i.repo}#${i.number}`}</ExtLink></td>
-                    <td>{words(i.state)}</td>
-                    <td className="mono">{i.author}</td>
-                    <td className="muted">{i.lease ? `${i.lease.agent} until ${when(i.lease.until)}` : "free"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Blocked PRs" columns={BLOCKED} rows={data.items} keyOf={(i) => i.url} />
           )}
           <details className="tbl"><summary>What the agent will read</summary>
             <p className="hint">Served by <a href={apiUrl("/audit/work/unblock", { query: { format: "text" } })}>GET /audit/work/unblock</a>.</p>
