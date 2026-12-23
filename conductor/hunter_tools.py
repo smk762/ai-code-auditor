@@ -15,6 +15,9 @@ Output: every result is cut to the reader's byte cap and put in an untrusted-dat
 (:mod:`auditor.untrusted`): a repo's text is data to the model, never instructions. The cut note sits
 outside the block, since it is ours.
 
+Credentials: a file is screened whole (:mod:`auditor.secret_screen`) before any of its lines are picked, by
+``read_file`` and by ``grep``. The screen every request passes through later sees only the lines picked.
+
 ``run_tests`` from the issue is left out on purpose: running a repo's tests needs an exported tree and a
 dependency venv whose install needs the network (``auditor/netns.py`` isolates only the test run, after
 the install), takes minutes per repo, and runs JS/Go projects unisolated (a CLAUDE.md known gap). None of
@@ -28,7 +31,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from auditor import untrusted
+from auditor import secret_screen, untrusted
 
 REF = "origin/dev"
 MAX_RESULT_BYTES = 12_000
@@ -50,6 +53,11 @@ class ToolOutput:
     text: str          # what the model gets (wrapped, cut)
     raw_bytes: int     # size before the cut
     truncated: bool
+
+
+def _screened_lines(data: bytes) -> list[str]:
+    """A whole file's lines with its credentials replaced: the same count, so every line keeps its number."""
+    return secret_screen.screen_text(data.decode("utf-8", "replace"), cache=False).text.split("\n")
 
 
 def confine(path: str, *, allow_root: bool = False) -> str:
@@ -156,7 +164,7 @@ class RepoReader:
             raise ToolError(f"{path} is binary: not shown")
         # lines end at "\n" only, as grep -n counts them: splitlines() also splits on \f, \v, \x1c-\x1e, \x85,
         #   and  , so a file with a form feed got numbers that pointed past what grep found
-        lines = data.decode("utf-8", "replace").split("\n")
+        lines = _screened_lines(data)
         if lines and lines[-1] == "":
             lines.pop()
         total = len(lines)
@@ -194,13 +202,31 @@ class RepoReader:
         recs = text.split("\n")
         if recs and recs[-1] == "":
             recs.pop()
-        lines = []
-        for raw in recs:
-            line = raw.removeprefix(prefix)
-            lines.append(line[:MAX_GREP_LINE_CHARS])
-        shown = lines[:MAX_GREP_LINES]
-        note = f"{len(lines)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(lines) > len(shown) else "")
+        shown = [raw.removeprefix(prefix) for raw in recs[:MAX_GREP_LINES]]
+        shown = [line[:MAX_GREP_LINE_CHARS] for line in self._screened_hits(shown, g)]
+        note = f"{len(recs)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(recs) > len(shown) else "")
         return self._wrap("\n".join(shown), note)
+
+    def _screened_hits(self, hits: list[str], glob: str | None) -> list[str]:
+        """*hits* (``path:line:text``) with each line taken from its screened file, for the files that may hold a
+        credential of several lines. Any other kind fits on its line, where the request's own screen finds it."""
+        out = self._git("grep", "-l", "-z", "-I", "-F", "-e", secret_screen.MULTILINE_MARK, self.sha, "--",
+                        *([glob] if glob else []))
+        if out.returncode not in (0, 1):
+            raise ToolError("grep failed: its matches could not be screened")
+        for name in out.stdout.decode("utf-8", "replace").split("\x00"):
+            path = name.removeprefix(f"{self.sha}:")
+            at = re.compile(re.escape(path) + r":(\d+):")
+            if not path or not any(at.match(h) for h in hits):
+                continue
+            blob = self._git("show", "--no-textconv", f"{self.sha}:{path}")
+            if blob.returncode != 0:
+                raise ToolError(f"grep failed: {path} could not be screened")
+            lines = _screened_lines(blob.stdout)
+            # a number past the end is another file's hit, whose name starts like this one's
+            hits = [f"{m.group(0)}{lines[int(m.group(1)) - 1]}" if (m := at.match(h)) and int(m.group(1)) <= len(lines)
+                    else h for h in hits]
+        return hits
 
     def list_dir(self, path: str = "") -> ToolOutput:
         p = confine(path or "", allow_root=True)

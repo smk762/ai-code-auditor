@@ -1,6 +1,7 @@
 """The hunter tool loop (#210): read-only, confined to the repo's origin/dev, budgeted, recorded. Fakes only."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -183,6 +184,25 @@ def test_grep_cap_is_not_spent_on_separator_fragments(tmp_path):
     out = RepoReader(repo).grep("TARGET|FIRST")
     assert out.text.startswith("2 matching lines\n")
     assert "m.py:2:SECOND TARGET" in out.text
+
+
+KEY_ROWS = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(8)]
+KEY = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *KEY_ROWS, "-----END " + "RSA PRIVATE KEY-----"])
+
+
+def test_a_file_is_screened_before_its_lines_are_picked(tmp_path):
+    files = {"a:1:b/k.pem": KEY + "\n", "conf.py": f'A = 1\nK = """{KEY}"""\nTARGET = "EXAMPLE"\n'}
+    r = RepoReader(make_repo(tmp_path, files))
+    for path in files:
+        for start in range(1, 12):
+            for end in (start, None):
+                with contextlib.suppress(ToolError):  # past the end
+                    assert "fakeKEY" not in r.read_file(path, start, end).text
+    for glob in (None, "conf.py", "*.pem"):
+        out = r.grep("EXAMPLE", glob).text
+        assert "fakeKEY" not in out
+    assert 'conf.py:12:TARGET = "EXAMPLE"' in r.grep("EXAMPLE").text  # its own number, and the rest as it was
+    assert '12: TARGET = "EXAMPLE"' in r.read_file("conf.py", 11, 12).text
 
 
 def test_tool_output_is_cut_and_stays_inside_its_untrusted_block(tmp_path):

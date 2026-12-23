@@ -1203,8 +1203,9 @@ class _Diff:
         first = start or 1
         # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
         # differ", which the model would have read to the end
-        lines = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
-                     self.head, "--", f":(literal){path}").splitlines()
+        diff = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
+                    self.head, "--", f":(literal){path}")
+        lines = secret_screen.screen_text(diff, cache=False).text.splitlines()  # whole, before a part is picked
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):

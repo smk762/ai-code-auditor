@@ -1139,6 +1139,20 @@ def test_a_review_shows_a_change_gitattributes_would_hide(tree: Path, tmp_path: 
     assert "+    return n // size + 1" in json.dumps(provider.bodies[1]["body"]) and len(said) == 1 and not res["is_error"]
 
 
+def test_a_diff_is_screened_before_a_part_of_it_is_picked(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(8)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    (tree / "dev.pem").write_text(f"{key}\nafter = 1\n")
+    _git(tree, "add", "-A")
+    _pr(tree)
+    provider = Provider([_call("read_diff", path="dev.pem", start=n) for n in range(1, 18)],
+                        [_call("read_file", path="dev.pem", start=n) for n in range(1, 12)],
+                        [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    sent = "".join(b["body"] for b in provider.bodies)
+    assert "+after = 1" in sent and "11: after = 1" in sent and "fakeKEY" not in sent
+
+
 def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
                                                                 outside_models_allowed) -> None:
     _pr(tree)

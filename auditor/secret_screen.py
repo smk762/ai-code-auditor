@@ -1,7 +1,8 @@
 """Committed credentials in a scanned repo's text never reach a model: each is replaced in the request, and only there.
 
 Every place that sends scanned-repo text to a provider calls :func:`screen_request` (or :func:`screen_text`) on what
-it is about to send, at the last step before the send (#759 task 1):
+it is about to send, at the last step before the send (#759 task 1). A caller that sends part of a file screens the
+whole file before it cuts (``conductor.hunter_tools``, the fix loop's ``read_diff``, ``agent_pack``'s snippets):
 
 - ``LLMClient.request_params`` and the non-Anthropic branch of ``LLMClient._generate`` (the scan, the diff audit and
   merge refresh, the audit-lane batch queue, the nightly batch prefetch, ``wiki/ask`` for other providers,
@@ -109,7 +110,8 @@ PLUGINS: dict[str, str] = {
 # A private key: its PEM (or PGP / SSH2) block from header to footer, or, when the text stops inside it, the base64
 # lines after the header. The body may be a string literal with escaped newlines. A header with no key body after it
 # (a parser's constant) is not a hit.
-_KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
+MULTILINE_MARK = "PRIVATE KEY"  # in every credential that spans lines: a file without it can be screened line by line
+_KEY_NAME = rf"(?:[A-Z0-9]+ )*{MULTILINE_MARK}(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
 # a line-number gutter: a numbered excerpt's (``   12| ``) or a ``grep -n`` hit's (``path/to/key.pem:12:``)
