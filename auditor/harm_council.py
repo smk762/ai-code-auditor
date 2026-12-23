@@ -315,7 +315,7 @@ def score(output_dir: str | Path | None = None) -> dict[str, Any]:
         for model, a in mine.items():
             _count(members.setdefault(model, _tally()), str(a["label"]), first[cid])
     return {"prompt": PROMPT_VERSION, "seats": SEATS, "labelled": len(first),
-            "waiting": sum(1 for cid in answers if cid not in first), "council": council,
+            "waiting": sum(1 for cid in answers if cid not in first and seated(answers[cid])), "council": council,
             "members": [{"model": m, **t} for m, t in sorted(members.items())]}
 
 
