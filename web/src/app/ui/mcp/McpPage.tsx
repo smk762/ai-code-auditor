@@ -1,9 +1,10 @@
 "use client";
 import { Eye, PenLine } from "lucide-react";
+import { type Column, DataTable } from "@/components/DataTable";
 import { CopyLine } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
 import { StackBar } from "@/components/StackBar";
-import { Badge, Card, FoldCard, Grid, PageHead, Th, Waiting } from "@/components/ui";
+import { Badge, Card, FoldCard, Grid, PageHead, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { plural } from "@/lib/format";
 import { series } from "@/lib/palette";
@@ -16,6 +17,13 @@ const anchor = (t: Tool) => t.name.replace(/_/g, "-");
 const KINDS = [{ key: "read", label: "read-only", color: series(0) }, { key: "write", label: "changes state: needs a token", color: series(1) }];
 const Mark = ({ t }: { t: Tool }) => (t.read_only ? <Eye size={13} aria-hidden="true" /> : <PenLine size={13} aria-hidden="true" />);
 
+const ARGUMENT: Column<Tool["arguments"][number]>[] = [
+  { key: "name", label: "Argument", render: (a) => <code>{a.name}</code> },
+  { key: "type", label: "Type" },
+  { key: "default", label: "Default", info: "What the tool uses when the argument is left out. “required” means it can't be left out.",
+    render: (a) => (a.default === "required" || a.default === "optional" ? a.default : <code>{a.default}</code>) },
+];
+
 function ToolCard({ t }: { t: Tool }) {
   return (
     <section className="tool" id={anchor(t)}>
@@ -24,17 +32,7 @@ function ToolCard({ t }: { t: Tool }) {
       {!!t.arguments.length && (
         <details>
           <summary>{plural(t.arguments.length, "argument")}</summary>
-          <div className="table-wrap"><table>
-          <thead><tr><Th>Argument</Th><Th>Type</Th><Th info="What the tool uses when the argument is left out. “required” means it can't be left out.">Default</Th></tr></thead>
-          <tbody>
-            {t.arguments.map((a) => (
-              <tr key={a.name}>
-                <td><code>{a.name}</code></td><td>{a.type}</td>
-                <td>{a.default === "required" || a.default === "optional" ? a.default : <code>{a.default}</code>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+          <DataTable label={`Arguments of ${t.name}`} columns={ARGUMENT} rows={t.arguments} keyOf={(a) => a.name} />
         </details>
       )}
     </section>

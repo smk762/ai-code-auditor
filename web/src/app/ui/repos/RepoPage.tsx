@@ -2,8 +2,9 @@
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { Crumbs } from "@/components/Crumbs";
+import { DataTable } from "@/components/DataTable";
 import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
-import { Card, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
 import { ago, int, SEVERITIES, words } from "@/lib/format";
@@ -25,6 +26,34 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 
  *  the day before anywhere west of it. It is shown as the day it says. */
 const night = (date: string) => new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 const title = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+
+/** A severity's level, critical highest: what its column sorts by. */
+const level = (s: string) => { const i = (SEVERITIES as readonly string[]).indexOf(s.toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
+
+const PACK: Column<Data["top_packs"][number]>[] = [
+  { key: "severity", label: "Severity", term: "severity", sort: (p) => level(p.severity), render: (p) => <Severity value={p.severity} /> },
+  { key: "title", label: "Pack to do", value: (p) => `${p.title} ${p.path}`, render: (p) => <><a href={packUrl(p.id)}>{p.title}</a><div className="muted mono">{p.path}</div></> },
+  { key: "status", label: "Status", info: "Open, or claimed by an agent already.", value: (p) => words(p.status) },
+];
+const FINDING: Column<Data["top_findings"][number]>[] = [
+  { key: "severity", label: "Severity", term: "severity", sort: (f) => level(f.severity), render: (f) => <Severity value={f.severity} /> },
+  { key: "title", label: "Finding", value: (f) => `${f.title} ${f.path}${f.line ? `:${f.line}` : ""}`,
+    render: (f) => <><a href={findingUrl(f.id)}>{f.title}</a><div className="muted mono">{f.path}{f.line ? `:${f.line}` : ""}</div></> },
+];
+const PR: Column<Data["prs"][number]>[] = [
+  { key: "number", label: "#", render: (p) => <ExtLink href={p.url}>#{p.number}</ExtLink> },
+  { key: "title", label: "Pull request and its next step", value: (p) => `${p.title} ${p.next_action}`,
+    render: (p) => <><AppLink href={prsUrl({ open: p.ref })}>{p.title}</AppLink><div className="muted">{p.next_action}</div></> },
+  { key: "state", label: "State", info: "Ready to merge, blocked, or waiting on something: the pull requests page says on what.",
+    sort: (p) => (p.state === "blocked" ? 0 : p.state === "ready" ? 2 : 1),
+    render: (p) => <span className={`status ${p.state === "blocked" ? "critical" : p.state === "ready" ? "ok" : ""}`}>{p.state}</span> },
+  { key: "idle_days", label: "Idle", num: true, info: "Days since the pull request last changed.", render: (p) => (p.idle_days < 1 ? "<1d" : `${int(Math.round(p.idle_days))}d`) },
+];
+const AUDIT: Column<Data["audits"][number]>[] = [
+  { key: "run_id", label: "Run", render: (a) => <a className="mono" href={runUrl(a.run_id)}>{a.run_id}</a> },
+  { key: "status", label: "Ended", render: (a) => <RunStatus value={a.status} /> },
+  { key: "pipeline", label: "Pipeline", render: (a) => <span className="muted">{a.pipeline} · {ago(a.at)}</span> },
+];
 
 type Run = { run_id: string; started_at: string | null; scanned: boolean; sev: Record<string, number>; total: number };
 const RUN: Column<Run>[] = [
@@ -104,18 +133,7 @@ function Body({ d }: { d: Data }) {
         <Card span={6} title="Packs" term="pack" hint={<>Every pack by status, then the most severe to do · <AppLink href={packsUrl({ repo: r.name })}>all packs</AppLink></>}>
           <StackBar parts={STATUS_PARTS} counts={{ ...workOf(r), resolved: packs.resolved, wontfix: packs.wontfix, obsolete: packs.obsolete }} legend />
           {!d.top_packs.length ? <Empty>No packs to do.</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr><Th term="severity">Severity</Th><Th>Pack to do</Th><Th info="Open, or claimed by an agent already.">Status</Th></tr></thead>
-              <tbody>
-                {d.top_packs.map((p) => (
-                  <tr key={p.id}>
-                    <td><Severity value={p.severity} /></td>
-                    <td><a href={packUrl(p.id)}>{p.title}</a><div className="muted mono">{p.path}</div></td>
-                    <td>{words(p.status)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Packs to do" columns={PACK} rows={d.top_packs} keyOf={(p) => p.id} />
           )}
         </Card>
         <Card span={6} title="Findings" term="finding" hint={run
@@ -123,54 +141,18 @@ function Body({ d }: { d: Data }) {
           : "From the newest finished audit."}>
           {findings && <StackBar parts={SEVERITY_PARTS} counts={findings.by_severity} legend />}
           {!d.top_findings.length ? <Empty>{findings ? "No findings." : "No scan on record."}</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr><Th term="severity">Severity</Th><Th>Finding</Th></tr></thead>
-              <tbody>
-                {d.top_findings.map((f) => (
-                  <tr key={f.id}>
-                    <td><Severity value={f.severity} /></td>
-                    <td><a href={findingUrl(f.id)}>{f.title}</a><div className="muted mono">{f.path}{f.line ? `:${f.line}` : ""}</div></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Most severe findings" columns={FINDING} rows={d.top_findings} keyOf={(f) => String(f.id)} />
           )}
         </Card>
         <Card span={6} title="Open pull requests" hint={<>As of {ago(d.pr_intel_at)} · <AppLink href={prsUrl({ repo: r.name })}>why each is stuck</AppLink></>}>
           {!d.prs.length ? <Empty>{github ? "None open." : "Not read from GitHub yet."}</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr>
-                <Th>#</Th><Th>Pull request and its next step</Th>
-                <Th info="Ready to merge, blocked, or waiting on something: the pull requests page says on what.">State</Th>
-                <Th num info="Days since the pull request last changed.">Idle</Th>
-              </tr></thead>
-              <tbody>
-                {d.prs.slice(0, 10).map((p) => (
-                  <tr key={p.ref}>
-                    <td><ExtLink href={p.url}>#{p.number}</ExtLink></td>
-                    <td><AppLink href={prsUrl({ open: p.ref })}>{p.title}</AppLink><div className="muted">{p.next_action}</div></td>
-                    <td><span className={`status ${p.state === "blocked" ? "critical" : p.state === "ready" ? "ok" : ""}`}>{p.state}</span></td>
-                    <td className="num">{p.idle_days < 1 ? "<1d" : `${int(Math.round(p.idle_days))}d`}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Open pull requests" columns={PR} rows={d.prs.slice(0, 10)} keyOf={(p) => p.ref} />
           )}
           {d.prs.length > 10 && <p className="hint">Showing 10 of {int(d.prs.length)}.</p>}
         </Card>
         <Card span={6} title="Recent audits" hint="Every pipeline, newest first.">
           {!d.audits.length ? <Empty>Never audited.</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr><Th>Run</Th><Th>Ended</Th><Th>Pipeline</Th></tr></thead>
-              <tbody>
-                {d.audits.map((a) => (
-                  <tr key={a.run_id}>
-                    <td><a className="mono" href={runUrl(a.run_id)}>{a.run_id}</a></td>
-                    <td><RunStatus value={a.status} /></td><td className="muted">{a.pipeline} · {ago(a.at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Recent audits" columns={AUDIT} rows={d.audits} keyOf={(a) => a.run_id} />
           )}
         </Card>
         <Card title="State" hint={d.poll_updated_at ? `Dev tips polled ${ago(d.poll_updated_at)}.` : undefined}><RepoFacts r={r} work={false} /></Card>
