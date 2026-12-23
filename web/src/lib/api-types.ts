@@ -1706,9 +1706,11 @@ export interface paths {
         };
         /**
          * Get Harm Candidates Json
-         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
-         *     commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.
-         *     ``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
+         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person
+         *     needs to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and
+         *     diff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The
+         *     subject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and
+         *     labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
          */
         get: operations["get_harm_candidates_json_audit_trust_harm_candidates_json_get"];
         put?: never;
@@ -2820,6 +2822,7 @@ export interface components {
                 [key: string]: number;
             };
             forced_not_counted: components["schemas"]["NotCounted"];
+            handed_over?: components["schemas"]["HandedOver"] | null;
             /** Held */
             held: {
                 [key: string]: number;
@@ -5222,6 +5225,23 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HandedOver */
+        HandedOver: {
+            /** Packs */
+            packs: number;
+            /** Reasons */
+            reasons: {
+                [key: string]: number;
+            };
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** To */
+            to: {
+                [key: string]: number;
+            };
+        };
         /** HandoffMany */
         HandoffMany: {
             /** Ids */
@@ -5266,6 +5286,7 @@ export interface components {
             attribution: string | null;
             /** By */
             by: string | null;
+            context?: components["schemas"]["HarmContext"] | null;
             /** Counts */
             counts: boolean;
             /** Diff */
@@ -5292,6 +5313,51 @@ export interface components {
             subject: string | null;
             /** Tier */
             tier: string | null;
+        };
+        /**
+         * HarmContext
+         * @description ``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
+         *     can't be read.
+         */
+        HarmContext: {
+            /** Later Files */
+            later_files: number;
+            /** Later Packs */
+            later_packs: components["schemas"]["HarmLaterPack"][];
+            /** Message */
+            message: string;
+            /** Named */
+            named: string;
+            /** Packs */
+            packs: components["schemas"]["HarmPack"][];
+            /** Pr Diff */
+            pr_diff: string;
+            /** Pr Files */
+            pr_files: number;
+            /** Pr Title */
+            pr_title: string;
+            /** Shared Files */
+            shared_files: string[];
+        };
+        /** HarmLaterPack */
+        HarmLaterPack: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+        };
+        /** HarmPack */
+        HarmPack: {
+            /** Came Back */
+            came_back: string;
+            /** Id */
+            id: string;
+            /** Later */
+            later: string;
+            /** Later In Commit */
+            later_in_commit: boolean;
+            /** Title */
+            title: string;
         };
         /** HarmQueue */
         HarmQueue: {

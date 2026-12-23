@@ -1,10 +1,11 @@
 "use client";
 import "./timers.css";
 import { AppLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, Grid, InfoTip, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
-import { ago, duration, int } from "@/lib/format";
+import { ago, duration, int, spanSeconds } from "@/lib/format";
 import { olderThan } from "../night/age";
 import { Down } from "./Down";
 import { StandingAgents } from "./StandingAgents";
@@ -33,7 +34,7 @@ function Headline({ data }: { data: Snapshot }) {
 }
 
 function LastRun({ u }: { u: Unit }) {
-  const r = u.runs.find((x) => x.result !== "running");
+  const r = lastRun(u);
   if (r) return <><Result value={r.result} /> {ago(r.ended_at || r.started_at)}<div className="muted">{took(r.duration_s)}</div></>;
   if (u.last_start) return <><span className={`status ${u.result === "success" ? "ok" : "critical"}`}>{u.result || "—"}</span> {ago(u.last_exit || u.last_start)}<div className="muted">not in the journal</div></>;
   return <span className="muted">never</span>;
@@ -81,20 +82,35 @@ const Strip = ({ u }: { u: Unit }) => (
   </>
 );
 
-function Row({ u, panel }: { u: Unit; panel: ListPanel }) {
-  const [label, tone] = HEALTH[u.health];
-  return (
-    <tr {...rowProps(panel, u.unit)}>
-      <td><span className={`status ${tone}`}>{label}</span>{u.paused ? <div className="muted">{u.paused}</div> : !u.enabled && <div className="muted">not enabled</div>}</td>
-      <td className="job-name"><RowLink panel={panel} id={u.unit}>{shortName(u.unit)}</RowLink><div className="muted">{u.description}</div></td>
-      <td><LastRun u={u} /></td>
-      <td title={when(u.next_run)}>{untilRun(u.next_run)}</td>
-      <td><Stats u={u} /></td>
-      <td><Strip u={u} /><Took u={u} /></td>
-      <td><Schedule u={u} /></td>
-    </tr>
-  );
-}
+const lastRun = (u: Unit) => u.runs.find((x) => x.result !== "running");
+const BAD: Unit["health"][] = ["ok", "paused", "running", "warn", "fail"];
+/** The jobs' columns. Health sorts by how bad it is, the last run by when it was, and the runs by how many failed. */
+const jobColumns = (panel: ListPanel, days: number): Column<Unit>[] => [
+  { key: "health", label: "Health", term: "job_health", value: (u) => HEALTH[u.health][0], sort: (u) => BAD.indexOf(u.health), render: (u) => {
+    const [label, tone] = HEALTH[u.health];
+    return <><span className={`status ${tone}`}>{label}</span>{u.paused ? <div className="muted">{u.paused}</div> : !u.enabled && <div className="muted">not enabled</div>}</>;
+  } },
+  { key: "unit", label: "Job", className: "job-name", value: (u) => `${shortName(u.unit)} ${u.description}`,
+    render: (u) => <><RowLink panel={panel} id={u.unit}>{shortName(u.unit)}</RowLink><div className="muted">{u.description}</div></> },
+  { key: "last", label: "Last run", info: "The newest finished run in the journal, the host's log of what each job did.",
+    value: (u) => lastRun(u)?.result ?? (u.last_start ? u.result : null),
+    sort: (u) => { const r = lastRun(u); return r ? r.ended_at || r.started_at : u.last_exit || u.last_start || null; },
+    render: (u) => <LastRun u={u} /> },
+  { key: "next_run", label: "Next", render: (u) => <span title={when(u.next_run)}>{untilRun(u.next_run)}</span> },
+  { key: "stats", label: "Results", info: "One line from the job's own report, where it writes one.", value: (u) => u.stats.summary, render: (u) => <Stats u={u} /> },
+  { key: "runs", label: "Runs", info: `One square per run in the last ${int(days)} days, and a line of how long the runs took: the dashed line is what the job usually takes.`,
+    value: (u) => u.runs.length, sort: (u) => u.counts.failed, render: (u) => <><Strip u={u} /><Took u={u} /></> },
+  { key: "schedule", label: "Schedule", info: "When the job starts, in the host's own time. The grey line is the timer as systemd writes it: weekday, then year-month-day, then the time, with * for every one. A job with no timer says which job starts it.",
+    value: (u) => (u.schedule ? [readSchedule(u.schedule), u.schedule].filter(Boolean).join(" ") : u.started_by ? `by ${shortName(u.started_by)}` : null), render: (u) => <Schedule u={u} /> },
+];
+
+type Run = Unit["runs"][number];
+const RUN: Column<Run>[] = [
+  { key: "started_at", label: "Started", render: (r) => when(r.started_at) },
+  { key: "result", label: "Result", render: (r) => <><Result value={r.result} />{r.detail && <span className="muted"> {r.detail}</span>}</> },
+  { key: "duration_s", label: "Took", num: true, render: (r) => took(r.duration_s) },
+  { key: "cpu", label: "CPU", num: true, sort: (r) => spanSeconds(r.cpu) },
+];
 
 function JobDetail({ u, days }: { u: Unit; days: number }) {
   const [label, tone] = HEALTH[u.health];
@@ -113,12 +129,7 @@ function JobDetail({ u, days }: { u: Unit; days: number }) {
           <dt>Results</dt><dd><Stats u={u} /></dd>
         </dl>
         {!u.runs.length ? <Empty>No runs in the journal in the last {int(days)} days.</Empty> : (
-          <div className="table-wrap"><table>
-            <thead><tr><th>Started</th><th>Result</th><th className="num">Took</th><th className="num">CPU</th></tr></thead>
-            <tbody>{u.runs.map((r) => (
-              <tr key={r.started_at}><td>{when(r.started_at)}</td><td><Result value={r.result} />{r.detail && <span className="muted"> {r.detail}</span>}</td><td className="num">{took(r.duration_s)}</td><td className="num">{r.cpu || "—"}</td></tr>
-            ))}</tbody>
-          </table></div>
+          <DataTable label="Runs" columns={RUN} rows={u.runs} keyOf={(r) => r.started_at} />
         )}
       </Card>
     </div>
@@ -141,15 +152,7 @@ export function TimersPage() {
             <Card title="Jobs" hint="Problems first, then by next run. Open a job for its runs.">
               <div className="legend">{["success", "failed", "skipped", "running", "unknown"].map((r) => <span key={r}><span className={`run ${r}`} />{r}</span>)}</div>
               {!data.units.length ? <Empty>The snapshot lists no jobs.</Empty> : (
-                <div className="table-wrap"><table className="rows">
-                  <thead><tr>
-                    <Th term="job_health">Health</Th><Th>Job</Th><Th info="The newest finished run in the journal, the host's log of what each job did.">Last run</Th><Th>Next</Th>
-                    <Th info="One line from the job's own report, where it writes one.">Results</Th>
-                    <Th info={`One square per run in the last ${int(data.run_days)} days, and a line of how long the runs took: the dashed line is what the job usually takes.`}>Runs</Th>
-                    <Th info="When the job starts, in the host's own time. The grey line is the timer as systemd writes it: weekday, then year-month-day, then the time, with * for every one. A job with no timer says which job starts it.">Schedule</Th>
-                  </tr></thead>
-                  <tbody>{data.units.map((u) => <Row key={u.unit} u={u} panel={panel} />)}</tbody>
-                </table></div>
+                <DataTable tableClass="rows" label="Timers" columns={jobColumns(panel, data.run_days)} rows={data.units} keyOf={(u) => u.unit} row={(u) => rowProps(panel, u.unit)} order={panel.order} />
               )}
             </Card>
           </Grid>

@@ -1521,6 +1521,16 @@
           "forced_not_counted": {
             "$ref": "#/components/schemas/NotCounted"
           },
+          "handed_over": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandedOver"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "held": {
             "additionalProperties": {
               "type": "integer"
@@ -9322,6 +9332,46 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HandedOver": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Reasons",
+            "type": "object"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "to": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "To",
+            "type": "object"
+          }
+        },
+        "required": [
+          "packs",
+          "sessions",
+          "resolved",
+          "to",
+          "reasons"
+        ],
+        "title": "HandedOver",
+        "type": "object"
+      },
       "HandoffMany": {
         "additionalProperties": false,
         "properties": {
@@ -9475,6 +9525,16 @@
             ],
             "title": "By"
           },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HarmContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "counts": {
             "title": "Counts",
             "type": "boolean"
@@ -9624,6 +9684,123 @@
           "labelled_at"
         ],
         "title": "HarmCandidate",
+        "type": "object"
+      },
+      "HarmContext": {
+        "additionalProperties": false,
+        "description": "``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it\ncan't be read.",
+        "properties": {
+          "later_files": {
+            "title": "Later Files",
+            "type": "integer"
+          },
+          "later_packs": {
+            "items": {
+              "$ref": "#/components/schemas/HarmLaterPack"
+            },
+            "title": "Later Packs",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "named": {
+            "title": "Named",
+            "type": "string"
+          },
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/HarmPack"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "pr_diff": {
+            "title": "Pr Diff",
+            "type": "string"
+          },
+          "pr_files": {
+            "title": "Pr Files",
+            "type": "integer"
+          },
+          "pr_title": {
+            "title": "Pr Title",
+            "type": "string"
+          },
+          "shared_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pr_title",
+          "named",
+          "message",
+          "packs",
+          "later_packs",
+          "shared_files",
+          "pr_files",
+          "later_files",
+          "pr_diff"
+        ],
+        "title": "HarmContext",
+        "type": "object"
+      },
+      "HarmLaterPack": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "HarmLaterPack",
+        "type": "object"
+      },
+      "HarmPack": {
+        "additionalProperties": false,
+        "properties": {
+          "came_back": {
+            "title": "Came Back",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "later": {
+            "title": "Later",
+            "type": "string"
+          },
+          "later_in_commit": {
+            "title": "Later In Commit",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "came_back",
+          "later",
+          "later_in_commit"
+        ],
+        "title": "HarmPack",
         "type": "object"
       },
       "HarmQueue": {
@@ -34364,7 +34541,7 @@
     },
     "/audit/trust/harm-candidates.json": {
       "get": {
-        "description": "Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later\ncommit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.\n``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.",
+        "description": "Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person\nneeds to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and\ndiff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The\nsubject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and\nlabels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.",
         "operationId": "get_harm_candidates_json_audit_trust_harm_candidates_json_get",
         "parameters": [
           {

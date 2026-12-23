@@ -1,4 +1,5 @@
 "use client";
+import { type Column, useTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
 import { Pager } from "@/components/Pager";
 import { StackBar } from "@/components/StackBar";
@@ -20,6 +21,14 @@ function CameBack({ evidence }: { evidence: string }) {
   return pack ? <a href={packUrl(pack)}>{text}</a> : <>{text}</>;
 }
 
+type Came = Activity["recurrences"][number];
+const KIND: Column<Came> = { key: "kind", label: "Kind" };
+const REPO: Column<Came> = { key: "repo", label: "Repo" };
+const PACK: Column<Came> = { key: "title", label: "Resolved pack", value: (e) => [e.title, e.path, e.resolve_note].filter(Boolean).join("\n"), sort: (e) => e.title };
+const BACK: Column<Came> = { key: "evidence", label: "Came back as", value: (e) => cameBackAs(e.evidence).text };
+const RESOLVED: Column<Came> = { key: "resolved_at", label: "Resolved" };
+const COLUMNS = [KIND, REPO, PACK, BACK, RESOLVED];
+
 const tally = (of: readonly string[]) => of.reduce<Record<string, number>>((a, k) => ({ ...a, [k]: (a[k] ?? 0) + 1 }), {});
 
 /** The packs that came back by kind and by repo, so the list below is read against its shape. Drawn only when the
@@ -38,7 +47,11 @@ function Summary({ rows }: { rows: Activity["recurrences"] }) {
 }
 
 export function Recurrences({ of: d, error, offset, go }: { of: Activity; error: string; offset: number; go: (o: number) => void }) {
-  const rows = d.recurrences.slice(offset, offset + LIMIT);
+  // sorted and filtered across the whole list, then cut into pages
+  // a new sort or word starts at the first page again, where its first rows are
+  const { shown, head, tools, none } = useTable(COLUMNS, d.recurrences, { label: "Packs that came back", changed: () => { if (offset) go(0); } });
+  const at = offset < shown.length ? offset : 0; // an offset past the end (an old link, a shorter list): the first page
+  const rows = shown.slice(at, at + LIMIT);
   return (
     <Card title="Packs that came back" term="recurrence" hint={<>
       Resolved packs whose issue came back. Matching is by file and title wording, so some pairs are two different issues in one file.
@@ -46,11 +59,12 @@ export function Recurrences({ of: d, error, offset, go }: { of: Activity; error:
     </>}>
       <StaleNote error={error} />
       {!!d.recurrences.length && d.recurrences.length >= d.recurrences_total && <Summary rows={d.recurrences} />}
+      {tools}
       <div className="table-wrap" id="recur">
         <table>
           <thead><tr>
-            <Th info="Regressed: a fix that didn't hold. Reverted: the fix was itself reverted, and the issue was reported again after that. Disputed: the pack was closed without a patch as already handled and the scanner still reports it, or the re-report was itself closed wontfix.">Kind</Th>
-            <Th>Repo</Th><Th>Resolved pack</Th><Th term="came_back">Came back as</Th><Th>Resolved</Th>
+            <Th sort={head(KIND)} info="Regressed: a fix that didn't hold. Reverted: the fix was itself reverted, and the issue was reported again after that. Disputed: the pack was closed without a patch as already handled and the scanner still reports it, or the re-report was itself closed wontfix.">Kind</Th>
+            <Th sort={head(REPO)}>Repo</Th><Th sort={head(PACK)}>Resolved pack</Th><Th term="came_back" sort={head(BACK)}>Came back as</Th><Th sort={head(RESOLVED)}>Resolved</Th>
           </tr></thead>
           <tbody>
             {rows.map((e, i) => (
@@ -62,11 +76,11 @@ export function Recurrences({ of: d, error, offset, go }: { of: Activity; error:
                 <td><span className="nowrap" title={e.resolved_at}>{ago(e.resolved_at)}</span></td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={5} className="muted">No resolved pack has come back.</td></tr>}
+            {!rows.length && <tr><td colSpan={5} className="muted">{none ?? "No resolved pack has come back."}</td></tr>}
           </tbody>
         </table>
       </div>
-      <Pager offset={offset} limit={LIMIT} total={d.recurrences.length} go={go} />
+      <Pager offset={at} limit={LIMIT} total={shown.length} go={go} />
     </Card>
   );
 }

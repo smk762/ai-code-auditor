@@ -899,6 +899,14 @@ class NotCounted(Shape):
     sessions: int
 
 
+class HandedOver(Shape):
+    packs: int
+    sessions: int
+    resolved: int
+    to: dict[str, int]
+    reasons: dict[str, int]
+
+
 class SkippedPacks(Shape):
     runs: int
     events: int
@@ -955,6 +963,7 @@ class ArmReport(Shape):
     attempted: int
     sessions: int
     forced_not_counted: NotCounted
+    handed_over: HandedOver | None = None  # None: a report stored before hand-overs
     resolved: int
     resolve_rate: float | None
     resolve_interval: list[float] | None

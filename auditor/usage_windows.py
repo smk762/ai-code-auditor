@@ -31,7 +31,8 @@ A reading is dropped a day after its window reset (it can't be compared with any
   :data:`STALE_AFTER_S` for its source) or a reset since the reading. ``at_so_far_rate`` is the check on it: the same
   reading carried on at the ``so_far`` rate instead, and whether that gives the same verdict. None when that rate is.
 - ``verdict``: ``spare`` (projected to reset at or under :data:`SPARE_BELOW_PCT`), ``running_out`` (projected to
-  reach 100% before the reset), ``on_track`` between them, ``spent`` at 100% already; None without a projection.
+  reach 100% before the reset, or already there), ``on_track`` between them, ``spent`` at 100% already when nothing
+  can be projected; None without a projection.
   Spare capacity is information, not a fault: nothing here raises an alert.
 
 Not here yet: an estimate between a person's readings from the ledger's usage, and the monthly caps (the Budget
@@ -274,8 +275,11 @@ def _recent(chain: list[tuple[Reading, float]], length: float | None) -> tuple[d
 
 def _carry(last: Reading, used: float, rate: float, resets_at: float) -> tuple[float, float | None, str]:
     """*rate* carried from the last reading to the reset: the use at the reset, when it runs out if that comes first,
-    and the verdict."""
+    and the verdict. Already at or over 100% ran out at the reading, even if the rate has since stopped."""
     projected = used + rate * (resets_at - last.at) / HOUR
+    if used >= 100:
+        # Clamp to the reading: a stopped rate must not say on_track, and a positive rate must not date it earlier.
+        return projected, last.at, "running_out"
     if rate > 0 and projected >= 100:
         return projected, last.at + (100 - used) / rate * HOUR, "running_out"
     return projected, None, "spare" if projected <= SPARE_BELOW_PCT else "on_track"
@@ -329,7 +333,9 @@ def _row(key: tuple[str, str, str], readings: list[Reading], now: float) -> dict
                          "reason": None if ok else "the reset time and the window's length don't place its start"}
     row["recent"], why = _recent(_current([(r, r.used_pct) for r in readings if r.used_pct is not None]), length)
 
-    if last.used_pct >= 100:
+    # Already used up, but a forecast still has to say when. Carrying it (including a stopped rate) is what reports
+    # running_out at the reading; without that, a full window that can be projected never gets a run-out time.
+    if last.used_pct >= 100 and (row["stale"] or last.resets_at is None or why):
         row["verdict"] = "spent"
         return without("spent")
     if row["stale"]:

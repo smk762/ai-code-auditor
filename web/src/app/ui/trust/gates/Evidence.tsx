@@ -119,7 +119,8 @@ function Runtime({ of: r }: { of: Report["runtime"] }) {
           <h3>By repo</h3>
           <Bars rows={repos.map(([k, n]) => ({ key: k, label: k, value: n, token: series(0), amount: int(n) }))} />
         </div>
-        <DataTable id="runtime" columns={RUNTIME} rows={r.items} keyOf={(i) => i.pack_id} empty="none" />
+        {/* one cell of the grid: a long table brings its filter box with it, which would take a cell of its own */}
+        <div><DataTable id="runtime" columns={RUNTIME} rows={r.items} keyOf={(i) => i.pack_id} empty="none" /></div>
       </div>
     </Card>
   );

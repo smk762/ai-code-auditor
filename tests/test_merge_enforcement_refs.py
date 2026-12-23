@@ -62,3 +62,21 @@ def test_double_star_ruleset_covers_nested_refs(monkeypatch) -> None:
     assert merge_enforcement.ref_matches("refs/tags/v?", "refs/tags/v1")
     assert not merge_enforcement.ref_matches("refs/tags/v?", "refs/tags/v1/2")
     assert merge_enforcement.ref_matches("~ALL", "refs/heads/feature/x")
+
+
+def test_github_read_hub_refuses_oversized_response(monkeypatch) -> None:
+    import io
+
+    from auditor import http_open
+
+    class _OversizedResp(io.BytesIO):
+        status = 200
+        headers = {"content-length": str(10 * 1024 * 1024)}
+
+    monkeypatch.setattr(
+        http_open,
+        "urlopen",
+        lambda *a, **k: _OversizedResp(b"[]"),
+    )
+    hub = merge_enforcement.GitHubReadHub(token="t")
+    assert hub.get("/repos/o/d/rulesets") == (0, {})

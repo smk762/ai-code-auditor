@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import safe_join
+from argus_cortex.fs import PathRefused, safe_join
 
 from auditor.contracts import Finding
 
@@ -62,8 +62,12 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
     run_rc: int | None = None
     # Outputs of an earlier run must not stand in for this one, whether it fails or the
     # script is missing.
+    resolved_out = output_dir.resolve()
     for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt"):
-        safe_join(output_dir, name, label="scanner output").unlink(missing_ok=True)
+        target = safe_join(resolved_out, name, label="scanner output")
+        if target != resolved_out / name:
+            raise PathRefused("scanner output: is a symlink")
+        target.unlink(missing_ok=True)
     if script.exists():
         log_path = output_dir / "run-scanners.log"
         try:

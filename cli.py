@@ -851,7 +851,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run. To "
+                         "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
                          "(its running sessions finish first)")
     pl.add_argument("--limit", type=int, default=None,
@@ -1631,9 +1631,11 @@ def _run_pack_loop(args, out: str) -> None:
         args.budget_usd = night["anthropic"]
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
+        hand_over_room = limits.hand_over_packs_per_severity()
         provider_budgets = dict(night)  # anthropic: run takes budget_usd for it
     else:
         per_severity = None
+        hand_over_room = 0
         provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
     if getattr(args, "claude_only", False):
@@ -1671,6 +1673,7 @@ def _run_pack_loop(args, out: str) -> None:
     # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
     with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
+                            hand_over_room=hand_over_room,
                             # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,

@@ -56,10 +56,19 @@ def test_failures_survive_many_skips(run) -> None:
 
 
 def test_output_with_no_summary_is_unknown_not_zero() -> None:
-    assert validator.pytest_counts("Traceback …") == {} and validator.merge_counts([{}, {}]) == {}
+    assert validator.pytest_counts("Traceback …") == {}
+    assert validator.merge_counts([]) == {}  # no runs: a true empty result, not unknown
     one = validator.pytest_counts("2 passed, 1 skipped in 0.10s")
     assert validator.merge_counts([one, {}])["partial"] is True
     assert validator.merge_counts([one, one])["passed"] == 4
+
+
+def test_all_unknown_runs_are_partial_not_an_empty_record() -> None:
+    """Every pytest run lacked a summary. That is not the clean {} of no runs, which reads as zero tests."""
+    got = validator.merge_counts([{}, {}])
+    assert got.get("partial") is True
+    assert got["passed"] == got["failed"] == got["skipped"] == got["errors"] == 0
+    assert got["skip_reasons"] == {} and got["skipped_files"] == {}
 
 
 PACKS = [({"kind": "architecture"}, ["a.py"], "tests"), ({"kind": "architecture"}, ["tests/test_a.py"], "test_only"),
