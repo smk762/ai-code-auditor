@@ -1317,19 +1317,6 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
 
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
-# what str.splitlines or a reader takes for a line's end and git doesn't
-_LINE_BREAKS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
-
-
-def _pieces(line: str) -> list[str]:
-    """A diff line as a reader sees it, one piece a line when it holds other line breaks. Each piece after the first
-    carries the line's own mark and a space: without the mark it would stand as text the PR hadn't changed, and the
-    break written out as text (``\\x0c``) would join the word after it, which the credential screen then misses."""
-    first, *rest = _LINE_BREAKS.split(line.removesuffix("\r"))
-    mark = line[:1] if line[:1] in ("+", "-") else " "
-    return [first, *(f"{mark} {piece}" for piece in rest)]
-
-
 class ReviewDiff:
     """What the PR changes, a file at a time, and how far the model has read each."""
 
@@ -1341,21 +1328,7 @@ class ReviewDiff:
         names = _git(worktree, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", self.base,
                      self.head)
         self.files = [f for f in names.split("\0") if f]
-        self._lines: dict[str, list[str]] = {}  # file → its diff as shown: it is read a page at a time
         self.left = {f: 1 for f in self.files}  # file → the first line of its diff not shown yet
-
-    def _diff(self, path: str) -> list[str]:
-        # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
-        # differ", which the model would have read to the end
-        # exclude: a file that became a directory, or the reverse, would bring the diffs of the files under it, which
-        # are read under their own paths. Only what is under it: naming the path itself would leave a submodule out
-        under = re.sub(r"([*?\[\]\\])", r"\\\1", path)
-        diff = _git(self.root, "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                    "--submodule=short", "--ignore-submodules=none", self.base, self.head, "--", f":(literal){path}",
-                    f":(exclude,glob){under}/**").removesuffix("\n")
-        # screened before it is split: the pieces of a line are further apart than the line was
-        return [piece for line in secret_screen.redact(diff, where="read_diff").split("\n")
-                for piece in _pieces(line)] if diff else []
 
     def read(self, path: str, start: Any = None) -> str:
         if path not in self.files:
@@ -1363,9 +1336,14 @@ class ReviewDiff:
         if start is not None and (not isinstance(start, int) or isinstance(start, bool) or start < 1):
             raise ToolError("start must be a line number from 1")
         first = start or 1
-        if path not in self._lines:
-            self._lines[path] = self._diff(path)
-        lines = self._lines[path]
+        # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
+        # differ", which the model would have read to the end
+        # exclude: a file that became a directory, or the reverse, would bring the diffs of the files under it, which
+        # are read under their own paths. Only what is under it: naming the path itself would leave a submodule out
+        under = re.sub(r"([*?\[\]\\])", r"\\\1", path)
+        lines = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short",
+                     "--ignore-submodules=none", self.base, self.head, "--", f":(literal){path}",
+                     f":(exclude,glob){under}/**").splitlines()
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):
