@@ -177,6 +177,24 @@ def _mirror(tmp_path: Path) -> Mirror:
     return Mirror("argus-studio", "smk762/argus-studio", root)
 
 
+def test_a_run_steps_script_is_joined_to_its_working_directory_whatever_it_starts_with() -> None:
+    """A run step's path is relative to its working directory: ``scripts/x`` under ``scripts`` is ``scripts/scripts/x``."""
+    wf = parse_workflow(NIGHTLY.replace("""\
+  leaks:
+    defaults:
+      run:
+        working-directory: frontend
+""", """\
+  leaks:
+    defaults:
+      run:
+        working-directory: scripts
+"""), "bombadil-nightly.yml")
+    assert wf is not None
+    assert wf.leak_script == "scripts/scripts/check-leaks.mjs"
+    assert wf.spec == "frontend/bombadil/spec.ts"  # an action input that names the working directory stays rooted
+
+
 @pytest.fixture
 def quiet(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
