@@ -311,6 +311,39 @@ def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_pat
     assert reviewed["pack"]["status"] == "resolved", reviewed["pack"]
 
 
+@pytest.mark.parametrize("bar", ["1", "0"])
+def test_endpoint_a_re_landed_revert_clears_no_readiness_labels_until_a_person_reviews(mono, tmp_path, monkeypatch,
+                                                                                      bar: str) -> None:
+    """A readiness pack stays in_progress whatever the bar says, so its hold has to show in readiness_on_patch."""
+    from auditor import readiness_shown
+    from auditor.agent_pack import write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+    from tests.test_evidence import pr_diff
+
+    monkeypatch.setenv("AI_AUDIT_EVIDENCE_BAR", bar)
+    write_pack(build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40),
+               mono["out"])
+    pid, repo, now = pack_id("mono", "branch_rules"), tmp_path / "mono", time.time()
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 2 * DAY)
+    (repo / "svc/app/extra.py").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Revert \"extras\"", when=now - DAY)
+    diff = pr_diff(repo, FIX + NEW_TEST + f"--- /dev/null\n+++ b/svc/app/extra.py\n@@ -0,0 +1,{len(EXTRA)} @@\n"
+                   + "".join(f"+{line}\n" for line in EXTRA)
+                   + "--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n@@ -0,0 +1,3 @@\n+name: Branch rules\n"
+                     "+on: [push]\n+jobs: {}\n")
+
+    held = _post(patch=diff, pack_id=pid)
+    assert held["passed"] and held["pack"]["readiness_on_patch"]["status"] == "unknown", held["pack"]
+    assert held["pack"]["readiness_on_patch"]["why"].startswith("re-lands ")
+    assert not readiness_shown.shown(mono["out"], "mono", diff)
+
+    reviewed = _post(patch=diff, pack_id=pid,
+                     reland_reviewed="a person checked the extras against the revert's reason; it no longer applies")
+    assert reviewed["pack"]["readiness_on_patch"]["status"] == "pass", reviewed["pack"]
+    assert readiness_shown.shown(mono["out"], "mono", diff) == {pid}
+
+
 def test_lines_after_a_files_hunks_are_not_its_content():
     # pack-ai-code-auditor-1fea89c4bb: format-patch output has a "-- " signature after the last hunk and, in a
     # series, the next commit's message, whose "- bullet" lines were taken for lines the last file deleted

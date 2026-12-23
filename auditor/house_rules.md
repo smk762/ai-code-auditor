@@ -106,10 +106,13 @@ run the tests) and nothing else is wrong, don't retry it by hand or wait on it. 
 so in its body, and set the packs back to `open` with `blocked_by_env` feedback. Every draft's body starts with a
 line naming why it is one: `Draft: evidence`, `Draft: sensitive`, `Draft: blocked` (it waits on another PR or a
 person's decision), or several, as in `Draft: evidence, sensitive`. Registering the PR labels it
-`needs-evidence` with the reason (§8). Each night `ai-audit awaiting-evidence` re-validates the PRs whose
-reason a re-run can clear. On a pass it removes the evidence labels, and the nightly label sweep does the same
-for a PR proven some other way. A test that fails, or 3 timeouts on the same commit, adds `needs-human` and keeps
-`needs-evidence`, so the PR shows both. Code marks a proven draft ready only when its line says
+`needs-evidence` with the reason (§8). Each night the sweeper (`ai-audit awaiting-evidence`) re-validates every
+PR with that label, one held by a `touches-*` label too. On a pass it removes the evidence labels, and the nightly label sweep does the same
+for a PR proven some other way. When it can't (a pack no test proves, a test that fails, 3 timeouts on the
+same commit), it adds `sweeper-unblock-failed` and keeps `needs-evidence`. It adds `needs-human` too, unless the only
+thing missing is proof (`test-missing`: write the test) or a person put `hold-lifted` on. Push a fix and it tries the
+new commit the next night. A readiness pack counts as proven here when its check passes on the PR's files
+(`readiness_on_patch` in the `validate_patch` answer); the pack itself resolves once the check passes on `dev`. Code marks a proven draft ready only when its line says
 `Draft: evidence` and nothing else, and no `needs-human` is on it. Any other draft, or one with no line, stays a
 draft until you or a person mark it ready.
 
@@ -281,6 +284,7 @@ Each primary label comes with at least one label that says why.
 | `test-timeout` | A `validate_patch` test run timed out; the nightly re-validation retries it |
 | `test-failing` | `validate_patch` ran the tests and one failed |
 | `evidence-stale` | No `validate_patch` run on this exact diff: never run, or the PR changed since |
+| `sweeper-unblock-failed` | The nightly sweeper tried to clear `needs-evidence` on this head and couldn't |
 
 Sensitive matching errs toward false positives: a label on a PR that didn't need it costs a person a look,
 while a sensitive PR without one can merge unread.
