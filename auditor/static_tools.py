@@ -190,8 +190,9 @@ def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) 
 def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
     """Whether a semgrep *path* is a file this named scan was asked to read.
 
-    Absolute and root-relative spellings of one file match. A blank path, or a relative path when there is
-    no *root* to place it against absolute targets, is kept: more findings, never fewer."""
+    Absolute and root-relative spellings of one file match. A blank path is kept. With no *root*, a path
+    that cannot be placed against a target of the other kind — a relative path against absolute targets, or
+    an absolute path against relative targets — is kept: more findings, never fewer."""
     if not path:
         return True
     wanted = {os.path.normpath(p) for p in file_paths}
@@ -199,7 +200,9 @@ def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
     if norm in wanted:
         return True
     if not root:
-        return not os.path.isabs(path)
+        # Same-kind spellings were compared above. Different kinds cannot be joined without a root.
+        path_abs = os.path.isabs(path)
+        return any(os.path.isabs(p) != path_abs for p in file_paths)
     base = os.path.abspath(root)
 
     def placed(p: str) -> str:
