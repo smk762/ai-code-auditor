@@ -214,6 +214,28 @@ def test_a_model_that_is_out_passes_its_task_on_and_the_record_says_so(monkeypat
     assert max(turns) - min(turns) <= 1, turns
 
 
+def test_what_a_model_spent_before_it_went_out_is_in_the_pass_cost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The run another model's run replaced was paid for: the pass's cost and its finds per dollar count it."""
+    _env(monkeypatch, tmp_path, _repos(tmp_path, *"abcdef"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+    asked: list[str] = []
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        asked.append(model)
+        went_out = len(asked) == 1  # whichever model the first task was dealt to
+        r = WorkerResult(task_id=task.id, status="FAILED" if went_out else "COMPLETED", summary="s", findings=[] if went_out
+                         else [{"file": "b.py", "line": 5, "title": f"t {model}", "severity": "LOW"}])
+        r.trace = {"cost_usd": 0.25, "model": model, "effort": effort, **({"out": "exhausted"} if went_out else {})}
+        return r
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    w = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    assert asked.count(asked[0]) == 1 and set(w["statuses"].values()) == {"COMPLETED"}
+    assert w["cost_usd"] == pytest.approx(0.25 * len(asked)) and len(asked) == 7
+    assert w["new_per_usd"] == pytest.approx(round(w["new"] / (0.25 * 7), 2))
+    assert all(d["cost_usd"] == 0.25 for d in w["deals"]), "a deal's cost stays its own model's"
+
+
 def test_with_no_model_left_a_hunt_fails_and_keeps_its_place(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     asked: list[tuple[str, str]] = []
     w, = _weeks(monkeypatch, tmp_path, list("ab"), 1, out=dict.fromkeys(MIX, "exhausted"), asked=asked)

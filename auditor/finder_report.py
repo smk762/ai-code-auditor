@@ -264,6 +264,7 @@ def read_costs(units: Iterable[Unit], start: float, end: float) -> dict[str, flo
     Returns the lane's whole spend in [start, end) by what it went on; only ``own`` is in the models' numbers."""
     from auditor.spend_ledger import get_ledger
 
+    units = list(units)  # read twice below: a generator would leave ``again`` empty
     by_key = {k: u for u in units for k in u.keys}
     again = {k for u in units for k in u.again}
     spend = dict.fromkeys(("own", "taken_on", "closed_repos", "reviewed_again", "not_matched"), 0.0)
@@ -346,8 +347,10 @@ def _factors(units: Sequence[Unit]) -> dict[str, Callable[[Unit], Any]]:
 def balance(mine: Sequence[Unit], everyone: Sequence[Unit], factors: dict[str, Callable[[Unit], Any]]) -> dict[str, Any]:
     """Per factor, the group whose share in *mine* is furthest from its share in *everyone*, as a standardised
     difference; ``off`` when that is over :data:`IMBALANCE` and further than chance explains (1%, over the factor's
-    groups)."""
-    out = {}
+    groups). Nothing to compare (either side empty) is no difference."""
+    out: dict[str, Any] = {}
+    if not mine or not everyone:
+        return {name: {"difference": 0.0, "group": "", "off": False} for name in factors}
     for name, group in factors.items():
         a, b = Counter(map(group, mine)), Counter(map(group, everyone))
         z = statistics.NormalDist().inv_cdf(1 - 0.005 / len(b))
