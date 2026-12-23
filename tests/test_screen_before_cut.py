@@ -115,9 +115,12 @@ def test_a_tokens_end_is_where_trying_every_cut_finds_it() -> None:
     pieces = [head, _b64('{"alg":"HS256"}'), base64.b64encode('{"b":"ÿþ?>~~ÿ"}'.encode()).decode(), _b64("{}  "), "eyJ",
               _b64("12"), "abc", "ab", "a", "", "=", "==", "/", "+", "-", "path", "AAAA", "ICAg"]
     found = 0
+    # a second token that starts in the part where the first one ends
+    texts = [f"{head}.{head}.ab=/{head}.{head}.c2ln", f"{head}.e30.IA/{_b64('{"alg":"HS256"}')}==.bnVsbA"]
     for _ in range(20_000):
         text = head if rng.random() < 0.6 else ""
-        text += "".join(rng.choice([".", ".", "", "/", "+", "=", " "]) + rng.choice(pieces) for _ in range(rng.randint(1, 12)))
+        texts.append(text + "".join(rng.choice([".", ".", "", "/", "+", "=", " "]) + rng.choice(pieces) for _ in range(rng.randint(1, 12))))
+    for text in texts:
         out, pos = "", 0
         want = _every_cut(text)
         for start, end in want:
