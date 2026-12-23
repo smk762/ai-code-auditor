@@ -27,15 +27,13 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 
 const night = (date: string) => new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 const title = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
 
-/** A severity's level, critical highest: what its column sorts by. */
-
 const PACK: Column<Data["top_packs"][number]>[] = [
-  { key: "severity", label: "Severity", term: "severity", sort: (p) => severityLevel(p.severity), render: (p) => <Severity value={p.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (p) => severityLevel(p.severity), render: (p) => <Severity value={p.severity} /> },
   { key: "title", label: "Pack to do", value: (p) => `${p.title} ${p.path}`, render: (p) => <><a href={packUrl(p.id)}>{p.title}</a><div className="muted mono">{p.path}</div></> },
   { key: "status", label: "Status", info: "Open, or claimed by an agent already.", value: (p) => words(p.status) },
 ];
 const FINDING: Column<Data["top_findings"][number]>[] = [
-  { key: "severity", label: "Severity", term: "severity", sort: (f) => severityLevel(f.severity), render: (f) => <Severity value={f.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (f) => severityLevel(f.severity), render: (f) => <Severity value={f.severity} /> },
   { key: "title", label: "Finding", value: (f) => `${f.title} ${f.path}${f.line ? `:${f.line}` : ""}`,
     render: (f) => <><a href={findingUrl(f.id)}>{f.title}</a><div className="muted mono">{f.path}{f.line ? `:${f.line}` : ""}</div></> },
 ];
@@ -145,7 +143,7 @@ function Body({ d }: { d: Data }) {
         </Card>
         <Card span={6} title="Open pull requests" hint={<>As of {ago(d.pr_intel_at)} · <AppLink href={prsUrl({ repo: r.name })}>why each is stuck</AppLink></>}>
           {!d.prs.length ? <Empty>{github ? "None open." : "Not read from GitHub yet."}</Empty> : (
-            <DataTable label="Open pull requests" columns={PR} rows={d.prs.slice(0, 10)} keyOf={(p) => p.ref} />
+            <DataTable label="Open pull requests" filter={false} columns={PR} rows={d.prs.slice(0, 10)} keyOf={(p) => p.ref} />
           )}
           {d.prs.length > 10 && <p className="hint">Showing 10 of {int(d.prs.length)}.</p>}
         </Card>

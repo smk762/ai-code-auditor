@@ -195,7 +195,7 @@ export function PrsPage() {
                 </div>
               </div>
               {!rows.length ? <Empty>{f.state === "blocked" ? "Nothing is blocked." : f.state === "ready" ? "Nothing ready to merge." : "No pull requests match."}</Empty> : (
-                <DataTable tableClass="rows" label="Open PRs" columns={prColumns(panel, d.stale_days)} rows={rows} keyOf={(p) => p.ref} row={(p) => rowProps(panel, p.ref)} />
+                <DataTable tableClass="rows" label="Open PRs" columns={prColumns(panel, d.stale_days)} rows={rows} keyOf={(p) => p.ref} row={(p) => rowProps(panel, p.ref)} order={panel.order} />
               )}
             </Card>
             <Plan d={d} repo={f.repo} open={open} />

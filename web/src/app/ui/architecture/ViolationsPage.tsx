@@ -33,7 +33,7 @@ const level = (severity: string | null | undefined) => {
 };
 /** The list's columns. A severity sorts by its level, critical highest; one the list doesn't know reads as info. */
 const VIOLATION: Column<Violation>[] = [
-  { key: "severity", label: "Severity", term: "severity", sort: (v) => level(v.severity), render: (v) => <Severity value={v.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (v) => level(v.severity), render: (v) => <Severity value={v.severity} /> },
   { key: "rule", label: "Rule", term: "architecture_rule", value: (v) => words(v.rule) },
   { key: "repo", label: "Repo", render: (v) => (v.repo ? <RepoLink name={v.repo} /> : <span className="muted">—</span>) },
   { key: "path", label: "Where", info: "The file and line, or the two repos, where the rule is broken.", className: "arch-path", render: (v) => <span className="mono">{v.path}</span> },

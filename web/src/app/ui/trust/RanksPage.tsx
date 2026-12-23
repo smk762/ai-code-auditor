@@ -6,7 +6,7 @@ import { type Column, DataTable } from "@/components/DataTable";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Card, Empty, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { ago, int, plural } from "@/lib/format";
+import { ago, int, plural, rankLevel, tierLevel } from "@/lib/format";
 import { epicNeeds, pct1 } from "./fmt";
 import { Bar, BoundsBar, Code, Issue, RankBadges, Verdict } from "./parts";
 import { TRUST_SECTIONS, unitHash, useMovedSections } from "./sections";
@@ -21,17 +21,16 @@ const EFFECT: Record<string, string> = {
 };
 
 type Unit = Units["units"][number];
-const RANKS: string[] = ["report", "pr", "merge"];
 /** The standings table's columns. A rank sorts by how much it allows, not by its name. */
 const unitColumns = (panel: ListPanel): Column<Unit>[] => [
   { key: "agent", label: "Agent", render: (u) => <RowLink panel={panel} id={u.unit} className="mono nowrap">{u.agent}</RowLink> },
-  { key: "tier", label: "Tier", term: "tier", sort: (u) => ["LOW", "MEDIUM", "HIGH"].indexOf(u.tier) },
-  { key: "rank", label: "Rank", term: "rank", sort: (u) => RANKS.indexOf(u.rank), render: (u) => <><Code>{u.rank}</Code><RankBadges of={u.badges} /></> },
-  { key: "run", label: "Harm run", term: "harm_run", sort: (u) => u.fraction,
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (u) => tierLevel(u.tier) },
+  { key: "rank", label: "Rank", term: "rank", first: "desc", sort: (u) => rankLevel(u.rank), render: (u) => <><Code>{u.rank}</Code><RankBadges of={u.badges} /></> },
+  { key: "run", label: "Harm run", term: "harm_run", first: "desc", sort: (u) => u.fraction,
     render: (u) => <Bar fraction={u.fraction} label={`${int(u.run)} / ${int(u.n)}${u.maturing ? ` · ${int(u.maturing)} maturing` : ""}`} /> },
   { key: "harms", label: "Harms", num: true, term: "harm", render: (u) => int(u.harms) },
   { key: "waiting_labels", label: "Waiting labels", num: true, term: "waiting_labels", render: (u) => int(u.waiting_labels) },
-  { key: "verdict", label: "Effectiveness", term: "effectiveness", sort: (u) => (u.packs ? u.came_back / u.packs : null), render: (u) => (
+  { key: "verdict", label: "Effectiveness", term: "effectiveness", sort: (u) => (u.packs ? u.came_back / u.packs : null), search: (u) => EFFECT[u.verdict], render: (u) => (
     <div className="effect">
       {EFFECT[u.verdict] ?? u.verdict}
       <span className="muted"> · {u.verdict === "short" ? `${int(u.packs)} / ${int(u.min_sample)} packs` : `${int(u.came_back)} of ${int(u.packs)} came back`}</span>
@@ -39,7 +38,8 @@ const unitColumns = (panel: ListPanel): Column<Unit>[] => [
       {!!u.packs && <div className="muted nowrap" title="95% bounds against the tolerance">{pct1(u.lower)}–{pct1(u.upper)} vs {pct1(u.tolerance)}</div>}
     </div>
   ) },
-  { key: "blocker", label: "Next", info: "What still stands between the unit and the next rank, in the server's words.", value: (u) => (u.next_rank ? `${u.next_rank}: ${u.blocker ?? ""}` : null), render: (u) => (
+  { key: "blocker", label: "Next", info: "What still stands between the unit and the next rank, in the server's words.", value: (u) => (u.next_rank ? `${u.next_rank}: ${u.blocker ?? ""}` : null),
+    search: (u) => (!u.next_rank ? "nothing higher" : !u.blocker ? "its record earns" : null), render: (u) => (
     <div className="next">
       {!u.next_rank ? <span className="muted">nothing higher</span>
         : !u.blocker ? <>its record earns {u.next_rank}</>
@@ -135,7 +135,7 @@ export function RanksPage() {
           hint={p && <>One row per agent and risk tier; the ceiling<InfoTip term="ceiling" /> now is <Code>{p.ceiling}</Code>. Open a row for the reason, what is left and what broke the last run.</>}>
           {data && <StaleNote error={error} />}
           {!data ? <Waiting error={error} /> : !data.units.length ? <Empty>No unit has a history, a grant, a pin or a suspension yet.</Empty> : (
-            <DataTable id="units" tableClass="rows" label="Agents" columns={unitColumns(panel)} rows={data.units} keyOf={(u) => u.unit} row={(u) => rowProps(panel, u.unit)} />
+            <DataTable id="units" tableClass="rows" label="Agents" columns={unitColumns(panel)} rows={data.units} keyOf={(u) => u.unit} row={(u) => rowProps(panel, u.unit)} order={panel.order} />
           )}
           {!!quiet.length && p && (
             <p className="hint">No history in any tier: {quiet.map((a, i) => <span key={a}>{i > 0 && ", "}<Code>{a}</Code></span>)} (each at <Code>{p.default}</Code>, the default).</p>

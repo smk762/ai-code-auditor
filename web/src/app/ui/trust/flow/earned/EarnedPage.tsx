@@ -3,7 +3,7 @@ import { AppLink } from "@/components/AppLink";
 import { Card, Empty, InfoTip, PageHead, StaleNote } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
-import { int, plural } from "@/lib/format";
+import { int, plural, rankLevel, tierLevel } from "@/lib/format";
 import type { Column } from "@/lib/table";
 import { NotYet } from "../../parts";
 import { Logo } from "../FlowPage";
@@ -52,8 +52,8 @@ function Tier({ tier, units, days }: { tier: string; units: Unit[]; days: number
 
 const COLUMNS = (days: number): Column<Unit>[] => [
   { key: "agent", label: "Agent", render: (u) => <span className="mono">{u.agent}</span> },
-  { key: "tier", label: "Tier", term: "tier" },
-  { key: "rank", label: "Rank", term: "rank" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
+  { key: "rank", label: "Rank", term: "rank", first: "desc", sort: (x) => rankLevel(x.rank) },
   { key: "prs", label: "Merged PRs", num: true, info: "Every merged pull request on record that names this agent in this tier." },
   { key: "run", label: "Clean run", num: true, term: "harm_run" },
   { key: "needs", label: "Run asked", num: true, term: "run_asked" },

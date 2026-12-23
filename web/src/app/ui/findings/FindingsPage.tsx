@@ -35,17 +35,16 @@ function oneBatch(pairs: ReturnType<typeof batches>) {
 
 type Finding = List["findings"][number];
 type Handing = { state: ReturnType<typeof useHandoff>["state"]; handOff: ReturnType<typeof useHandoff>["handOff"] };
-/** A severity's level, critical highest: what its column sorts by. */
 /** The list's columns. `marked` is whether a finding new in this run says so: not in a list of only the new ones. */
 const findingColumns = (panel: ListPanel, marked: boolean, { state: handoff, handOff }: Handing): Column<Finding>[] => [
-  { key: "severity", label: "Severity", term: "severity", sort: (x) => severityLevel(x.severity), render: (x) => <Severity value={x.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (x) => severityLevel(x.severity), render: (x) => <Severity value={x.severity} /> },
   { key: "title", label: "Finding", value: (x) => `${x.title} ${x.repo}`,
     render: (x) => <><RowLink panel={panel} id={String(x.id)}>{x.title}</RowLink>{x.is_new && marked && <span className="new">new</span>}<div className="muted">{x.repo}</div></> },
   { key: "path", label: "Location", className: "wide path", value: (x) => `${x.path}${x.line ? `:${x.line}` : ""}`,
     render: (x) => <span className="mono" title={x.file_path}>{x.path}{x.line ? `:${x.line}` : ""}</span> },
   { key: "type", label: "Type", className: "wide", term: "finding_type", value: (x) => words(x.type) },
   { key: "source", label: "Source", className: "wide", term: "source" },
-  { key: "pack", label: "Pack", className: "pack", term: "pack", value: (x) => x.pack?.status ?? null, render: (x) => (
+  { key: "pack", label: "Pack", cellClass: "pack", term: "pack", value: (x) => x.pack?.status ?? null, render: (x) => (
     <>
       {x.pack ? <a href={packUrl(x.pack.id)} title={`${x.pack.id} (${x.pack.kind})`}><PackStatus value={x.pack.status} /></a> : <span className="muted">none</span>}
       {x.pack?.status === "open" && (
@@ -149,7 +148,7 @@ export function FindingsPage() {
         {!data.findings.length ? <Empty>No findings match these filters.</Empty> : (
           <div aria-busy={answer.loading}>
             <DataTable tableClass="rows" label="Findings" filter={false} columns={findingColumns(panel, change === "all", { state: handoff, handOff })} rows={data.findings}
-              keyOf={(x) => String(x.id)} row={(x) => rowProps(panel, String(x.id))} />
+              keyOf={(x) => String(x.id)} row={(x) => rowProps(panel, String(x.id))} order={panel.order} />
           </div>
         )}
         <Pager offset={offset} limit={LIMIT} total={data.filtered_total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />

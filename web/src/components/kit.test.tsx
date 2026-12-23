@@ -65,6 +65,12 @@ describe("a table's sorting and filter", () => {
     expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many.slice(1)} filter />)).toContain('type="search"');
     expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many} filter={false} />)).not.toContain('type="search"');
   });
+  it("puts a column's class on its heading and cells, and a cell class on the cells alone", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ ...COLS[0]!, className: "nowrap", cellClass: "mono" }]} rows={many.slice(0, 1)} />);
+    expect(html).toContain('<td class="nowrap mono">r0</td>');
+    expect(html).toMatch(/<th scope="col" class="nowrap"/);
+    expect(html).not.toMatch(/<th[^>]*mono/);
+  });
   it("gives a row its attributes and the table its class", () => {
     const html = renderToStaticMarkup(<DataTable columns={COLS} rows={many.slice(0, 1)} tableClass="rows" row={(r) => ({ "data-open": r.repo === "r0" || undefined })} />);
     expect(html).toContain('<table class="rows">');

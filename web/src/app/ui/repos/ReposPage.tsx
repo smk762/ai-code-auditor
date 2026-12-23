@@ -131,13 +131,13 @@ const REPO: Column<Repo>[] = [
  *  bars' scales. */
 const listColumns = (panel: ListPanel, packs: number, findings: number): Column<Repo>[] => [
   { key: "name", label: "Repo", className: "name", render: (r) => <RowLink panel={panel} id={r.name}>{r.name}</RowLink> },
-  { key: "packs", label: "Open packs", className: "bar", value: openWork, render: (r) => <PacksCell r={r} max={packs} />,
+  { key: "packs", label: "Open packs", className: "bar", first: "desc", value: openWork, render: (r) => <PacksCell r={r} max={packs} />,
     info: <>{define("pack")} The bar is the open work: to do, in flight ({define("in_flight").toLowerCase().replace(/\.$/, "")}) and unverified. High+ is critical or high.</> },
-  { key: "findings", label: "Findings", className: "bar", value: (r) => r.findings?.total, render: (r) => <FindingsCell r={r} max={findings} />,
+  { key: "findings", label: "Findings", className: "bar", first: "desc", value: (r) => r.findings?.total, render: (r) => <FindingsCell r={r} max={findings} />,
     info: <>{define("finding")} The count is from the newest run that scanned the repo; the bar splits it by severity.</> },
-  { key: "prs", label: "Pull requests", value: (r) => r.github?.prs?.open, render: (r) => <GithubLine r={r} kind="prs" short />,
+  { key: "prs", label: "Pull requests", first: "desc", value: (r) => r.github?.prs?.open, render: (r) => <GithubLine r={r} kind="prs" short />,
     info: "Open pull requests on GitHub, and how many are blocked: by conflicts, failing checks, a wait for review or another pull request. A dash is a repo the hourly GitHub read has not covered: unknown, not zero." },
-  { key: "issues", label: "Issues", value: (r) => r.github?.issues?.open, render: (r) => <GithubLine r={r} kind="issues" short />,
+  { key: "issues", label: "Issues", first: "desc", value: (r) => r.github?.issues?.open, render: (r) => <GithubLine r={r} kind="issues" short />,
     info: "Open issues on GitHub, and how many are blocked: waiting on another open item." },
   { key: "last_audit", label: "Last audit", value: (r) => r.last_audit?.status, sort: (r) => r.last_audit?.at, render: (r) => <AuditLine r={r} />,
     info: "How the newest audit run that scanned this repo ended, and when." },
@@ -180,7 +180,7 @@ export function ReposPage() {
               <Key parts={HIGH_PARTS} label="Findings bar" />
               <span className="muted">Bars share one scale down each column.</span>
             </p>
-            <DataTable tableClass="rows" label="Repos" filter={false} columns={listColumns(panel, mostPacks, mostFindings)} rows={rows} keyOf={(r) => r.name} row={(r) => rowProps(panel, r.name)} />
+            <DataTable tableClass="rows" label="Repos" filter={false} columns={listColumns(panel, mostPacks, mostFindings)} rows={rows} keyOf={(r) => r.name} row={(r) => rowProps(panel, r.name)} order={panel.order} />
           </>
         )}
       </section>

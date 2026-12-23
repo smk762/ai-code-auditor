@@ -10,7 +10,7 @@ import { Card, FoldCard, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from
 import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
 import { dotInterval, rankedBars } from "@/lib/charts";
-import { ago, int, money, pct, plural, words } from "@/lib/format";
+import { ago, int, money, pct, plural, tierLevel, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { neutral, packStatus, series, status } from "@/lib/palette";
@@ -64,7 +64,7 @@ const OUTCOMES: Part[] = [
 const EFFICIENCY: Column<Cell>[] = [
   { key: "action_type", label: "Work", render: (x) => work(x.action_type) },
   { key: "model", label: "Model", render: (x) => (x.model ? <Mono>{x.model}</Mono> : dash) },
-  { key: "tier", label: "Tier", term: "tier" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
   { key: "n", label: "n", num: true, info: "How many sessions, or units of interactive work, ended in the window." },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
   { key: "correct_verdict", label: "Correct verdict", num: true, term: "correct_verdict" },
@@ -298,7 +298,7 @@ const pointsOr = (x: number | null) => (x == null ? dash : points(x));
 
 const PAIR: Column<Pair>[] = [
   { key: "action_type", label: "Work", render: (c) => work(c.action_type) },
-  { key: "tier", label: "Tier", term: "tier" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
   { key: "cheaper", label: "Cheaper", render: (c) => <Mono>{c.cheaper}</Mono> },
   { key: "dearer", label: "Dearer", render: (c) => <Mono>{c.dearer}</Mono> },
   { key: "price_ratio", label: "Price ratio", num: true, info: "The cheaper model's list input price divided by the dearer one's: below 1, and the smaller it is, the more the cheaper model saves." },

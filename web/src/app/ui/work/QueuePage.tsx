@@ -38,7 +38,6 @@ const OLD_SORTS: Record<string, Sort> = { priority: "severity", moved: "updated"
 const isSort = (s: string): s is Sort => s in SORTS;
 const LAYERS = { world_model: null };
 const LAYER_NAMES = { world_model: "world model" }; // reference for agents, not work
-/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
 const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, null]));
 
 /** Every pack to do, in one repo or all of them: select some and hand them to an agent, or move one by hand. */
@@ -82,12 +81,12 @@ export function QueuePage() {
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   // The headings sort the page in view; Order, above, sorts the whole list on the server.
   const columns = {
-    severity: { key: "severity", label: "Severity", sort: (r) => severityLevel(r.severity) },
+    severity: { key: "severity", label: "Severity", first: "desc", sort: (r) => severityLevel(r.severity) },
     title: { key: "title", label: "Pack" },
     kind: { key: "kind_label", label: "Kind" },
     location: { key: "location", label: "Location", value: (r) => (r.path ? place(r) : null) },
     score: { key: "score", label: "Score", num: true },
-    status: { key: "status", label: "Status", value: rowStatus },
+    status: { key: "status", label: "Status", value: rowStatus, sort: (r) => r.status }, // as read: a row doesn't jump when its status is changed here
     updated: { key: "updated", label: "Updated", value: (r) => r.status_updated_at || r.detected_at },
   } satisfies Record<string, Column<Row>>;
   const { shown: drawn, head } = useTable<Row>(Object.values(columns), shown?.rows ?? [], { filter: false });
@@ -110,7 +109,7 @@ export function QueuePage() {
   const perRepo = [...selected.values()].reduce((m, r) => m.set(r, (m.get(r) ?? 0) + 1), new Map<string, number>());
 
   const { state: hand, handOff, close: closeHand } = useHandoff();
-  const panel = useListPanel("work", shown?.rows.map((r) => r.id), packUrl);
+  const panel = useListPanel("work", shown && drawn.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
   const filter = (patch: Partial<typeof FILTERS>) => {
     panel.close(); // not closePanel: the old list is not read again first, and a query left as it was keeps its moves
