@@ -90,7 +90,8 @@ export function HarmPage() {
           {k.hidden
             ? <p className="muted">{k.answered ? `${int(k.answered)} models have answered.` : "No model has answered yet."} What they said shows here once you have labelled it, so the label is yours alone.</p>
             : !k.answered ? <p className="muted">No model answered before this was labelled.</p> : <>
-              <p>The council said <b>{words(k.label)}</b>{k.unanimous && " (all of them)"}{k.agrees !== null && <span className={k.agrees ? "muted" : "warn"}>: {k.agrees ? "as your first label did" : "your first label did not"}</span>}.</p>
+              {k.label ? <p>The council said <b>{words(k.label)}</b>{k.unanimous && " (all of them)"}{k.agrees !== null && <span className={k.agrees ? "muted" : "warn"}>: {k.agrees ? "as your first label did" : "your first label did not"}</span>}.</p>
+                : <p className="muted">A seat is still empty, so the council has no answer yet.</p>}
               <ul className="packs">{k.answers.map((a) => <li key={a.model}><span className="mono">{a.model}</span> {words(a.label)}{a.confidence !== null && <span className="muted"> ({pct(a.confidence)} sure)</span>} <span className="muted">{a.reason}</span></li>)}</ul>
             </>}
         </>}

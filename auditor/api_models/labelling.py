@@ -187,7 +187,7 @@ class HarmCouncil(Shape):
     hidden: bool
     label: str  # "", a harm label, or ``split``
     unanimous: bool
-    agrees: bool | None  # with the person's first label; None when hidden or nobody answered
+    agrees: bool | None  # with the person's first label; None when hidden or a seat is empty
     answers: list[HarmCouncilAnswer]
 
 
