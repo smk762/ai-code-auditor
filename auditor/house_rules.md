@@ -110,7 +110,8 @@ person's decision), or several, as in `Draft: evidence, sensitive`. Registering 
 PR with that label, one held by a `touches-*` label too. On a pass it removes the evidence labels, and the nightly label sweep does the same
 for a PR proven some other way. When it can't (a pack no test proves, a test that fails, 3 timeouts on the
 same commit), it adds `sweeper-unblock-failed` and keeps `needs-evidence`. It adds `needs-human` too, unless the only
-thing missing is proof (`test-missing`: write the test) or a person put `hold-lifted` on. Push a fix and it tries the
+thing missing is proof (`test-missing`: write the test) or a person put `hold-lifted` on. A PR that puts back reverted
+work always gets it, unless `hold-lifted` is on: only a person's review clears that. Push a fix and it tries the
 new commit the next night. A readiness pack counts as proven here when its check passes on the PR's files
 (`readiness_on_patch` in the `validate_patch` answer); the pack itself resolves once the check passes on `dev`. Code marks a proven draft ready only when its line says
 `Draft: evidence` and nothing else, and no `needs-human` is on it. Any other draft, or one with no line, stays a
