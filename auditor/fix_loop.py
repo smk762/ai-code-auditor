@@ -1317,14 +1317,20 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
 
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
-class _Diff:
+# what str.splitlines or a reader takes for a line's end and git doesn't
+_LINE_BREAKS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+class ReviewDiff:
     """What the PR changes, a file at a time, and how far the model has read each."""
 
     def __init__(self, worktree: Path):
         self.root = worktree
         self.base = _git(worktree, "merge-base", "origin/dev", "HEAD").strip()
         self.head = _git(worktree, "rev-parse", "HEAD").strip()
-        names = _git(worktree, "diff", "--name-only", "--no-renames", "-z", self.base, self.head)
+        # --ignore-submodules=none: a .gitmodules in the PR (``ignore = all``) would leave a submodule's change out
+        names = _git(worktree, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", self.base,
+                     self.head)
         self.files = [f for f in names.split("\0") if f]
         self.left = {f: 1 for f in self.files}  # file → the first line of its diff not shown yet
 
@@ -1336,8 +1342,15 @@ class _Diff:
         first = start or 1
         # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
         # differ", which the model would have read to the end
-        lines = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
-                     self.head, "--", f":(literal){path}").splitlines()
+        # exclude: a file that became a directory, or the reverse, would bring the diffs of the files under it, which
+        # are read under their own paths. Only what is under it: naming the path itself would leave a submodule out
+        under = re.sub(r"([*?\[\]\\])", r"\\\1", path)
+        diff = _git(self.root, "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                    "--submodule=short", "--ignore-submodules=none", self.base, self.head, "--", f":(literal){path}",
+                    f":(exclude,glob){under}/**").removesuffix("\n")
+        # as git counts lines, with any other line break inside one written out (``\x0c``): text after it would stand
+        # without its + or -, as if the PR hadn't added it. A CRLF's \r is left out
+        lines = [_LINE_BREAKS.sub(lambda m: ascii(m[0])[1:-1], ln.removesuffix("\r")) for ln in diff.split("\n")] if diff else []
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):
@@ -1397,7 +1410,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         # edits a killed session left are in no diff the model is shown, and would be pushed as reviewed
         _git(worktree, "reset", "-q", "--hard", "HEAD")
         _git(worktree, "clean", "-q", "-fd")
-        diff = _Diff(worktree)
+        diff = ReviewDiff(worktree)
         wt = Worktree(worktree, harness_paths=harness_paths)
     except (model_scope.OutsideModelRefused, subprocess.SubprocessError, OSError, ValueError,
             agent_tokens.TokenRefused) as exc:
