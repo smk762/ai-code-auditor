@@ -1,7 +1,8 @@
 """Committed credentials in a scanned repo's text never reach a model: each is replaced in the request, and only there.
 
 Every place that sends scanned-repo text to a provider calls :func:`screen_request` (or :func:`screen_text`) on what
-it is about to send, at the last step before the send (#759 task 1):
+it is about to send, at the last step before the send (#759 task 1). A caller that sends part of a file screens the
+whole file before it cuts (``conductor.hunter_tools``):
 
 - ``LLMClient.request_params`` and the non-Anthropic branch of ``LLMClient._generate`` (the scan, the diff audit and
   merge refresh, the audit-lane batch queue, the nightly batch prefetch, ``wiki/ask`` for other providers,

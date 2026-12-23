@@ -15,6 +15,9 @@ Output: every result is cut to the reader's byte cap and put in an untrusted-dat
 (:mod:`auditor.untrusted`): a repo's text is data to the model, never instructions. The cut note sits
 outside the block, since it is ours.
 
+Credentials: a file is screened whole (:mod:`auditor.secret_screen`) before any of its lines are picked, by
+``read_file`` and by ``grep``. The screen every request passes through later sees only the lines picked.
+
 ``run_tests`` from the issue is left out on purpose: running a repo's tests needs an exported tree and a
 dependency venv whose install needs the network (``auditor/netns.py`` isolates only the test run, after
 the install), takes minutes per repo, and runs JS/Go projects unisolated (a CLAUDE.md known gap). None of
@@ -28,7 +31,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from auditor import untrusted
+from auditor import secret_screen, untrusted
 
 REF = "origin/dev"
 MAX_RESULT_BYTES = 12_000
@@ -39,6 +42,9 @@ MAX_DIR_ENTRIES = 400
 MAX_PATTERN_CHARS = 500
 GIT_TIMEOUT_S = 30
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+# One ``git grep -n -z`` hit: ``sha:path``, NUL, line number, NUL, the line. Without -z a path is quoted, and one
+# holding ``:12:`` reads as another file's hit. A line ends at "\n" only, as read_file counts them.
+_HIT = re.compile(rb"([^\0]+)\0(\d+)[\0:][^\n]*(?:\n|\Z)")
 
 
 class ToolError(ValueError):
@@ -50,6 +56,11 @@ class ToolOutput:
     text: str          # what the model gets (wrapped, cut)
     raw_bytes: int     # size before the cut
     truncated: bool
+
+
+def _screened_lines(data: bytes) -> list[str]:
+    """A whole file's lines with its credentials replaced: the same count, so every line keeps its number."""
+    return secret_screen.screen_text(data.decode("utf-8", "replace"), cache=False).text.split("\n")
 
 
 def confine(path: str, *, allow_root: bool = False) -> str:
@@ -156,7 +167,7 @@ class RepoReader:
             raise ToolError(f"{path} is binary: not shown")
         # lines end at "\n" only, as grep -n counts them: splitlines() also splits on \f, \v, \x1c-\x1e, \x85,
         #   and  , so a file with a form feed got numbers that pointed past what grep found
-        lines = data.decode("utf-8", "replace").split("\n")
+        lines = _screened_lines(data)
         if lines and lines[-1] == "":
             lines.pop()
         total = len(lines)
@@ -179,7 +190,7 @@ class RepoReader:
         if len(pattern) > MAX_PATTERN_CHARS:
             raise ToolError(f"pattern longer than {MAX_PATTERN_CHARS} characters")
         g = _glob(glob)
-        args = ["grep", "-n", "-I", "-E", "--no-color", "-e", pattern, self.sha, "--"]
+        args = ["grep", "-n", "-z", "-I", "-E", "--no-color", "-e", pattern, self.sha, "--"]
         if g:
             args.append(g)
         out = self._git(*args)
@@ -187,20 +198,24 @@ class RepoReader:
             return self._wrap("", "no matches")
         if out.returncode != 0:
             raise ToolError(f"grep failed: {out.stderr.decode('utf-8', 'replace')[:200]}")
-        prefix = f"{self.sha}:"
-        # lines end at "\n" only, as read_file counts them: splitlines() also splits on \f, \v, \x1c-\x1e,
-        # \x85, U+2028 and U+2029, so one match became several and the count and the line cap were spent on fragments
-        text = out.stdout.decode("utf-8", "replace")
-        recs = text.split("\n")
-        if recs and recs[-1] == "":
-            recs.pop()
-        lines = []
-        for raw in recs:
-            line = raw.removeprefix(prefix)
-            lines.append(line[:MAX_GREP_LINE_CHARS])
-        shown = lines[:MAX_GREP_LINES]
-        note = f"{len(lines)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(lines) > len(shown) else "")
+        hits = [(name, int(n)) for name, n in _HIT.findall(out.stdout)]
+        shown = [line[:MAX_GREP_LINE_CHARS] for line in self._screened_hits(hits[:MAX_GREP_LINES])]
+        note = f"{len(hits)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(hits) > len(shown) else "")
         return self._wrap("\n".join(shown), note)
+
+    def _screened_hits(self, hits: list[tuple[bytes, int]]) -> list[str]:
+        """``path:line:text`` for each hit (``sha:path``, line number), the text taken from its screened file."""
+        files: dict[bytes, list[str]] = {}
+        out = []
+        for name, n in hits:
+            path = name.partition(b":")[2].decode("utf-8", "replace").replace("\n", "\\n")
+            if name not in files:
+                blob = self._git("show", "--no-textconv", os.fsdecode(name))
+                if blob.returncode != 0:
+                    raise ToolError(f"grep failed: could not screen '{path}'")
+                files[name] = _screened_lines(blob.stdout)
+            out.append(f"{path}:{n}:{files[name][n - 1]}")
+        return out
 
     def list_dir(self, path: str = "") -> ToolOutput:
         p = confine(path or "", allow_root=True)
