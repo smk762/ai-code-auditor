@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from auditor import class_gold, harm_labels, introduced_labels, outcome_causes, recurrence_labels, repro_fidelity
+from auditor import (
+    class_gold, harm_context, harm_labels, introduced_labels, outcome_causes, recurrence_labels, repro_fidelity)
 
 PR = "https://github.com/o/demo/pull/7"
 
@@ -41,7 +42,9 @@ def queues(client, tmp_path: Path, monkeypatch):
         {"url": PR, "repo": "demo", "number": 7, "merged_at": at, "attribution": "verified",
          "fix_commits": [{"sha": s, "at": at, "subject": "fix: it"} for s in ("f00d", "beef")]}]}}}))
     read: list[str] = []
-    monkeypatch.setattr(harm_labels, "diff", lambda repo, sha, **kw: read.append(sha) or f"diff of {sha}")
+    monkeypatch.setattr(harm_context, "context", lambda c, out, **kw: read.append(c["sha"]) or {
+        "diff": f"diff of {c['sha']}", "pr_title": "", "named": "", "message": "", "packs": [], "later_packs": [],
+        "shared_files": [], "pr_files": 0, "later_files": 0, "pr_diff": ""})
     client.diffs = read
     outcome_causes.save_label("a", "validator", output_dir=tmp_path)
     repro_fidelity.save_label("a", "unclear", output_dir=tmp_path)
@@ -85,6 +88,7 @@ def test_harm_candidates_read_the_mirror_only_for_the_item_shown(queues) -> None
     assert queues.diffs == []
     (item,) = queues.get(path, params={"id": f"{PR}@f00d"}).json()["items"]  # labelled, asked for by id
     assert "diff of f00d" in item["diff"] and queues.diffs == ["f00d"]
+    assert item["context"]["pr_files"] == 0 and "diff" not in item["context"]  # the later diff stays where it was
     assert queues.get(path, params={"id": f"{PR}@gone"}).status_code == 404
 
 

@@ -12,7 +12,7 @@ async function viewData(page: Page, title: string, window = title, link = "View 
   await expect(dialog).toBeVisible();
   return (text: string) => dialog.locator("tbody tr").filter({ hasText: text });
 }
-const closeData = (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+const closeData = (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
 
 test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-11-20T14:10:00Z")));
 
@@ -389,7 +389,7 @@ test.describe("by lane and by model", () => {
     await window.getByRole("button", { name: "About $/call" }).hover();
     await expect(page.getByRole("tooltip").filter({ hasText: "Spend divided by calls" })).toBeVisible();
     await page.keyboard.press("Escape");
-    await window.getByRole("button", { name: "Close" }).click();
+    await window.getByRole("button", { name: "Close", exact: true }).click();
     await page.getByRole("button", { name: "About spend per day, by lane" }).focus();
     await expect(page.getByRole("tooltip").filter({ hasText: /^What a model call was for/ })).toBeVisible();
     await card(page, "Hungriest hours").getByRole("button", { name: "About mostly" }).click();

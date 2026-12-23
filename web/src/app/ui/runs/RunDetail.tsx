@@ -9,7 +9,7 @@ import { Badge, Card, Delta, Empty, Grid, InfoTip, Kpi, RunStatus, Severity, Sta
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { ago, duration, int, SEVERITIES, when, words } from "@/lib/format";
+import { ago, duration, int, SEVERITIES, severityLevel, when, words } from "@/lib/format";
 import { findingsUrl, findingUrl, runUrl } from "@/lib/links";
 import { neutral, series, severity } from "@/lib/palette";
 import type { Column } from "@/lib/table";
@@ -114,7 +114,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
   const stages = [...new Set([...Object.keys(run.stage_timings_ms), ...Object.keys(run.stage_status)])];
   const kpi = compact ? 6 : 3;
   const severityColumns: Column<(typeof SEVERITIES)[number]>[] = [
-    { key: "severity", label: "Severity", value: (x) => x, render: (x) => <Severity value={x} /> },
+    { key: "severity", label: "Severity", value: (x) => x, first: "desc", sort: (x) => severityLevel(x), render: (x) => <Severity value={x} /> },
     { key: "count", label: "This run", num: true, value: (x) => findings.by_severity[x] ?? 0 },
     { key: "change", label: "Change", num: true, info: "Against the previous run of this pipeline over the same repos.", value: (x) => (delta ? delta.by_severity[x] ?? 0 : null),
       render: (x) => (delta ? <Delta n={delta.by_severity[x] ?? 0} /> : "—") },
