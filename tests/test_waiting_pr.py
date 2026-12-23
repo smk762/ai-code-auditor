@@ -26,14 +26,21 @@ ISSUE = {"state": "open", "pr": False, "merged_at": None}
 
 
 def _api(others: dict[str, dict], *, body: str = "Waiting for #1590", red: bool = True, behind: int = 27,
-         labelled: str = "2026-12-22T01:33:44Z", in_dev: bool = True, draft: bool = False):
+         labelled: str | None = "2026-12-22T01:33:44Z", in_dev: bool = True, draft: bool = False,
+         created_at: str | None = None):
     """A forge holding *others* (``slug#N``); a PR it doesn't hold can't be read, as a 404 can't."""
     def api(path: str, _jq: str) -> list[dict]:
         rest = path.removeprefix("repos/")
         if rest == f"{SLUG}/pulls/1592":
-            return [{"body": body, "draft": draft}]
+            pr = {"body": body, "draft": draft}
+            if created_at is not None:
+                pr["created_at"] = created_at
+            return [pr]
         if rest.startswith(f"{SLUG}/issues/1592/events"):
-            return [{"name": "waiting-for-pr", "at": labelled}, {"name": "needs-human", "at": "2026-12-01T00:00:00Z"}]
+            events = [{"name": "needs-human", "at": "2026-12-01T00:00:00Z"}]
+            if labelled is not None:
+                events.insert(0, {"name": "waiting-for-pr", "at": labelled})
+            return events
         if "/issues/" in rest:
             slug, _, n = rest.partition("/issues/")
             if f"{slug}#{n}" not in others:
@@ -107,6 +114,24 @@ def test_one_that_waits_too_long_goes_to_a_person_a_mistyped_number_included(oth
     ask = functools.partial(waiting_pr.verdict, SLUG, 1592, "h1", _api(others))
     assert ask(on + waiting_pr.WAIT - timedelta(minutes=1))[0] == "wait"
     assert ask(on + waiting_pr.WAIT)[0] == "person"
+
+
+@pytest.mark.parametrize("others", [{FIX: OPEN}, {}])
+def test_missing_label_time_falls_back_to_pr_created_at_and_never_waits_forever(others, out: Path) -> None:
+    created = datetime(2026, 12, 22, 1, 33, 44, tzinfo=UTC)
+    ask = functools.partial(waiting_pr.verdict, SLUG, 1592, "h1",
+                            _api(others, labelled=None, created_at="2026-12-22T01:33:44Z"))
+    assert ask(created + waiting_pr.WAIT - timedelta(minutes=1))[0] == "wait"
+    what, why = ask(created + waiting_pr.WAIT)
+    assert what == "person" and "label time missing" in why
+    did: list[str] = []
+    waiting_pr.release(out, [{"url": URL, "head": "h1"}], now=created + waiting_pr.WAIT * 10,
+                       api=_api(others, labelled="", created_at=None),
+                       hand_over=lambda _u, reason: did.append(reason), unlabel=lambda _u: did.append("unlabel"))
+    assert len(did) == 2 and "couldn't be read" in did[0] and did[1] == "unlabel"
+    what, why = waiting_pr.verdict(SLUG, 1592, "h1", _api(others, labelled=None, created_at="not-a-date"),
+                                   created + waiting_pr.WAIT)
+    assert what == "person" and "couldn't be read" in why
 
 
 @pytest.fixture

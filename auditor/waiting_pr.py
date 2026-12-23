@@ -13,7 +13,8 @@ Both are parked and let go by the same code, :func:`auditor.dev_blocked.release`
   lacks some of ``dev``. The conflict bot merges dev in.
 * ``clear``: they have all merged and there is nothing to merge in for, or the description names no PR. The label comes
   off and the PR is worked like any other.
-* ``person``: one was closed without merging, the label has been on for :data:`WAIT`, or they have all merged and this
+* ``person``: one was closed without merging, the label has been on for :data:`WAIT` (or, with no label timestamp, the
+  PR is that old or its start time can't be read), or they have all merged and this
   PR is a draft (``Draft: blocked``, house rules §2): no bot works a draft or marks one ready, so it would stay there.
 * ``wait``: anything else, an unreadable forge included.
 
@@ -86,7 +87,7 @@ def _other(slug: str, other: str, number: int, api: dev_blocked.Api) -> str:
 def verdict(slug: str, number: int, head: str, api: dev_blocked.Api, now: datetime) -> tuple[str, str]:
     """``(merge | clear | person | wait, why)`` for PR *number* of *slug* at commit *head*."""
     owner, repo = slug.split("/", 1)
-    pr = api(f"repos/{slug}/pulls/{number}", "{body, draft}")[0]
+    pr = api(f"repos/{slug}/pulls/{number}", "{body, draft, created_at}")[0]
     body = str(pr.get("body") or "")
     waits: list[str] = []
     merged: list[str] = []
@@ -109,7 +110,13 @@ def verdict(slug: str, number: int, head: str, api: dev_blocked.Api, now: dateti
     if waits:
         why = f"{', '.join(waits)} hasn't merged into dev yet"
         since = _on_since(slug, number, api)
-        if since is not None and now - since >= WAIT:
+        if since is None:
+            since = dev_blocked.when(pr.get("created_at"))
+            if since is None:
+                return "person", f"{why}, and when {pr_labels.WAITING_FOR_PR} went on couldn't be read"
+            if now - since >= WAIT:
+                return "person", f"{why}, {WAIT.days} days since PR opened ({pr_labels.WAITING_FOR_PR} label time missing)"
+        elif now - since >= WAIT:
             return "person", f"{why}, {WAIT.days} days on"
         return "wait", why
     if not merged:
