@@ -61,7 +61,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels, readiness_shown
+from auditor import http_open, limits, pr_labels
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -136,6 +136,12 @@ def pack_ids(pr: dict[str, Any]) -> list[str]:
     return seen
 
 
+def _ready_on_patch(row: Any) -> bool:
+    """Whether a validate_patch row is a readiness pack whose check passes on the patched files."""
+    ready = row.get("readiness_on_patch") if isinstance(row, dict) else None
+    return isinstance(ready, dict) and ready.get("status") == "pass" and row.get("status") == "in_progress"
+
+
 def _unproven(row: dict[str, Any]) -> str:
     """Why validate_patch left a pack unproven, in its own words."""
     ready = row.get("readiness_on_patch")
@@ -150,7 +156,7 @@ def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str
     evidence = {str(p.get("id")): str(p.get("evidence") or "") for p in rows
                 if isinstance(p, dict) and p.get("status") == "resolved"}
     evidence |= {str(p.get("id")): f"readiness: {p['readiness_on_patch'].get('check')} passes on this change"
-                 for p in rows if readiness_shown.passed(p) and p.get("status") == "in_progress"}
+                 for p in rows if _ready_on_patch(p)}
     if not body.get("patch_applied", True):
         return "no_patch", "the PR's diff didn't apply to its merge base: " + str(body.get("patch_error") or "")[:200], {}
     if body.get("passed"):

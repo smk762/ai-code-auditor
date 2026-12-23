@@ -60,16 +60,10 @@ def on_patch(repo: str, checks: Mapping[str, str], tree: Path, index: Path) -> d
             got[pid] = {"check": cid, "status": r.status if r else UNKNOWN,
                         "why": (r.detail if r else "no such check")[:300]}
         return got
-    except Exception as exc:  # noqa: BLE001 - what can't be read is unknown, and the validation goes on
+    except Exception as exc:  # what can't be read is unknown, and the validation goes on
         logger.warning("readiness on the patch unread for %s: %s", repo, exc, exc_info=True)
         return {pid: {"check": cid, "status": UNKNOWN, "why": f"not read: {type(exc).__name__}"}
                 for pid, cid in checks.items()}
-
-
-def passed(row: Any) -> bool:
-    """Whether a ``validate_patch`` pack row says the pack's check passes on the patch."""
-    got = row.get("readiness_on_patch") if isinstance(row, dict) else None
-    return isinstance(got, dict) and got.get("status") == "pass"
 
 
 def record(output_dir: str | Path, *, repo: str, applied: str, got: Mapping[str, Mapping[str, str]]) -> bool:
