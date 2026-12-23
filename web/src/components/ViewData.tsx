@@ -1,6 +1,8 @@
 "use client";
 // "View data": a link that opens a table in a window over the page, with CSV and JSON downloads of the same rows.
 // It is where a chart's numbers live, and where a table goes when a picture has taken its place on the page.
+// The downloads write every row in the order given, whatever the window's table is sorted by or filtered to: a file
+// is the data, and a spreadsheet sorts it again.
 // Which window is open is `?data=<id>` in the address: Back closes it, and the address can be shared.
 import { X } from "lucide-react";
 import { usePathname } from "next/navigation";
@@ -65,7 +67,7 @@ export function ViewData<T>({ id, title = "Data", columns, rows, keyOf, note, la
                 <button type="button" className="btn" aria-label="Close" title="Close (Esc)" onClick={close}><X size={14} aria-hidden="true" /></button>
               </div>
             </header>
-            <DataTable columns={columns} rows={rows} keyOf={keyOf} label={title} empty="No rows." />
+            <DataTable columns={columns} rows={rows} keyOf={keyOf} label={title} keep={false} empty="No rows." />
           </div>
         )}
       </dialog>

@@ -30,32 +30,32 @@ test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-12-03T09:30
 test("a table sorts by a heading, three ways, and its box keeps the rows with the words typed", async ({ page }) => {
   await page.goto("/ui/kit");
   const table = card(page, "A table with its downloads").getByRole("region", { name: "Repos", exact: true });
-  const repos = () => table.locator("tbody tr td:first-child").allTextContents();
+  const repos = table.locator("tbody tr td:first-child"); // read with an assertion that waits: the rows are drawn again a moment after a click
   const head = (name: string) => table.locator("thead th").filter({ has: page.getByRole("button", { name, exact: true }) });
   const given = ["forge", "lantern", "harbour", "orchard", "tideway-with-a-long-name"];
-  expect(await repos()).toEqual(given);
+  await expect(repos).toHaveText(given);
 
   await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click(); // a figure: largest first, nothing last
   await expect(head("Resolved")).toHaveAttribute("aria-sort", "descending");
-  expect(await repos()).toEqual(["harbour", "forge", "lantern", "tideway-with-a-long-name", "orchard"]);
+  await expect(repos).toHaveText(["harbour", "forge", "lantern", "tideway-with-a-long-name", "orchard"]);
   await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click();
   await expect(head("Resolved")).toHaveAttribute("aria-sort", "ascending");
-  expect(await repos()).toEqual(["tideway-with-a-long-name", "lantern", "forge", "harbour", "orchard"]);
+  await expect(repos).toHaveText(["tideway-with-a-long-name", "lantern", "forge", "harbour", "orchard"]);
   await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click(); // the third click: the order given
   await expect(head("Resolved")).toHaveAttribute("aria-sort", "none");
-  expect(await repos()).toEqual(given);
+  await expect(repos).toHaveText(given);
 
   await head("Repo").getByRole("button", { name: "Repo", exact: true }).click(); // words: A to Z
-  expect(await repos()).toEqual([...given].sort());
+  await expect(repos).toHaveText([...given].sort());
 
   const box = card(page, "A table with its downloads").getByRole("searchbox", { name: "Filter repos" });
   await box.fill("WIDE few");
-  expect(await repos()).toEqual(["tideway-with-a-long-name"]);
+  await expect(repos).toHaveText(["tideway-with-a-long-name"]);
   await expect(card(page, "A table with its downloads").getByRole("status")).toHaveText("1 of 5");
   await box.fill("no such repo");
   await expect(table.locator("tbody tr")).toHaveText(["No row has “no such repo”."]);
   await box.fill("");
-  expect(await repos()).toEqual([...given].sort()); // the sort stays
+  await expect(repos).toHaveText([...given].sort()); // the sort stays
 });
 
 test.describe("info tips", () => {

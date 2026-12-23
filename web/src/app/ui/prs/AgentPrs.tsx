@@ -50,9 +50,10 @@ const CREDIT: Part[] = [
 const NOT_VERIFIED = "no agent credited";
 
 const PR: Column<Pr>[] = [
-  { key: "pr", label: "PR", wide: true, value: (p) => `${p.repo}#${p.number}`, render: (p) => <div className="long"><ExtLink href={p.url}>{p.repo}#{p.number}</ExtLink> {p.title}</div> },
+  { key: "pr", label: "PR", wide: true, value: (p) => `${p.repo}#${p.number}`, search: (p) => p.title, render: (p) => <div className="long"><ExtLink href={p.url}>{p.repo}#{p.number}</ExtLink> {p.title}</div> },
   { key: "merged_at", label: "Merged", term: "mature", render: (p) => <span className="nowrap" title={p.merged_at ?? undefined}>{ago(p.merged_at)}</span> },
-  { key: "agent", label: "Agent", term: "verified_pr", value: (p) => (p.attribution === "verified" ? p.agent : null), render: (p) => <Who of={p} /> },
+  { key: "agent", label: "Agent", term: "verified_pr", value: (p) => (p.attribution === "verified" ? p.agent : null),
+    search: (p) => (p.attribution === "verified" ? null : `${(p.claimed_agents ?? []).join(" ")} not verified`), render: (p) => <Who of={p} /> },
   { key: "follow_ups", label: "Follow-ups", info: "Commits on the mirror's dev branch after the merge that revert the PR or name it in a fix. \"No mirror\" means the repo's mirror has not seen the merge yet.",
     value: (p) => [...(p.reverts ?? []).map((s) => `revert ${sha(s, 8)}`), ...(p.fixes ?? []).map((s) => `fix ${sha(s, 8)}`)].join(" ") || null, render: (p) => <FollowUps of={p} /> },
 ];
@@ -95,8 +96,10 @@ function PerWeek({ prs, partial }: { prs: Pr[]; partial: string }) {
 
 function AgentPrList({ of: prs, offset, go }: { of: Activity["agent_prs"]; offset: number; go: (o: number) => void }) {
   // The page holds the whole list and shows ten of it: sorted and filtered across all of it, then cut into pages.
-  const { shown, head, tools, none } = useTable(PR, prs?.prs ?? [], { label: "Agent PRs" });
-  const rows = shown.slice(offset, offset + LIMIT);
+  // A new sort or word starts at the first page again, where its first rows are.
+  const { shown, head, tools, none } = useTable(PR, prs?.prs ?? [], { label: "Agent PRs", changed: () => { if (offset) go(0); } });
+  const at = offset < shown.length ? offset : 0; // an offset past the end (an old link, a shorter list): the first page
+  const rows = shown.slice(at, at + LIMIT);
   if (!prs) return <Card title="Agent PRs"><p className="muted" id="prs">No PR list cached yet: run <Code>ai-audit trust --github</Code>.</p></Card>;
   const a = prs.attribution;
   const partial = prs.merged > prs.prs.length ? `Only the newest ${int(prs.prs.length)} of ${int(prs.merged)} merged PRs are listed, so older weeks are missing or short.` : "";
@@ -125,7 +128,7 @@ function AgentPrList({ of: prs, offset, go }: { of: Activity["agent_prs"]; offse
           </tbody>
         </table>
       </div>
-      <Pager offset={offset} limit={LIMIT} total={shown.length} go={go} />
+      <Pager offset={at} limit={LIMIT} total={shown.length} go={go} />
       <div className="chart-foot"><p>{partial}</p><ViewData id="prs" title="Agent PRs" columns={PR} rows={prs.prs} keyOf={(p) => `${p.repo}#${p.number}`} note={partial || "Every merged agent PR the report lists, newest first"} label="View all as data" /></div>
     </Card>
   );

@@ -48,8 +48,10 @@ function Summary({ rows }: { rows: Activity["recurrences"] }) {
 
 export function Recurrences({ of: d, error, offset, go }: { of: Activity; error: string; offset: number; go: (o: number) => void }) {
   // sorted and filtered across the whole list, then cut into pages
-  const { shown, head, tools, none } = useTable(COLUMNS, d.recurrences, { label: "Packs that came back" });
-  const rows = shown.slice(offset, offset + LIMIT);
+  // a new sort or word starts at the first page again, where its first rows are
+  const { shown, head, tools, none } = useTable(COLUMNS, d.recurrences, { label: "Packs that came back", changed: () => { if (offset) go(0); } });
+  const at = offset < shown.length ? offset : 0; // an offset past the end (an old link, a shorter list): the first page
+  const rows = shown.slice(at, at + LIMIT);
   return (
     <Card title="Packs that came back" term="recurrence" hint={<>
       Resolved packs whose issue came back. Matching is by file and title wording, so some pairs are two different issues in one file.
@@ -78,7 +80,7 @@ export function Recurrences({ of: d, error, offset, go }: { of: Activity; error:
           </tbody>
         </table>
       </div>
-      <Pager offset={offset} limit={LIMIT} total={shown.length} go={go} />
+      <Pager offset={at} limit={LIMIT} total={shown.length} go={go} />
     </Card>
   );
 }

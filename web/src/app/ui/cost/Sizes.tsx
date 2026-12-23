@@ -1,7 +1,7 @@
 // The size-band cards: cost per success by the PR's own hand-written lines, and how each tier spreads over the bands.
 import { DataTable } from "@/components/DataTable";
 import { Card } from "@/components/ui";
-import { int, pct } from "@/lib/format";
+import { int, pct, tierLevel } from "@/lib/format";
 import type { Column } from "@/lib/table";
 import { modelLabel } from "../usage/format";
 import { dash, Mono, type Report, usd, work } from "./parts";
@@ -22,7 +22,7 @@ const SIZE: Column<BySize>[] = [
 function tierColumns(bands: string[]): Column<ByTier>[] {
   return [
     { key: "action_type", label: "Work", render: (x) => work(x.action_type) },
-    { key: "tier", label: "Tier", render: (x) => x.tier ?? dash },
+    { key: "tier", label: "Tier", first: "desc", sort: (x) => tierLevel(x.tier), render: (x) => x.tier ?? dash },
     { key: "n", label: "Sessions", num: true },
     { key: "sized", label: "Sized", num: true, info: "Sessions whose PR has a size: one with no PR, or not sized yet, has none.",
       value: (x) => x.sized, render: (x) => <>{int(x.sized)} <span className="muted">of {int(x.with_pr)} with a PR</span></> },
