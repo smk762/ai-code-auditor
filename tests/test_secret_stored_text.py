@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -332,10 +333,16 @@ def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys(caplo
 
 def test_no_test_file_holds_a_whole_github_token() -> None:
     """pack-ai-code-auditor-1a1dd132e0: a decoy is split or imported from ``tests/test_secret_screen.py``, never whole."""
-    github_kinds = {"github-token", "github-pat"}
-    # the screen knows both decoys this guard is meant to keep out of the tree
-    assert {h.kind for h in secret_screen.find(GITHUB)} & github_kinds
-    assert {h.kind for h in secret_screen.find(GITHUB_PAT)} & github_kinds
+    # Match the token shapes scanners flag, including inside a URL. secret_screen.find merges an overlapping
+    # url-password over the GitHub hit, so filtering its kinds would miss that form.
+    classic = re.compile(r"gh[pousr]_[A-Za-z0-9_]{36}")
+    github_pat = dict(secret_screen.BUILTIN)["github-pat"]
+
+    def holds(text: str) -> bool:
+        return bool(classic.search(text) or github_pat.search(text))
+
+    assert holds(GITHUB) and holds(GITHUB_PAT)
+    assert holds(f"https://x-access-token:{GITHUB}@github.com/o/r.git")
     root = Path(__file__).resolve().parent
     hits: list[str] = []
     scanned = 0
@@ -345,6 +352,6 @@ def test_no_test_file_holds_a_whole_github_token() -> None:
         except (UnicodeDecodeError, OSError):
             continue
         scanned += 1
-        hits.extend(f"{path.relative_to(root)}:{h.line}" for h in secret_screen.find(text) if h.kind in github_kinds)
+        hits.extend(f"{path.relative_to(root)}:{n}" for n, line in enumerate(text.splitlines(), 1) if holds(line))
     assert scanned, "no test file was read"
     assert hits == [], "build the decoy by concatenation, or import it from tests/test_secret_screen.py"
