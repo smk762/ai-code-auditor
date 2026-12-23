@@ -1175,6 +1175,26 @@ def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path,
     assert "-    return 1\n\\ No newline at end of file\n+    return 2" in out
 
 
+def test_a_diff_context_line_is_screened_when_either_side_is(tree: Path, tmp_path: Path, keys,
+                                                              outside_models_allowed) -> None:
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    whole, part = f"TOP = 1\n{key}\n", "TOP = 1\n" + key.split("\n", 1)[1] + "\n"
+    for name, text in (("a.txt", whole), ("b.txt", part)):
+        (tree / name).write_text(text)
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "key")
+    _git(tree, "push", "-q", "origin", "HEAD:dev")
+    for name, text in (("a.txt", part), ("b.txt", whole)):
+        (tree / name).write_text(text)
+    _git(tree, "commit", "-qam", "edit it")
+    provider = Provider([_call("read_diff", path="a.txt"), _call("read_diff", path="b.txt")],
+                        [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    sent = "".join(b["body"] for b in provider.bodies)
+    assert sent.count(" TOP = 1") == 2 and "fakeKEY" not in sent
+
+
 def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
                                                                 outside_models_allowed) -> None:
     _pr(tree)

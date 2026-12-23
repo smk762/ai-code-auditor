@@ -1223,11 +1223,13 @@ class _Diff:
             elif mark == "-":
                 line = mark + old[o - 1] if old else line
                 o, o_left = o + 1, o_left - 1
-            elif mark != "\\":  # added, or context; "\\ No newline at end of file" is no line of either
-                line = (mark or " ") + new[n - 1] if new else line
+            elif mark == "+":
+                line = mark + new[n - 1] if new else line
                 n, n_left = n + 1, n_left - 1
-                if mark != "+":
-                    o, o_left = o + 1, o_left - 1
+            elif mark != "\\":  # context (not "\\ No newline…"): replaced when either side's screen did
+                was, now = old[o - 1], new[n - 1]
+                line = " " + (now if now != line[1:] else was)
+                o, n, o_left, n_left = o + 1, n + 1, o_left - 1, n_left - 1
             out.append(line)
         return "\n".join(out)
 
