@@ -171,9 +171,29 @@ def test_a_window_not_started_has_no_reset_to_project_to(path) -> None:
 
 
 def test_a_spent_window_says_so(path) -> None:
-    record([_read(12, 80.0), _read(6, 90.0), _read(0, 100.0)], path=path, now=AT)
+    """At 100% with nothing to project from (one reading) it is spent, not a zero standing in for unknown."""
+    record([_read(0, 100.0)], path=path, now=AT)
     row = _row(path)
     assert row["verdict"] == "spent" and row["projection"] is None and row["left_pct"] == 0.0
+    assert row["no_projection"]["code"] == "spent"
+
+
+def test_an_already_exhausted_window_runs_out_at_the_reading_even_when_the_rate_has_stopped(path) -> None:
+    """A window already at 100% whose use has stopped is running out as of the reading, not on track with no time.
+    One already past 100% must not be dated before that reading."""
+    record([_read(12, 100.0), _read(6, 100.0), _read(0, 100.0)], path=path, now=AT)
+    row = _row(path)
+    assert row["recent"]["pct_per_hour"] == 0.0 and row["no_projection"] is None
+    assert row["verdict"] == "running_out"
+    assert row["projection"]["runs_out_at"] == "2026-12-16T12:00:00Z"
+    assert row["projection"]["runs_out_hours_before_reset"] == 72.0
+    assert row["projection"]["projected_used_pct"] == 100.0
+
+    over = ("antigravity", "All Models", "weekly")
+    record([_read(12, 100.0, key=over), _read(6, 105.0, key=over), _read(0, 110.0, key=over)], path=path, now=AT)
+    row = _row(path, over)
+    assert row["verdict"] == "running_out" and row["projection"]["runs_out_at"] == "2026-12-16T12:00:00Z"
+    assert row["projection"]["runs_out_hours_before_reset"] == 72.0
 
 
 def test_a_persons_readings_days_apart_give_a_rate_over_the_whole_window(path) -> None:
