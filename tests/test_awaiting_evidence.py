@@ -355,6 +355,36 @@ def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
     assert hub.label_calls[-1] == (7, [], [ae.LABEL, "test-missing", ae.SWEEP_FAILED]) and hub.ready == []
 
 
+def test_an_env_retry_on_a_new_commit_does_not_keep_the_old_handoff(tmp_path):
+    """A handoff's result belongs to that head. An env retry after a new commit must not carry it forward,
+    or the record pairs the new head with a verdict it never earned and a later night can skip it."""
+    url = _pr()["url"]
+    hub = FakeHub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: WEAK)
+    assert rep["counts"] == {"weak": 1} and rep["prs"][url]["result"] == "weak"
+
+    # the blocker labels are gone, so the same commit is tried again and times out: that handoff stays
+    hub.prs = [_pr(labels=(ae.LABEL,))]
+    rep = _run(tmp_path, hub, lambda b: TIMED_OUT)
+    assert rep["counts"] == {"env": 1}
+    assert rep["prs"][url]["head"] == HEAD and rep["prs"][url]["result"] == "weak"
+    assert rep["prs"][url]["env_failures"] == 1
+
+    new = "c" * 40
+    hub.prs = [_pr(head=new, labels=(ae.LABEL, "test-missing", ae.SWEEP_FAILED))]
+    sent: list[int] = []
+    rep = _run(tmp_path, hub, lambda b: sent.append(1) or TIMED_OUT)
+    assert sent == [1] and rep["counts"] == {"env": 1}
+    saved = rep["prs"][url]
+    assert saved["head"] == new and saved["env_failures"] == 1 and "result" not in saved
+
+    sent.clear()
+    rep = _run(tmp_path, hub, lambda b: sent.append(1) or TIMED_OUT)
+    assert sent == [1] and rep["counts"] == {"env": 1}  # the new commit is re-validated, not skipped
+    assert rep["prs"][url]["head"] == new and "result" not in rep["prs"][url]
+    assert rep["prs"][url]["env_failures"] == 2
+
+
 def test_a_run_stopped_half_way_keeps_what_it_handed_over(tmp_path):
     """The record alone says a commit was given up on: lost, the next night posts the same handoff again."""
     first, second = _pr(labels=(ae.LABEL, "test-missing")), {**_pr(), "number": 8, "url": "u/8"}
