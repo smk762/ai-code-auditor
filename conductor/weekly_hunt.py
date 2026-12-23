@@ -182,12 +182,15 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
         return summary
 
     is_out: dict[str, str] = {}  # the models found out during this pass, and why
+    discarded: dict[str, float] = {}  # per task, what the runs cost whose result another model's run replaced
 
     def hunt(task: WorkerTask) -> WorkerResult:
         res, first = None, model_of[task.id]
         while True:
             model = model_of[task.id]
             if model not in is_out:
+                if res is not None:  # a model went out mid-run: its result is dropped, what it spent is not
+                    discarded[task.id] = discarded.get(task.id, 0.0) + float((res.trace or {}).get("cost_usd") or 0.0)
                 res = hunter_loop.run_tool_loop(task, model=model, effort=runs.effort, budget=budget, lane=LANE,
                                                 note=f"weekly:{run_id}:{task.id}")
                 if not runs.mix or not (why := (res.trace or {}).get("out")):
@@ -225,7 +228,7 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
                 res.trace.update({"mix": summary["mix"], **{k: d[k] for k in ("first", "reason", "opted_in")}})
                 d["cost_usd"] = res.trace.get("cost_usd")
         write_worker_handoff(task, res, handoffs)
-        cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0)
+        cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0) + discarded.get(task.id, 0.0)
         for f in res.findings or []:
             if isinstance(f, dict):
                 counts["findings"] += 1

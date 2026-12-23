@@ -629,3 +629,30 @@ def test_a_real_night_of_the_mix_reads_back_unit_by_unit(world: SimpleNamespace,
         if not mine["closed"]:
             assert a["cost"]["usd"] == pytest.approx(mine["cost_usd"], abs=1e-3)
     assert sum(a["units"]["dealt"] for a in rep["arms"]) == 60 and {p["verdict"] for p in rep["pairs"]} == {"not_enough_data"}
+
+
+def _bare_unit(key: str, *, again: tuple[str, ...] = (), risky: bool = False) -> finder_report.Unit:
+    return finder_report.Unit(key=key, unit=f"u{key}", repo="repo0", model=OPUS, first=OPUS, reason="", opted_in=True,
+                              dealt_at=NIGHT, risky=risky, keys={key}, again=set(again))
+
+
+def test_costs_are_read_from_units_that_can_be_walked_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later review's charge is ``reviewed_again`` whether the units come as a list or as a generator."""
+    from auditor import spend_ledger
+
+    charges = [("audit_batch:b1:k0", 1.0), ("audit_batch:b2:k0-later", 0.25), ("audit_batch:b3:else", 0.5)]
+    monkeypatch.setattr(spend_ledger, "get_ledger", lambda: SimpleNamespace(lane_costs=lambda *_a: charges))
+    unit = _bare_unit("k0", again=("k0-later",))
+    spend = finder_report.read_costs((u for u in [unit]), NIGHT, NIGHT + DAY)
+    assert (spend["own"], spend["reviewed_again"], spend["not_matched"]) == (1.0, 0.25, 0.5)
+    assert unit.usd == 1.0
+
+
+def test_balance_of_nothing_is_no_difference() -> None:
+    units = [_bare_unit(f"k{i}", risky=i % 2 == 0) for i in range(8)]
+    factors = {"risk": lambda u: bool(u.risky)}
+    neutral = {"risk": {"difference": 0.0, "group": "", "off": False}}
+    assert finder_report.balance([], units, factors) == neutral
+    assert finder_report.balance(units, [], factors) == neutral
+    assert finder_report.balance([], [], factors) == neutral
+    assert finder_report.balance(units[:4], units, factors)["risk"]["off"] is False
