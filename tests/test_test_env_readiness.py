@@ -98,6 +98,7 @@ def test_parse_collect_names_missing_modules_and_cant_import() -> None:
 
 def test_run_checks_the_dev_tip_never_the_checkout_and_writes_the_report(tmp_path: Path, host_python,
                                                                          monkeypatch) -> None:
+    monkeypatch.setattr(ter, "not_the_validators_env", lambda: "")  # checked here, with or without node on PATH
     repo = tmp_path / "mono"
     _write(repo, TREE)
     _git(repo, "init", "-q", "-b", "dev")

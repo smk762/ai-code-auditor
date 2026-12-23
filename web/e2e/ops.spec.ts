@@ -157,7 +157,7 @@ test.describe("timers", () => {
     await expect(replay).toContainText("*-*-* 05:00"); // the line as systemd writes it stays
     await expect(replay.getByRole("img", { name: /^Run times, oldest first: .*; usually 15m 40s$/ })).toBeVisible();
     await expect(rows(page).filter({ hasText: "Restore the newest backup" })).toContainText("every Sunday at 06:00");
-    await page.getByRole("columnheader", { name: /^Schedule/ }).getByRole("button").click();
+    await page.getByRole("button", { name: "About schedule" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: /as systemd writes it/ })).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "About watchdog" }).click();

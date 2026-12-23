@@ -40,13 +40,41 @@ describe("a heading's info tip", () => {
 describe("DataTable", () => {
   it("draws a heading per column with its tip, and each cell as the column renders it", () => {
     const html = renderToStaticMarkup(<DataTable columns={COLS} rows={[{ repo: "forge", cost: 2 }]} />);
-    expect(html).toContain('<th scope="col">Repo<span class="infotip"');
-    expect(html).toContain('<th scope="col" class="num">Spend</th>');
+    expect(html).toContain('<th scope="col" aria-sort="none"><button type="button" class="sort">Repo</button><span class="infotip"');
+    expect(html).toContain('<th scope="col" class="num" aria-sort="none"><button type="button" class="sort">Spend</button></th>');
     expect(html).toContain('<td>forge</td><td class="num">$2</td>');
   });
   it("shows a missing value as a dash, and one line when there are no rows", () => {
     expect(renderToStaticMarkup(<DataTable columns={[{ key: "cost", label: "Spend" }]} rows={[{ cost: null }]} />)).toContain("<td>—</td>");
     expect(renderToStaticMarkup(<DataTable columns={COLS} rows={[]} empty="nothing spent" />)).toContain('<td colSpan="2" class="muted">nothing spent</td>');
+  });
+});
+
+describe("a table's sorting and filter", () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({ repo: `r${i}`, cost: i }));
+  it("opens in the sort it was given, marked on that heading, and leaves a column that can't be sorted a plain heading", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[COLS[0]!, { ...COLS[1]!, sort: false }]} rows={many.slice(0, 3)} start={{ key: "repo", dir: "desc" }} />);
+    expect(html).toContain('aria-sort="descending"');
+    expect(html).toContain('<th scope="col" class="num">Spend</th>');
+    expect([...html.matchAll(/<td>(r\d)<\/td>/g)].map((m) => m[1])).toEqual(["r2", "r1", "r0"]);
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many} sort={false} />)).not.toContain("aria-sort");
+  });
+  it("has a filter box from eight rows, named after the table, or when asked for one", () => {
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many} label="Repos" />)).toContain('<input type="search" aria-label="Filter repos"');
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many.slice(1)} />)).not.toContain('type="search"');
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many.slice(1)} filter />)).toContain('type="search"');
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={many} filter={false} />)).not.toContain('type="search"');
+  });
+  it("puts a column's class on its heading and cells, and a cell class on the cells alone", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ ...COLS[0]!, className: "nowrap", cellClass: "mono" }]} rows={many.slice(0, 1)} />);
+    expect(html).toContain('<td class="nowrap mono">r0</td>');
+    expect(html).toMatch(/<th scope="col" class="nowrap"/);
+    expect(html).not.toMatch(/<th[^>]*mono/);
+  });
+  it("gives a row its attributes and the table its class", () => {
+    const html = renderToStaticMarkup(<DataTable columns={COLS} rows={many.slice(0, 1)} tableClass="rows" row={(r) => ({ "data-open": r.repo === "r0" || undefined })} />);
+    expect(html).toContain('<table class="rows">');
+    expect(html).toContain('<tr data-open="true">');
   });
 });
 

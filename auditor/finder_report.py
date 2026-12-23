@@ -23,7 +23,7 @@ silent. Precision (the wrong share) alone would favour that model.
   the week is not set against nights it had no part in.
 * **Balance.** A model short of budget reviews security-relevant units first, so its units can differ from the others'. A
   pair is therefore compared within risk groups whenever one of the two left units of those nights unreviewed.
-  Each model's reviewed units are checked against all of them on risk, size, age of the review and repo
+  Each model's reviewed units are checked against all of them on risk, size, night and repo
   (:func:`balance`). A pair is compared within the groups of any other factor only when the check fails for one of the
   two, and then only over groups both reviewed.
 * **Decision speed.** Undecided packs count as not confirmed *yet*, for every model alike. That is fair only if the
@@ -264,6 +264,7 @@ def read_costs(units: Iterable[Unit], start: float, end: float) -> dict[str, flo
     Returns the lane's whole spend in [start, end) by what it went on; only ``own`` is in the models' numbers."""
     from auditor.spend_ledger import get_ledger
 
+    units = list(units)  # read twice below: a generator would leave ``again`` empty
     by_key = {k: u for u in units for k in u.keys}
     again = {k for u in units for k in u.again}
     spend = dict.fromkeys(("own", "taken_on", "closed_repos", "reviewed_again", "not_matched"), 0.0)
@@ -293,7 +294,12 @@ def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], c
     """The share of *items* that count, each group weighted by *weights* (which must name only groups *items* has).
     With one group this is the exact binomial interval."""
     n, k = Counter(g for g, _ in items), Counter(g for g, hit in items if hit)
+    missing = [g for g in weights if g not in n]
+    if missing:
+        raise ValueError(f"every key in weights must appear in items, missing: {missing}")
     total = sum(weights.values())
+    if not total > 0:
+        raise ValueError(f"weights must sum to greater than zero, got {total}")
     p = lo = hi = 0.0
     for g, w in weights.items():
         share, (a, b) = k[g] / n[g], _exact(k[g], n[g], conf)
@@ -329,25 +335,22 @@ def per_unit(counts: Sequence[int]) -> tuple[float, list[float]] | None:
 def _factors(units: Sequence[Unit]) -> dict[str, Callable[[Unit], Any]]:
     """What a unit is grouped by, per factor. The cuts come from all the reviewed units."""
     chars = sorted(u.chars or 0 for u in units)
-    ages = sorted(u.reviewed_at or 0 for u in units)
     small, large = chars[len(chars) // 3], chars[2 * len(chars) // 3]
-    middle = ages[len(ages) // 2]
     repos = {r for r, n in Counter(u.repo for u in units).items() if n >= MIN_REPO_SHARE * len(units)}
-
-    def age(u: Unit) -> float:
-        return u.reviewed_at or (u.nights[-1][0] if u.nights else u.dealt_at)  # a failed unit has charges, and no review
 
     return {"risk": lambda u: bool(u.risky),
             "size": lambda u: ((u.chars or 0) >= small) + ((u.chars or 0) >= large),
-            "age": lambda u: age(u) >= middle,
+            "night": lambda u: u.night,  # not the hour: within a night that only says when each model's batch came back
             "repo": lambda u: u.repo if u.repo in repos else "other"}
 
 
 def balance(mine: Sequence[Unit], everyone: Sequence[Unit], factors: dict[str, Callable[[Unit], Any]]) -> dict[str, Any]:
     """Per factor, the group whose share in *mine* is furthest from its share in *everyone*, as a standardised
     difference; ``off`` when that is over :data:`IMBALANCE` and further than chance explains (1%, over the factor's
-    groups)."""
-    out = {}
+    groups). Nothing to compare (either side empty) is no difference."""
+    out: dict[str, Any] = {}
+    if not mine or not everyone:
+        return {name: {"difference": 0.0, "group": "", "off": False} for name in factors}
     for name, group in factors.items():
         a, b = Counter(map(group, mine)), Counter(map(group, everyone))
         z = statistics.NormalDist().inv_cdf(1 - 0.005 / len(b))

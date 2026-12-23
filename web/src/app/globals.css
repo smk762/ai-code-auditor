@@ -18,8 +18,6 @@
   --seq-5: #256abf; --seq-6: #184f95; --seq-7: #0d366b;
   --ok: #1a8a5c; --warn: #b86e00; --critical: #c42b2b;
   --sev-critical: #c42b2b; --sev-high: #eb6834; --sev-medium: #eda100; --sev-low: #2a78d6; --sev-info: #a3a29c;
-  /* risk tiers: one hue, stronger with the risk, apart from the pack states and from harm's red */
-  --tier-low: #9f679a; --tier-medium: #713c6d; --tier-high: #451342;
   /* diverging: 1-3 the negative side (strong to faint), 4 none, 5-7 the positive side (faint to strong) */
   --div-1: #184f95; --div-2: #3987e5; --div-3: #86b4ee; --div-4: #d3d2cd; --div-5: #ee9f79; --div-6: #eb6834; --div-7: #9c3d10;
 }
@@ -36,7 +34,6 @@
     --seq-5: #3987e5; --seq-6: #6da7ec; --seq-7: #b7d3f6;
     --ok: #3cc08a; --warn: #e09a2b; --critical: #f07070;
     --sev-critical: #f07070; --sev-high: #d95926; --sev-medium: #c98500; --sev-low: #3987e5; --sev-info: #6c6b66;
-    --tier-low: #ab61a5; --tier-medium: #df92d8; --tier-high: #ffd5fa;
     --div-1: #9ec5f4; --div-2: #3987e5; --div-3: #1c5cab; --div-4: #454543; --div-5: #8a3a15; --div-6: #d95926; --div-7: #f5b08f;
   }
 }
@@ -52,7 +49,6 @@
   --seq-5: #3987e5; --seq-6: #6da7ec; --seq-7: #b7d3f6;
   --ok: #3cc08a; --warn: #e09a2b; --critical: #f07070;
   --sev-critical: #f07070; --sev-high: #d95926; --sev-medium: #c98500; --sev-low: #3987e5; --sev-info: #6c6b66;
-  --tier-low: #ab61a5; --tier-medium: #df92d8; --tier-high: #ffd5fa;
   --div-1: #9ec5f4; --div-2: #3987e5; --div-3: #1c5cab; --div-4: #454543; --div-5: #8a3a15; --div-6: #d95926; --div-7: #f5b08f;
 }
 
@@ -220,6 +216,13 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-nu
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
 td.num, th.num { text-align: right; }
+/* a heading that sorts: the heading's own words as a button, the arrow beside it is drawn by Th */
+th button.sort { all: unset; cursor: pointer; border-radius: 3px; }
+th button.sort:hover { color: var(--text-primary); text-decoration: underline; }
+th button.sort:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { color: var(--text-primary); }
+.table-tools { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.table-tools input { width: min(260px, 100%); }
 .sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; text-transform: capitalize; }
 .sev::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--sev-c, var(--neutral)); }
 .sev-critical { --sev-c: var(--sev-critical); } .sev-high { --sev-c: var(--sev-high); }

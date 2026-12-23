@@ -2,6 +2,7 @@
 // Recurring jobs an agent session works (config/standing_agents.yaml). A job's schedule holds only the line copied
 // here, which fetches that run's instructions from GET /audit/standing-agents/{id}/handoff.
 import { useRef, useState } from "react";
+import { type Column, useTable } from "@/components/DataTable";
 import { CopyLine } from "@/components/Handoff";
 import { Meter } from "@/components/marks";
 import { Card, Grid, StaleNote, Th, Waiting } from "@/components/ui";
@@ -14,8 +15,20 @@ type Handed = { id: string; busy: boolean; text: string; copied: boolean; error:
 
 const TONE: Record<Agent["status"], string> = { ok: "ok", waiting: "", ended: "", overdue: "warn", expired: "warn", stopped: "critical" };
 
+const lastOf = (a: Agent) => a.runs.at(-1);
+const BAD = ["", "warn", "critical"];
+/** What the headings sort by: a status by how bad it is, the last run by when it was. */
+const COLUMNS: Column<Agent>[] = [
+  { key: "status", label: "Status", value: (a) => `${a.status} ${a.why ?? ""}`, sort: (a) => BAD.indexOf(TONE[a.status]) },
+  { key: "id", label: "Job", value: (a) => `${a.id} ${a.responsibility}` },
+  { key: "when", label: "Schedule", value: (a) => `${a.when} until ${a.until}` },
+  { key: "last", label: "Last run", value: (a) => { const last = lastOf(a); return last ? `${last.outcome} ${last.note ?? ""}` : null; }, sort: (a) => lastOf(a)?.at },
+  { key: "spent_usd", label: "Spend" },
+];
+const [STATUS, JOB, SCHEDULE, LAST, SPEND] = COLUMNS as [Column<Agent>, Column<Agent>, Column<Agent>, Column<Agent>, Column<Agent>];
+
 function Row({ a, onCopy }: { a: Agent; onCopy: () => void }) {
-  const last = a.runs.at(-1);
+  const last = lastOf(a);
   return (
     <tr>
       <td><span className={`status ${TONE[a.status]}`}>{a.status}</span>{a.why && <div className="muted">{a.why}</div>}</td>
@@ -47,6 +60,8 @@ export function StandingAgents() {
     }
     if (turn.current === mine) setHanded(next);
   };
+  // The last heading is only a name for the buttons' column, which DataTable has no way to say: the table is drawn here.
+  const { shown, head, tools, none } = useTable(COLUMNS, data?.agents ?? [], { label: "Standing agents" });
   if (!error && !data?.agents.length) return null;
   return (
     <Grid>
@@ -54,14 +69,18 @@ export function StandingAgents() {
         {!data?.agents.length ? <Waiting error={error} /> : (
           <>
             <StaleNote error={error} />
+            {tools}
             <div className="table-wrap"><table>
               <thead><tr>
-                <Th info="Ok, waiting (its term has not started), overdue (a run was missed), expired (its term is over with no verdict), ended (with a verdict), or stopped: failed runs in a row, or spend over its cap.">Status</Th>
-                <Th>Job</Th><Th>Schedule</Th><Th>Last run</Th>
-                <Th info="What the agent recorded spending over the job's term, against the job's cap. It is the agent's own record, not the spend ledger's. A job with no cap may call no paid model.">Spend</Th>
+                <Th sort={head(STATUS)} info="Ok, waiting (its term has not started), overdue (a run was missed), expired (its term is over with no verdict), ended (with a verdict), or stopped: failed runs in a row, or spend over its cap.">Status</Th>
+                <Th sort={head(JOB)}>Job</Th><Th sort={head(SCHEDULE)}>Schedule</Th><Th sort={head(LAST)}>Last run</Th>
+                <Th sort={head(SPEND)} info="What the agent recorded spending over the job's term, against the job's cap. It is the agent's own record, not the spend ledger's. A job with no cap may call no paid model.">Spend</Th>
                 <th aria-label="Hand over" />
               </tr></thead>
-              <tbody>{data.agents.map((a) => <Row key={a.id} a={a} onCopy={() => void copy(a.id)} />)}</tbody>
+              <tbody>
+                {shown.map((a) => <Row key={a.id} a={a} onCopy={() => void copy(a.id)} />)}
+                {none && <tr><td colSpan={6} className="muted">{none}</td></tr>}
+              </tbody>
             </table></div>
             {handed?.busy && <p className="hint" role="status">Fetching the instructions…</p>}
             {handed?.error && <p className="err" role="alert">Could not fetch the hand-off: {handed.error}</p>}
