@@ -10,7 +10,7 @@ import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Empty, Grid, InfoTip, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { int, plural, SEVERITIES } from "@/lib/format";
+import { int, plural, severityLevel } from "@/lib/format";
 import { define, type Term } from "@/lib/glossary";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -64,9 +64,8 @@ const REPORTED: Record<string, string> = {
   false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
 };
 /** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
-const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => unknown): Column<Task>[] => [
-  { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", sort: (t) => level(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
+  { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", sort: (t) => severityLevel(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
   { key: "task", label: "Task", className: "title", value: (t) => [t.packs === 1 ? t.title : t.path, t.repo, t.why].filter(Boolean).join(" · "), render: (t) => (
     <><TaskName task={t} />
       <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>

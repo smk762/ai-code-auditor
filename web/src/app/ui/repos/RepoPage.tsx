@@ -7,7 +7,7 @@ import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Card, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { ago, int, SEVERITIES, words } from "@/lib/format";
+import { ago, int, SEVERITIES, severityLevel, words } from "@/lib/format";
 import { findingUrl, openPacksUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
 import { usePathIds } from "@/lib/location";
 import { severity } from "@/lib/palette";
@@ -28,15 +28,14 @@ const night = (date: string) => new Date(date).toLocaleDateString(undefined, { d
 const title = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
 
 /** A severity's level, critical highest: what its column sorts by. */
-const level = (s: string) => { const i = (SEVERITIES as readonly string[]).indexOf(s.toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 
 const PACK: Column<Data["top_packs"][number]>[] = [
-  { key: "severity", label: "Severity", term: "severity", sort: (p) => level(p.severity), render: (p) => <Severity value={p.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", sort: (p) => severityLevel(p.severity), render: (p) => <Severity value={p.severity} /> },
   { key: "title", label: "Pack to do", value: (p) => `${p.title} ${p.path}`, render: (p) => <><a href={packUrl(p.id)}>{p.title}</a><div className="muted mono">{p.path}</div></> },
   { key: "status", label: "Status", info: "Open, or claimed by an agent already.", value: (p) => words(p.status) },
 ];
 const FINDING: Column<Data["top_findings"][number]>[] = [
-  { key: "severity", label: "Severity", term: "severity", sort: (f) => level(f.severity), render: (f) => <Severity value={f.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", sort: (f) => severityLevel(f.severity), render: (f) => <Severity value={f.severity} /> },
   { key: "title", label: "Finding", value: (f) => `${f.title} ${f.path}${f.line ? `:${f.line}` : ""}`,
     render: (f) => <><a href={findingUrl(f.id)}>{f.title}</a><div className="muted mono">{f.path}{f.line ? `:${f.line}` : ""}</div></> },
 ];

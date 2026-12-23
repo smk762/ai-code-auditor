@@ -8,7 +8,7 @@ import { Pager } from "@/components/Pager";
 import { SearchBox } from "@/components/SearchBox";
 import { Empty, FoldCard, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
-import { ago, int, plural, SEVERITIES, words } from "@/lib/format";
+import { ago, int, plural, SEVERITIES, severityLevel, words } from "@/lib/format";
 import { useKept } from "@/lib/kept";
 import { findingUrl, packUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -36,10 +36,9 @@ function oneBatch(pairs: ReturnType<typeof batches>) {
 type Finding = List["findings"][number];
 type Handing = { state: ReturnType<typeof useHandoff>["state"]; handOff: ReturnType<typeof useHandoff>["handOff"] };
 /** A severity's level, critical highest: what its column sorts by. */
-const level = (s: string) => { const i = (SEVERITIES as readonly string[]).indexOf(s.toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 /** The list's columns. `marked` is whether a finding new in this run says so: not in a list of only the new ones. */
 const findingColumns = (panel: ListPanel, marked: boolean, { state: handoff, handOff }: Handing): Column<Finding>[] => [
-  { key: "severity", label: "Severity", term: "severity", sort: (x) => level(x.severity), render: (x) => <Severity value={x.severity} /> },
+  { key: "severity", label: "Severity", term: "severity", sort: (x) => severityLevel(x.severity), render: (x) => <Severity value={x.severity} /> },
   { key: "title", label: "Finding", value: (x) => `${x.title} ${x.repo}`,
     render: (x) => <><RowLink panel={panel} id={String(x.id)}>{x.title}</RowLink>{x.is_new && marked && <span className="new">new</span>}<div className="muted">{x.repo}</div></> },
   { key: "path", label: "Location", className: "wide path", value: (x) => `${x.path}${x.line ? `:${x.line}` : ""}`,

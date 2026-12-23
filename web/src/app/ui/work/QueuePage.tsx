@@ -11,7 +11,7 @@ import { Meter } from "@/components/marks";
 import { Empty, FoldCard, Grid, InfoTip, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, send, useApi } from "@/lib/api";
-import { ago, int, plural, SEVERITIES, when, words } from "@/lib/format";
+import { ago, int, plural, severityLevel, when, words } from "@/lib/format";
 import { packsUrl } from "@/lib/links";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -39,7 +39,6 @@ const isSort = (s: string): s is Sort => s in SORTS;
 const LAYERS = { world_model: null };
 const LAYER_NAMES = { world_model: "world model" }; // reference for agents, not work
 /** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
-const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, null]));
 
 /** Every pack to do, in one repo or all of them: select some and hand them to an agent, or move one by hand. */
@@ -83,7 +82,7 @@ export function QueuePage() {
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   // The headings sort the page in view; Order, above, sorts the whole list on the server.
   const columns = {
-    severity: { key: "severity", label: "Severity", sort: (r) => level(r.severity) },
+    severity: { key: "severity", label: "Severity", sort: (r) => severityLevel(r.severity) },
     title: { key: "title", label: "Pack" },
     kind: { key: "kind_label", label: "Kind" },
     location: { key: "location", label: "Location", value: (r) => (r.path ? place(r) : null) },

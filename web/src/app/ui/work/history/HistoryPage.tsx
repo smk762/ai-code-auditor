@@ -6,7 +6,7 @@ import { Pager } from "@/components/Pager";
 import { Card, Delta, Empty, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { ago, int, SEVERITIES, when } from "@/lib/format";
+import { ago, int, severityLevel, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import type { Column } from "@/lib/table";
@@ -24,7 +24,6 @@ const LIMIT = 50;
 
 type Closed = Json<"/audit/work/queue.json">["rows"][number];
 /** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
-const level = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 const closedColumns = (panel: ListPanel): Column<Closed>[] => [
   { key: "status_updated_at", label: "Moved", className: "nowrap", info: "When the pack moved to the status it closed with.",
     render: (r) => <span className="muted" title={when(r.status_updated_at)}>{ago(r.status_updated_at)}</span> },
@@ -32,7 +31,7 @@ const closedColumns = (panel: ListPanel): Column<Closed>[] => [
     value: (r) => (r.group === "duplicate" ? "duplicate" : r.status),
     render: (r) => <>{r.group === "duplicate" ? <span className="muted">duplicate</span> : <PackStatus value={r.status} />}<PrLink url={r.draft_pr_url} /></> },
   { key: "title", label: "Pack", term: "pack", className: "title", render: (r) => <><RowLink panel={panel} id={r.id}>{r.title}</RowLink><div className="muted mono">{r.id}</div></> },
-  { key: "severity", label: "Severity", term: "severity", sort: (r) => level(r.severity), render: (r) => (r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>) },
+  { key: "severity", label: "Severity", term: "severity", sort: (r) => severityLevel(r.severity), render: (r) => (r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>) },
   { key: "kind_label", label: "Kind", term: "kind" },
   { key: "location", label: "Location", className: "loc", value: place, render: (r) => <span className="mono">{place(r)}</span> },
 ];
