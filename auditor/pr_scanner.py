@@ -47,13 +47,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
+from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,11 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
         rep.requested_by = take_request(out, who.name)
 
+    if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed. One let go is worked next pass
+        parked = unblock.selection(out, view=view, now=now, states=(dev_blocked.STATE,), with_head=True)
+        for url, came in dev_blocked.release(
+                out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
+            rep.left[url] = f"blocked-by-dev: {came}"
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}

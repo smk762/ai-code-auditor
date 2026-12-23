@@ -163,6 +163,7 @@ from auditor import (
     agent_tokens,
     check_runs,
     comparisons,
+    dev_blocked,
     dev_moved,
     error_signatures,
     http_open,
@@ -347,13 +348,16 @@ only here. This is fix session {attempt} of at most {max_fixes} for this PR. The
 - Red CI: read the failure below. If you need more, `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`
   (both are in the check's URL; `gh run view --log-failed` prints nothing for many runs), never the whole log
   uncapped (grep it for a name first if the tail misses it). If it looks unrelated or intermittent, rerun it once
-  (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
+  (`gh run rerun <run> --failed`) and stop. If its cause is outside this PR (the same check fails on dev or on PRs
+  that share nothing with this one, or a dependency's new release broke it), change nothing and end with
+  blocked_by_dev, the check and the cause: the loop merges dev in once dev passes that check. If it's real, fix it on
+  this branch, commit (TZ=UTC), push.
 - Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), resolve it keeping
   both sides' intent, commit, push.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard seed,
   or --no-verify. If that's the only way, don't push.
 - Don't watch CI: the loop checks it again.
-- End with one line: RESULT: pushed|rerun|cant_fix, then why in one sentence.
+- End with one line: RESULT: pushed|rerun|blocked_by_dev|cant_fix, then why in one sentence.
 
 Tests: run only the failing test(s) the log names, once after your fix, and the tests of a file you resolved in a
 merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a test with nothing changed.
@@ -2035,10 +2039,11 @@ def _gh_labels(cwd: Path, slug: str, number: int, names: list[str]) -> None:
                    cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True)
 
 
-def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
+def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: bool = False) -> None:
     """Hand PR *url* to a person: ``needs-human`` and *reason* (default ``fix-attempts-exhausted``; #1456) through
     the REST API, then a comment saying why. ``gh pr edit --add-label`` exits 1 on these repos and changes nothing,
-    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes."""
+    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes.
+    With *must_label* it raises :class:`OSError` instead, with no comment: the caller keeps the PR and tries again."""
     from auditor import secret_screen
 
     reason = reason or pr_labels.FIX_ATTEMPTS_EXHAUSTED
@@ -2058,12 +2063,19 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
                 _gh_labels(cwd, slug, number, names)
             else:
                 pr_labels.apply(hub, slug, number, add=names)
-        except Exception:  # the comment still tells a person; the nightly sweep can't add this one
+        except Exception as exc:  # the comment still tells a person; the nightly sweep can't add this one
+            if must_label:
+                raise OSError(f"couldn't label {url} {pr_labels.NEEDS_HUMAN}: {type(exc).__name__}") from exc
             logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
     else:
         logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
     subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,
                    timeout=60, check=False)
+
+
+def hand_over_parked(cwd: Path, url: str, why: str) -> None:
+    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before ``blocked-by-dev`` comes off."""
+    needs_human(url, cwd, why, must_label=True)
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
@@ -2116,8 +2128,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 if st == "red" and review_only(v):
                     # the review waits for the other checks: a fix after it moves the head and voids its marker
                     st = "pending" if any(check_runs.pending(c) for c in v.get("statusCheckRollup") or []) else "review"
-                elif st == "green" and dev_moved.blocks(out, url, str(v.get("headRefOid") or "")):
-                    st = "conflict"  # the merge route refused it until dev is merged in
+                else:  # conflict: the merge route refused it until dev is merged in, or dev has its fix
+                    st = dev_moved.shown(out, url, str(v.get("headRefOid") or ""), st)
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
@@ -2142,6 +2154,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # stays. Read again each pass, not kept: a person who takes the label off hands the PR back. A touches-*
             # hold alone holds only the merge (pr_labels.handed_off).
             r.action = "needs_human"
+        elif pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}:
+            r.action, r.error = "left", f"{pr_labels.BLOCKED_BY_DEV}: it waits for a fix on dev (auditor/dev_blocked.py)"
+            if kinds is None and state not in _TERMINAL_PR_STATES and not (read := _read_leases(out))[1]:  # one bot's pass leaves it to the conflict bot
+                came = dev_blocked.release(
+                    out, [{"url": url, "head": str(v.get("headRefOid") or ""), "lease": read[0].get(url)}],
+                    now=datetime.now(UTC), hand_over=partial(hand_over_parked, Path.home()))
+                r.error = f"{pr_labels.BLOCKED_BY_DEV}: {came[url]}"[:500] if url in came else r.error
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():
@@ -2224,6 +2243,17 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         box_down = r.error or "no reason given"
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
+                    if r.result_line.startswith("RESULT: blocked_by_dev"):
+                        if dev_blocked.park(url, Path(str(p.get("checkout"))),
+                                            r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500],
+                                            label=_gh_labels):
+                            # nothing in the PR was tried, so the attempt is given back, once a head: a PR let go and
+                            # parked again with nothing pushed would otherwise get paid sessions without end
+                            head = str(v.get("headRefOid") or "")
+                            if not head or p.get("parked_head") != head:
+                                _give_back(out, url, p, counter)
+                                p["parked_head"] = head
+                                _update_pr(out, url, p, fields=("parked_head",))
                     if r.result_line.startswith("RESULT: cant_fix"):
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
                         p["needs_human"] = True
@@ -2326,8 +2356,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
         else:
-            problem = ((dev_moved.PROBLEM if output_dir is not None and dev_moved.blocks(output_dir, r.url, str(v.get("headRefOid") or ""))
-                        else "it conflicts with dev.") if r.state == "conflict"
+            marked = "" if output_dir is None else dev_moved.problem(output_dir, r.url, str(v.get("headRefOid") or ""))
+            problem = ((marked or "it conflicts with dev.") if r.state == "conflict"
                        else "CI is red. The failed checks and logs:")
             detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
             counter = COUNTERS.get(r.state, "fixes")
