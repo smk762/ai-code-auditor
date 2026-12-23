@@ -1689,10 +1689,12 @@ def stub_version_files(root: Path) -> list[str]:
     scm = _table(tool.get("setuptools_scm"))
     wanted = [_table(hooks.get("vcs")).get("version-file"), scm.get("version_file"), scm.get("write_to")]
     written: list[str] = []
-    resolved_root = root.resolve()
     for rel in dict.fromkeys(w for w in wanted if isinstance(w, str) and w.endswith(".py")):
-        target = (root / rel).resolve()
-        if not target.is_relative_to(resolved_root) or target.exists():
+        try:
+            target = safe_join(root, rel, label="version stub")
+        except PathRefused:
+            continue
+        if target.exists():
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

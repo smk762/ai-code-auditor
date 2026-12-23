@@ -732,3 +732,19 @@ def test_a_uid_with_no_passwd_entry_still_runs_the_check(monkeypatch) -> None:
     test_the_checked_in_tree_names_no_profile_repo()
     monkeypatch.setenv(profile.PROFILES_ROOT_ENV, "/somewhere/profiles")
     assert _real_profiles_root() == Path("/somewhere/profiles")  # a set root is still read
+
+
+def test_config_path_refuses_traversal_and_escaping_symlinks_in_active_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argus_cortex.fs import PathRefused
+
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("x: 1\n", encoding="utf-8")
+    pdir = make_profile(tmp_path)
+    (pdir / "escaped.yaml").symlink_to(outside)
+    activate(monkeypatch, pdir)
+    with pytest.raises(PathRefused):
+        profile.config_path("../outside.yaml")
+    with pytest.raises(PathRefused):
+        profile.config_path("escaped.yaml")
