@@ -1306,7 +1306,8 @@ def has_untrusted_deps(
         return True
     patched_lines, sources = _dep_lines_and_sources(root_r, extra)
     if changed is not None:
-        if not changed:
+        # extra still forces the base comparison: an empty changed list is not "no new deps"
+        if not changed and not extra:
             return False
         dep_touched = False
         for f in changed:
