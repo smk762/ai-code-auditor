@@ -201,8 +201,21 @@ def test_a_file_is_screened_before_its_lines_are_picked(tmp_path):
     for glob in (None, "conf.py", "*.pem"):
         out = r.grep("EXAMPLE", glob).text
         assert "fakeKEY" not in out
+    assert "a:1:b/k.pem:1:<secret:private-key>" in r.grep("BEGIN").text
     assert 'conf.py:12:TARGET = "EXAMPLE"' in r.grep("EXAMPLE").text  # its own number, and the rest as it was
     assert '12: TARGET = "EXAMPLE"' in r.read_file("conf.py", 11, 12).text
+
+
+def test_a_grep_hit_is_its_own_files_screened_line_whatever_the_name_or_kind(tmp_path):
+    value, token = "aB3dE5fG7h" * 4, "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
+    r = RepoReader(make_repo(tmp_path, {
+        'odd"name.pem': KEY + "\n", "a": "PRIVATE KEY\n", "a:1:b": "x\nOTHER = 1\n",
+        "conf.js": f'const awsSecretAccessKey =\n  "{value}";\n', "long.js": "x" * 270 + f' LONG = "{token}"\n'}))
+    assert "fakeKEY" not in r.grep("EXAMPLE").text
+    assert "a:1:b:2:OTHER = 1" in r.grep("OTHER").text
+    out = r.grep(value[:10]).text
+    assert "conf.js:2:" in out and value[:10] not in out
+    assert token[:8] not in r.grep("LONG").text
 
 
 def test_tool_output_is_cut_and_stays_inside_its_untrusted_block(tmp_path):

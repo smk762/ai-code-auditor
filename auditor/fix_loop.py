@@ -1184,6 +1184,9 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
 
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
+_HUNK_HEAD = re.compile(r"(@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@)(?: (.*))?")
+
+
 class _Diff:
     """What the PR changes, a file at a time, and how far the model has read each."""
 
@@ -1195,6 +1198,39 @@ class _Diff:
         self.files = [f for f in names.split("\0") if f]
         self.left = {f: 1 for f in self.files}  # file → the first line of its diff not shown yet
 
+    def _side(self, rev: str, path: str) -> list[str]:
+        """The lines of *path* at *rev*, the file screened whole; none when it isn't a file there."""
+        entry = _git(self.root, "ls-tree", "-z", rev, "--", f":(literal){path}")
+        if " blob " not in entry.partition("\t")[0]:
+            return []
+        text = _git(self.root, "show", "--no-textconv", f"{rev}:{path}")
+        return secret_screen.screen_text(text, cache=False).text.split("\n")
+
+    def _screened(self, path: str, diff: str) -> str:
+        """*diff* with each line taken from its screened file: a hunk may hold part of a credential whose start is
+        outside it, which a screen of the diff alone can't tell."""
+        old, new = self._side(self.base, path), self._side(self.head, path)
+        out: list[str] = []
+        o = n = o_left = n_left = 0  # the next line of each side, and how many the hunk still holds
+        for line in diff.split("\n"):
+            mark = line[:1]
+            if o_left <= 0 and n_left <= 0:
+                if m := _HUNK_HEAD.fullmatch(line):
+                    o, n = int(m[2]), int(m[4])
+                    o_left, n_left = (int(c) if c is not None else 1 for c in (m[3], m[5]))
+                    # git repeats a line from above the hunk here: kept only as the screened file has it
+                    line = f"{m[1]} {m[6]}" if m[6] and any(ln.startswith(m[6]) for ln in old) else m[1]
+            elif mark == "-":
+                line = mark + old[o - 1] if old else line
+                o, o_left = o + 1, o_left - 1
+            elif mark != "\\":  # added, or context; "\\ No newline at end of file" is no line of either
+                line = (mark or " ") + new[n - 1] if new else line
+                n, n_left = n + 1, n_left - 1
+                if mark != "+":
+                    o, o_left = o + 1, o_left - 1
+            out.append(line)
+        return "\n".join(out)
+
     def read(self, path: str, start: Any = None) -> str:
         if path not in self.files:
             raise ToolError(f"{path} isn't changed by this PR")
@@ -1205,7 +1241,7 @@ class _Diff:
         # differ", which the model would have read to the end
         diff = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
                     self.head, "--", f":(literal){path}")
-        lines = secret_screen.screen_text(diff, cache=False).text.splitlines()  # whole, before a part is picked
+        lines = self._screened(path, diff).splitlines()
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):

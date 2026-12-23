@@ -1153,6 +1153,25 @@ def test_a_diff_is_screened_before_a_part_of_it_is_picked(tree: Path, tmp_path: 
     assert "+after = 1" in sent and "11: after = 1" in sent and "fakeKEY" not in sent
 
 
+def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    conf = tree / "conf.py"
+    conf.write_text(f'K = """{key}"""\nAFTER = 1\n\n\ndef f():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return 1')
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "key")
+    _git(tree, "push", "-q", "origin", "HEAD:dev")
+    conf.write_text(conf.read_text().replace("AFTER = 1", "AFTER = 2").replace("return 1", "return 2\n"))
+    _git(tree, "commit", "-qam", "beside it")
+    provider = Provider([_call("read_diff", path="conf.py")], [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    sent = "".join(b["body"] for b in provider.bodies)
+    assert "fakeKEY" not in sent
+    out = next(m["content"] for m in json.loads(provider.bodies[1]["body"])["messages"] if m["role"] == "tool")
+    assert "-AFTER = 1\n+AFTER = 2" in out and "@@ def f():" in out
+    assert "-    return 1\n\\ No newline at end of file\n+    return 2" in out
+
+
 def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
                                                                 outside_models_allowed) -> None:
     _pr(tree)

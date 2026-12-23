@@ -110,8 +110,7 @@ PLUGINS: dict[str, str] = {
 # A private key: its PEM (or PGP / SSH2) block from header to footer, or, when the text stops inside it, the base64
 # lines after the header. The body may be a string literal with escaped newlines. A header with no key body after it
 # (a parser's constant) is not a hit.
-MULTILINE_MARK = "PRIVATE KEY"  # in every credential that spans lines: a file without it can be screened line by line
-_KEY_NAME = rf"(?:[A-Z0-9]+ )*{MULTILINE_MARK}(?: BLOCK)?"
+_KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
 # a line-number gutter: a numbered excerpt's (``   12| ``) or a ``grep -n`` hit's (``path/to/key.pem:12:``)

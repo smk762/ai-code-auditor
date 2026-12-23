@@ -42,6 +42,9 @@ MAX_DIR_ENTRIES = 400
 MAX_PATTERN_CHARS = 500
 GIT_TIMEOUT_S = 30
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+# One ``git grep -n -z`` hit: ``sha:path``, NUL, line number, NUL, the line. Without -z a path is quoted, and one
+# holding ``:12:`` reads as another file's hit. A line ends at "\n" only, as read_file counts them.
+_HIT = re.compile(rb"([^\0]+)\0(\d+)[\0:][^\n]*(?:\n|\Z)")
 
 
 class ToolError(ValueError):
@@ -187,7 +190,7 @@ class RepoReader:
         if len(pattern) > MAX_PATTERN_CHARS:
             raise ToolError(f"pattern longer than {MAX_PATTERN_CHARS} characters")
         g = _glob(glob)
-        args = ["grep", "-n", "-I", "-E", "--no-color", "-e", pattern, self.sha, "--"]
+        args = ["grep", "-n", "-z", "-I", "-E", "--no-color", "-e", pattern, self.sha, "--"]
         if g:
             args.append(g)
         out = self._git(*args)
@@ -195,38 +198,24 @@ class RepoReader:
             return self._wrap("", "no matches")
         if out.returncode != 0:
             raise ToolError(f"grep failed: {out.stderr.decode('utf-8', 'replace')[:200]}")
-        prefix = f"{self.sha}:"
-        # lines end at "\n" only, as read_file counts them: splitlines() also splits on \f, \v, \x1c-\x1e,
-        # \x85, U+2028 and U+2029, so one match became several and the count and the line cap were spent on fragments
-        text = out.stdout.decode("utf-8", "replace")
-        recs = text.split("\n")
-        if recs and recs[-1] == "":
-            recs.pop()
-        shown = [raw.removeprefix(prefix) for raw in recs[:MAX_GREP_LINES]]
-        shown = [line[:MAX_GREP_LINE_CHARS] for line in self._screened_hits(shown, g)]
-        note = f"{len(recs)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(recs) > len(shown) else "")
+        hits = [(name, int(n)) for name, n in _HIT.findall(out.stdout)]
+        shown = [line[:MAX_GREP_LINE_CHARS] for line in self._screened_hits(hits[:MAX_GREP_LINES])]
+        note = f"{len(hits)} matching lines" + (f", first {MAX_GREP_LINES} shown" if len(hits) > len(shown) else "")
         return self._wrap("\n".join(shown), note)
 
-    def _screened_hits(self, hits: list[str], glob: str | None) -> list[str]:
-        """*hits* (``path:line:text``) with each line taken from its screened file, for the files that may hold a
-        credential of several lines. Any other kind fits on its line, where the request's own screen finds it."""
-        out = self._git("grep", "-l", "-z", "-I", "-F", "-e", secret_screen.MULTILINE_MARK, self.sha, "--",
-                        *([glob] if glob else []))
-        if out.returncode not in (0, 1):
-            raise ToolError("grep failed: its matches could not be screened")
-        for name in out.stdout.decode("utf-8", "replace").split("\x00"):
-            path = name.removeprefix(f"{self.sha}:")
-            at = re.compile(re.escape(path) + r":(\d+):")
-            if not path or not any(at.match(h) for h in hits):
-                continue
-            blob = self._git("show", "--no-textconv", f"{self.sha}:{path}")
-            if blob.returncode != 0:
-                raise ToolError(f"grep failed: {path} could not be screened")
-            lines = _screened_lines(blob.stdout)
-            # a number past the end is another file's hit, whose name starts like this one's
-            hits = [f"{m.group(0)}{lines[int(m.group(1)) - 1]}" if (m := at.match(h)) and int(m.group(1)) <= len(lines)
-                    else h for h in hits]
-        return hits
+    def _screened_hits(self, hits: list[tuple[bytes, int]]) -> list[str]:
+        """``path:line:text`` for each hit (``sha:path``, line number), the text taken from its screened file."""
+        files: dict[bytes, list[str]] = {}
+        out = []
+        for name, n in hits:
+            path = name.partition(b":")[2].decode("utf-8", "replace").replace("\n", "\\n")
+            if name not in files:
+                blob = self._git("show", "--no-textconv", os.fsdecode(name))
+                if blob.returncode != 0:
+                    raise ToolError(f"grep failed: could not screen '{path}'")
+                files[name] = _screened_lines(blob.stdout)
+            out.append(f"{path}:{n}:{files[name][n - 1]}")
+        return out
 
     def list_dir(self, path: str = "") -> ToolOutput:
         p = confine(path or "", allow_root=True)
