@@ -573,10 +573,16 @@ def _mark(conn: sqlite3.Connection, now: datetime, ok: bool, problems: dict[str,
 def _silent(found: Scan) -> bool:
     """Whether transcripts still grow but nothing new in them is an answer: their format changed. A first prompt after
     some idle days has no answer yet, so lines on one later day alone are no sign of it."""
-    if found.last_line is None or found.last_answer is None:
-        return found.last_line is not None
-    answered = found.last_answer.date()
-    return (found.last_line - found.last_answer > timedelta(days=STALE_DAYS)
+    if found.last_line is None:
+        return False
+    # no answer yet: the first line's date is the reference, so a fresh prompt is not a format change by itself
+    reference = found.last_answer
+    if reference is None:
+        if not found.days:
+            return False
+        reference = datetime.combine(min(found.days), datetime.min.time(), tzinfo=UTC)
+    answered = reference.date()
+    return (found.last_line - reference > timedelta(days=STALE_DAYS)
             and sum(day > answered for day in found.days) > 1)
 
 
@@ -589,8 +595,10 @@ def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Pat
     try:
         found = scan(root or transcripts_root(), now)
         if not found.messages and (found.files or _kept(db)):  # neither: Claude Code isn't used on this host
-            raise CollectError(f"no usage in {found.files} transcript(s) under {root or transcripts_root()}: none are "
-                               "there, or their format changed")
+            # a first prompt has no answer yet; only stale lines across later days say the format changed
+            if _kept(db) or found.last_line is None or _silent(found):
+                raise CollectError(f"no usage in {found.files} transcript(s) under {root or transcripts_root()}: none are "
+                                   "there, or their format changed")
         own = own_sessions(output_dir, ledger)
     except CollectError as exc:
         if not dry_run:

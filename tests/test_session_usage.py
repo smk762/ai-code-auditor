@@ -496,6 +496,24 @@ def test_a_first_prompt_after_idle_days_is_no_format_change(host: Host) -> None:
     assert rep["ok"] and not rep["silent"]
 
 
+def test_a_transcript_with_no_answer_yet_is_not_silent_until_later_days_go_stale(host: Host) -> None:
+    """A prompt with no answer yet is measured from its first line, not flagged because any line exists."""
+    def prompt(at: datetime) -> dict[str, Any]:
+        return {**asked("hello"), "timestamp": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def collect(*ats: datetime) -> dict[str, Any]:
+        host.write(A, *(prompt(at) for at in ats))
+        return host.collect()
+
+    rep = collect(NOW)  # sent today
+    assert rep["ok"] and not rep["silent"] and "SILENT" not in "\n".join(su.lines(rep))
+    idle = NOW - timedelta(days=su.STALE_DAYS + 2)
+    rep = collect(idle, NOW)  # one later day, even past the idle threshold
+    assert rep["ok"] and not rep["silent"]
+    with pytest.raises(su.CollectError, match="format changed"):
+        collect(idle, idle + timedelta(days=1), NOW)
+
+
 def test_a_host_without_claude_code_is_no_failure(host: Host) -> None:
     rep = host.collect()  # the default install enables the timer there too
     assert rep["ok"] and "0 sessions" in "\n".join(su.lines(rep)) and host.health()["status"] == "ok"
