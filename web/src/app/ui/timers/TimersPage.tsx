@@ -5,7 +5,7 @@ import { type Column, DataTable } from "@/components/DataTable";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Card, Empty, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
-import { ago, duration, int } from "@/lib/format";
+import { ago, duration, int, spanSeconds } from "@/lib/format";
 import { olderThan } from "../night/age";
 import { Down } from "./Down";
 import { StandingAgents } from "./StandingAgents";
@@ -109,7 +109,7 @@ const RUN: Column<Run>[] = [
   { key: "started_at", label: "Started", render: (r) => when(r.started_at) },
   { key: "result", label: "Result", render: (r) => <><Result value={r.result} />{r.detail && <span className="muted"> {r.detail}</span>}</> },
   { key: "duration_s", label: "Took", num: true, render: (r) => took(r.duration_s) },
-  { key: "cpu", label: "CPU", num: true },
+  { key: "cpu", label: "CPU", num: true, sort: (r) => spanSeconds(r.cpu) },
 ];
 
 function JobDetail({ u, days }: { u: Unit; days: number }) {
@@ -152,7 +152,7 @@ export function TimersPage() {
             <Card title="Jobs" hint="Problems first, then by next run. Open a job for its runs.">
               <div className="legend">{["success", "failed", "skipped", "running", "unknown"].map((r) => <span key={r}><span className={`run ${r}`} />{r}</span>)}</div>
               {!data.units.length ? <Empty>The snapshot lists no jobs.</Empty> : (
-                <DataTable tableClass="rows" label="Timers" columns={jobColumns(panel, data.run_days)} rows={data.units} keyOf={(u) => u.unit} row={(u) => rowProps(panel, u.unit)} />
+                <DataTable tableClass="rows" label="Timers" columns={jobColumns(panel, data.run_days)} rows={data.units} keyOf={(u) => u.unit} row={(u) => rowProps(panel, u.unit)} order={panel.order} />
               )}
             </Card>
           </Grid>

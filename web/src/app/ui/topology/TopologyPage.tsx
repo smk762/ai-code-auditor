@@ -252,7 +252,7 @@ const connectionList = (data: MapData, open: (id: string) => void): Column<Row>[
     { ...of("to"), render: (r) => name(r.edge.target) },
     { ...of("kind"), render: ({ edge: e }) => <>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</> },
     of("files"),
-    { ...of("example"), className: "mono", info: "One place in the code the link was read from.", render: (r) => <Refs data={data} repo={r.edge.source} refs={evidence(r.edge).slice(0, 1)} /> },
+    { ...of("example"), cellClass: "mono", info: "One place in the code the link was read from.", render: (r) => <Refs data={data} repo={r.edge.source} refs={evidence(r.edge).slice(0, 1)} /> },
   ];
 };
 

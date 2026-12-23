@@ -122,7 +122,7 @@ export function CyclesPage() {
         )}
         {!data ? <Waiting error={error} /> : !scanned ? <Empty>{data.decisions_error ? "No cycles to show." : "No structure scan yet: it runs nightly."}</Empty>
           : !rows.length ? <Empty>{inView.length ? "No cycles match these filters." : noneIn(view)}</Empty> : (
-            <DataTable tableClass="rows" label="Cycles" columns={cycleColumns(panel, view)} rows={rows} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} filter={false} />
+            <DataTable tableClass="rows" label="Cycles" columns={cycleColumns(panel, view)} rows={rows} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} order={panel.order} filter={false} />
           )}
       </Card>
       <SidePanel panel={panel} label="Cycle">

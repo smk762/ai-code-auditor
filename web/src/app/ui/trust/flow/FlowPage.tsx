@@ -6,7 +6,7 @@ import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/co
 import { StackBar } from "@/components/StackBar";
 import { Card, Empty, PageHead, Pick, StaleNote } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { ago, int, plural } from "@/lib/format";
+import { ago, int, plural, rankLevel, tierLevel } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { css, neutral, packStatus } from "@/lib/palette";
 import { Code, NotYet, RankBadges } from "../parts";
@@ -185,8 +185,6 @@ const resultWords = (r: Data["results"][number]) => ENDS.filter((e) => r[e.key])
 
 type Result = Data["results"][number];
 const ended = (r: Result) => KEYS.reduce((n, k) => n + r[k], 0);
-const RANKS: string[] = ["report", "pr", "merge"];
-const LEVELS: string[] = ["LOW", "MEDIUM", "HIGH"];
 
 /** The table's columns. A tier and a rank sort by their level, and the bar by the share of its packs that resolved. */
 function resultColumns(d: Data, at: Map<string, Standing>, panel: ListPanel): Column<Result>[] {
@@ -195,12 +193,12 @@ function resultColumns(d: Data, at: Map<string, Standing>, panel: ListPanel): Co
   const rank = (r: Result) => at.get(unitOf(r.agent, r.tier))?.rank;
   return [
     { key: "agent", label: "Agent", render: (r) => <RowLink panel={panel} id={unitOf(r.agent, r.tier)} className="mono nowrap">{r.agent}</RowLink> },
-    { key: "tier", label: "Tier", term: "tier", sort: (r) => LEVELS.indexOf(r.tier) },
-    { key: "rank", label: "Rank", term: "rank", value: rank, sort: (r) => { const i = RANKS.indexOf(rank(r) ?? ""); return i < 0 ? null : i; },
+    { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (r) => tierLevel(r.tier) },
+    { key: "rank", label: "Rank", term: "rank", value: rank, first: "desc", sort: (r) => rankLevel(rank(r)),
       render: (r) => { const s = at.get(unitOf(r.agent, r.tier)); return <><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</>; } },
     { key: "packs", label: "Packs", num: true, info: "Packs the agent claimed in the range, in this tier. A pack two agents claimed counts for each.",
       value: (r) => to(r).reduce((n, f) => n + f.packs, 0), render: (r) => int(to(r).reduce((n, f) => n + f.packs, 0)) },
-    { key: "ended", label: "How they ended", value: resultWords, sort: (r) => (ended(r) ? r.resolved / ended(r) : null),
+    { key: "ended", label: "How they ended", value: resultWords, first: "desc", sort: (r) => (ended(r) ? r.resolved / ended(r) : null),
       info: "Each claimed pack by its result so far, as one bar: its length is the row's packs against the busiest row's. The counts are in the bar's label and on hover. Given back: claimed, then released without a result, so another agent can take the pack.",
       render: (r) => {
         const total = ended(r);
@@ -222,7 +220,7 @@ function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: 
     <>
       <div className="legend ends-key">{ENDS.map((p) => <span key={p.key}><i style={{ background: css(p.color) }} />{p.label}</span>)}</div>
       <DataTable id="flow-rows" tableClass="rows" label="Agents by tier" columns={resultColumns(d, at, panel)} rows={d.results}
-        keyOf={(r) => unitOf(r.agent, r.tier)} row={(r) => rowProps(panel, unitOf(r.agent, r.tier))} />
+        keyOf={(r) => unitOf(r.agent, r.tier)} row={(r) => rowProps(panel, unitOf(r.agent, r.tier))} order={panel.order} />
     </>
   );
 }

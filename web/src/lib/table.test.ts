@@ -82,4 +82,24 @@ describe("sorting and filtering rows", () => {
     expect(filterRows(cols, rows, " ")).toEqual(rows);
     expect(filterRows(cols, rows, "nothing")).toEqual([]);
   });
+  it("opens a column the way it says: a level or a bar most first, whatever it holds", () => {
+    const level: Column<R> = { key: "name", label: "Severity", first: "desc" };
+    expect(turnSort(null, level)).toEqual({ key: "name", dir: "desc" });
+    expect(turnSort({ key: "name", dir: "desc" }, level)).toEqual({ key: "name", dir: "asc" });
+    expect(turnSort({ key: "name", dir: "asc" }, level)).toBeNull();
+    expect(turnSort(null, { key: "n", label: "N", num: true, first: "asc" })).toEqual({ key: "n", dir: "asc" });
+  });
+  it("finds a row by the words its column says the screen shows, by yes and no, and by a code in plain words", () => {
+    type P = { ref: string; title: string; done: boolean; status: string };
+    const prs: P[] = [{ ref: "a#1", title: "Fix the pager", done: true, status: "in_progress" }, { ref: "a#2", title: "Sort by level", done: false, status: "open" }];
+    const pc: Column<P>[] = [{ key: "ref", label: "PR", search: (p) => p.title }, { key: "done", label: "Done" }, { key: "status", label: "Status" }];
+    const refs = (q: string) => filterRows(pc, prs, q).map((p) => p.ref);
+    expect(refs("pager")).toEqual(["a#1"]);
+    expect(refs("yes")).toEqual(["a#1"]);
+    expect(refs("no")).toEqual(["a#2"]);
+    expect(refs("true")).toEqual([]);
+    expect(refs("in progress")).toEqual(["a#1"]);
+    expect(refs("in_progress")).toEqual(["a#1"]);
+    expect(filterRows([pc[0]!].map((c) => ({ ...c, search: undefined })), prs, "pager")).toEqual([]);
+  });
 });

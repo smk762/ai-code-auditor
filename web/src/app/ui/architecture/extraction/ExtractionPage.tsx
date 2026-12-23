@@ -105,7 +105,7 @@ export function ExtractionPage() {
         )}
         {!data ? <Waiting error={error} /> : !data.found ? <Empty>No extraction report yet: it is written by the ecosystem run.</Empty>
           : !data.candidates.length ? <Empty>{data.total ? "Nothing on this page." : f.repo ? "No candidate here has a copy in that repo." : noneIn(view)}</Empty> : (
-            <DataTable tableClass="rows" label="Candidates" columns={candidateColumns(panel, view)} rows={data.candidates} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} filter={false} />
+            <DataTable tableClass="rows" label="Candidates" columns={candidateColumns(panel, view)} rows={data.candidates} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} order={panel.order} filter={false} />
           )}
         {data && <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </Card>

@@ -165,7 +165,7 @@ export function HarnessChangesPage() {
         </div>
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.changes.length ? <Empty>{f.state ? "No change has this verdict." : "No change is recorded yet."}</Empty> : (
-          <DataTable tableClass="rows" label="Changes" filter={false} columns={listColumns(panel)} rows={data.changes} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} />
+          <DataTable tableClass="rows" label="Changes" filter={false} columns={listColumns(panel)} rows={data.changes} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} order={panel.order} />
         )}
         {data && !!data.changes.length && (
           <div className="chart-foot">

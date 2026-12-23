@@ -23,7 +23,6 @@ const FILTERS = { outcome: "", offset: "0" };
 const LIMIT = 50;
 
 type Closed = Json<"/audit/work/queue.json">["rows"][number];
-/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
 const closedColumns = (panel: ListPanel): Column<Closed>[] => [
   { key: "status_updated_at", label: "Moved", className: "nowrap", info: "When the pack moved to the status it closed with.",
     render: (r) => <span className="muted" title={when(r.status_updated_at)}>{ago(r.status_updated_at)}</span> },
@@ -31,7 +30,7 @@ const closedColumns = (panel: ListPanel): Column<Closed>[] => [
     value: (r) => (r.group === "duplicate" ? "duplicate" : r.status),
     render: (r) => <>{r.group === "duplicate" ? <span className="muted">duplicate</span> : <PackStatus value={r.status} />}<PrLink url={r.draft_pr_url} /></> },
   { key: "title", label: "Pack", term: "pack", className: "title", render: (r) => <><RowLink panel={panel} id={r.id}>{r.title}</RowLink><div className="muted mono">{r.id}</div></> },
-  { key: "severity", label: "Severity", term: "severity", sort: (r) => severityLevel(r.severity), render: (r) => (r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>) },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (r) => severityLevel(r.severity), render: (r) => (r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>) },
   { key: "kind_label", label: "Kind", term: "kind" },
   { key: "location", label: "Location", className: "loc", value: place, render: (r) => <span className="mono">{place(r)}</span> },
 ];
@@ -63,7 +62,7 @@ export function HistoryPage() {
             </div>
             {list.data && <StaleNote error={list.error} />}
             {!list.data ? <Waiting error={list.error} /> : !list.data.rows.length ? <Empty>No closed packs{f.outcome ? " with this outcome" : ""}.</Empty> : (
-              <DataTable tableClass="rows" label="Closed packs" filter={false} columns={closedColumns(panel)} rows={list.data.rows} keyOf={(r) => r.id} row={(r) => rowProps(panel, r.id)} />
+              <DataTable tableClass="rows" label="Closed packs" filter={false} columns={closedColumns(panel)} rows={list.data.rows} keyOf={(r) => r.id} row={(r) => rowProps(panel, r.id)} order={panel.order} />
             )}
             {list.data && <Pager offset={offset} limit={LIMIT} total={list.data.total} go={(o) => { panel.close(); set({ offset: String(o) }); }} />}
           </Card>

@@ -99,7 +99,7 @@ export function RunsPage() {
       <section className="card">
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.runs.length ? <Empty>No runs match these filters.</Empty> : (
-          <DataTable tableClass="rows" label="Runs" columns={listColumns(panel)} rows={data.runs} keyOf={(r) => r.run_id} row={(r) => rowProps(panel, r.run_id)} />
+          <DataTable tableClass="rows" label="Runs" filter={false} columns={listColumns(panel)} rows={data.runs} keyOf={(r) => r.run_id} row={(r) => rowProps(panel, r.run_id)} order={panel.order} />
         )}
         {data && <Pager offset={offset} limit={limit} total={data.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>

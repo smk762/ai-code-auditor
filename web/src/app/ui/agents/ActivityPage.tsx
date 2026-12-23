@@ -98,7 +98,7 @@ function Agent({ row, w, max, token }: { row: Usage["rows"][number]; w: Window; 
       {!!row.by_label?.length && (
         <details className="machines">
           <summary>By machine ({int(row.by_label.length)})</summary>
-          <DataTable label="Machines" columns={machineColumns(w)} rows={row.by_label} keyOf={(m) => m.label} />
+          <DataTable label={`Machines of ${row.label}`} columns={machineColumns(w)} rows={row.by_label} keyOf={(m) => m.label} />
         </details>
       )}
     </section>

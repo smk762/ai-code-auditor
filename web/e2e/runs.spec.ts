@@ -29,6 +29,25 @@ test("a row opens beside the list, steps with the keys, and Back closes it", asy
   await expect(page).toHaveURL(/\?status=failed$/);
 });
 
+test("the panel steps through the rows as the table has them sorted, and the sort stays when the rows are read again", async ({ page }) => {
+  await page.goto("/ui/runs?status=failed");
+  const started = page.locator("thead th").filter({ has: page.getByRole("button", { name: "Started", exact: true }) });
+  const first = await rows(page).first().getByRole("link").getAttribute("data-row");
+  await started.getByRole("button", { name: "Started", exact: true }).click(); // words: A to Z, so the oldest run first
+  await expect(started).toHaveAttribute("aria-sort", "ascending");
+  await expect(rows(page).last().getByRole("link")).toHaveAttribute("data-row", first ?? "");
+  await rows(page).first().getByRole("link").click();
+  const panel = page.getByRole("region", { name: "Run", exact: true });
+  await expect(panel).toContainText("1 of 8");
+  await page.keyboard.press("j");
+  await expect(panel).toContainText("2 of 8");
+  await expect(rows(page).nth(1)).toHaveAttribute("data-open", "true"); // the row under it on screen, not the next one read
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Status").selectOption(""); // another read: the table leaves the page and comes back
+  await expect(rows(page)).toHaveCount(60);
+  await expect(started).toHaveAttribute("aria-sort", "ascending");
+});
+
 test("keys pressed faster than the page draws each count", async ({ page }) => {
   await page.goto("/ui/runs?status=failed");
   await rows(page).first().getByRole("link").click();

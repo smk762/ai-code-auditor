@@ -133,7 +133,7 @@ function Repos({ repos }: { repos: Report["repos"] }) {
   const turn = (k: SortKey) => set({ sort: k, dir: k === key ? (up ? "desc" : "asc") : k === "repo" ? "asc" : "desc" });
   return (
     <>
-    {repos.length >= FILTER_FROM && (
+    {(repos.length >= FILTER_FROM || query !== "") && ( // words already typed keep their box when the list gets shorter
       <div className="table-tools">
         <input type="search" value={query} aria-label="Filter repos" placeholder="Filter rows…" onChange={(e) => setQuery(e.target.value)} />
         {query.trim() !== "" && <span className="muted" role="status">{int(found.length)} of {int(repos.length)}</span>}

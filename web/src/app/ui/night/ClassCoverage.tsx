@@ -44,7 +44,7 @@ const classColumns = (days: number): Column<ClassRow>[] => [
 ];
 
 const HELPER: Column<Helper>[] = [
-  { key: "rule", label: "Rule", className: "mono" },
+  { key: "rule", label: "Rule", cellClass: "mono" },
   { key: "since", label: "First release", info: "The first release of the shared library that ships all of this rule's helpers." },
   { key: "done", label: "Repos done", info: "Repos the rule reaches and finds no copy in, of all the repos checked.", sort: (h) => (h.repos ? h.done / h.repos : null), render: (h) => (
     <span className="covered"><Meter value={h.done} of={h.repos} tone={h.repos > 0 && h.done >= h.repos ? "ok" : undefined} label={`${int(h.done)} of ${int(h.repos)} repos done`} />{int(h.done)} / {int(h.repos)}</span>

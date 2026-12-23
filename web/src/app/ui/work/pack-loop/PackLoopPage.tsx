@@ -67,12 +67,11 @@ const CI: Column<CiFix>[] = [
   { key: "cost_usd", label: "Cost", num: true, render: (c) => money(c.cost_usd) },
 ];
 
-/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
 const outcomeColumns = (panel: ListPanel): Column<Outcome>[] => [
   { key: "pack", label: "Pack", term: "pack", className: "title", value: (o) => [o.title || o.id, o.repo, o.model].filter(Boolean).join(" · "), render: (o) => (
     <>{o.id ? <RowLink panel={panel} id={o.id}>{o.title || o.id}</RowLink> : o.title || "—"}<div className="muted mono">{[o.repo, o.model, o.billing === "plan" ? "plan-billed" : ""].filter(Boolean).join(" · ")}</div></>
   ) },
-  { key: "severity", label: "Severity", term: "severity", sort: (o) => severityLevel(o.severity), render: (o) => (o.severity ? <Severity value={o.severity} /> : "—") },
+  { key: "severity", label: "Severity", term: "severity", first: "desc", sort: (o) => severityLevel(o.severity), render: (o) => (o.severity ? <Severity value={o.severity} /> : "—") },
   { key: "status_after", label: "After", className: "nowrap", info: "The pack's status when its session ended. Only the server's check of the patch resolves a pack.",
     render: (o) => <><PackStatus value={o.status_after} /><PrLink url={o.pr_url} /></> },
   { key: "cost_usd", label: "Cost", num: true, info: "What the session cost. A plan-billed session's figure is the tool's own estimate, not money.", render: (o) => money(o.cost_usd) },
@@ -121,7 +120,7 @@ function LastRun({ run, panel }: { run: Run; panel: ListPanel }) {
           {!run.outcomes.length ? <Empty>No session ran.</Empty> : (
             <>
               <OutcomeSplit outcomes={run.outcomes} />
-              <DataTable tableClass="rows" label="Sessions" columns={outcomeColumns(panel)} rows={run.outcomes} row={(o) => (o.id ? rowProps(panel, o.id) : undefined)} />
+              <DataTable tableClass="rows" label="Sessions" columns={outcomeColumns(panel)} rows={run.outcomes} keyOf={(o) => o.id ?? undefined} row={(o) => (o.id ? rowProps(panel, o.id) : undefined)} order={panel.order} />
             </>
           )}
           {(!!run.preflight.length || !!run.ci.length) && (

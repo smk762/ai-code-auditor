@@ -80,6 +80,23 @@ def test_a_hunt_reads_a_file_and_reports_what_it_found(tmp_path: Path, model: st
     assert res.trace["cost_usd"] == pytest.approx(sum(r[7] for r in rows), abs=1e-5)
 
 
+def test_tool_arguments_already_parsed_do_not_abort_the_turn(tmp_path: Path) -> None:
+    """A chat backend may return function.arguments as a dict, or as a non-string that is not JSON text."""
+    parsed = {"id": "c1", "type": "function",
+              "function": {"name": "read_file", "arguments": {"path": "calc.py"}},
+              "extra_content": {"google": {"thought_signature": "sig"}}}
+    not_text = {"id": "c2", "type": "function", "function": {"name": "grep", "arguments": ["pattern", "adult"]}}
+    p = _Provider(_turn(calls=[parsed], finish="tool_calls"), _turn(calls=[not_text], finish="tool_calls"),
+                  _turn(ANSWER))
+    res = _run(tmp_path, p, "grok-4.7")
+    assert res.status == "COMPLETED" and [f["title"] for f in res.findings] == ["off by one"]
+    ran, refused = res.trace["calls"]
+    assert ran["tool"] == "read_file" and ran["args"] == {"path": "calc.py"} and not ran["error"]
+    assert refused["tool"] == "grep" and refused["error"]  # refused, not a TypeError out of the turn
+    assert p.requests[1]["messages"][2]["tool_calls"] == [parsed]  # as sent, dict arguments included
+    assert "return age >= 18" in p.requests[1]["messages"][3]["content"]
+
+
 def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
     p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
     p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
