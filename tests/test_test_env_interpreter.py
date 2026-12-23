@@ -79,19 +79,23 @@ def _only(*tools: str):
     return lambda tool: f"/usr/bin/{tool}" if tool in tools else None
 
 
-def test_a_host_without_node_runs_the_check_in_the_api_image(monkeypatch) -> None:
+def test_a_host_without_node_runs_the_check_in_the_api_image(tmp_path: Path, monkeypatch) -> None:
     """A systemd unit's PATH has no nvm: run there, every npm project read ``env_failed`` ("No such file or
     directory: 'npm'") though validate_patch's image has node, and readiness scored the repos on it."""
-    out = ter.REPO_ROOT / "reports"
+    monkeypatch.setattr(ter, "REPO_ROOT", tmp_path)
+    out = tmp_path / "reports"
+    out.mkdir()
     monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())  # the interpreter is the validator's
     monkeypatch.setattr(ter.shutil, "which", _only("docker"))
     assert ter.not_the_validators_env() == "no node or npm on PATH here, but validate_patch runs with both"
     calls = []
-    monkeypatch.setattr(ter.subprocess, "run",
-                        lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""))
-    stamps = iter(range(1000))
-    monkeypatch.setattr(ter, "_report_stamp", lambda _p: next(stamps), raising=False)
-    monkeypatch.setattr(ter, "load_report", lambda _o: {"python": ter.this_python(), "repos": {"r": {}}})
+
+    def in_image(cmd, **kw):  # the image's run writes the report
+        calls.append(cmd)
+        (out / ter.REPORT_NAME).write_text(json.dumps({"python": ter.this_python(), "repos": {"r": {}}}))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(ter.subprocess, "run", in_image)
     monkeypatch.setattr(ter, "check_repo", lambda *a, **k: pytest.fail("checked on the host"))
     assert ter.run(out)["repos"] == {"r": {}}
     [cmd] = calls
