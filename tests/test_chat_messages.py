@@ -185,3 +185,52 @@ def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(tmp_path: Path
                         lane="hunter_weekly")
     assert res.status == "FAILED" and res.trace["out"] == out
     assert summary in res.summary and (not summary or body not in res.summary)
+
+
+@pytest.mark.parametrize(("assistant_content", "expected"), [
+    ([{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
+     [{"role": "assistant", "content": "one\n\ntwo"}]),
+    ([], []),
+    ([{"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "calc.py"}}],
+     [{"role": "assistant", "content": None,
+       "tool_calls": [{"id": "c1", "type": "function",
+                       "function": {"name": "read_file", "arguments": '{"path": "calc.py"}'}}]}]),
+    ([{"type": "text", "text": "reading"},
+      {"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "calc.py"}}],
+     [{"role": "assistant", "content": "reading",
+       "tool_calls": [{"id": "c1", "type": "function",
+                       "function": {"name": "read_file", "arguments": '{"path": "calc.py"}'}}]}]),
+])
+def test_assistant_turn_without_chat_message_does_not_crash(
+        assistant_content: list[dict[str, Any]], expected: list[dict[str, Any]]) -> None:
+    p = _Provider(_turn("ok"))
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "check calc.py"},
+        {"role": "assistant", "content": assistant_content},
+    ]
+    ChatMessages("grok-4.7", post=p).create(
+        model="grok-4.7", max_tokens=100, system="sys", messages=messages,
+        tools=[], tool_choice={"type": "auto"},
+    )
+    assert p.requests[0]["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "check calc.py"},
+        *expected,
+    ]
+
+
+@pytest.mark.parametrize("bad_content", [
+    123,
+    ["not a block"],
+    [{"type": "chat_message"}],
+    [{"type": "chat_message", "message": "not a dict"}],
+])
+def test_malformed_assistant_content_raises_value_error(bad_content: Any) -> None:
+    p = _Provider()
+    with pytest.raises(ValueError):
+        ChatMessages("grok-4.7", post=p).create(
+            model="grok-4.7", max_tokens=100, system="sys",
+            messages=[{"role": "assistant", "content": bad_content}],
+            tools=[], tool_choice={"type": "auto"},
+        )
+    assert p.requests == []

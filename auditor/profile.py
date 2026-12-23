@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from argus_cortex.fs import safe_join
 
 from auditor.fsutil import host_path
 
@@ -354,7 +355,7 @@ def config_path(filename: str, default: str | Path | None = None) -> Path:
     p = active()
     if p is None:
         return shared
-    own = p.dir / filename
+    own = safe_join(p.dir, filename, label="profile config")
     if filename in REPO_SET_FILES or own.exists():
         return own
     return shared

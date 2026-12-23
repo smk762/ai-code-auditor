@@ -320,10 +320,10 @@ def test_the_check_tells_a_busy_file_from_a_broken_one_through_the_real_sandbox(
     shutil.copy(shutil.which("true"), python)
     assert validator._interpreter_starts(python) is True
     with open(python, "r+b"):   # being written: ETXTBSY
-        try:
+        # The spawn must raise, or this host never hit the busy-file case and the None check would be skipped.
+        with pytest.raises(OSError):
             subprocess.run([str(python)], check=False)
-        except OSError:
-            assert validator._interpreter_starts(python) is None
+        assert validator._interpreter_starts(python) is None
     assert validator._interpreter_starts(python) is True
 
 

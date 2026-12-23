@@ -6,6 +6,7 @@ unchanged, and the runs page treats status, stage_status and errors as recorded.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 # Same mapping the e2e mock uses: the request, then the file that answers it.
@@ -21,6 +22,13 @@ def _failed_runs_body() -> dict:
 
 def _error_text(error: object) -> str:
     return error if isinstance(error, str) else json.dumps(error)
+
+
+def _elapsed_ms(started_at: str, finished_at: str) -> int:
+    # Same formula as auditor.persistence.record_run_finish.
+    started = datetime.fromisoformat(started_at)
+    finished = datetime.fromisoformat(finished_at)
+    return int((finished - started).total_seconds() * 1000)
 
 
 def test_failed_runs_record_a_failing_stage_and_a_matching_error() -> None:
@@ -52,3 +60,23 @@ def test_failed_runs_counts_are_filtered_total_and_unfiltered_facets() -> None:
     unfiltered = sum(body["statuses"].values())
     assert sum(body["pipelines"].values()) == unfiltered
     assert unfiltered > body["total"]
+
+
+def test_failed_runs_duration_ms_matches_wall_clock_and_stage_timings() -> None:
+    """duration_ms is finished_at minus started_at, and is not shorter than the stage timings.
+
+    The e2e mock serves this body unchanged, and the runs page shows duration_ms as stored
+    (it does not recompute it from the timestamps). A finished run's wall clock cannot be
+    shorter than the sum of its stage timings.
+    """
+    mismatches = []
+    for run in _failed_runs_body()["runs"]:
+        started, finished = run.get("started_at"), run.get("finished_at")
+        if not started or not finished:
+            continue
+        expected = _elapsed_ms(started, finished)
+        stages = sum(int(v) for v in (run.get("stage_timings_ms") or {}).values())
+        duration = run.get("duration_ms")
+        if duration != expected or not isinstance(duration, int) or duration < stages:
+            mismatches.append((run["run_id"], duration, expected, stages))
+    assert not mismatches, mismatches
