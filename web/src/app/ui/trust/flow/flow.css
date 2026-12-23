@@ -1,6 +1,6 @@
-/* Tiers are an ordered scale, so they are one hue that gets stronger with the risk (--tier-*, globals.css): a hue no pack
-   state on these pages has. Ribbons are solid, the key's own colour: seen through, a medium one would look like the key's
-   low. A ring of the card's colour keeps two of one tier apart where they cross. */
+/* Tiers are an ordered scale, so they take the severity scale's colours, as risk does on every page: low blue, medium
+   amber, high orange (--sev-*, globals.css). Ribbons are solid, the key's own colour: seen through, one would look like
+   another's. A ring of the card's colour keeps two of one tier apart where they cross. */
 .flow-graph { position: relative; }
 .flow-graph svg { display: block; width: 100%; min-width: 720px; max-width: 1100px; margin: 0 auto; overflow: visible; }
 .flow-graph text { font-size: 12px; fill: var(--text-secondary); }
@@ -10,9 +10,9 @@
 .flow-graph .ribbon, .flow-graph .ring { fill: none; transition: stroke-opacity .15s; }
 .flow-graph .ring { stroke: var(--surface-1); pointer-events: none; }
 .flow-graph .dim .ribbon { stroke-opacity: .12; } .flow-graph .dim .ring { stroke-opacity: 0; }
-.flow-graph .tier-HIGH { stroke: var(--tier-high); } .flow-graph .tier-MEDIUM { stroke: var(--tier-medium); } .flow-graph .tier-LOW { stroke: var(--tier-low); }
+.flow-graph .tier-HIGH { stroke: var(--sev-high); } .flow-graph .tier-MEDIUM { stroke: var(--sev-medium); } .flow-graph .tier-LOW { stroke: var(--sev-low); }
 .flow-graph .bar { fill: var(--text-secondary); stroke: none; }
-.flow-graph .bar.tier-HIGH { fill: var(--tier-high); } .flow-graph .bar.tier-MEDIUM { fill: var(--tier-medium); } .flow-graph .bar.tier-LOW { fill: var(--tier-low); }
+.flow-graph .bar.tier-HIGH { fill: var(--sev-high); } .flow-graph .bar.tier-MEDIUM { fill: var(--sev-medium); } .flow-graph .bar.tier-LOW { fill: var(--sev-low); }
 .flow-graph .card-box { fill: var(--surface-2); stroke: var(--border); }
 .flow-graph .node { transition: opacity .15s; }
 .flow-graph .node.dim { opacity: .3; }
@@ -29,7 +29,7 @@
 .flow-tip b { color: var(--text-primary); }
 .flow-key { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .flow-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
-.flow-key .tier-LOW { background: var(--tier-low); } .flow-key .tier-MEDIUM { background: var(--tier-medium); } .flow-key .tier-HIGH { background: var(--tier-high); }
+.flow-key .tier-LOW { background: var(--sev-low); } .flow-key .tier-MEDIUM { background: var(--sev-medium); } .flow-key .tier-HIGH { background: var(--sev-high); }
 /* A model's maker in its own colours; the tier colours stay for the ribbons. */
 .flow-graph .logo { fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .flow-graph .logo.anthropic { stroke: #d97757; }

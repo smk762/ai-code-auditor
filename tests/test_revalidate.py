@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -471,3 +472,50 @@ def test_fix_patch_refuses_to_match_on_mode_change_or_git_diff_failure(tmp_path,
     monkeypatch.setattr(rv, "_git", failing_diff_tree)
     pr2 = {"merge_sha": q2, "commit_shas": [p1, p2], "number": 8, "url": "u", "pack_ids": ["pack-a"]}
     assert rv.fix_patch(repo / ".git", pr2, "app/calc.py") == ("", "", [])
+
+
+def _commit_bytes(repo: Path, name: str, body: bytes, msg: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-qm", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_non_ascii_diff_keeps_a_real_patch_id(tmp_path) -> None:
+    """pack-ai-code-auditor-74a24d2b67: non-ASCII diffs must not be decoded with the C/ASCII locale codec.
+
+    Nightly revalidate reaches patch-id from ``revalidate_one`` while matching a rebase merge.
+    ``diff-tree`` and ``patch-id`` ran with ``text=True`` and no encoding, so Python used the process
+    locale. Under the C locale that is ASCII: a patch with non-ASCII bytes (or any byte the locale
+    codec rejects) raised ``UnicodeDecodeError``, or was swallowed as ``""`` — the empty-commit
+    sentinel — so two different commits with the same message looked identical.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    left = "def add(a, b):\n    return a + b  # café\n".encode() + b"\xff\n"
+    right = "def add(a, b):\n    return a * b  # café\n".encode() + b"\xfe\n"
+
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit_bytes(repo, "app/calc.py", left, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit_bytes(repo, "app/calc.py", right, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+
+    saved = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, "C")
+        c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver")
+        o = rv.revalidate_one(c, [("named", pr)], repo / ".git",
+                              lambda body: {"passed": True, "tool": "pytest", "pack": {}}, dry_run=True)
+        # Different non-ASCII bodies, same message: a collapsed "" id would match via the message
+        # fallback and dry-run as unchanged. Undecodable input must not do that, nor abort the pass.
+        assert o.result == "no_patch"
+    finally:
+        locale.setlocale(locale.LC_ALL, saved)

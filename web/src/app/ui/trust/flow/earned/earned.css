@@ -1,7 +1,7 @@
 .trust .earned-tier { margin-bottom: 18px; }
 .earned-tier h3 { font-size: 13px; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
 .earned-tier h3 i, .flow-key i.e-run { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
-.earned-tier h3 i.tier-HIGH { background: var(--tier-high); } .earned-tier h3 i.tier-MEDIUM { background: var(--tier-medium); } .earned-tier h3 i.tier-LOW { background: var(--tier-low); }
+.earned-tier h3 i.tier-HIGH { background: var(--sev-high); } .earned-tier h3 i.tier-MEDIUM { background: var(--sev-medium); } .earned-tier h3 i.tier-LOW { background: var(--sev-low); }
 .earned-row { display: grid; grid-template-columns: 28px minmax(150px, 230px) 1fr minmax(150px, 230px); gap: 12px; align-items: center; padding: 5px 0; }
 .earned-row .logo { fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .earned-row .logo.anthropic { stroke: #d97757; } .earned-row .logo.google { fill: #4a8cf0; stroke: none; }
@@ -14,13 +14,12 @@
 .earned-bar i { display: block; height: 100%; min-width: 2px; }
 .earned-bar i:first-child { border-radius: 4px 0 0 4px; }
 .earned-bar .need { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-primary); }
-.earned-bar.tier-HIGH { --c: var(--tier-high); } .earned-bar.tier-MEDIUM { --c: var(--tier-medium); } .earned-bar.tier-LOW { --c: var(--tier-low); }
+.earned-bar.tier-HIGH { --c: var(--sev-high); } .earned-bar.tier-MEDIUM { --c: var(--sev-medium); } .earned-bar.tier-LOW { --c: var(--sev-low); }
 .earned-bar i.run, .flow-key i.e-run { background: var(--c, var(--text-secondary)); }
 .earned-bar i.pending, .flow-key i.e-pending { background: repeating-linear-gradient(45deg, var(--c, var(--text-secondary)) 0 3px, transparent 3px 6px); opacity: .55; }
 .earned-bar i.unproven, .flow-key i.e-unproven { background: var(--text-muted); opacity: .45; }
 .earned-bar i.earlier, .flow-key i.e-earlier { background: var(--text-muted); opacity: .2; }
 .flow-key i.e-harm { background: var(--critical); }
-.flow-key i.e-run { background: var(--text-secondary); }
 .earned-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
 .earned-split h4 { margin: 0 0 4px; } .earned-split p { margin: 0; color: var(--text-secondary); }
 @media (max-width: 640px) {

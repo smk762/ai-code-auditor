@@ -95,16 +95,26 @@ def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
     return ids
 
 
+# list_packs stops at `limit` and does not say the listing was cut. A single capped call
+# would drop every pack past the cap with no error; page until a short page instead.
+_LOAD_PAGE = 10_000
+
+
 def _load_packs(out: Path) -> list:
-    """Reload emitted packs from disk (picks up restored status)."""
+    """Reload every emitted pack from disk (picks up restored status)."""
     from auditor.agent_pack import AgentCodingPack, load_pack
 
     packs = []
-    for entry in list_packs(out, limit=10_000):
-        data = load_pack(out, str(entry.get("id") or ""))
-        if data:
-            packs.append(AgentCodingPack.from_dict(data))
-    return packs
+    offset = 0
+    while True:
+        page = list_packs(out, limit=_LOAD_PAGE, offset=offset)
+        for entry in page:
+            data = load_pack(out, str(entry.get("id") or ""))
+            if data:
+                packs.append(AgentCodingPack.from_dict(data))
+        if len(page) < _LOAD_PAGE:
+            return packs
+        offset += len(page)
 
 
 def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:

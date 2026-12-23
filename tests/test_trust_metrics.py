@@ -976,6 +976,49 @@ def test_a_dropped_connection_is_retried_then_raised() -> None:
         tm._search_page(lambda *_a: (_ for _ in ()).throw(OSError("down")), "q", None, sleep=lambda _s: None)
 
 
+def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
+    """pack-ai-code-auditor-f4e864306a: last_event overwrote in list order, so a stale resolution could
+    mark a pack proven, or unproven, against its newest event. That list feeds ``unproven`` and the
+    prior pack count."""
+    proven = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+    waiver = "validate_patch passed (repo=a, tool=pytest, evidence=waiver)"
+
+    def view(pid: str, history: list[dict]) -> tm.PackView:
+        return tm.PackView(id=pid, kind="finding", repo="a", path="x.py", line=1, title=pid, status="resolved",
+                           detected_at=None, run_id="r", severity="LOW", finding_class="ssrf", history=history)
+
+    def resolutions(note_new: str, note_old: str) -> list[dict]:
+        # History is not time order: the older resolution is last, as a store may also emit.
+        return [{"status": "resolved", "note": note_new, "at": "2026-12-01T00:00:00+00:00"},
+                {"status": "open", "note": "reopened", "at": "2026-11-15T00:00:00+00:00"},
+                {"status": "resolved", "note": note_old, "at": "2026-11-01T00:00:00+00:00"}]
+
+    newest_proven = view("p-proven", resolutions(proven, waiver))
+    newest_waiver = view("p-waiver", resolutions(waiver, proven))
+    packs = [newest_proven, newest_waiver]
+    # Producer order (history) and a newest-first store order. Both leave the stale event last.
+    from_history = tm.resolution_events(packs)
+    by_pack: dict[str, list[dict]] = {}
+    for e in from_history:
+        by_pack.setdefault(e["pack_id"], []).append(e)
+    store_order = [e for evs in by_pack.values()
+                   for e in sorted(evs, key=lambda e: str(e.get("at") or ""), reverse=True)]
+    row = {"url": "u", "repo": "a", "number": 1, "merged_at": "2026-11-02T00:00:00+00:00", "observed": True,
+           "agent": "cursor", "attribution": "verified", "verified_packs": ["p-proven", "p-waiver"]}
+    for events in (from_history, store_order):
+        got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
+        assert got["unproven"] == ["p-waiver"], events
+
+    def prior_packs(one: tm.PackView, events: list[dict]) -> int:
+        prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",
+                     "observed": True, "attribution": "before_record", "pack_ids": [one.id],
+                     "claimed_agents": ["cursor"]}
+        return tm.unit_metric([one], events, {}, [prior_row])["cursor/LOW"]["prior"]["packs"]
+
+    assert prior_packs(newest_proven, [e for e in store_order if e["pack_id"] == "p-proven"]) == 1
+    assert prior_packs(newest_waiver, [e for e in store_order if e["pack_id"] == "p-waiver"]) == 0
+
+
 def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:
     """pack-ai-code-auditor-0fa1f82da2: git log yields newest-first, so first fix must pick the earliest timestamp."""
     now = T0 + timedelta(days=30)

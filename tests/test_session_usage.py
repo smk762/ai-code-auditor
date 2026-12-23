@@ -215,8 +215,39 @@ def asked(text: str) -> dict[str, Any]:
 
 def _log(host: Host, session: str) -> None:
     (host.out / "pack_loop").mkdir(parents=True, exist_ok=True)
-    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + '\n{"session_id": "cu',
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + "\n",
                                                              encoding="utf-8")
+
+
+def test_a_cut_short_log_line_still_names_its_session_by_the_worktree(
+        host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack_loop line a crash cut before session_id still names that session: the worktree's transcript file."""
+    monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
+    worktree = "/home/me/demo-pl-pack-0123456789"
+    host.write(LOOP, said("l1", o=9), project=worktree.replace("/", "-"))
+    host.write(A, said("m1", o=1))
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(
+        '{"worktree": "' + worktree + '", "session_id": "cu', encoding="utf-8")
+    assert su.own_sessions(host.out, host.ledger) == {LOOP}
+    host.collect()
+    assert [s for s, *_ in host.usage()] == [A]
+
+
+def test_a_cut_short_log_line_keeps_the_session_id_it_already_wrote(host: Host) -> None:
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "ci-2026-12-20.jsonl").write_text(
+        '{"session_id": "%s", "tokens": {' % LOOP, encoding="utf-8")
+    assert su.own_sessions(host.out, host.ledger) == {LOOP}
+
+
+def test_a_cut_short_log_line_with_no_session_is_not_dropped(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    (host.out / "pack_loop").mkdir(parents=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text('{"session_id": "cu', encoding="utf-8")
+    with pytest.raises(su.CollectError, match="cut short"):
+        host.collect()
+    assert host.usage() == []
 
 
 def test_a_loop_session_is_left_out_by_each_record_and_by_name(host: Host) -> None:
@@ -483,6 +514,24 @@ def test_a_first_prompt_after_idle_days_is_no_format_change(host: Host) -> None:
     assert rep["ok"] and not rep["silent"]
 
 
+def test_a_transcript_with_no_answer_yet_is_not_silent_until_later_days_go_stale(host: Host) -> None:
+    """A prompt with no answer yet is measured from its first line, not flagged because any line exists."""
+    def prompt(at: datetime) -> dict[str, Any]:
+        return {**asked("hello"), "timestamp": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+    def collect(*ats: datetime) -> dict[str, Any]:
+        host.write(A, *(prompt(at) for at in ats))
+        return host.collect()
+
+    rep = collect(NOW)  # sent today
+    assert rep["ok"] and not rep["silent"] and "SILENT" not in "\n".join(su.lines(rep))
+    idle = NOW - timedelta(days=su.STALE_DAYS + 2)
+    rep = collect(idle, NOW)  # one later day, even past the idle threshold
+    assert rep["ok"] and not rep["silent"]
+    with pytest.raises(su.CollectError, match="format changed"):
+        collect(idle, idle + timedelta(days=1), NOW)
+
+
 def test_a_host_without_claude_code_is_no_failure(host: Host) -> None:
     rep = host.collect()  # the default install enables the timer there too
     assert rep["ok"] and "0 sessions" in "\n".join(su.lines(rep)) and host.health()["status"] == "ok"
@@ -517,11 +566,16 @@ def test_the_watchdog_fails_when_the_last_full_collection_is_old(host: Host, mon
     assert host.health(NOW + timedelta(days=su.STALE_DAYS))["status"] == "ok"
     old = host.health(NOW + timedelta(days=su.STALE_DAYS, minutes=1))
     assert old["status"] == "fail" and old["alert_key"] == "stale" and su.STALE_DAYS <= 7
+    saved = host.db.read_bytes()
     host.db.write_text("not a database, and long enough to be read as one" * 40, encoding="utf-8")
-    assert host.health()["status"] == "fail"
+    assert host.health()["status"] == "fail" and host.health()["alert_key"] != "stale"
+    host.db.write_bytes(saved)  # healthy again: the real health() is not already the stale fail
+    assert host.health()["status"] == "ok"
     monkeypatch.setattr(su, "health", lambda: old)
     assert "interactive" in watchdog.CHECKS
-    assert [(c.name, c.status) for c in watchdog.RUNNERS["interactive"]()] == [("interactive", "fail")]
+    # alert_key "stale" is only on the patched dict; a runner that ignores the patch stays "ok"
+    assert [(c.name, c.status, c.alert_key) for c in watchdog.RUNNERS["interactive"]()] == [
+        ("interactive", "fail", "stale")]
 
 
 def test_a_store_never_created_fails_once_transcripts_have_waited(host: Host) -> None:
@@ -549,3 +603,22 @@ def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 1
+
+
+def test_messages_after_cutoff_are_not_counted(host: Host) -> None:
+    cutoff = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    host.write(A, said("m1", "2026-12-21T10:00:00.000Z", o=10),
+               said("m2", "2026-12-21T14:00:00.000Z", o=20),
+               said("m3", "2026-12-22T10:00:00.000Z", o=30))
+    s = su.scan(host.root, now=cutoff)
+    assert set(s.messages) == {"m1"}
+    assert s.last_answer == datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+    assert s.days == {date(2026, 12, 21)}
+    assert s.last_line == datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+
+    host.collect(now=cutoff)
+    assert host.usage() == [(A, "2026-12-21", "main", 1, 10)]
+
+    host.collect(now=NOW)
+    assert host.usage() == [(A, "2026-12-21", "main", 2, 30), (A, "2026-12-22", "main", 1, 30)]
+

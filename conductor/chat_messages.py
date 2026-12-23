@@ -27,7 +27,23 @@ def _chat(messages: list[dict[str, Any]], system: str) -> list[dict[str, Any]]:
             out.append({"role": m["role"], "content": content})
             continue
         if m["role"] == "assistant":
-            out.append(next(b["message"] for b in content if b["type"] == "chat_message"))
+            if not isinstance(content, list) or any(not isinstance(b, dict) for b in content):
+                raise ValueError("assistant content must be a list of block dicts")
+            if (raw := next((b for b in content if b.get("type") == "chat_message"), None)) is not None:
+                msg = raw.get("message")
+                if not isinstance(msg, dict):
+                    raise ValueError("assistant chat_message block must hold a message dict")
+                out.append(msg)
+                continue
+            text = "\n\n".join(b["text"] for b in content if b.get("type") == "text")
+            calls = [{"id": b.get("id"), "type": "function",
+                      "function": {"name": b.get("name"), "arguments": json.dumps(b.get("input") or {})}}
+                     for b in content if b.get("type") == "tool_use"]
+            if text or calls:
+                fallback: dict[str, Any] = {"role": "assistant", "content": text or None}
+                if calls:
+                    fallback["tool_calls"] = calls
+                out.append(fallback)
             continue
         out += [{"role": "tool", "tool_call_id": b["tool_use_id"], "content": b["content"]}
                 for b in content if b["type"] == "tool_result"]
