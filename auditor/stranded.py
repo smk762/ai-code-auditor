@@ -8,8 +8,10 @@ Two entry points share one check of a git worktree:
   shared main checkout, a dirty file's path) and blocks the stop once if any of them has uncommitted changes,
   commits on no remote, or a pushed branch with no PR. A stale or obsolete edit is not one of those: an older
   copy of a file ``origin/<base>`` has already replaced, on a branch that base already contains (house rules
-  §2). Other sessions' work, however recent, is never counted. ``stop_hook_active`` lets the second stop through, so an agent that is waiting on the user
-  says so and stops. A check that can't run (no git, no gh, bad input) lets the stop through: a broken hook
+  §2). Other sessions' work, however recent, is never counted. The second stop goes through, so an agent that is waiting on the user says so and stops.
+  Claude Code marks that stop with ``stop_hook_active``. Cursor runs the same hook without that field and with no
+  loop limit of its own: it sends ``loop_count``. So the hook also keeps its own count of what it held, per session
+  (``_may_hold``), and no editor's payload can make it hold a session forever. A check that can't run (no git, no gh, bad input) lets the stop through: a broken hook
   never traps a session.
 * **Sweep** (``ai-audit stranded``, daily timer). Every worktree of every suite working checkout, plus the
   open PRs that are red, conflicting or labelled ``needs-human``. ``--prune`` removes worktrees whose branch is
@@ -22,6 +24,7 @@ fetches, writes a mirror, or reads anything that gates packs or autonomy.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -37,15 +40,21 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import check_runs
+
 logger = logging.getLogger(__name__)
 
 HOOK_MODULE = "auditor.stranded"
 REPORT_NAME = "stranded.json"
 NEEDS_HUMAN = "needs-human"
-RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 _GIT_TIMEOUT_S = 10
 _GH_TIMEOUT_S = 15
 QUIET_S = 6 * 3600  # a merged worktree is pruned only after this long untouched
+
+SAME_HOLDS = 1  # holds for the same work in one session, where the editor doesn't say a stop follows a hold
+SAME_HOLDS_FLAGGED = 3  # the same where it does (``stop_hook_active``): a later turn may be held again
+SESSION_HOLDS = 10  # holds in one session, whatever they found
+HOLDS_KEPT_S = 30 * 86400
 
 UNKNOWN = "unknown"  # a PR lookup that couldn't run
 PrLookup = Callable[[Path, str], "dict[str, Any] | None | str"]
@@ -59,6 +68,7 @@ class Item:
     branch: str
     detail: str
     url: str = ""
+    files: list[str] = field(default_factory=list)  # every uncommitted path; ``detail`` shows the first five
 
 
 @dataclass
@@ -203,9 +213,28 @@ def _stale_file(path: Path, base: str, rel: str) -> bool:
     return work in _history_blobs(path, base, rel)
 
 
+def _untracked_in(path: Path, rel: str) -> list[str]:
+    """The untracked files in the directory *rel*, which ``git status`` names alone; a repo inside is ``dir/``."""
+    return [f for f in _git(path, "ls-files", "--others", "--exclude-standard", "-z", "--", rel).split("\0") if f]
+
+
+def _holds_only_worktrees(path: Path, rel: str) -> bool:
+    """*rel* is an untracked directory with nothing in it but this repo's own linked worktrees (``.worktrees/``).
+    Each of those is checked by itself; the directory around them is not work. False when git can't say."""
+    if not rel.endswith("/"):
+        return False
+    try:
+        inside = _untracked_in(path, rel)
+        linked = {w.path.resolve() for w in worktrees(path)}
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+    return bool(inside) and all((path / f).resolve() in linked for f in inside)
+
+
 def _live_files(path: Path, base: str, files: list[str]) -> list[str]:
-    """Drop stale or obsolete edits on a branch ``origin/<base>`` already contains (house rules §2). A checkout
+    """Drop directories that only hold linked worktrees, and stale or obsolete edits on a branch ``origin/<base>`` already contains (house rules §2). A checkout
     that isn't contained, or a file whose blob ``dev`` has never had, stays: that is still work."""
+    files = [f for f in files if not _holds_only_worktrees(path, f)]
     if not files or not _contained(path, base):
         return files
     return [f for f in files if not _stale_file(path, base, f)]
@@ -229,7 +258,7 @@ def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = 
     items = []
     if files := _live_files(wt.path, base, _dirty(wt.path, untracked=not on_default)):
         shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
-        items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}"))
+        items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}", files=files))
     try:
         if on_default:
             if (n := _ahead(wt.path, base)) and _unpushed(wt.path):
@@ -333,10 +362,87 @@ def _touched_since(wt: Worktree, since: float) -> bool:
         return True
 
 
+def _holds_dir() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ai-audit" / "stop-holds"
+
+
+def _follows_a_hold(payload: dict[str, Any]) -> bool:
+    """The editor says this stop comes after a hook already sent the agent back: Claude Code's
+    ``stop_hook_active``, or Cursor's ``loop_count`` above 0."""
+    count = payload.get("loop_count")
+    return bool(payload.get("stop_hook_active")) or (isinstance(count, int | float) and count > 0)
+
+
+def _files_in(item: Item, heads: dict[str, str]) -> list[str]:
+    """*item*'s files, each untracked directory replaced by the files in it, less any linked worktree (*heads*)."""
+    out = []
+    for rel in item.files:
+        inside: list[str] = []
+        if rel.endswith("/"):
+            try:
+                inside = [f for f in _untracked_in(Path(item.path), rel) if str(Path(item.path) / f) not in heads]
+            except (subprocess.SubprocessError, OSError, ValueError):
+                pass  # git can't say: the directory stands for itself
+        out += inside or [rel]
+    return out
+
+
+def _marks(item: Item, heads: dict[str, str]) -> list[str]:
+    """What the hold count knows *item* by, one hash per piece of work, so a leftover already answered for stays
+    answered when something else is found beside it. An uncommitted file is its path and last write; an untracked
+    directory is the files in it, since its own mtime misses an edit inside and moves when one is deleted. Commits
+    are the HEAD of their linked worktree (*heads*): the next unpushed commit reads "1 commit(s)" again. The main
+    checkout is in no *heads*, since other sessions move its HEAD; there the detail stands."""
+    if not item.files:
+        marks = [heads.get(item.path, item.detail)]
+    else:
+        marks = []
+        for rel in _files_in(item, heads):
+            try:
+                st = safe_join(item.path, rel, label="uncommitted file").lstat()
+                marks.append(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}")
+            except (OSError, PathRefused):  # deleted, or a link out of the worktree (a shared .venv): known by name
+                marks.append(rel)
+    work = f"{item.path}\0{item.branch}\0{item.kind}\0"
+    return [hashlib.sha256((work + m).encode("utf-8", "surrogateescape")).hexdigest() for m in marks]
+
+
+def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str]) -> bool:
+    """Count this hold against the session's limits; False when nothing in *found* is new or the session's holds are
+    used up. The count is written before the hold is given, and a count that can't be read or written means no
+    hold: a hold nobody counts can repeat."""
+    from auditor.fsutil import atomic_write_text
+
+    session = str(payload.get("session_id") or payload.get("conversation_id") or payload.get("transcript_path"))
+    marks = {m for i in found for m in _marks(i, heads)}
+    same = SAME_HOLDS_FLAGGED if "stop_hook_active" in payload else SAME_HOLDS
+    folder = _holds_dir()
+    file = folder / f"{hashlib.sha256(session.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        held = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {"holds": 0, "marks": {}}
+        if held["holds"] >= SESSION_HOLDS or all(held["marks"].get(m, 0) >= same for m in marks):
+            return False
+        held["holds"] += 1
+        held["marks"].update({m: held["marks"].get(m, 0) + 1 for m in marks})
+        atomic_write_text(file, json.dumps(held))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("can't count this hold (%s); letting the stop through", exc)
+        return False
+    for old in folder.glob("*.json"):
+        try:
+            if old.stat().st_mtime < time.time() - HOLDS_KEPT_S:
+                old.unlink()
+        except OSError:
+            continue
+    return True
+
+
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
     """The Stop hook's answer: a block with the reason, or None to let the stop through. Only work this session
     did counts (``_attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
-    if payload.get("stop_hook_active"):
+    # Cursor also runs this hook for a turn the user interrupted or that failed, and would send the agent back to work
+    if _follows_a_hold(payload) or payload.get("status") in ("aborted", "error"):
         return None
     inputs = session_inputs(str(payload.get("transcript_path") or ""))
     if not inputs:
@@ -370,17 +476,22 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
                 if not live:
                     continue
                 shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
-                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}"))
+                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
+                                  files=live))
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
             continue
-    if not found:
+    heads = {str(w.path): w.head for w in trees if w.path.resolve() != main.resolve()}
+    if not found or not _may_hold(payload, found, heads):
         return None
     lines = [f"- {i.path} ({i.branch or 'detached'}): {i.kind}: {i.detail}" for i in found]
     reason = ("Work is stranded outside a PR (house rules, GET /audit/house-rules):\n" + "\n".join(lines) +
-              f"\nCommit it, push, and open a PR into {base}; for a stop before it's done, open a draft PR that "
-              "says where you stopped. If you are waiting on the user, say so in one line and stop. "
+              f"\nFor each line, do the one that fits:\n- Work {base} does not have: commit it, push, and open a PR "
+              f"into {base}; for a stop before it's done, open a draft PR that says where you stopped.\n"
+              "- A scratch file you made (a saved diff, a log): delete it.\n"
+              "- Anything else, or you are waiting on the user: leave it, say so in one line and stop. "
+              "That is a complete answer.\n"
               "A stale or obsolete edit is not this work: an older copy of a file already replaced on "
               f"{base}, on a branch {base} already contains. Leave it, and do not commit it or open a PR for it.")
     return {"decision": "block", "reason": reason}
@@ -405,8 +516,8 @@ def pr_items(repo: str, path: Path, prs: list[dict[str, Any]]) -> list[Item]:
             out.append(Item("needs_human", repo, str(path), head, f"#{num} {pr.get('title', '')}", url))
         if pr.get("mergeable") == "CONFLICTING":
             out.append(Item("conflicting", repo, str(path), head, f"#{num} conflicts with its base", url))
-        red = sorted({str(c.get("name") or c.get("context") or "?") for c in pr.get("statusCheckRollup") or []
-                      if str(c.get("conclusion") or c.get("state") or "").upper() in RED})
+        red = sorted({check_runs.label(c) or "?" for c in check_runs.current(pr.get("statusCheckRollup"))
+                      if check_runs.is_red(c)})
         if red:
             out.append(Item("red_ci", repo, str(path), head, f"#{num} failing: {', '.join(red)}", url))
     return out

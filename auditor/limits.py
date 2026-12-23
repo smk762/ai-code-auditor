@@ -88,6 +88,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"spend.providers.{p}_usd": (USD, 0.0 if BY_ID[p].hosted else PROVIDER_DEFAULT) for p in OUTSIDE_PROVIDERS},
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
     **{f"spend.pack_loop_night_usd.{p.id}": (USD, None) for p in MAKERS},
+    # one night of the batch review's outside models (a mix, auditor/review_arms.py), per provider; None: it reviews nothing
+    **{f"spend.finder_night_usd.{p.id}": (USD, None) for p in MAKERS if p.id in OUTSIDE_PROVIDERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
     # the most one day of the PR scanner (auditor/pr_scanner.py) may spend, every provider's sessions together; None: no session
     "spend.pr_scanner_day_usd": (USD, 10.0),
@@ -99,6 +101,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.warn_hours_before": (Kind(False, 0.0, lo_open=True), 36.0),
     "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in MAKERS},
+    "pack_loop.hand_over_packs_per_severity": (COUNT0, 0),
     "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
     "pack_loop.compare_window_minutes": (COUNT, 150),
     # sessions the nightly loop runs at once, and how many of them one provider may have
@@ -130,6 +133,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "watchdog.price_change_notice_days": (DAYS, 14.0),
     "scan.max_unit_chars": (COUNT, 60000),
     "scan.batch_max_wait_s": (COUNT, 6 * 3600),
+    "scan.outside_batch_max_wait_s": (COUNT, 3600),
     # a week at most: past about 24 days the wait on the run's pipe can't hold the time in milliseconds and raises
     "scan.api_run_max_hours": (Kind(False, 0.0, 168.0, lo_open=True), 8.0),
     "class_packs.min_instances": (COUNT, 5),
@@ -379,6 +383,12 @@ def pack_loop_night_usd() -> dict[str, float | None]:
 def night_packs_per_severity() -> dict[str, int]:
     """``pack_loop.night_packs_per_severity``: the packs of one severity each model provider works a night at most."""
     return {p.id: count(f"pack_loop.night_packs_per_severity.{p.id}") for p in MAKERS}
+
+
+def hand_over_packs_per_severity() -> int:
+    """``pack_loop.hand_over_packs_per_severity``: the packs of one severity each provider may work past that cap on a
+    night another is down, all of them handed over from it (0 = none)."""
+    return count("pack_loop.hand_over_packs_per_severity")
 
 
 def lane_caps() -> dict[str, float | None]:

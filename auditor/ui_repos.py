@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from sqlalchemy import select
 
 from auditor import ui
@@ -22,7 +22,8 @@ BOARD_PER_COLUMN = 50
 
 def _has_wiki(out_dir: Path, repo_name: str) -> bool:
     try:
-        return safe_join(out_dir / "wiki", f"{repo_name}/INDEX.json", label="wiki index").is_file()
+        name = safe_name(repo_name, label="repo")
+        return safe_join(out_dir / "wiki", f"{name}/INDEX.json", label="wiki index").is_file()
     except PathRefused:
         return False
 

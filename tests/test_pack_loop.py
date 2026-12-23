@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import limits, pack_feedback, pack_loop
+from auditor import limits, pack_feedback, pack_loop, pre_merge_review, session_archive
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -692,7 +692,7 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
-    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert pre_merge_review.review_command("https://github.com/o/r/pull/7") in seen["prompt"]  # the PR as its target
     # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
     assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
@@ -912,13 +912,16 @@ def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
             assert (r.model, r.tier) == (pack_loop.MODEL, "opus") and r.why.startswith("security"), (sev, kw, r)
 
 
-def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
+def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
               (f"pack-r-{i:04x}" for i in range(200))}
-    assert {r.model for r in routes.values()} == {pack_loop.HAIKU}
+    opus = {pid for pid, r in routes.items() if r.comparison == "low-opus-5-6-1"}
+    assert 20 < len(opus) < 60 and {routes[pid].model for pid in opus} == {"claude-opus-5-6"}  # its 20%
+    rest = [r for pid, r in routes.items() if pid not in opus]
+    assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in routes.values()} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
-    assert 70 < sum(r.tier == "compare" for r in routes.values()) < 130
+    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
 
@@ -1306,6 +1309,26 @@ def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
 
 
+def test_a_corrupt_lease_file_keeps_the_paid_results_and_starts_no_session(tmp_path):
+    """The file goes bad while the first PR's session runs: its result stays, and the next PR waits."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    ran = []
+
+    def fixer(r, p, v, **_kw):
+        ran.append(r.url)
+        (out / "pack_loop" / "pr_leases.json").write_text("{not json")
+        r.result_line, r.cost_usd = "RESULT: pushed", 0.5
+        return r
+
+    res = {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10,
+                                               view=lambda _u: red, fixer=fixer)}
+    assert ran == ["u/1"] and set(res) == {"u/1", "u/2"}
+    assert (res["u/1"].result_line, res["u/1"].cost_usd, res["u/1"].error) == ("RESULT: pushed", 0.5, "")
+    assert res["u/2"].error.startswith("lease: ")
+
+
 def test_a_session_runs_at_the_loops_effort_whatever_the_host_set(tmp_path, monkeypatch):
     seen = {}
 
@@ -1563,6 +1586,7 @@ def _job(n: int, name: str, conclusion: str = "FAILURE") -> dict:
 
 def _gh_logs(monkeypatch, logs: dict[int, str]) -> list[int]:
     """gh answering each job's log; a job without one gets what gh gives: the API's error on stdout, exit 1."""
+    session_archive.harness_commit()  # a session's log asks git for it once per process: before the fake, not of it
     asked: list[int] = []
 
     def run(cmd, **_kw):
@@ -1626,6 +1650,34 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]
     assert saved["conflicts"] == kept and not saved["needs_human"]
     assert saved["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
+
+
+def test_one_box_refusal_ends_the_passs_boxed_sessions_and_takes_no_attempt(tmp_path, monkeypatch):
+    """The box refuses on the host's account: the next PR would be refused too. A session that can't run boxed (here
+    the fix loop's) still runs, and one that ran and failed keeps its attempt."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"conflicts": pack_loop.MAX_CONFLICTS - 1}, "u/2": {}, "u/3": {"model": GROK}})
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    tried = []
+
+    def fixer(r, p, v, **_kw):
+        tried.append(r.url)
+        r.action, r.box_refused, r.error = "fix", r.url == "u/1", "BoxRefused: no network" if r.url == "u/1" else "failed"
+        return r
+
+    def one_pass():
+        return {r.url: r for r in pack_loop.ci_pass(
+            out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer,
+            view=lambda _u: {"state": "OPEN", "mergeable": "CONFLICTING"})}
+
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("handed to a person"))
+    res = one_pass()
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert tried == ["u/1", "u/3"] and res["u/2"].action == "left" and "no network" in res["u/2"].error
+    assert [saved[u].get("conflicts") or 0 for u in ("u/1", "u/2", "u/3")] == [pack_loop.MAX_CONFLICTS - 1, 0, 1]
+    assert saved["u/1"]["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
+    one_pass()  # the next pass tries the box again
+    assert tried[2:] == ["u/1", "u/3"]
 
 
 @pytest.mark.parametrize("res, refused", [

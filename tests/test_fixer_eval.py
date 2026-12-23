@@ -1,6 +1,7 @@
 """The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from auditor import agent_box
 from auditor import fixer_eval as fe
 
 BUGGY = "def add(a, b):\n    return a - b\n\n\ndef neg(a):\n    return a\n"
@@ -263,6 +265,15 @@ def test_prompts_differ_only_by_the_brief(setup):
     assert "tests/test_calc.py" not in a1  # the hidden test is never named
 
 
+def test_the_prompts_command_is_quoted_for_the_shell(setup):
+    """A scanned repo names its own directories, and the fixer runs this line as given."""
+    _, task, _ = setup
+    task.project = "my app; touch pwned $(id)"
+    line = next(x for x in fe.prompt(task, "A0", python="/my envs/py").splitlines() if "-m pytest" in x)
+    argv = shlex.split(line)
+    assert argv[:3] == ["cd", task.project, "&&"] and argv[4:7] == ["/my envs/py", "-m", "pytest"]
+
+
 def test_warming_builds_the_env_and_runs_no_control(setup, monkeypatch):
     repo, task, tmp = setup
     monkeypatch.setattr(fe, "_hidden", lambda *a, **k: pytest.fail("warming runs no test"))
@@ -327,10 +338,18 @@ def test_the_fixer_reaches_only_the_proxy_and_the_judge_nothing(setup, monkeypat
     for cmd in (fixer, judge):
         assert "ALL" in cmd and "no-new-privileges" in cmd and not any(":/home" in c or ".env" in c for c in cmd)
     up = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: up.append((cmd, kw.get("env") or {})) or real(["true"]))
+
+    def fake_up(cmd, **kw):  # docker as it answers once the network is made
+        up.append((cmd, kw.get("env") or {}))
+        made = any(c[1:3] == ["network", "create"] for c, _ in up)
+        out = {"version": "1.48", "network": json.dumps([{"Internal": True, "Options": agent_box.ISOLATED}])}
+        return subprocess.CompletedProcess(cmd, int(cmd[1:3] == ["network", "inspect"] and not made),
+                                           out.get(cmd[1], ""), "")
+    monkeypatch.setattr(subprocess, "run", fake_up)
     monkeypatch.setattr(fr, "wait_running", lambda name: None)  # readiness: tests/test_fixer_eval_run.py
     fr.up(argparse.Namespace(model="m", total_usd=1, run_usd=1, ledger=tmp), "m")
-    assert ["docker", "network", "create", "--internal", fr.NET] in [c for c, _ in up]
+    [create] = [c for c, _ in up if c[1:3] == ["network", "create"]]
+    assert "--internal" in create and create[-1] == fr.NET and all(f"{k}=isolated" in create for k in agent_box.ISOLATED)
     [(proxy, env)] = [(c, e) for c, e in up if fr.PROXY in c and "run" in c]
     assert "FIXER_PROXY_KEY" in proxy and env["FIXER_PROXY_KEY"] == key and not any(key in c for c in proxy)
 

@@ -1,5 +1,5 @@
 """Spend: the usage sections (``auditor/usage_dashboard.py``), the forecast (``auditor/spend_forecast.py``), cost
-efficiency (``auditor/cost_efficiency.py``) and pack savings (``auditor/pack_savings.py``)."""
+efficiency (``auditor/cost_efficiency.py``), usage per PR (``auditor/pr_usage.py``) and pack savings (``auditor/pack_savings.py``)."""
 from __future__ import annotations
 
 from typing import Literal
@@ -296,6 +296,15 @@ class WindowRecent(Shape):
     reason: str | None
 
 
+class WindowCheck(Shape):
+    """The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against."""
+
+    projected_used_pct: float
+    runs_out_at: str | None
+    verdict: Literal["spare", "on_track", "running_out"]
+    agrees: bool  # it gives the same verdict as the recent rate
+
+
 class WindowProjection(Shape):
     """The recent rate carried from the last reading to the reset."""
 
@@ -306,6 +315,7 @@ class WindowProjection(Shape):
     use_all_pct_per_hour: float  # the rate that would use all of it by the reset
     runs_out_at: str | None
     runs_out_hours_before_reset: float | None
+    at_so_far_rate: WindowCheck | None  # null when that rate is unknown
 
 
 class NoProjection(Shape):
@@ -632,6 +642,108 @@ class CostReport(Shape):
     method: CostMethod
     ledger_readable: bool
     unmapped: dict[str, int]
+
+
+# ── usage per PR (auditor/pr_usage.py) ───────────────────────────────────────
+
+class PrTokens(Shape):
+    input: int
+    output: int
+    cache_write: int
+    cache_read: int
+
+
+class PrSpend(Shape):
+    """``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them."""
+    tokens: PrTokens
+    usd: float
+    est_usd: float
+
+
+class PrSpendSessions(PrSpend):
+    sessions: int
+
+
+class PrMatched(PrSpendSessions):
+    shared_sessions: int
+
+
+class PrSpendState(PrSpend):
+    state: Literal["merged", "open", "closed", "unknown"]
+    prs: int
+    shared_usd: float
+    shared_est_usd: float
+
+
+class PrMean(PrSpend):
+    prs: int
+
+
+class PrUnmatchedReason(PrSpend):
+    reason: Literal["no_pr", "only_linked", "made_elsewhere", "not_logged", "server_job"]
+    source: Literal["interactive", "loop", "other"]
+    why: str
+    sessions: int | None
+
+
+class PrUnmatched(PrSpendSessions):
+    reasons: list[PrUnmatchedReason]
+
+
+class PrUsage(PrSpend):
+    url: str
+    state: Literal["merged", "open", "closed", "unknown"]
+    base: str | None
+    created_at: str | None
+    merged_at: str | None
+    shared_usd: float
+    shared_est_usd: float
+    sessions: int
+    shared_sessions: int
+    sources: dict[Literal["interactive", "loop"], PrSpend]
+
+
+class PrOutside(PrSpend):
+    """The PRs of every repo the auditor doesn't cover, in one line and never named."""
+    label: str
+    prs: int
+    shared_usd: float
+    shared_est_usd: float
+
+
+class PrFactsProblem(Shape):
+    repo: str | None  # None: repos the auditor doesn't cover
+    problem: str
+    count: int
+
+
+class PrUsageRecords(Shape):
+    interactive: Literal["read", "missing", "unreadable"]
+    ledger: Literal["read", "unreadable"]
+    interactive_from: str | None
+    in_both_records: int
+    credits_refused: int
+    unpriced_models: list[str]
+    facts_at: str | None
+    facts_problems: list[PrFactsProblem]
+
+
+class PrUsageReport(Shape):
+    generated_at: str
+    since: str
+    until: str
+    rule: str
+    records: PrUsageRecords
+    total: PrSpendSessions
+    matched: PrMatched
+    by_state: list[PrSpendState]
+    per_merged_pr: PrMean | None
+    unmatched: PrUnmatched
+    merged_in_window: int
+    merged_without_usage: int
+    outside: PrOutside
+    prs_total: int
+    prs: list[PrUsage]
 
 
 # ── pack savings ─────────────────────────────────────────────────────────────

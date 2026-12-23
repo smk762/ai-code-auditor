@@ -132,10 +132,11 @@ def cache_rate_known(model: str) -> bool:
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int, *, cache_write: int = 0,
-             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False) -> float:
-    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL."""
+             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False, on: date | None = None) -> float:
+    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL; *on*, the day of the call when it
+    isn't today (a ``PRICE_CHANGES`` rate holds from its date)."""
     name = _priced_name(model) or bare_model(model)
-    pin, pout = model_rates(model)
+    pin, pout = model_rates(model, on)
     write_1h = min(cache_write_1h, cache_write)
     usd = (input_tokens * pin + (cache_write - write_1h) * pin * 1.25 + write_1h * pin * 2.0
            + cache_read * pin * CACHE_READ_MULT.get(name, 0.1) + output_tokens * pout) / 1e6
@@ -250,12 +251,13 @@ class SpendLedger:
             cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
 
-    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "") -> float:
+    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "",
+                               key: str | None = None) -> float:
         """:meth:`record_usage` after a paid call has returned, never raising: the call is never failed over
         bookkeeping. A failure is logged and stops this ledger instead: every later :meth:`check` refuses, so
         spend the ledger couldn't record never runs on past a cap. Returns the cost, 0.0 when unrecorded."""
         try:
-            return self.record_usage(lane, model, usage, note=note)
+            return self.record_usage(lane, model, usage, note=note, key=key)
         except Exception as exc:  # any failure leaves the spend unrecorded
             logger.exception("spend ledger record failed (%s/%s): refusing further paid calls", lane, model)
             self._unrecorded = f"{lane}/{model}: {type(exc).__name__}"
@@ -313,6 +315,20 @@ class SpendLedger:
             return
         with self._lock:
             self._conn.executemany("DELETE FROM reservation WHERE key = ?", [(k,) for k in keys])
+            self._conn.commit()
+
+    def held(self, keys: Sequence[str]) -> dict[str, float]:
+        """What *keys* hold, those that have run out but were never released included."""
+        with self._lock:
+            rows = self._conn.execute(f"SELECT key, usd FROM reservation WHERE key IN ({','.join('?' * len(keys))})",
+                                      list(keys)).fetchall()
+        return {k: float(usd) for k, usd in rows}
+
+    def rename_holds(self, names: dict[str, str]) -> None:
+        """Give holds a new key each (old -> new), the money unchanged, so no cap is asked again."""
+        with self._lock:
+            self._conn.executemany("UPDATE OR REPLACE reservation SET key = ? WHERE key = ?",
+                                   [(new, old) for old, new in names.items()])
             self._conn.commit()
 
     @contextlib.contextmanager
@@ -477,10 +493,10 @@ class SpendLedger:
                                       "GROUP BY profile", (self._since(),)).fetchall()
         return {(p or "default"): round(float(usd), 4) for p, usd in rows}
 
-    def remaining(self, lane: str, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
+    def remaining(self, lane: str | None, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
         """USD left for a call in *lane*, after live reservations: the tighter of the lane's cap (this profile's spend in it) and, for an
         outside provider's *model*, that provider's cap, else the total cap; in an audit profile, also its own cap.
-        No model means Anthropic."""
+        No model means Anthropic; no lane, that no lane's cap counts."""
         caps = self.caps()
         scope = self.scope()
         provider = provider_of(model) if model else "anthropic"
@@ -493,7 +509,7 @@ class SpendLedger:
         elif (total := caps.get("total")) is not None:
             left.append(total - self.spent_toward_total()
                         - self.reserved(anthropic_only=True, exclude_keys=exclude_keys))
-        if (lane_cap := caps.get(lane)) is not None:
+        if lane is not None and (lane_cap := caps.get(lane)) is not None:
             left.append(lane_cap - self.spent(lane, profile=scope)
                         - self.reserved(lane, profile=scope, exclude_keys=exclude_keys))
         pcap = self.profile_cap()
@@ -526,6 +542,13 @@ class SpendLedger:
                 "FROM spend WHERE ts >= ? AND (? OR profile = ?) ORDER BY ts",
                 (ts, every_profile, self.scope()),
             ).fetchall()
+
+    def lane_costs(self, lane: str, since: float, until: float) -> list[tuple[str | None, float]]:
+        """(request key, USD) of *lane*'s rows in [since, until), this profile's. A synchronous call may have no key."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT request_key, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? AND profile = ?",
+                (lane, since, until, self.scope())).fetchall()
 
     def summary(self) -> dict[str, Any]:
         with self._lock:

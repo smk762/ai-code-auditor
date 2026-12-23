@@ -779,16 +779,21 @@ def _format_labelled_finding(f: object) -> str:
 
 
 def judge_prompt(audit_prompt: str, labelled: list[dict], *, mirror: bool = False) -> str:
+    from auditor import untrusted
+
+    findings_text = (
+        "\n".join(_format_labelled_finding(f) for f in labelled)
+        if labelled else "(no reviewer reported any finding)"
+    )
     lines = [
         MIRROR_INSTRUCTIONS if mirror else JUDGE_INSTRUCTIONS,
+        "",
+        untrusted.NOTE,
         "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
-        audit_prompt,
+        untrusted.block(audit_prompt),
         "\n=== FINDINGS (anonymised, shuffled) ===\n",
+        untrusted.block(findings_text),
     ]
-    if not labelled:
-        lines.append("(no reviewer reported any finding)")
-    for f in labelled:
-        lines.append(_format_labelled_finding(f))
     return "\n".join(lines)
 
 

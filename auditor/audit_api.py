@@ -59,6 +59,7 @@ GET  /audit/trust/ranks.json          Where each agent stands per tier (#546): r
                                      broke the last, unlocks, prior, cost beside it, recent merges (?agent=&tier=)
 GET  /audit/trust/tagging.json        What the tag route would do next per granted repo and level, or why not (#608; cached)
 GET  /audit/trust/comparisons.json    The hash-split comparisons' paired report (#546 task 6); informs a person, moves no rank
+GET  /audit/trust/finders.json        What each model of the finders mix found, per model and per pair (#1636); moves no rank
 GET  /audit/trust/comparisons/assign  Which comparison and arm a pack falls in, and why (?pack=)
 POST /audit/trust/comparisons/refresh  Rebuild the stored comparisons report in a child process (auth; 409 while one runs)
 GET  /audit/trust/{units,headline,history,evidence,activity,gates}.json  Parts of trust.json, ranks.json and eval.json, as the
@@ -202,7 +203,7 @@ from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_
 from auditor.locks import release_lock
 from auditor.proc import release, stop
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
-from auditor.routes import UI_TAG
+from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
@@ -429,6 +430,34 @@ def _require_person_auth(
         raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
                                                     f"{_route_template(request)}: only a person does (the shared "
                                                     "token or an admin login)")
+
+
+def _is_person(request: Request) -> bool:
+    """Whether *request* carries a credential :func:`_require_person_auth` would take. For the open reads that tell a
+    person more; nothing is refused or logged, so anything else, an unreadable token store included, is False. An API
+    left open for local dev (``AI_AUDIT_AUTH_OPEN``) takes writes from anyone, which names no person."""
+    from auditor import agent_tokens
+    from auditor.auth import verify_jwt_token
+
+    given = request.headers.get("x-api-token", "").strip()
+    shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    if shared and _secret_equal(given, shared):
+        return True
+    try:
+        if agent_tokens.resolve(given) is not None:
+            return False
+        cfg = load_ecosystem_config()
+        code = os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", "") if cfg.auth_mode else ""
+        if code and _secret_equal(request.headers.get("x-auth-code", ""), code):
+            return True
+        scheme, _, bearer = request.headers.get("authorization", "").strip().partition(" ")
+        return scheme.lower() == "bearer" and "admin" in verify_jwt_token(bearer.strip()).roles
+    except Exception:  # a refused or bad credential, or a store that can't be read: the public answer, not an error
+        logger.debug("a read's credential was not taken for a person's", exc_info=True)
+        return False
+
+
+app.state.is_person = _is_person  # what auditor.routes.person reads it through
 
 
 # Routes only a person calls: every agent token is refused, admin scope included (_require_person_auth; the grant
@@ -2764,13 +2793,24 @@ def _reland_scan(readings: list[str], base: Any) -> tuple[list[dict[str, Any]], 
     return found
 
 
+def _sources_named_as_tests(changed: list[str], fresh_base: Callable[[], Path | None]) -> frozenset[str]:
+    """The patch's files that only their name makes a test, as the untouched base has them
+    (``structure.sources_named_as_tests``). The base is read only when a changed file's name asks for it."""
+    from auditor.change_kinds import named_like_a_test
+    from auditor.structure import sources_named_as_tests
+
+    asked = {p for p in changed if named_like_a_test(p)}
+    base = fresh_base() if asked else None
+    return sources_named_as_tests(base) & asked if base is not None else frozenset()
+
+
 def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
     pack_id: str | None = None, repro_cache: dict[str, Any] | None = None, multi: bool = False,
     structure_scans: Any = None, tests: dict[str, Any] | None = None, lint_only_why: list[str] | None = None,
     reland_scan: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
-    already_on_dev: Callable[[str], dict[str, str] | None] | None = None,
+    already_on_dev: Callable[[str, frozenset[str]], dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Run the evidence bar (#58) for a passing patch and set the pack resolved or unverified.
     *repro_cache* shares one repro run between the packs of a multi-pack request: the patch's
@@ -2783,8 +2823,14 @@ def _judge_evidence(
     pack, why = _load_pack_for_repo(pid, request.repo)
     if pack is None:
         return {"pack": {"id": pid, "updated": False, "reason": why}}
-    ch = evidence.classify_changes(changed)
+    cache = repro_cache if repro_cache is not None else {}
+    if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base)
+    sources = cache["sources"]
+    ch = evidence.classify_changes(changed, sources)
     repro = None
+    named = request.pack_tests.get(pid)
+    matched = False
     # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
     # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
     # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
@@ -2794,31 +2840,30 @@ def _judge_evidence(
     # in progress whatever the evidence (below).
     wants_repro = evidence.needs_repro(pack) or (
         pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_path(pack)) and not evidence.tests_ran(tool, tests))
+        and not evidence.is_test_file(evidence.cited_in_patch(pack, changed), sources)
+        and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
-        cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed)
+                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed,
+                                                sources=sources)
         repro = cache["repro"]
-        named = request.pack_tests.get(pid)
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
         # fix vouch for the other. A lone pack that cites no file has nothing to match tests against, so it
         # keeps the whole run; pack_tests names a pack's tests when its test doesn't name its module.
         if multi or named or evidence.cites_a_file(pack):
             repro = evidence.for_pack(repro, pack, tree, named=named)
+            matched = not named
     verdict = None
     if pack.get("kind") in evidence.STRUCTURE_KINDS and structure_scans is not None:
         from auditor.structure import judge
 
-        cache = repro_cache if repro_cache is not None else {}
         if "structure" not in cache:
             cache["structure"] = structure_scans()
         verdict = judge(pack, *cache["structure"])
     relands: list[dict[str, Any]] = []
     relands_check = ""
     if reland_scan is not None:
-        cache = repro_cache if repro_cache is not None else {}
         if "relands" not in cache:
             cache["relands"] = reland_scan()
         relands, relands_check = cache["relands"]
@@ -2829,7 +2874,7 @@ def _judge_evidence(
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
                         base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
                         relands_check=relands_check, reland_reviewed=request.reland_reviewed or "",
-                        lint_only_why=lint_only_why)
+                        lint_only_why=lint_only_why, sources=sources)
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
     if request.python:
@@ -2840,6 +2885,8 @@ def _judge_evidence(
             # a project whose requires-python (as patched) rules that version out ran on its own pick: said here,
             # so what ran there is never read as evidence about the request's version
             d.evidence["python_other"] = others
+    if d.kind in evidence.TEST_KINDS:
+        d.evidence["tests_from"] = "named" if named else "matched" if d.kind == "repro" and matched else "whole_run"
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -2850,7 +2897,7 @@ def _judge_evidence(
     if request.revalidate:
         return _upgrade_evidence(request, pack, d, tool=tool, pack_id=pid)
     status = d.status
-    before = _fixed_before_report(pack, already_on_dev) if d.status == "resolved" and request.base_ref else None
+    before = _fixed_before_report(pack, already_on_dev, sources) if d.status == "resolved" and request.base_ref else None
     if before is not None:
         # The fix was on dev before the finding was first made: the finding was wrong when it was made, and
         # replaying the old fix proves that fix, not this pack. Closed as obsolete, never a resolve.
@@ -2895,12 +2942,13 @@ def _first_reported(pack: dict[str, Any]) -> str:
 
 
 def _fixed_before_report(pack: dict[str, Any],
-                         already_on_dev: Callable[[str], dict[str, str] | None] | None) -> dict[str, str] | None:
+                         already_on_dev: Callable[[str, frozenset[str]], dict[str, str] | None] | None,
+                         sources: frozenset[str] = frozenset()) -> dict[str, str] | None:
     """Where dev already held the validated fix when the pack's finding was first made, or None."""
     when = _first_reported(pack)
     if already_on_dev is None or not when:
         return None
-    hit = already_on_dev(when)
+    hit = already_on_dev(when, sources)
     return {**hit, "reported_at": when} if hit else None
 
 
@@ -3439,7 +3487,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     structure_scans=_structure_scans, tests=val_result.tests,
                     lint_only_why=val_result.lint_only_why,
                     reland_scan=lambda: _reland_scan(readings, base),
-                    already_on_dev=lambda when: already_on_dev(dev_tip, request.patch, when),
+                    already_on_dev=lambda when, sources: already_on_dev(dev_tip, request.patch, when, sources),
                 )
             results.append(res)
         if pack_ids:
@@ -4178,14 +4226,14 @@ def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> Plai
 
 
 @app.get("/audit/watchdog.json")
-def get_watchdog() -> JSONResponse:
-    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth."""
-    from auditor.watchdog import REPORT_NAME
+def get_watchdog(detail: bool = Depends(person)) -> JSONResponse:
+    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth; the agent box's
+    failing check is named in full only to a person's credential."""
+    from auditor.watchdog_report import read_report
 
-    path = Path(_output_dir()) / REPORT_NAME
     try:
-        return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        return JSONResponse(read_report(_output_dir(), detail=detail), headers=_NO_STORE)
+    except (OSError, ValueError, KeyError, TypeError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
 
 

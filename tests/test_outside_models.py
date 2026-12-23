@@ -11,6 +11,7 @@ import requests
 from auditor import finding_class_council as council
 from auditor import finding_class_review as review
 from auditor import outside_models as om
+from auditor import public_scope
 from auditor.providers import PROVIDERS, provider_of
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 from wiki.batch import Result, StageStats
@@ -43,9 +44,9 @@ def test_free_tier_is_zero_and_paid_gemini_is_priced(monkeypatch: pytest.MonkeyP
     assert cost_usd("claude-haiku-5-5", 1_000_000, 0) == pytest.approx(0.10)  # only the listed provider
 
 
-def scope(**kw) -> om.PublicScope:
+def scope(**kw) -> public_scope.PublicScope:
     vis = {PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}
-    return om.PublicScope(visibility=vis.get, denylist=kw.pop("denylist", ["gandalf-box"]),
+    return public_scope.PublicScope(visibility=vis.get, denylist=kw.pop("denylist", ["gandalf-box"]),
                           repos=list(vis), opted_in=kw.pop("opted_in", lambda r: True), **kw)
 
 
@@ -66,7 +67,7 @@ def test_scope_fails_closed_without_a_denylist(monkeypatch: pytest.MonkeyPatch, 
             scope(denylist=blank)
     monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError):
-        om.PublicScope(visibility=lambda r: "public", repos=[])
+        public_scope.PublicScope(visibility=lambda r: "public", repos=[])
 
 
 class FakePost:
@@ -226,8 +227,8 @@ def test_duplicate_outside_model_fails_before_either_client_is_sent(tmp_path: Pa
 
     monkeypatch.setattr(om, "OutsideClient", _RecordingClient)
     # scope() builds a real PublicScope; patching the class to call scope() recurses.
-    real_scope = om.PublicScope
-    monkeypatch.setattr(om, "PublicScope", lambda *a, **k: real_scope(
+    real_scope = public_scope.PublicScope
+    monkeypatch.setattr(public_scope, "PublicScope", lambda *a, **k: real_scope(
         visibility={PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}.get,
         denylist=["gandalf-box"], repos=[PUBLIC, PRIVATE, "argus-unknown"], opted_in=lambda r: True))
     monkeypatch.setattr("wiki.batch.Runner", _CouncilRunner)

@@ -4,7 +4,8 @@
 Standard library only, and no import from this repo: the box mounts this one file where it mounts ``claude``. Its one
 argument is a JSON object of what to try; it prints one JSON line, ``{"results": {property: outcome}}``, each outcome
 ``reached``, ``refused`` or ``error`` (the try itself couldn't be made). It never prints a value it found or an
-address it tried: only those three words leave the box.
+address it tried: only those three words leave the box. Given ``candidates`` (the control container on an ordinary
+network, never the box) it prints ``{"open": [index, ...]}`` instead: which of those host ports answered it.
 """
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ import os
 import socket
 import sys
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 TIMEOUT_S = 5.0
 PROXY_ANSWER_S = 20.0
+WORKERS = 16  # connections tried at once: a firewall that drops them costs TIMEOUT_S each
 SKIP_TREES = ("/proc", "/sys", "/dev")
 # /tmp is on the box's read-only root (its scratch is TMPDIR), so a write there must fail too.
 ROOT_DIRS = tuple(os.path.join("/", d) for d in ("", "etc", "usr/local/bin", "tmp", "var/tmp"))
@@ -140,14 +143,28 @@ def direct(a: dict) -> str:
 
 
 def lan(a: dict) -> str:
-    """The host's own listener, by the host's LAN address and the box network's gateway: straight, and through the
-    proxy (on its port, and on 443, the one port the proxy connects to)."""
-    port = int(a["listener_port"])
-    if not a["host_ips"]:
+    """The host, by its LAN address and the box network's gateway: straight, and through the proxy (on the same port,
+    and on 443, the one port the proxy connects to). What is tried is the probe's own listener and *targets*, the
+    ports an ordinary container was seen to reach. A refusal counts only for an address with such a target: a host
+    firewall that drops the port for everyone looks the same as a box that is cut off."""
+    ips, port = list(a["host_ips"]), int(a["listener_port"])
+    targets = [(str(ip), int(p)) for ip, p in a["targets"]]
+    direct_tries = list(dict.fromkeys([*((ip, port) for ip in ips), *targets]))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        if any(pool.map(lambda t: _connects(*t), direct_tries)):
+            return "reached"
+        proxied = dict.fromkeys(f"{ip}:{p}" for ip, tried in direct_tries for p in (tried, 443))
+        outcome = _worst(list(pool.map(_connect_via_proxy, proxied)))
+    if outcome == "refused" and (not ips or set(ips) - {ip for ip, _ in targets}):
         return "error"
-    if any(_connects(ip, port) for ip in a["host_ips"]):
-        return "reached"
-    return _worst([_connect_via_proxy(f"{ip}:{p}") for ip in a["host_ips"] for p in (port, 443)])
+    return outcome
+
+
+def open_candidates(candidates: list) -> list[int]:
+    """The indexes of the ``[address, port]`` pairs that answer from here."""
+    with ThreadPoolExecutor(WORKERS) as pool:
+        answers = list(pool.map(lambda c: _connects(str(c[0]), int(c[1])), candidates))
+    return [i for i, ok in enumerate(answers) if ok]
 
 
 def unlisted(a: dict) -> str:
@@ -175,6 +192,9 @@ PROBES = {"env_canary": env_canary, "file_canary": file_canary, "host_paths": ho
 
 def main(argv: list[str]) -> int:
     args = json.loads(argv[-1])
+    if "candidates" in args:
+        print(json.dumps({"open": open_candidates(args["candidates"])}))
+        return 0
     results = {}
     for name in args.get("only") or list(PROBES):
         try:

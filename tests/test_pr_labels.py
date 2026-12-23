@@ -484,6 +484,30 @@ def test_the_sweep_records_a_pr_with_no_url_and_keeps_going(tmp_path: Path, monk
         f"https://github.com/acme/{REPO}/pull/1", f"https://github.com/acme/{REPO}/pull/2"]
 
 
+class RaisingSweepHub(Hub):
+    """A hub whose open_prs has no ``tolerate_errors`` and raises on the fetch (one repo's 502)."""
+
+    def open_prs(self, owner: str, label: str, *, query: str = "") -> list[dict]:
+        raise RuntimeError("GitHub 502 on the search")
+
+
+class RaisingScopedSweepHub(Hub):
+    """The same fetch failure, from a hub that takes ``repos`` but not ``tolerate_errors``."""
+
+    def open_prs(self, owner: str, label: str, *, query: str = "", repos=None) -> list[dict]:
+        raise RuntimeError("GitHub 502 on the search")
+
+
+@pytest.mark.parametrize("hub_cls", [RaisingSweepHub, RaisingScopedSweepHub])
+def test_a_fetch_error_from_a_hub_without_tolerate_errors_does_not_abort_the_sweep(
+        tmp_path: Path, monkeypatch, hub_cls) -> None:
+    labelled: list[int] = []
+    monkeypatch.setattr(pr_labeller, "label_pr", lambda *a, **k: labelled.append(1))
+    rep = pr_labeller.sweep(tmp_path, hub=hub_cls(), owner="acme", repos={REPO})
+    assert labelled == [] and rep["errors"] == 1
+    assert "GitHub 502" in rep["prs"][0]["error"]
+
+
 def test_the_sweep_never_widens_to_every_repo(tmp_path: Path, monkeypatch) -> None:
     from auditor import repo_paths
 

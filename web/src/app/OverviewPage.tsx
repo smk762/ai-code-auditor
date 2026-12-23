@@ -11,7 +11,7 @@ import { timeSeries } from "@/lib/charts";
 import { ago, duration, int, money, pct, plural, SEVERITIES } from "@/lib/format";
 import { findingsUrl, openPacksUrl, prsUrl, runUrl } from "@/lib/links";
 import { GROUPS } from "@/lib/nav";
-import { neutral, PACK_STATES, type PackState, packState, packStatus, status } from "@/lib/palette";
+import { byPackState, neutral, PACK_STATES, type PackState, packStatus, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import "./overview.css";
 
@@ -24,12 +24,6 @@ type Nights = Json<"/audit/trust/history.json">["history"];
 // are both in flight, as on the Work pages.
 const PACK_LABEL: Partial<Record<PackState, string>> = { todo: "to do", in_flight: "in flight", unverified: "unverified", resolved: "resolved", wontfix: "wontfix", obsolete: "obsolete" };
 const PACK_PARTS: Part[] = PACK_STATES.flatMap((key) => (PACK_LABEL[key] ? [{ key, color: packStatus(key), label: PACK_LABEL[key] }] : []));
-/** The API's counts per stored status, added up per state; a status the palette doesn't know is left out of the bar. */
-function byPackState(counts: Record<string, number | undefined>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [status, n] of Object.entries(counts)) { const s = packState(status); if (s) out[s] = (out[s] ?? 0) + (n ?? 0); }
-  return out;
-}
 const PR_PARTS: Part[] = [
   { key: "ready", label: "Ready", color: status("ok") }, { key: "blocked", label: "Blocked", color: status("critical") },
   { key: "other", label: "Waiting, pending or draft", color: neutral() },
@@ -215,7 +209,7 @@ function Packs({ d, nights }: { d: Data; nights?: Nights }) {
 }
 
 export function OverviewPage() {
-  const { data: d, error } = useApi("/audit/summary.json", {}, { poll: 60_000 });
+  const { data: d, error } = useApi("/audit/summary.json", {}, { poll: 60_000, mine: true });
   // the two trends are extras: a failed read leaves its card without the chart, and nothing else changes
   const { data: trends } = useApi("/audit/findings/trends.json");
   const { data: nights } = useApi("/audit/trust/history.json");

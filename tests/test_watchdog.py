@@ -525,10 +525,13 @@ def test_a_price_change_is_reminded_only_within_its_notice_window(tmp_path: Path
 
 
 def test_every_configured_default_model_is_priced(monkeypatch) -> None:
+    from auditor import job_models
+    from auditor.model_registry import REGISTRY
     from auditor.spend_ledger import is_priced
 
     for var in ("AI_AUDIT_LLM_PROVIDER", "AI_AUDIT_LLM_MODEL", "AI_AUDIT_CONDUCTOR_MODEL", "AI_AUDIT_WORKER_MODEL",
-                "AI_AUDIT_PR_REVIEW_MODEL", "AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_OUTSIDE_MODELS"):
+                "AI_AUDIT_PR_REVIEW_MODEL", "AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_OUTSIDE_MODELS",
+                *(v for job in REGISTRY.jobs for v in job_models.env_names(job))):
         monkeypatch.delenv(var, raising=False)
     configured = watchdog.configured_models()
     wheres = {w for w, _m, _u in configured}
@@ -584,6 +587,32 @@ def test_a_poll_failure_of_unknown_age_fails_rather_than_waits(tmp_path: Path) -
         state.write_text(json.dumps({"repos": {"argus-x": {"error": "GitHub 404", **since}}}))
         [got] = watchdog.check_poll(state_path=state, now=1e9)
         assert got.status == "fail" and "argus-x (failing since: unknown)" in got.detail
+
+
+def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_path: Path) -> None:
+    d = tmp_path / "pack_loop"
+    d.mkdir()
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    ci = d / "ci-2026-12-20.jsonl"
+
+    def add(at: str, repo: str = "a", **kw) -> list[watchdog.Check]:
+        row = {"started_at": f"2026-12-20T{at}:00+00:00", "repo": repo, "model": "claude-opus-5-5", "cost_usd": 0.0, **kw}
+        with ci.open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
+        return [c for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.status == "fail"]
+
+    no = {"box_refused": True, "error": "BoxRefused: docker network secret-name"}
+    (d / "2026-12-20.jsonl").write_text(json.dumps(
+        {"started_at": "2026-12-20T01:00:00+00:00", "pick": {"repo": "a"}, "model": "claude-haiku-5-5", **no}) + "\n")
+    assert add("02:00", error="LogUnreadable: none") == []  # one refusal may be a passing one
+    [got] = add("03:00", "b", url="u/1", **no)  # packs and PRs, any provider and repo: one alert
+    assert got.name == "refusals:box" and "2 session(s)" in got.detail and "1 PR(s) wait" in got.detail
+    assert "agent-box check" in got.next_step and "secret-name" not in got.detail + got.next_step
+    [again] = add("04:00", "b", url="u/1", **no)
+    assert again.alert_key == got.alert_key != ""  # the same reason: not sent again for a higher count
+    assert add("05:00", "a", cost_usd=0.2) != []  # a session on the host says nothing of the box
+    assert add("06:00", "a", box="n", cost_usd=0.2) != []  # b's are refused still
+    assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
 
 
 def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_path: Path) -> None:

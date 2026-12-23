@@ -642,6 +642,7 @@ def build_pack_from_finding(
             "detected_at": finding.detected_at or utc_now_iso(),
             "handoff_path": handoff_path,
             **({"diff_origin": diff_origin} if diff_origin else {}),
+            **({"found_by": dict(finding.found_by)} if finding.found_by else {}),
         },
     )
 
@@ -669,6 +670,7 @@ def build_pack_from_worker_finding(
     draft_pr_url: str | None = None,
     handoff_path: str = "",
     public_base_url: str = "",
+    found_by: dict[str, Any] | None = None,
 ) -> AgentCodingPack:
     file_path = str(finding.get("file") or finding.get("file_path") or "")
     line_m = re.match(r"\D*(\d+)", str(finding.get("line") or ""))  # "42", "42-50", "L42", "12.0"
@@ -690,6 +692,7 @@ def build_pack_from_worker_finding(
         evidence=json.dumps(finding, ensure_ascii=False)[:2000],
         recommendation=recommendation,
         source=f"conductor-{mission}",
+        found_by=found_by or None,
     )
     pack = build_pack_from_finding(
         finding_obj,
@@ -733,6 +736,10 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
              if t]
     if first and isinstance(pack.provenance, dict):
         pack.provenance["first_detected_at"] = min(first)
+    if isinstance(pack.provenance, dict):  # the model that found it first; a later re-report is not a new find
+        pack.provenance.pop("found_by", None)
+        if by := (prev.provenance or {}).get("found_by"):
+            pack.provenance["found_by"] = by
     if prev.governance.get("recurrence_of") and not pack.governance.get("recurrence_of"):
         pack.governance["recurrence_of"] = prev.governance["recurrence_of"]
     if prev.governance.get("finding_class") and not pack.governance.get("finding_class"):
@@ -1802,9 +1809,12 @@ def emit_packs_from_worker_results(
         if not findings:
             continue
         handoff = str(Path(output_dir) / "conductor" / run_id / f"{task.id}.json")
+        trace = getattr(result, "trace", None) or {}
+        found_by = {k: trace[k] for k in ("model", "effort", "mix", "first", "reason", "opted_in") if k in trace}
         for finding in findings:
             pack = build_pack_from_worker_finding(
                 finding,
+                found_by=found_by,
                 repo=task.repo,
                 repo_path=task.repo_path,
                 mission=task.mission,

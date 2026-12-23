@@ -212,16 +212,20 @@ def test_an_underpowered_cell_says_insufficient_with_the_n_it_needs() -> None:
     work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=MEDIUM_MODEL) for i in range(20)),
                   *(_session(100 + i, pid=f"b{i}", after="open") for i in range(20))],
                  index=_index(**{f"a{i}": "resolved" for i in range(20)}, **{f"b{i}": "open" for i in range(20)}))
-    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"]
-    assert (cell["cheaper"], cell["dearer"], cell["design"]) == (MEDIUM_MODEL, OPUS, "observational")
+    (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"
+               and (c["cheaper"], c["dearer"]) == (MEDIUM_MODEL, OPUS)]
+    assert cell["design"] == "observational"
     assert cell["cheaper_side"]["success_share"] == 1.0 and cell["dearer_side"]["success_share"] == 0.0
     assert cell["verdict"].startswith("insufficient (n=20 vs 20, need ")  # 100% vs 0% on 20 each is still too few
     assert cell["success_diff_interval"] is None
     # every tier the loop routes to two models has a cell even with no data at all
     low = [c for c in cost_efficiency.cheaper_model_cells([]) if c["tier"] == "LOW"]
-    assert {(c["cheaper"], c["dearer"]) for c in low} == {(HAIKU, SONNET)}
-    assert low[0]["design"] == f"randomised ({TRIAL}, pack-id hash)"
-    assert low[0]["verdict"].startswith("insufficient (n=0 vs 0")
+    by_pair = {(c["cheaper"], c["dearer"]): c for c in low}
+    opus = "claude-opus-5-6"  # its 20% of LOW is a comparison of its own, so its pairs are observational
+    assert set(by_pair) == {(HAIKU, SONNET), (HAIKU, opus), (SONNET, opus)}
+    assert by_pair[HAIKU, SONNET]["design"] == f"randomised ({TRIAL}, pack-id hash)"
+    assert by_pair[HAIKU, opus]["design"] == "observational"
+    assert all(c["verdict"].startswith("insufficient (n=0 vs 0") for c in low)
 
 
 TRIAL = "low-haiku-vs-sonnet-1"
@@ -327,9 +331,9 @@ def test_a_rule_worked_again_after_a_sibling_wontfix_is_listed() -> None:
 # ── isolation, API ───────────────────────────────────────────────────────────
 
 FORBIDDEN_DIRECT = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                    "provider_credit", "harness_spend", "spend_ledger")
+                    "provider_credit", "harness_spend", "spend_ledger", "pr_usage", "session_usage")
 FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                      "provider_credit")
+                      "provider_credit", "pr_usage", "session_usage")
 
 
 def _prefixes(parts: tuple[str, ...]) -> set[str]:

@@ -230,11 +230,13 @@ def test_exclude_leaves_out_an_earlier_samples_packs(tmp_path: Path, monkeypatch
 
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
-                "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server", "prompt_gate"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        assert "judge_eval" not in src, f"{mod}.py reads the judge check: it is a report, never evidence"
+    # Docstring in secret_screen.py names judge_eval as a caller that screens prompts; no other auditor module may reference it.
+    allowed = {"secret_screen"}
+    for path in sorted(root.glob("*.py")):
+        if path.stem in allowed:
+            continue
+        src = path.read_text(encoding="utf-8")
+        assert "judge_eval" not in src, f"{path.name} reads the judge check: it is a report, never evidence"
 
 
 def test_latent_is_never_a_free_answer_on_either_set() -> None:

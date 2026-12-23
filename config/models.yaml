@@ -1,9 +1,12 @@
-# Models (#1599): what each one costs, and which one works each tier of the pack loop. auditor/model_registry.py reads
+# Models (#1599): what each one costs, which one works each tier of the pack loop, which may work packs at all, and which
+# one, or which mix of them, runs each job. auditor/model_registry.py reads
 # this file once, when a process starts, so an edit applies at the next start (the API: a rebuild). A missing file, an
 # unknown or repeated key, a missing or impossible value stops the load with an error naming the entry: nothing falls back to a
 # default, because a wrong price here mischarges every later ledger row. It is one file for every audit profile.
 #
-# Changing pack_loop_tiers changes which model works which pack: record it with `ai-audit harness-change add`.
+# Changing pack_loop_tiers changes which model works which pack, listed_models who may work packs, and mixes or jobs which
+# model does which work: record any of them with `ai-audit harness-change add`. This file is merge policy
+# (autonomy.POLICY_PATHS): a person merges a change to it.
 
 # $ per 1M tokens, the provider's standard list price. A model used but not listed is charged the dearest rate here,
 # with a warning. Cache writes bill at 1.25x input (5-minute TTL) or 2x (1-hour TTL).
@@ -71,3 +74,110 @@ pack_loop_tiers:
   HIGH: claude-opus-5-6
   MEDIUM: claude-sonnet-5-6
   LOW: claude-haiku-5-5
+
+# The models that may work packs (agent_tokens.LISTED_MODELS), in the order the agents' instructions name them. An agent
+# running as any other model stops and asks the user to switch; it never asks for a token of its own.
+#   name     what the instructions call it
+#   model    its id under prices
+#   harness  the tool its session runs in
+#   agent    the id it signs as and is credited as: what trailers.agent_for makes of model and harness
+#   line     the Argus suite file line that holds its token: AUDIT_WORK_<FAMILY>_<VERSION> for a Claude model in Claude
+#            Code, AUDIT_WORK_<TOOL>_<MODEL> for any other
+#   legacy_line: true  its line is its family's, with no version (AUDIT_WORK_OPUS), from before a family had two versions
+#            here. Suite files already hold these. Never mark a newly listed model: suite files still hold the token of
+#            the model that had the line, so its sessions would be credited as that one.
+# To list a model, add it here and issue its token with
+# `ai-audit agent-token add --agent <its agent id> --scope work --suite-line`.
+# Taking a model out revokes nothing: a person can't issue it a new work token, but those it holds still work until a
+# person revokes each one: `ai-audit agent-token list` names them, `ai-audit agent-token revoke --sha <sha256>` cuts one
+# off. Don't rotate one instead: `agent-token rotate` doesn't check this list, and its replacement works too.
+# It doesn't stop the pack loop either, which mints its own sessions' tokens, again after a revoke, for whatever model
+# pack_loop_tiers or a comparison arm (config/comparisons.yaml) names: give such a tier
+# another model, and such an arm a `stop` date. Don't delete the arm: its comparison would deal its packs differently.
+listed_models:
+  - name: Claude Opus 5.6 in Claude Code
+    model: claude-opus-5-6
+    harness: claude-code
+    agent: claude-code:claude-opus-5.6
+    line: AUDIT_WORK_OPUS_5_6
+  - name: Claude Sonnet 5.6 in Claude Code
+    model: claude-sonnet-5-6
+    harness: claude-code
+    agent: claude-code:claude-sonnet-5.6
+    line: AUDIT_WORK_SONNET_5_6
+  - name: Claude Opus 5.5 in Claude Code
+    model: claude-opus-5-5
+    harness: claude-code
+    agent: claude-code:claude-opus-5.5
+    line: AUDIT_WORK_OPUS
+    legacy_line: true
+  - name: Claude Sonnet 5.5 in Claude Code
+    model: claude-sonnet-5-5
+    harness: claude-code
+    agent: claude-code:claude-sonnet-5.5
+    line: AUDIT_WORK_SONNET
+    legacy_line: true
+  - name: Claude Haiku 5.5 in Claude Code
+    model: claude-haiku-5-5
+    harness: claude-code
+    agent: claude-code:claude-haiku-5.5
+    line: AUDIT_WORK_HAIKU
+    legacy_line: true
+  - name: Claude Fable 5.2 in Claude Code
+    model: claude-fable-5-2
+    harness: claude-code
+    agent: claude-code:claude-fable-5.2
+    line: AUDIT_WORK_FABLE
+    legacy_line: true
+  - name: Grok 4.7 in Cursor
+    model: grok-4.7
+    harness: cursor
+    agent: cursor:grok-4.7
+    line: AUDIT_WORK_CURSOR_GROK_4_7
+  - name: Gemini 4 Neon in Antigravity
+    model: gemini-4-neon
+    harness: antigravity
+    agent: antigravity:gemini-4-neon
+    line: AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON
+  - name: Gemini 4 Carbon in Antigravity
+    model: gemini-4-carbon
+    harness: antigravity
+    agent: antigravity:gemini-4-carbon
+    line: AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON
+  - name: Gemini 4 Hydrogen in Antigravity
+    model: gemini-4-hydrogen
+    harness: antigravity
+    agent: antigravity:gemini-4-hydrogen
+    line: AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN
+  - name: Gemini Helium in Antigravity
+    model: gemini-helium
+    harness: antigravity
+    agent: antigravity:gemini-helium
+    line: AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM
+
+# A mix shares one job's work between models, to compare them on like work (#1636). Each item goes to one model by a
+# hash of the salt and the item (auditor/hash_deal.py), so it goes to the same model on every retry and every night.
+# Shares total 100. Changing the salt, a share or the order of the models deals some items differently from then on;
+# reviews already made are kept. An item an outside model may not see is dealt again between the mix's Claude models.
+# A model that is out for the night (budget or credit spent, no key, offline) hands what it can't do to the others, by
+# their shares.
+# `ai-audit mix assign` shows where a file's units fall and why.
+mixes:
+  finders:
+    salt: finders-2026-12
+    arms:
+      - {model: claude-opus-5-5, share_pct: 30}
+      - {model: claude-opus-5-6, share_pct: 15}
+      - {model: grok-4.7, share_pct: 15}
+      - {model: gemini-4-neon, share_pct: 15}
+      - {model: gemini-helium, share_pct: 15}
+      - {model: claude-sonnet-5-5, share_pct: 5}
+      - {model: claude-sonnet-5-6, share_pct: 5}
+
+# What runs each job: `model: <one model>` or `mix: <a name above>`, and the reasoning effort every model of it uses.
+# An env var (auditor/job_models.py) goes before this file and gives the job one model, which switches its mix off.
+jobs:
+  # The nightly batch review (`ai-audit repo-run --batch` without --model). A unit with a fresh review by any model of
+  # the mix isn't sent again. `keep_reviews_by: [models]` does the same for models a later entry no longer names.
+  batch_review: {mix: finders, effort: medium}
+  weekly_hunt: {mix: finders, effort: medium}

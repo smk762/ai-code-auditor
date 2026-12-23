@@ -29,7 +29,8 @@ each only logged a warning. So these checks look for a signal that should be the
   provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
   Also one notice a morning when Claude's credit or monthly total won't last until 08:00 local, with about when it
   runs out, and a weekly one when no recent credit reading is recorded (nothing can warn without it).
-- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day).
+- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day, or one that ended its night), or an
+  agent box that refused to start that many.
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
@@ -46,11 +47,15 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``services``: a service a scheduled job needs (the database, the API at its public address, GitHub, Redis, the report
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
+- ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
+  ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure, also when none was
+  ever made; a warning, sent once, while the last collection left something out.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
 - ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
-  image, proxy or network changed: a real box that reached what it must not (the host's environment and files, the
-  Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a failure, one
-  per property; so is a probe that couldn't run. Nothing with the box off. No model call.
+  image, proxy, network, box code or config changed: a real box that reached what it must not (the host's environment
+  and files, the Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a
+  failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
+  fails is a person's to read (``auditor/watchdog_report.py``).
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -79,15 +84,15 @@ from typing import Any
 
 from auditor import limits
 from auditor.fsutil import atomic_write_text
+from auditor.watchdog_report import DETAIL_NAME, REPORT_NAME, public_rows, read_report
 
 logger = logging.getLogger(__name__)
 
-REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals", "box")
+          "refusals", "interactive", "box")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -438,7 +443,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
 def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
     """(where, model, in_use) for every paid model the config names: the scan provider map in generator.yaml
     (``in_use`` only for the selected one), the conductor's lanes, the hunter loop, the outside models
-    (``AI_AUDIT_OUTSIDE_MODELS``, whether or not their key is set) and the pack-loop tiers. Local models
+    (``AI_AUDIT_OUTSIDE_MODELS``, whether or not their key is set), the pack-loop tiers and each job's model or mix. Local models
     (Ollama, a localhost endpoint) are left out: they have no price."""
     import yaml
 
@@ -472,8 +477,10 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
             out.append(("outside models", m.strip(), True))
     for tier, model in (("opus", pack_loop.MODEL), ("sonnet", pack_loop.SONNET), ("haiku", pack_loop.HAIKU)):
         out.append((f"pack loop {tier}", model, True))
-    from auditor import comparisons
+    from auditor import comparisons, job_models, model_registry
 
+    for job in model_registry.REGISTRY.jobs:
+        out += [(f"job {job}", model, True) for model in job_models.plan(job).models]
     for model in comparisons.models():  # every arm; an unpriced one is charged the dearest rate: its budget buys less
         out.append(("pack loop comparison arm", model, True))
     from auditor.spend_ledger import LOCAL_PROVIDERS
@@ -1015,10 +1022,24 @@ REFUSED_RUN = 2  # refusals in a row before it is an alert: one may be a busy mi
 _REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # for the status, and a line with no ``refused``
 
 
+_MODEL_ENDED = "model_failing"  # pack_loop's code for one model's night: its provider's others may go on
+
+
+def _ended_night(row: dict[str, Any]) -> bool:
+    """Whether this session ended its provider's or model's night in the pack loop, for a fault of the provider's or of
+    our config: not our own budget, nor three packs that went wrong."""
+    return row.get("ended_night") in ("no_credit", "offline", "provider_failing", _MODEL_ENDED) and bool(row.get("outage"))
+
+
 def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
-    """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), in the last day of the
-    pack loop's two logs: the packs' and the PR sessions'. A refused PR session costs its PR no attempt, so the PR
-    waits without ever reaching a person, and this is what says so. The next session it answers clears it."""
+    """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), or whose failing ended its
+    night in the pack loop, in the last day of the loop's two logs: the packs' and the PR sessions'. A refused PR session
+    costs its PR no attempt, so the PR waits without ever reaching a person, and this is what says so. The next session it
+    answers clears it.
+
+    The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
+    refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
+    let every other's through."""
     from auditor.pack_loop import MODEL, REPORT_DIR
     from auditor.provider_credit import account_of
     from auditor.providers import BY_ID
@@ -1039,25 +1060,51 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
                 except (ValueError, KeyError, TypeError):  # a line cut short, or with no usable time
                     continue
     runs: dict[str, list[dict[str, Any]]] = {}
+    boxed: dict[str, list[dict[str, Any]]] = {}  # repo → its sessions the box refused since one ran
     for _, row in sorted(rows, key=lambda r: r[0]):
+        pick = row["pick"] if isinstance(row.get("pick"), dict) else {}
+        repo = str(row.get("repo") or pick.get("repo") or "")
+        if row.get("box_refused"):
+            boxed.setdefault(repo, []).append(row)
+        elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
+            boxed.pop(repo, None)
         run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
-        if row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
+        if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
-        elif row.get("cost_usd"):  # it answered
-            run.clear()
+        elif row.get("cost_usd"):  # it answered: that clears the provider, and of a model that failed only itself
+            run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):
-        if len(run) < REFUSED_RUN:
+        # one is enough when it ended the provider's night (pack_loop): no second one will come
+        if len(run) < REFUSED_RUN and not any(_ended_night(r) for r in run):
             continue
         code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
         prs = len({r["url"] for r in run if r.get("url")})
+        failed = any(map(_ended_night, run)) and not run[-1].get("refused")
+        one = {str(r.get("model")) for r in run} if all(r.get("ended_night") == _MODEL_ENDED for r in run) else set()
         out.append(Check(f"refusals:{pid}", "fail",
-                         f"{BY_ID[pid].label} refused its last {len(run)} session(s)"
+                         f"{BY_ID[pid].label}{f' ({chr(44).join(sorted(one))} only)' if one else ''} "
+                         f"{'failed' if failed else 'refused'} its last {len(run)} session(s)"
                          f"{f' (HTTP {code.group(1)})' if code else ''}, since {run[0]['started_at']}"
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "
                          "429 a rate limit. The sessions start again by themselves", alert_key="refused"))
-    return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
+    stuck = sorted((r for run in boxed.values() for r in run), key=lambda r: str(r["started_at"]))
+    if len(stuck) >= REFUSED_RUN:
+        prs = len({r["url"] for r in stuck if r.get("url")})
+        # not the reason itself, which can name the host's docker objects: the next step prints it
+        out.append(Check("refusals:box", "fail",
+                         f"the agent box refused to start {len(stuck)} session(s), since {stuck[0]['started_at']}"
+                         f"{f': {prs} PR(s) wait on it' if prs else ''}",
+                         "Run ai-audit agent-box check --repo REPO on the pack-loop host: it says what is wrong and how "
+                         "to fix it. The sessions start again by themselves", alert_key="box_refused"))
+    return out or [Check("refusals", "ok", "no provider and no agent box is refusing sessions")]
+
+
+def check_interactive() -> list[Check]:
+    from auditor import session_usage
+
+    return [Check(**session_usage.health())]
 
 
 def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
@@ -1089,6 +1136,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "services": check_services,
     "jobs": check_jobs,
     "refusals": check_refusals,
+    "interactive": check_interactive,
     "box": check_box,
 }
 
@@ -1113,7 +1161,8 @@ def _ran_group(name: str) -> str:
 
 
 def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool = False) -> Path:
-    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds.
+    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds. In full to
+    ``DETAIL_NAME``, and as ``public_rows`` to ``REPORT_NAME``, so what reads that file can't tell more.
 
     A *partial* run (``--only``) keeps the last report's results for the checks it didn't run, and its ``ran_at``
     ("" with no report before it): the web app reads this file as everything there is, so a run of one check must not
@@ -1121,16 +1170,21 @@ def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool =
     path = Path(output_dir) / REPORT_NAME
     ran_at = datetime.now(timezone.utc).isoformat()
     try:
-        last = json.loads(path.read_text(encoding="utf-8"))
+        last = read_report(output_dir, detail=True)
         before = {c["name"]: c.get("since") for c in last["checks"] if c["status"] != "ok"}
     except (OSError, ValueError, KeyError, TypeError):
         last, before = {"checks": []}, {}
+    try:  # one private failure clearing while another holds must not move the public row's date
+        shown = {c["name"]: str(c.get("since") or "") for c in read_report(output_dir)["checks"] if c["status"] != "ok"}
+    except (OSError, ValueError, KeyError, TypeError):
+        shown = {}
     rows = [{**asdict(c), "since": "" if c.status == "ok" else before.get(c.name) or ran_at} for c in checks]
     if partial:
         ran = {_ran_group(c.name) for c in checks}
         rows += [c for c in last["checks"] if _ran_group(c["name"]) not in ran]
         ran_at = str(last.get("ran_at") or "")
-    atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
+    atomic_write_text(path.with_name(DETAIL_NAME), json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
+    atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": public_rows(rows, since=shown)}, indent=1))
     return path
 
 

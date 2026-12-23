@@ -92,6 +92,9 @@ test.describe("flow", () => {
     await expect(grok).toHaveCount(1);
     await expect(grok).toContainText("fix-loop:grok-demo");
     await expect(grok).toContainText("14 of 24 resolved");
+    // the hover text lists the ends in the bar's order
+    await expect(page.getByRole("img", { name: "resolved 15, unverified 0, given back 3, closed without a fix 5, no result yet 1" })).toHaveCount(1);
+    await expect(page.getByTitle("15 resolved, 3 given back, 5 closed without a fix, 1 no result yet", { exact: true })).toHaveCount(1);
     await page.getByRole("button", { name: "About who would merge now" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "Who would merge a pull request for the pack" })).toBeVisible();
   });
@@ -99,7 +102,7 @@ test.describe("flow", () => {
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
     await page.goto("/ui/trust/flow");
     await node(page, "agent:grok-demo").locator("rect").first().hover();
-    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(1);
+    await expect(page.locator(".flow-graph .lit path.ribbon")).toHaveCount(1);
     await expect(node(page, "tier:HIGH")).toHaveClass(/dim/);
     await expect(node(page, "agent:opus-demo")).toHaveClass(/dim/);
     await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
@@ -157,12 +160,13 @@ test.describe("flow", () => {
     await expect(page.getByRole("option", { name: /All time/ })).toBeDisabled();
   });
 
-  test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
+  test("when the units ranks fail the flow still shows its own ranks, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
     await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
-    await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
+    // units.json failed, so the flow's own ranks still mark the agent.
+    await expect(node(page, "agent:opus-demo")).toContainText("merge");
   });
 });
 

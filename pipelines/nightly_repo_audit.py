@@ -14,6 +14,7 @@ from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
 from auditor.auth import enforce_cli_role
 from auditor.config import load_ecosystem_config
+from auditor.job_models import Plan
 from auditor.llm_client import LLMClient
 from auditor.locks import pipeline_lock
 from auditor.persistence import record_run_finish, record_run_start, store_findings, upsert_repo_run, write_checkpoint
@@ -27,7 +28,8 @@ from auditor.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
-def run() -> None:
+def run(review_plan: Plan | None = None) -> None:
+    """The nightly repo audit. *review_plan*: the model or mix the batch review runs (``repo-run --batch``)."""
     from auditor.db import normalized_database_url
     from auditor.profile import check_db_bound
 
@@ -49,6 +51,7 @@ def run() -> None:
         record_run_start(meta.run_id, "repo-audit")
         batch_mode = os.getenv("AI_AUDIT_LLM_BATCH", "").strip().lower() in {"1", "true", "yes", "on"}
         prev_cache_only = os.environ.get("AI_AUDIT_LLM_CACHE_ONLY")
+        prev_llm_cache_only = getattr(llm, "cache_only", False)
         with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200) as lock:
             if batch_mode:
                 from auditor.batch_review import prefetch_reviews
@@ -56,9 +59,20 @@ def run() -> None:
                 # Review all uncached units via the Batches API first (half price); the
                 # per-repo pass below then reads them from the cache and never calls the
                 # model synchronously (misses — oversize / over budget / failed — are skipped).
-                stats = prefetch_reviews(cfg.repos)
+                stats = prefetch_reviews(cfg.repos, **({"plan": review_plan} if review_plan else {}))
                 logger.info("batch prefetch stats: %s", stats)
+                # The pass below reads the cache of every model that may have reviewed a unit, not one model's.
+                llm.reviewers = getattr(stats, "reviewers", ())
+                if review_plan and (arms := getattr(stats, "arms", None)):
+                    meta.extra["review_mix"] = {"mix": review_plan.mix.name if review_plan.mix else "", "arms": arms,
+                                                "unrecorded": list(getattr(stats, "unrecorded", ()))}
+                if oversize := getattr(stats, "oversize_units", None):
+                    # No batch will ever take these (scan.max_unit_chars): named in the run's record every night
+                    meta.extra["oversize_units"] = list(oversize)
                 os.environ["AI_AUDIT_LLM_CACHE_ONLY"] = "1"
+                # *llm* was built above and reads the variable only when it is built, and the pass below uses this
+                # very client: without this line each miss is a full-price sync call.
+                llm.cache_only = True
             try:
                 t0 = time.monotonic()
                 for repo in cfg.repos:
@@ -136,6 +150,8 @@ def run() -> None:
                 # Cache-only covers the per-repo pass alone: post-run steps (pack classes)
                 # need live calls, and a long-lived caller's next run must not inherit it.
                 if batch_mode:
+                    llm.cache_only = prev_llm_cache_only
+                    llm.reviewers = ()
                     if prev_cache_only is None:
                         os.environ.pop("AI_AUDIT_LLM_CACHE_ONLY", None)
                     else:
@@ -257,6 +273,10 @@ def run() -> None:
     from auditor.pr_sizes import refresh_quietly as refresh_pr_sizes
 
     logger.info("pr sizes: %s", refresh_pr_sizes(cfg.output_dir))
+    # What each merged PR cost (#1612): read by nothing that ranks, gates or caps. The API serves it.
+    from auditor.pr_usage import refresh_quietly as refresh_pr_usage
+
+    logger.info("pr usage: %s", refresh_pr_usage(cfg.output_dir))
     from auditor.autonomy import refresh_quietly as refresh_autonomy
     from auditor.comparison_report import refresh_quietly as refresh_comparisons
     from auditor.cost_efficiency import refresh_quietly as refresh_cost
@@ -275,6 +295,10 @@ def run() -> None:
         logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
         # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
         logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
+    # What each model of the finders mix found (#1636): only a person and the API read it.
+    from auditor.finder_report import refresh_quietly as refresh_finders
+
+    logger.info("finder models: %s", refresh_finders(cfg.output_dir))
     # Gates last: they read the fresh metrics. The seeded-defect eval re-runs when it's a week old (#63).
     from auditor.trust_eval import evaluate_quietly
 

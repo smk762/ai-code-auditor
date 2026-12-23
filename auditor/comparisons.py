@@ -29,6 +29,10 @@ An arm may carry a **stop** date: from that day (UTC) it deals nothing new, and 
 to the next comparison as if the arm were held. The hash and the sample are unchanged, so the sample file still
 loads and what the arm did before the date is still reported. This is how an arm leaves a running comparison.
 
+A pack whose model is down for the night goes to another model of its tier (:func:`tier_mix`, ``pack_loop``). That session
+belongs to no comparison: its run-log line keeps the first model, its comparison and the reason (``handed``), and the
+report shows it apart. A fixed sample's packs are never handed over: they wait for their arm.
+
 Nothing here reads or moves a rank: a comparison informs a person (``auditor/comparison_report.py``).
 """
 from __future__ import annotations
@@ -40,9 +44,14 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+from auditor.hash_deal import BAND_POINTS, band, hash_int, point
+
+if TYPE_CHECKING:
+    from auditor.model_registry import Mix
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +61,6 @@ SPLIT_TIERS = ("LOW", "MEDIUM", "HIGH")
 # The severities a comparison of each tier deals. HIGH is risk's HIGH tier without CRITICAL: CRITICAL packs go to
 # Opus by the tiers rule (pack_loop.route), never split.
 TIER_SEVERITIES: dict[str, tuple[str, ...]] = {"LOW": ("LOW", "INFO"), "MEDIUM": ("MEDIUM",), "HIGH": ("HIGH",)}
-BAND_POINTS = 10000  # a pack's point in a shares split: sha256 mod this, / 100, in percent
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9.]+)*")
 _ARM_KEYS = {"agent", "model", "share_pct", "stop"}
 _KEYS = {"name", "tier", "salt", "start", "arms", "note", "sample"}
@@ -127,29 +135,13 @@ class Comparison:
                           "source": f"{self.source}: comparisons[{self.name}].arms"} for a in self.arms]}
 
 
-def hash_int(salt: str, pack_id: str) -> int:
-    """The one hash every deal uses: ``sha256("<salt>:<pack id>")`` as an integer."""
-    return int(hashlib.sha256(f"{salt}:{pack_id}".encode()).hexdigest(), 16)
-
-
-def point(salt: str, pack_id: str) -> float:
-    """A pack's point in 0-100 for a shares split."""
-    return hash_int(salt, pack_id) % BAND_POINTS / 100
-
-
 def deal(c: Comparison, pack_id: str) -> Arm | None:
     """The arm *c* deals *pack_id*, or None when it falls past the last band. Deterministic: the salt and the id
     alone decide it, never the date, the order of packs or anything stored."""
-    h = hash_int(c.salt, pack_id)
     if c.deal_rule == "even":
-        return c.arms[h % len(c.arms)]
-    p = h % BAND_POINTS / 100
-    edge = 0.0
-    for a in c.arms:
-        lo, edge = edge, edge + float(a.share_pct or 0)
-        if lo <= p < edge:
-            return a
-    return None
+        return c.arms[hash_int(c.salt, pack_id) % len(c.arms)]
+    i = band([a.share_pct or 0 for a in c.arms], point(c.salt, pack_id))
+    return None if i is None else c.arms[i]
 
 
 # ── the config ───────────────────────────────────────────────────────────────
@@ -367,6 +359,31 @@ def by_name(name: str, comparisons: list[Comparison] | None = None) -> Compariso
 def models(comparisons: list[Comparison] | None = None) -> list[str]:
     """Every model an arm runs on, once each, in config order (the watchdog prices them)."""
     return list(dict.fromkeys(a.model for c in (load() if comparisons is None else comparisons) for a in c.arms))
+
+
+def tier_mix(tier: str, default: str, *, today: date | None = None,
+             comparisons: list[Comparison] | None = None) -> Mix:
+    """The models that work *tier* and the percent of its packs each is given, as the mix a pack is handed over in when
+    its model is down (``pack_loop``): the arms of the tier's running comparisons and *default*, the tier's own model. A
+    comparison's shares are of the packs that reach it, a stopped arm's go on, and what none deals is *default*'s. A
+    fixed sample's arms aren't in it: they share the sample, not the tier."""
+    from auditor.model_registry import Mix, MixArm
+
+    today = today or datetime.now(UTC).date()
+    left, pct = 100.0, dict[str, float]()
+    for c in for_tier(tier, comparisons):
+        if c.sample or not c.started(today):
+            continue
+        taken = 0.0
+        for arm in c.arms:
+            if not arm.stopped(today):
+                got = left * _share(c, arm)
+                pct[arm.model] = pct.get(arm.model, 0.0) + got
+                taken += got
+        left -= taken
+    pct[default] = pct.get(default, 0.0) + left
+    return Mix(f"pack-loop-{tier.lower()}", f"pack-loop-{tier.lower()}",
+               tuple(MixArm(m, round(p, 6)) for m, p in pct.items() if p > 1e-6))
 
 
 # ── where one pack goes, and why ─────────────────────────────────────────────

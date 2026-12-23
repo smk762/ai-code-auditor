@@ -43,6 +43,9 @@ class Finding:
     recommendation: str
     source: str
     detected_at: str = field(default_factory=utc_now_iso)
+    # A model's finding: {"model", "effort"} of the review, and with a mix {"mix", "first", "reason", "opted_in"}, how
+    # the unit was dealt or handed over (ReviewCache.add_deals), with its review key. None for a rule's or a scanner's.
+    found_by: dict[str, Any] | None = None
 
     def validate(self) -> None:
         if self.severity not in SEVERITY_LEVELS:

@@ -413,10 +413,18 @@ def test_a_disabled_window_is_not_shown_as_full() -> None:
     assert q.remaining_pct is None
 
 
-def test_an_enterprise_login_has_no_reset_in_1970() -> None:
+@pytest.mark.parametrize("reset", ["1970-01-01T00:00:00Z", "1970-01-01T00:00:00-05:00", "1970-01-01T01:00:00+01:00",
+                                   "1970-01-01T00:00:00"])
+def test_an_enterprise_login_has_no_reset_in_1970(reset: str) -> None:
     (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
-        {"name": "All Models", "buckets": [{"id": "m", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]}]}}}))
+        {"name": "All Models", "buckets": [{"id": "m", "remaining_fraction": 1, "reset_time": reset}]}]}}}))
     assert q.resets_at is None and q.span == ""
+
+
+def test_a_real_reset_time_with_an_offset_is_kept() -> None:
+    (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
+        {"name": "g", "buckets": [{"id": "m", "remaining_fraction": 1, "reset_time": "2026-12-17T01:00:00-05:00"}]}]}}}))
+    assert q.resets_at == datetime(2026, 12, 17, 6, tzinfo=UTC).timestamp()
 
 
 @pytest.mark.parametrize("body", [

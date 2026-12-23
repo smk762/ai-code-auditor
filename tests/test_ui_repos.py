@@ -364,3 +364,19 @@ def test_repos_data_refuses_symlinked_wiki_dir_outside_output_dir(tmp_path: Path
     data = ui_repos.repos_data(out_dir)
     cards = {c["name"]: c for c in data["repos"]}
     assert cards["argus-cortex"]["wiki"] is False
+
+
+def test_repos_data_does_not_probe_wiki_outside_wiki_dir(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-b24a9bd659: repo.name must be validated before checking wiki/<repo>/INDEX.json."""
+    from auditor import config, ui_repos
+
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "INDEX.json").write_text("{}")
+    (tmp_path / "wiki").mkdir()
+
+    class _Cfg:
+        repos = [config.RepoConfig(name="../outside", path="")]
+
+    monkeypatch.setattr(config, "load_ecosystem_config", lambda: _Cfg())
+    data = ui_repos.repos_data(tmp_path)
+    assert data["repos"][0]["wiki"] is False

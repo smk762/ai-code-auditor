@@ -1010,9 +1010,28 @@ def ci_python(root: Path) -> str:
 # ``python-version:`` / ``python-versions:`` with its inline value (``"3.12"``, ``["3.12", "3.13"]``,
 # ``'["3.12", "3.13"]'``, argus-ci's input) or none, then any block-list items under it (``- "3.12"``).
 # The dash takes its own spaces (``(?:-[ \t]*)?``, not ``-?[ \t]*``): two runs of spaces side by side made one long
-# blank line cost its length squared, in the API's own process.
+# blank line cost its length squared, in the API's own process. The items may start in the key's own column, except
+# under a key that follows a dash: there a dash in that column is the next entry of the outer list.
 _CI_PYTHONS_RE = re.compile(
-    r"^([ \t]*)(?:-[ \t]*)?python-versions?[ \t]*:[ \t]*([^\n#]*)((?:\n\1[ \t]+-[ \t]*[^\n]*)*)", re.M)
+    r"^([ \t]*)(-[ \t]*)?python-versions?[ \t]*:[ \t]*([^\n#]*)"
+    r"((?:\n\1(?(2)[ \t]+|[ \t]*)-[ \t]*[^\n]*)*)", re.M)
+_CI_COMMENT_RE = re.compile(r"(?:^|[ \t])#.*")
+_CI_FLOW_LINES = 50  # the most lines a bracketed list is followed over: one never closed must not cost the whole file
+
+
+def _flow_rest(text: str, end: int) -> str:
+    """The rest of a bracketed list left open on its first line, which ends at *end*, up to its ``]``, on one line and
+    without comments. "" when none closes it within :data:`_CI_FLOW_LINES`."""
+    out: list[str] = []
+    start = text.find("\n", end) + 1
+    while start and len(out) < _CI_FLOW_LINES:
+        stop = text.find("\n", start)
+        line = _CI_COMMENT_RE.sub("", text[start:] if stop < 0 else text[start:stop])
+        out.append(line.partition("]")[0])
+        if "]" in line:
+            return " ".join(out)
+        start = stop + 1
+    return ""
 
 
 # A CPython version standing alone: not part of another name (``pypy3.9``, ``pypy-3.9``, ``3.13t``) or a longer number.
@@ -1028,10 +1047,13 @@ def ci_pythons(root: Path) -> list[str]:
     only what this returns, so a number CI doesn't run must not be read as one it does."""
     found: set[str] = set()
     for text in _workflow_texts(root):
-        for _indent, inline, block in _CI_PYTHONS_RE.findall(text):
+        for hit in _CI_PYTHONS_RE.finditer(text):
+            inline, block = hit.group(3), hit.group(4)
+            if inline.startswith("[") and "]" not in inline:
+                inline += " " + _flow_rest(text, hit.end(3))
             for value in (inline, *block.splitlines()):
                 # an expression left open takes the rest of the value: each character is read once
-                value = re.sub(r"\$\{\{.*?(?:\}\}|$)", " ", re.sub(r"(?:^|[ \t])#.*", "", value))
+                value = re.sub(r"\$\{\{.*?(?:\}\}|$)", " ", _CI_COMMENT_RE.sub("", value))
                 if _CI_RANGE_RE.search(value):
                     continue
                 for m in _CI_VERSION_RE.finditer(value):
@@ -1182,8 +1204,8 @@ def _uv() -> str:
 def venv_python_version(python: Path) -> str:
     """The ``major.minor.patch`` a venv's interpreter is, from its ``pyvenv.cfg``, or ""."""
     try:
-        text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
-    except OSError:
+        text = validate_cache.read_venv_config(python.parent.parent)
+    except (OSError, UnicodeDecodeError):
         return ""
     m = re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)", text, re.M)
     return m.group(1) if m else ""
@@ -1332,7 +1354,7 @@ def ephemeral_venv_cache() -> Iterator[Path]:
         yield tmp
     finally:
         _EPHEMERAL_CACHES.discard(tmp)
-        shutil.rmtree(tmp, ignore_errors=True)
+        validate_cache.remove_scratch(tmp)  # whatever modes build code left: nothing evicts it later
 
 
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
@@ -1375,7 +1397,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
-        if (venv / ".ready").exists():
+        if validate_cache.is_ready(venv):
             starts = _interpreter_starts(python)
             if starts:
                 validate_cache.touch(venv)  # last use, for eviction
@@ -1388,6 +1410,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 return None, (f"the cached test env {venv.name} could not be checked on this host just now, so it was "
                               "neither used nor removed; try again")
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
+        validate_cache.begin_build(venv)  # before the removal: one killed part way can leave .ready beside half an env
         shutil.rmtree(venv, ignore_errors=True)
         if os.path.lexists(venv):
             # What is left is what an earlier install's build code kept from being removed (a directory it made
@@ -1478,6 +1501,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 new_venv()
                 proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                          env=pip_env)
+            validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
@@ -1487,7 +1511,6 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         finally:
             tripwire.reset_active(wire_token)
             validate_cache.remove_scratch(scratch)
-        (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         if ephemeral:
             validate_result_cache.note_ephemeral_env()
@@ -2102,6 +2125,13 @@ _ENV_NOT_BUILT = "the test env did not build"
 _MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
 
 
+def _tree_path(tree: Path, rel: str | Path) -> Path | None:
+    try:
+        return safe_join(tree, rel, allow_root=True, label="changed file")
+    except PathRefused:
+        return None
+
+
 def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[str]) -> str:
     """Why an ``env_gap`` run loaded no tests: what the env lacks, or a module of the repo's own the patch broke.
     Module names and fixed text only: pytest's ImportError line and an OSError can hold this host's paths."""
@@ -2114,14 +2144,20 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
         return "the tests failed at import, not on a missing module"
     here = root.relative_to(tree.resolve())
     removed = []  # this project's modules the patch took away, as imported from its root or src/
-    for p in (Path(f) for f in changed if not (tree / f).is_file()):
+    for f in changed:
+        target = _tree_path(tree, f)
+        if target is None or target.is_file():
+            continue
+        p = Path(f)
         if p.is_relative_to(here):
             parts = p.relative_to(here).with_suffix("").parts
             removed.append("." + ".".join(parts) + ".")
             if parts[0] == "src":
                 removed.append("." + ".".join(parts[1:]) + ".")
             # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
-            gone = tree / p.parent
+            gone = _tree_path(tree, p.parent)
+            if gone is None:
+                continue
             while not gone.parent.exists():
                 gone = gone.parent
             if not gone.exists() and p.name != "__init__.py" and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):

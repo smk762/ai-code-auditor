@@ -157,7 +157,8 @@ def _comments_from(text: str, start: int) -> list[tuple[int, str]]:
         return []
     out: list[tuple[int, str]] = []
     quote = ""
-    for lineno, line in enumerate(text.splitlines()[start - 1:], start):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for lineno, line in enumerate(lines[start - 1:], start):
         i = 0
         while i < len(line):
             if quote:

@@ -16,13 +16,16 @@ spend:
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
   # this is its cap. Default 190.
-  total_usd: 600   # matches the Console limit (2026-12-17); was 400, 305 before 2026-12-10; re-evaluated in January (#501)
+  total_usd: 700   # raised 2026-12-22 for the rest of December, with the Console limit; was 600 from 2026-12-17,
+                   # 400, 305 before 2026-12-10; to be scaled back in January (#501)
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
-    xai_usd: 400     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+    gemini_usd: 150  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
+                     # 2026-12-22 for the finders mix; to be scaled back in January (#501)
+    xai_usd: 750     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
                      # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
-                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share; re-evaluated in January (#501)
+                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share,
+                     # 750 from 2026-12-22 for the finders mix beside the fix loop; to be scaled back in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -37,7 +40,8 @@ spend:
                             # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
                             # 2026-12-20 so one-off Grok bursts leave the nightly its share; re-evaluated in January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
-    audit_batch_usd: 200    # the nightly Opus batch review. Default 100
+    audit_batch_usd: 375    # the nightly batch review. Default 100; was 200, raised 2026-12-22 for the finders mix;
+                            # to be scaled back in January (#501)
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
     classes_usd: 25         # the LLM finding classifier (#53); was 15,
@@ -60,6 +64,14 @@ spend:
                     # for the rest of December, re-evaluated in January (#501)
     gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
+  # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
+  # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
+  # it go to the mix's other models the same night. null = that provider reviews nothing. Default null.
+  # Raised on 2026-12-22 for December (xai was 3, gemini 4); to be scaled back in January (#501).
+  finder_night_usd:
+    xai: 8        # xAI (Grok)
+    gemini: 9     # Google Gemini
+    openai: null  # no OpenAI model reviews
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
   # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
@@ -93,6 +105,12 @@ pack_loop:
     xai: 20         # xAI (Grok)
     gemini: 20      # Google Gemini
     openai: 20      # OpenAI
+  # Packs of each severity a provider may work on top of that cap on a night another provider or model is really down,
+  # and only packs handed over from it. Down is what the provider says outright: its credit is spent or its key refused
+  # (the first time), or server errors (5xx) in three sessions in a row. Rate limits, sessions that got no answer (it may
+  # be our network) and our own budgets or caps running out open no room. Two down are not twice the room, and the night
+  # and month budgets still bind. 0 = no room. A provider whose cap above is 0 gets none.
+  hand_over_packs_per_severity: 10
   # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
   # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
   # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is
@@ -199,8 +217,11 @@ watchdog:
 scan:
   # Characters in one code unit at most; a bigger unit is never sent for review.
   max_unit_chars: 60000
-  # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
+  # Seconds the nightly batch review waits for its batches, all of them together, before leaving them for the next run.
   batch_max_wait_s: 21600
+  # Seconds it waits, from sending them, for an outside provider's batches. One still running is read the next night, so
+  # a slow provider doesn't hold up the night's packs. Default 3600.
+  outside_batch_max_wait_s: 3600
   # Hours an audit run started through the API (POST /audit/run) may take. At the cap its pipeline and every process
   # it started are killed, and the run is recorded as timed_out. More than 0, at most 168; there is no "no limit".
   # Read as a run starts, so an edit applies to the next one. Default 8.

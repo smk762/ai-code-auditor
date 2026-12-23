@@ -497,6 +497,16 @@ def test_loose_project_with_unchanged_deps_still_reuses_shared_venv_cache(
     assert seen_caches == [shared.resolve()]
 
 
+def test_a_one_shot_venv_cache_goes_whatever_modes_its_install_left() -> None:
+    """It is in the system temp dir, where nothing evicts what is left."""
+    with validator.ephemeral_venv_cache() as cache:
+        for name, mode in (("read-only", 0o555), ("unreadable", 0)):
+            (cache / "env" / name).mkdir(parents=True)
+            (cache / "env" / name / "f").write_text("x")
+            (cache / "env" / name).chmod(mode)
+    assert not cache.exists()
+
+
 def test_ephemeral_venv_cache_skips_background_eviction_and_result_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -616,3 +626,21 @@ def test_stub_version_files_refuses_absolute_and_backslash_targets(tmp_path: Pat
     )
     assert validator.stub_version_files(tmp_path) == []
     assert not abs_target.exists()
+
+
+def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-6daae373e8: env-gap diagnosis must not join or probe changed paths outside tree."""
+    tree = tmp_path / "tree"
+    _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(
+        validator,
+        "_run_project_tests",
+        lambda *a, **k: (
+            "env_gap",
+            ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
+                             tests={"missing_modules": ["outside"]}),
+        ),
+    )
+    res = validator.validate_patch_tree(_Repo(), tree, ["ok.py", "../outside.py"], cache_dir=tmp_path / "cache")
+    assert any("the env lacks outside" in reason for reason in res.lint_only_why), res.lint_only_why

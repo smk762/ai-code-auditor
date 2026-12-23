@@ -18,6 +18,8 @@ the harm labels:
   person forced onto the arm's model (``pack-loop --model``, tier ``forced``) on one of its packs is shown as
   ``forced_not_counted`` and never counted: the hash didn't pick the pack. A comparison with dealt packs and no
   session says why in ``no_sessions_why``, from the run logs.
+* **handed over**: the arm's packs another model worked because the arm's was down for the night (``handed`` on the
+  session's line). They count for no arm, and a later session of the arm on such a pack isn't counted either.
 * **resolved (verified)**: an attempted pack that validate_patch resolved on a run the server credits to the arm's
   agent (its own token, ``merge_trust.record``): the rule ranks earn by. A pack resolved any other way (another
   agent, the shared token) is shown as ``resolved_not_credited`` and never counted. By evidence kind from the pack.
@@ -60,6 +62,9 @@ SKIP_TEXT = {
     "month_budget": "the pack_loop lane's month was spent",
     "severity_cap": "the provider worked its per-severity packs that night",
     "provider_failing": "the provider's sessions kept ending without a decision",
+    "no_credit": "the provider's credit was spent, and no other model could take them",
+    "offline": "the provider refused its key, and no other model could take them",
+    "model_failing": "the model's sessions kept ending on server errors, and no other model could take them",
     "plan_limited": "the Claude plan refused sessions that night",
     "suspended": "an autonomy suspension covered the arm's repo, class or agent",
     "not_reached": "the run stopped (limit, deadline, budgets) before reaching it",
@@ -316,6 +321,10 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
     # pick them, so counting them would let a hand-picked sample into the comparison; shown, never counted
     forced = [r for r in sessions if not r.get("preflight") and r.get("tier") == "forced"
               and r.get("model") == arm.model and str((r.get("pick") or {}).get("id") or "") in mine]
+    # the arm's packs another model worked while the arm's was down: their lines name no comparison, so they are in no count
+    # (nor is a session its taker's provider refused: that one worked nothing)
+    moved = [r for r in sessions if r.get("cost_usd") and isinstance(h := r.get("handed"), dict)
+             and h.get("comparison") == c.name and h.get("from") == arm.model]
     by_pack: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: str(r.get("started_at") or "")):
         by_pack[str(r["pick"]["id"])].append(r)
@@ -394,6 +403,11 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         "held": dict(held.most_common()),
         "attempted": n, "sessions": len(rows),
         "forced_not_counted": {"packs": len({str(r["pick"]["id"]) for r in forced}), "sessions": len(forced)},
+        "handed_over": {"packs": len({str((r.get("pick") or {}).get("id") or "") for r in moved}), "sessions": len(moved),
+                        "resolved": len({str((r.get("pick") or {}).get("id") or "") for r in moved
+                                         if r.get("status_after") == "resolved"}),
+                        "to": dict(Counter(str(r.get("agent") or r.get("model") or "") for r in moved).most_common()),
+                        "reasons": dict(Counter(str(r["handed"].get("reason") or "") for r in moved).most_common())},
         "resolved": k, "resolve_rate": round(k / n, 4) if n else None,
         "resolve_interval": cost_efficiency.share_interval(k, n),
         "by_evidence": dict(evidence.most_common()),
@@ -472,7 +486,9 @@ def no_sessions_why(c: Comparison, arms: list[dict[str, Any]], sessions: list[di
     tiers the loop's routed sessions were at, and how its last run stopped. None once a session ran by the deal."""
     if any(a["sessions"] for a in arms):
         return None
-    routed = [r for r in sessions if not r.get("preflight") and r.get("tier") and r.get("tier") != "forced"]
+    # not a session handed over from another model, nor one refused before any work: neither ran by a deal
+    routed = [r for r in sessions if not r.get("preflight") and r.get("tier") not in (None, "", "forced", "handed")
+              and not (r.get("outage") and not r.get("cost_usd"))]
     by_tier = Counter(tier_of({"severity": (r.get("pick") or {}).get("severity")}) or "unknown" for r in routed)
     if not routed:
         line = "The pack loop hasn't routed a session yet"
@@ -538,6 +554,9 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
                         "with no night budget): it goes on to the next comparison.",
             "forced_not_counted": "Sessions a person forced onto the arm's model (pack-loop --model) on packs it "
                                   "deals this arm: the hash didn't pick them, so they stay out of every count.",
+            "handed_over": "The arm's packs another model of the tier worked because the arm's was down for the night "
+                           "(credit, key, or its provider failing). They count for no arm, nor does a later session of the arm "
+                           "on one of them.",
             "resolve_rate": "Resolved with a validate_patch run credited to the arm's agent, over packs attempted "
                             "by the arm's sessions under this comparison.",
             "interval": "90% two-sided (Newcombe, from each rate's Clopper-Pearson bounds).",
@@ -737,6 +756,10 @@ def render(rep: dict[str, Any]) -> str:
             if (fc := a["forced_not_counted"])["sessions"]:
                 lines.append(f"      forced on this arm's packs, not counted: {fc['packs']} packs "
                              f"({fc['sessions']} sessions, pack-loop --model)")
+            if (ho := a["handed_over"])["sessions"]:
+                lines.append(f"      handed over, not counted: {ho['packs']} packs while the model was down "
+                             f"({', '.join(ho['reasons'])}), {ho['resolved']} resolved, by "
+                             + ", ".join(f"{g} {n}" for g, n in ho["to"].items()))
             for reason, n in a["held"].items():
                 lines.append(f"      held {n}: {reason}")
             for reason, s in a["skipped"].items():

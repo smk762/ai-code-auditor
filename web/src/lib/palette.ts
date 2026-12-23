@@ -22,11 +22,14 @@ export const series = (i: number): Token => (Number.isInteger(i) && i >= 0 && i 
 /** The grey for "other", "unknown" and "none". */
 export const neutral = (): Token => NEUTRAL;
 
-const SEVERITY: Record<string, Token> = {
-  critical: "--sev-critical", high: "--sev-high", medium: "--sev-medium", low: "--sev-low", info: "--sev-info",
-};
+// A Map, not an object literal: a lookup there would also find "constructor" and "__proto__" on Object.prototype.
+const SEVERITY: ReadonlyMap<string, Token> = new Map<string, Token>([
+  ["critical", "--sev-critical"], ["high", "--sev-high"], ["medium", "--sev-medium"], ["low", "--sev-low"], ["info", "--sev-info"],
+]);
+/** The line round a part that stands for the absence of a thing ("no pack"): StackBar's `outline`, never a fill. */
+export const outline = (): Token => "--text-muted";
 /** A severity's colour, any case; one it doesn't know is the "info" grey. */
-export const severity = (name: string | null | undefined): Token => SEVERITY[String(name ?? "").toLowerCase()] ?? "--sev-info";
+export const severity = (name: string | null | undefined): Token => SEVERITY.get(String(name ?? "").toLowerCase()) ?? "--sev-info";
 
 /** Where a pack stands, in the order they are drawn in: the open ones, then the ways a pack closes. */
 export const PACK_STATES = ["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"] as const;
@@ -40,6 +43,12 @@ export const packState = (status: string | null | undefined): PackState | undefi
   const s = String(status ?? "");
   return (PACK_STATES as readonly string[]).includes(s) ? (s as PackState) : Object.hasOwn(PACK_OF, s) ? PACK_OF[s] : undefined;
 };
+/** The API's counts per stored status, added up per state; a status the palette doesn't know is left out. */
+export function byPackState(counts: Record<string, number | undefined>): Partial<Record<PackState, number>> {
+  const out: Partial<Record<PackState, number>> = {};
+  for (const [status, n] of Object.entries(counts)) { const s = packState(status); if (s) out[s] = (out[s] ?? 0) + (n ?? 0); }
+  return out;
+}
 /** A pack state's colour, the same on every page: to do blue, in flight pink, unverified amber, resolved green,
  *  wontfix orange, duplicates purple, obsolete grey. Draw them in PACK_STATES' order, which keeps neighbours apart
  *  for colour-blind readers in both themes; amber and orange side by side are too close for anyone, so an order of
@@ -50,12 +59,16 @@ export type Status = "ok" | "warn" | "critical";
 /** A state's colour. Kept for states: never a series, and never the only sign (say the state in words too). */
 export const status = (s: Status): Token => `--${s}`;
 
+/** Which of `steps` equal bands a share above 0 falls in, 1 to `steps`. A band's top edge stays in it (1/7 is step 1),
+ *  and a share too tiny for the edge's nudge still gets step 1, never 0. */
+const step = (share: number, steps: number) => Math.max(1, Math.min(steps, Math.floor(Math.min(1, share) * steps - 1e-9) + 1));
+
 const SEQ = 7;
 /** How much, as one hue from faint to strong: `share` is 0 to 1 of the largest value. Zero or less has no colour
  *  (undefined): leave the mark its empty background. */
 export function sequential(share: number): Token | undefined {
   if (!(share > 0)) return undefined;
-  return `--seq-${Math.min(SEQ, Math.floor(Math.min(1, share) * SEQ - 1e-9) + 1)}`;
+  return `--seq-${step(share, SEQ)}`;
 }
 /** Every step of the sequential ramp, faint first, for a scale's key. */
 export const SEQUENTIAL: readonly Token[] = Array.from({ length: SEQ }, (_, i): Token => `--seq-${i + 1}`);
@@ -67,6 +80,6 @@ export const DIVERGING = { negative: "--div-2", zero: "--div-4", positive: "--di
 /** A signed amount on the diverging ramp: `share` is −1 to 1 of the largest size. Three steps each side; 0 is grey. */
 export function diverging(share: number): Token {
   if (!share) return DIVERGING.zero;
-  const step = Math.min(3, Math.floor(Math.min(1, Math.abs(share)) * 3 - 1e-9) + 1);
-  return `--div-${share < 0 ? 4 - step : 4 + step}`;
+  const n = step(Math.abs(share), 3);
+  return `--div-${share < 0 ? 4 - n : 4 + n}`;
 }

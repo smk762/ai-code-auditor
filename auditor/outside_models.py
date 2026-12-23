@@ -4,7 +4,7 @@ Every model that labels, checks or grades findings here is a Claude model, so th
 correlated. An outside model is the control: it sees the same question and its agreement is
 measured, but it decides nothing.
 
-What it may see is decided here and nowhere else:
+What the judge may see is decided in ``auditor/public_scope.py`` and nowhere else:
 
 - only findings in repos GitHub reports ``public`` (a failed lookup counts as private) whose entry in
   ``config/ecosystem.yaml`` sets ``allow_outside_models: true`` (``auditor/model_scope.py``), and
@@ -19,6 +19,9 @@ provider's OpenAI-compatible endpoint, are recorded in the spend ledger (at $0 f
 Gemini's free-tier requests-per-minute). Replies are cached by request hash, so a rerun sends only
 what changed. Parallel processes share a cache file: each write merges what is on disk under a lock,
 and an unreadable cache reads as empty (with a warning) rather than stopping every run.
+
+The outside models of a mix (#1636) are not judges: they review code of the repos that opted in, public or not, through
+:class:`GeminiBatches`, :func:`xai_review` and :func:`post_chat`.
 """
 from __future__ import annotations
 
@@ -30,15 +33,20 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import requests
 
-from auditor import model_scope, secret_screen
+from auditor import model_outage, model_scope, secret_screen
 from auditor.fsutil import atomic_write_text
-from auditor.providers import api_key, billed_tokens, free_tier, key_var, provider_of
+from auditor.model_outage import NoKey
+from auditor.providers import api_key, billed_tokens, cached_tokens, free_tier, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import cost_usd, get_ledger
 
@@ -49,7 +57,6 @@ ENDPOINTS = {
     "xai": "https://api.x.ai/v1/chat/completions",
 }
 DEFAULT_MODELS = "gemini/gemini-3.8-flash"
-PUBLIC = "public"
 
 
 def configured_models() -> list[str]:
@@ -67,53 +74,6 @@ def configured_models() -> list[str]:
         else:
             out.append(m)
     return out
-
-
-class PublicScope:
-    """Whether a piece of text from a repo may be sent to an outside model."""
-
-    def __init__(self, *, visibility: Callable[[str], str | None] | None = None,
-                 denylist: list[str] | None = None, repos: list[str] | None = None,
-                 opted_in: Callable[[str], bool] | None = None):
-        from wiki import public
-
-        # allow_outside_models in config/ecosystem.yaml (auditor/model_scope.py): off for every repo by default.
-        self._opted_in = opted_in or model_scope.opted_in
-        self._opt: dict[str, bool] = {}
-        if visibility is None:
-            from auditor.merge_poll import github_token
-
-            token = github_token()
-            visibility = lambda r: public.github_visibility(r, token)
-        if repos is None:
-            from auditor.config import load_ecosystem_config
-
-            repos = [r.name for r in load_ecosystem_config().repos]
-        self._lookup = visibility
-        self._vis: dict[str, str | None] = {}
-        # Raises without a deny-list: fail closed, as the public export does.
-        self.denylist = public.load_denylist() if denylist is None else denylist
-        if not any(t.strip() for t in self.denylist):  # the gate skips blank entries: they filter nothing
-            raise ValueError("outside models need a non-empty opsec deny-list")
-        self.private_names = public.private_repo_names({r: self.visibility(r) for r in repos})
-
-    def visibility(self, repo: str) -> str | None:
-        if repo not in self._vis:
-            self._vis[repo] = self._lookup(repo)
-        return self._vis[repo]
-
-    def refusal(self, repo: str, text: str) -> str | None:
-        """Why *text* from *repo* may not be sent, or None. The reason never quotes the match."""
-        from wiki.public import gate
-
-        if not repo or self.visibility(repo) != PUBLIC:
-            return "repo not public"
-        if repo not in self._opt:
-            self._opt[repo] = bool(self._opted_in(repo))
-        if not self._opt[repo]:
-            return "repo not opted in"
-        hit = gate(text, self.denylist, self.private_names)
-        return f"opsec gate: {hit[0]}" if hit else None
 
 
 def _transient(exc: Exception) -> bool:
@@ -245,3 +205,209 @@ class OutsideClient:
             # the reply is paid for: a cache that can't be written must not lose it
             logger.exception("outside model cache %s not written", self._cache_path)
         return text
+
+# ── one chat call, metered by its caller ─────────────────────────────────────
+
+def _answer(send: Callable[[], Any], what: str) -> dict[str, Any]:
+    """The JSON object *send* gets, retried when the provider is busy, but never after a read timeout: the request was
+    sent, so a second one could pay twice."""
+    def once() -> dict[str, Any]:
+        resp = send()
+        resp.raise_for_status()
+        body = resp.json()
+        if not isinstance(body, dict):
+            raise ValueError(f"{what}: the reply is not an object")
+        return body
+
+    return with_retries(once, retries=4, base_delay_s=5.0, what=what,
+                        retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.ReadTimeout))
+
+
+def has_chat(model: str) -> bool:
+    return provider_of(model) in ENDPOINTS
+
+
+def post_chat(model: str, body: dict[str, Any], *, post: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """*body* answered by *model*'s chat-completions endpoint. It sends, and no more: the caller has checked that the
+    repo opted in, screened the text, and checked and held the lane, and it records the usage (:func:`xai_review`,
+    ``conductor.llm.tool_turn``)."""
+    provider = provider_of(model)
+    if not (key := api_key(provider)):
+        raise NoKey(f"{key_var(provider)} is not set")
+    return _answer(lambda: (post or requests.post)(
+        ENDPOINTS[provider], json=body, timeout=600,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}), model)
+
+
+# ── reviews for the nightly batch (``auditor/batch_review.py``, #1636) ───────
+#
+# Google: the Gemini Batch API, at half price (read 2026-12-22), with the shapes ``batch_review._harvest`` reads from the
+# Anthropic SDK, so one harvest serves both. xAI: one chat call per unit, or two (ASK_AGAIN); its
+# batch price is 20% off, not half.
+# MAX_OUTPUT_TOKENS is larger than Claude's 8,192 because their thinking counts toward it, and a reply cut off by it is
+# lost. No temperature is sent, as for Claude.
+
+MAX_OUTPUT_TOKENS = 16_000
+GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_MAX_BYTES = 15_000_000  # the API takes 20 MB of requests in one batch
+GEMINI_ENDED = {"BATCH_STATE_SUCCEEDED", "BATCH_STATE_FAILED", "BATCH_STATE_CANCELLED", "BATCH_STATE_EXPIRED"}
+
+
+class GeminiBatches:
+    """The Gemini Batch API behind the calls the harvest makes on an Anthropic client (``messages.batches``)."""
+
+    def __init__(self, *, post: Callable[..., Any] | None = None, get: Callable[..., Any] | None = None) -> None:
+        self._post, self._get = post, get
+        self.messages = SimpleNamespace(batches=self)
+
+    def _headers(self) -> dict[str, str]:
+        if not (key := api_key("gemini")):
+            raise NoKey(f"{key_var('gemini')} is not set")
+        return {"x-goog-api-key": key, "Content-Type": "application/json"}
+
+    @staticmethod
+    def request(repo: str, model: str, key: str, prompt: str, effort: str) -> dict[str, Any]:
+        """One review of *repo*'s code as the batch takes it; refused unless the repo opted in. The key comes back in
+        the reply's metadata."""
+        model_scope.check(repo, model)
+        return {"metadata": {"key": key}, "request": {
+            "contents": [{"role": "user", "parts": [{"text": secret_screen.screen_request(prompt, where="gemini batch")}]}],
+            "generationConfig": {"maxOutputTokens": MAX_OUTPUT_TOKENS,
+                                 "thinkingConfig": {"thinkingLevel": effort.upper()}}}}
+
+    def create(self, model: str, requests_: list[dict[str, Any]], name: str) -> str:
+        """Send one batch and return its id (``batches/…``). Sent again only when the first send proves it was not
+        taken (``model_outage.never_sent``): a retry after a lost answer could pay twice."""
+        body = {"batch": {"displayName": name, "inputConfig": {"requests": {"requests": requests_}}}}
+
+        def once() -> str:
+            resp = (self._post or requests.post)(f"{GEMINI}/models/{model}:batchGenerateContent", json=body,
+                                                 headers=self._headers(), timeout=300)
+            resp.raise_for_status()
+            return str(resp.json()["name"])
+
+        return with_retries(once, retries=4, base_delay_s=5.0, what=f"{model} batch",
+                            retry_if=lambda exc: model_outage.never_sent(exc) and not model_outage.refused(exc))
+
+    def find(self, name: str) -> str:
+        """The id of the batch sent as *name*, or "" when the API lists none. Raises when it can't be listed."""
+        token = ""
+        for _ in range(20):
+            url = f"{GEMINI}/batches?pageSize=100{f'&pageToken={token}' if token else ''}"
+            page = _answer(partial(self._get or requests.get, url, headers=self._headers(), timeout=300),
+                           "gemini batches")
+            for op in page.get("operations") or []:
+                if (op.get("metadata") or {}).get("displayName") == name:
+                    return str(op["name"])
+            if not (token := str(page.get("nextPageToken") or "")):
+                return ""
+        raise RuntimeError(f"more than 20 pages of gemini batches, and {name} not among them")
+
+    def _operation(self, batch_id: str) -> dict[str, Any]:
+        return _answer(lambda: (self._get or requests.get)(f"{GEMINI}/{batch_id}", headers=self._headers(), timeout=300),
+                       "gemini batch")
+
+    def retrieve(self, batch_id: str) -> Any:
+        op = self._operation(batch_id)
+        meta = op.get("metadata") or {}
+        ended = bool(op.get("done")) or meta.get("state") in GEMINI_ENDED
+        waiting = int((meta.get("batchStats") or {}).get("pendingRequestCount") or 0)
+        failed = bool(op.get("error")) or meta.get("state") in GEMINI_ENDED - {"BATCH_STATE_SUCCEEDED"}
+        return SimpleNamespace(processing_status="ended" if ended else "in_progress", billed=ended and not failed,
+                               request_counts=SimpleNamespace(processing=waiting))
+
+    def results(self, batch_id: str) -> Iterator[Any]:
+        """Each reply, by its key. A batch that failed as a whole has none: its units are sent again another night."""
+        op = self._operation(batch_id)
+        if op.get("error"):
+            logger.warning("gemini batch %s failed: %s", batch_id, json.dumps(op["error"])[:300])
+        out = op.get("response") or (op.get("metadata") or {}).get("output") or {}
+        for item in ((out.get("inlinedResponses") or {}).get("inlinedResponses") or []):
+            key = str((item.get("metadata") or {}).get("key") or "")
+            if not key:
+                logger.warning("gemini batch %s: a reply without its key was dropped", batch_id)
+                continue
+            reply = item.get("response")
+            if not isinstance(reply, dict):
+                yield SimpleNamespace(custom_id=key, result=SimpleNamespace(type="errored"))
+                continue
+            parts = (((reply.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
+            u = reply.get("usageMetadata") or {}
+            prompt, cached = int(u.get("promptTokenCount") or 0), int(u.get("cachedContentTokenCount") or 0)
+            output = max(int(u.get("candidatesTokenCount") or 0) + int(u.get("thoughtsTokenCount") or 0),
+                         int(u.get("totalTokenCount") or 0) - prompt)
+            usage = {"input_tokens": prompt - cached, "cache_read_input_tokens": cached, "output_tokens": output}
+            # no model: the harvest records the one the batch was sent to, which is the one the price table knows
+            yield SimpleNamespace(custom_id=key, result=SimpleNamespace(type="succeeded", message=SimpleNamespace(
+                model=None, usage=usage, content=[SimpleNamespace(type="text", text=text)])))
+
+
+# ── xAI: a call per unit, or two ─────────────────────────────────────────────
+
+# Told nothing about tools, Grok ended 12 of 31 reviews early (2026-12-22) with a sentence on what it would open next and
+# no findings. Asked once more in the same conversation, all 8 of the measured ones answered. A JSON schema on the reply
+# also got an answer every time, but several took only 116 to 146 output tokens: the early stop came back as "no
+# findings", which nobody could tell from a clean unit.
+ASK_AGAIN = ("You have no tools and can't open other files: everything you can see is in the message above. "
+             "Finish the review from that, and reply with only the JSON array.")
+
+
+@dataclass(frozen=True)
+class XaiReview:
+    text: str
+    usd: float
+    asked_again: bool = False
+    no_second: str = ""  # why a reply that needed a second ask got no answer to one
+
+
+def _xai_turn(model: str, effort: str, messages: list[dict[str, Any]], *, lane: str, note: str, review_key: str,
+              post: Callable[..., Any] | None) -> tuple[str, float, str]:
+    """One call: (its text, USD, why it ended). Checked and held against the caps first, recorded after, under
+    ``xai:<a fresh id>:<review_key>``. The hold is a high estimate, not a bound: xAI doesn't count reasoning toward
+    ``max_tokens`` but bills it as output (``billed_tokens``), and one reply was billed 23,998 tokens at 16,000."""
+    ledger = get_ledger()
+    ledger.check(lane, model)
+    messages = secret_screen.screen_request(messages, where=note)
+    guess = int(sum(len(m["content"]) for m in messages) / 3.5)
+    key = f"xai:{uuid.uuid4().hex}:{review_key}"
+    body = {"model": model, "max_tokens": MAX_OUTPUT_TOKENS, "reasoning_effort": effort, "messages": messages}
+    with ledger.hold(lane, cost_usd(model, guess, MAX_OUTPUT_TOKENS), model=model):
+        try:
+            data = post_chat(model, body, post=post)
+        except requests.ReadTimeout:  # sent, so it may be billed: charged as held, and not sent again tonight
+            ledger.record_usage_or_refuse(lane, model, {"input_tokens": guess, "output_tokens": MAX_OUTPUT_TOKENS},
+                                          note=f"{note} (timed out, estimate)", key=key)
+            raise
+        usage = data.get("usage") or {}
+        tin, tout = billed_tokens(usage)
+        cached = cached_tokens(usage)
+        usd = ledger.record_usage_or_refuse(lane, model, {
+            "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note, key=key)
+    choice = (data.get("choices") or [{}])[0]
+    return str((choice.get("message") or {}).get("content") or ""), usd, str(choice.get("finish_reason") or "")
+
+
+def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
+               readable: Callable[[str], bool], post: Callable[..., Any] | None = None) -> XaiReview:
+    """One review by an xAI model. A reply that isn't *readable* and wasn't cut off by length is asked for once more
+    (:data:`ASK_AGAIN`). Each call is charged under *review_key*, so a unit's cost adds up. Raises only for the first
+    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply, and why
+    (``no_second``)."""
+    model_scope.check(repo, model)
+    messages = [{"role": "user", "content": prompt}]
+
+    def turn() -> tuple[str, float, str]:
+        return _xai_turn(model, effort, messages, lane=lane, note=note, review_key=review_key, post=post)
+
+    text, usd, ended = turn()
+    if ended == "length" or readable(text):
+        return XaiReview(text, usd)
+    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ASK_AGAIN}]
+    try:
+        again, more, _ = turn()
+    except Exception as exc:
+        why = model_outage.key_refused(exc) or f"{type(exc).__name__}: {str(exc)[:200]}"
+        logger.warning("%s gave no findings array and could not be asked again (%s)", model, why, exc_info=True)
+        return XaiReview(text, usd, asked_again=not model_outage.never_sent(exc), no_second=why)
+    return XaiReview(again, usd + more, asked_again=True)

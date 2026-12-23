@@ -41,9 +41,11 @@ def _build_parser() -> argparse.ArgumentParser:
     repo.add_argument(
         "--batch",
         action="store_true",
-        help="Review uncached units via the Anthropic Batches API first (half price, slower)",
+        help="Review uncached units first, in batches where the provider has them (half price, slower), with "
+             "the model or mix of jobs.batch_review in config/models.yaml",
     )
-    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5)")
+    repo.add_argument("--model", default="", help="Override AI_AUDIT_LLM_MODEL for this run (e.g. claude-opus-5-5); with "
+                      "--batch it goes before jobs.batch_review in config/models.yaml")
     repo.add_argument("--effort", default="", help="Override AI_AUDIT_LLM_EFFORT (low|medium|high|xhigh|max)")
     repo.add_argument(
         "--estimate",
@@ -103,6 +105,14 @@ def _build_parser() -> argparse.ArgumentParser:
                                                  "running out before it")
     pwin.add_argument("--json", action="store_true", help="Machine-readable output")
 
+    susage = sub.add_parser("session-usage", help="Interactive Claude Code sessions' tokens, kept before their "
+                                                  "transcripts are deleted (auditor/session_usage.py)")
+    susage_sub = susage.add_subparsers(dest="session_usage_command", required=True)
+    scollect = susage_sub.add_parser("collect", help="Read every transcript on this host into the store; exits 1 when "
+                                                     "one can't be read")
+    scollect.add_argument("--dry-run", action="store_true", help="Write nothing; print what the store would hold")
+    scollect.add_argument("--json", action="store_true", help="Machine-readable output")
+
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     eco.add_argument("--auth-token", default="", help="JWT token with admin role")
@@ -123,7 +133,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     hw = sub.add_parser(
         "hunt-weekly",
-        help="Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
+        help="Weekly bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed "
              "most, in the hunter_weekly lane; findings become packs, counted new or already known",
     )
     hw.add_argument("--dry-run", action="store_true", help="Print the repos it would hunt; no model call")
@@ -454,8 +464,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes",
     )
     rv.add_argument("--repo", default="", help="Only this repo's packs")
+    rv.add_argument("--pack", action="append", default=None, metavar="PACK_ID",
+                    help="Only this pack, by its full id (repeat for more); with --repo, only if it is that repo's")
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
-    rv.add_argument("--dry-run", action="store_true", help="Find each pack's fix and base, send nothing")
+    rv.add_argument("--dry-run", action="store_true",
+                    help="Find each pack's fix and base; send, fetch and write nothing. Reads the PR list and git "
+                         "objects as the last run left them, so --refresh-prs has no effect")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
     rv.add_argument("--timeout", type=int, default=None,
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
@@ -724,6 +738,17 @@ def _build_parser() -> argparse.ArgumentParser:
     costeff.add_argument("--until", default=None, help="ISO date or time; a bare date includes that day (default: now)")
     costeff.add_argument("--json", action="store_true", help="Print the report as JSON")
 
+    prus = sub.add_parser("pr-usage", help="Tokens, billed dollars and a list-price estimate per merged PR, from "
+                          "interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py)")
+    prus.add_argument("--since", default=None, help="First UTC day, a date (default: 30 days before --until)")
+    prus.add_argument("--until", default=None, help="Last UTC day, a date (default: today)")
+    prus.add_argument("--all-repos", action="store_true", help="Name PRs of repos outside the auditor too; without it "
+                      "they are one line")
+    prus.add_argument("--refresh", action="store_true", help="First read from GitHub when PRs were made and merged "
+                      "(read-only; the nightly step does this)")
+    prus.add_argument("--top", type=int, default=20, help="Merged PRs listed, costliest first (--json has every PR)")
+    prus.add_argument("--json", action="store_true", help="Print the report as JSON")
+
     prsz = sub.add_parser("pr-sizes", help="Size the PRs the cost report's sessions worked on (own hand-written "
                           "added lines, generated files and stack parents left out) into pr_sizes.json; read-only "
                           "on GitHub")
@@ -745,6 +770,33 @@ def _build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--dry-run", action="store_true", required=True,
                     help="Required: this command only prices; the pack loop runs the sample")
     cs.add_argument("--json", action="store_true", help="Print it as JSON")
+
+    mix_ = sub.add_parser("mix", help="The models that share a job's work (config/models.yaml): what each job runs, and "
+                          "which model a unit falls to")
+    mix_sub = mix_.add_subparsers(dest="mix_cmd", required=True)
+    ms = mix_sub.add_parser("show", help="Each job's model or mix, its effort and where that is set; each mix's shares")
+    ms.add_argument("--json", action="store_true", help="Print it as JSON")
+    ma = mix_sub.add_parser("assign", help="Which model of a mix each unit of a file falls to, and why; calls no model")
+    ma.add_argument("mix", help="Mix name")
+    ma.add_argument("repo", help="Repo name, as the repo config lists it")
+    ma.add_argument("path", help="File path within the repo")
+    ma.add_argument("--symbol", default="", help="Only this symbol's units")
+    ma.add_argument("--json", action="store_true", help="Print it as JSON")
+
+    from datetime import date
+
+    mr = mix_sub.add_parser("report", help="Per model of a mix: units, findings, what became of them and cost, with "
+                            "intervals; per pair better, worse or not enough data. Calls no model")
+    mr.add_argument("--mix", default="finders", help="Mix name (default finders)")
+    mr.add_argument("--start", type=date.fromisoformat, help="First UTC day (default: the mix's first night)")
+    mr.add_argument("--end", type=date.fromisoformat, help="Last UTC day (default: today)")
+    mr.add_argument("--json", action="store_true", help="Print it as JSON")
+    mp = mix_sub.add_parser("paired", help="Price the paired sample: the same units reviewed by every model of a mix. "
+                            "Only a dry run exists; calls no model")
+    mp.add_argument("--mix", default="finders", help="Mix name (default finders)")
+    mp.add_argument("--units", type=_positive_int, default=200, help="Units in the sample (default 200)")
+    mp.add_argument("--dry-run", action="store_true", required=True, help="Required: this command only prices")
+    mp.add_argument("--json", action="store_true", help="Print it as JSON")
 
     cd_ = cmp_sub.add_parser("draw", help="Draw a comparison's fixed sample from the packs the loop would pick, "
                              "balanced over repos, each arm from the same packs (auditor/comparison_sample.py)")
@@ -799,7 +851,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run. To "
+                         "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
                          "(its running sessions finish first)")
     pl.add_argument("--limit", type=int, default=None,
@@ -862,6 +914,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ab.add_argument("action", choices=["setup", "check", "probe"])
     ab.add_argument("--repo", default="", help="With check: mint the agent App's token for this repo's GitHub slug")
     ab.add_argument("--json", action="store_true", help="Print the result as JSON")
+
+    au = sub.add_parser("agent-user", help="The OS user interactive agents run as (auditor/agent_user.py): check, run as "
+                        "that user, tries what it must not be able to do to the owner's account (no LLM)")
+    au.add_argument("action", choices=["check"])
+    au.add_argument("--owner", required=True, help="The owner's user name on this host")
+    au.add_argument("--repo", action="append", required=True, metavar="OWNER/NAME",
+                    help="A GitHub repo agents push to: its login must be able to push and not administer it (repeatable)")
+    au.add_argument("--json", action="store_true", help="Print the results as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
@@ -1300,12 +1360,13 @@ def _run_eval_classes(args) -> None:
         clients, scope = [], None
         if args.outside and not args.dry_run:
             from auditor import outside_models as om
+            from auditor import public_scope
 
             models = om.configured_models()
             if not models:
                 raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
                                  "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
-            scope = om.PublicScope()
+            scope = public_scope.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
         out = council.run(first, _output_dir_default(), Path(_output_dir_default()) / "agent_packs",
@@ -1511,6 +1572,19 @@ def _run_agent_box(args) -> None:
         sys.exit(1)
 
 
+def _run_agent_user(args) -> None:
+    from auditor import agent_user
+
+    try:
+        results = agent_user.check(args.owner, args.repo)
+    except agent_user.NotTheAgentUser as exc:
+        sys.exit(str(exc))
+    except KeyError:
+        sys.exit(f"no user {args.owner!r} on this host")
+    print(json.dumps([asdict(r) for r in results], indent=1) if args.json else agent_user.render(results))
+    sys.exit(0 if all(r.ok for r in results) else 1)
+
+
 @contextlib.contextmanager
 def stop_on_interrupt():
     """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual."""
@@ -1557,9 +1631,11 @@ def _run_pack_loop(args, out: str) -> None:
         args.budget_usd = night["anthropic"]
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
+        hand_over_room = limits.hand_over_packs_per_severity()
         provider_budgets = dict(night)  # anthropic: run takes budget_usd for it
     else:
         per_severity = None
+        hand_over_room = 0
         provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
     if getattr(args, "claude_only", False):
@@ -1597,6 +1673,7 @@ def _run_pack_loop(args, out: str) -> None:
     # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
     with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
+                            hand_over_room=hand_over_room,
                             # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
@@ -1989,6 +2066,8 @@ def _run_trust(*, as_json: bool, cached: bool, history: bool, github: bool) -> N
     prs = report.get("agent_prs") or {}
     print(f"false-resolve   {_pct(fr['rate'])}  {fr['lint_only']} of {fr['validator']} validator resolutions ran no tests "
           f"({fr['manual']} manual)")
+    for kind, c in (fr.get("tests_from") or {}).items():
+        print(f"  {kind:<14}tests " + ", ".join(f"{k.replace('_', ' ')} {n}" for k, n in sorted(c.items())))
     print(f"reopen          {_pct(ro['rate'])}  {ro['reopened']} of {ro['ever_resolved']} resolved packs reopened")
     print(f"recurrence      {_pct(rc['rate'])}  {rc['regressed']} regressed, {rc['disputed']} disputed, of "
           f"{rc['observed']} observed ({rc['pending']} pending a rescan)")
@@ -2124,10 +2203,13 @@ def _run_revalidate(args: argparse.Namespace) -> None:
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     rep = revalidate.run(out, repo=args.repo, limit=args.limit, dry_run=args.dry_run,
-                         refresh_prs=args.refresh_prs, timeout_s=args.timeout)
+                         refresh_prs=args.refresh_prs, timeout_s=args.timeout, ids=args.pack)
     if args.json:
         print(json.dumps(rep, indent=2))
         return
+    if rep["not_candidates"]:
+        print("not re-checked, no such pack resolved on a waiver or unverified"
+              f"{' in ' + args.repo if args.repo else ''}: {', '.join(rep['not_candidates'])}")
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
@@ -2275,6 +2357,69 @@ def _run_compare(args: argparse.Namespace) -> None:
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
     except ComparisonsError as exc:
         sys.exit(f"ai-audit compare: {exc}")
+
+
+def _run_mix(args: argparse.Namespace) -> None:
+    """``ai-audit mix``: a job's model or mix, and where a unit falls (auditor/job_models.py). Read-only."""
+    from auditor import job_models
+    from auditor.chunker import extract_code_units
+    from auditor.repo_resolver import resolve_scan_root
+
+    if args.mix_cmd == "show":
+        got = job_models.show()
+        print(json.dumps(got, indent=2) if args.json else job_models.render_show(got))
+        return
+    if args.mix_cmd in ("report", "paired"):
+        from auditor import finder_paired, finder_report
+
+        cfg = load_ecosystem_config()
+        try:
+            if args.mix_cmd == "report":
+                whole = args.mix == "finders" and not args.start and not args.end  # what the API serves
+                rep = (finder_report.refresh if whole else finder_report.build)(
+                    cfg.output_dir, mix=args.mix, start=args.start, end=args.end)
+                print(json.dumps(rep, indent=2) if args.json else finder_report.render(rep))
+            else:
+                est = finder_paired.price(cfg.repos, mix=args.mix, units=args.units)
+                print(json.dumps(est, indent=2) if args.json else finder_paired.render(est))
+        except KeyError:
+            sys.exit(f"ai-audit mix {args.mix_cmd}: no mix {args.mix!r} in config/models.yaml")
+        return
+    repo = next((r for r in load_ecosystem_config().repos if r.name == args.repo), None)
+    if repo is None:
+        sys.exit(f"ai-audit mix assign: no repo {args.repo!r} in the repo config")
+    root = Path(resolve_scan_root(repo))
+    path = Path(os.path.normpath(root / args.path))
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        sys.exit(f"ai-audit mix assign: no file {args.path!r} in {args.repo}")
+    units = extract_code_units(repo.name, path)
+    try:
+        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)], root)
+    except KeyError:
+        sys.exit(f"ai-audit mix assign: no mix {args.mix!r} in config/models.yaml")
+    print(json.dumps(rows, indent=2) if args.json else job_models.render_assign(rows))
+
+
+def _batch_review_plan(args: argparse.Namespace):
+    """What ``repo-run --batch`` reviews with (jobs.batch_review), also set as the scan's model for the steps that use
+    one; None when the scan provider isn't Anthropic, where nothing is batched."""
+    from auditor import job_models, model_scope
+    from auditor.config import load_model_provider_config
+
+    provider = load_model_provider_config().provider
+    plan = job_models.plan("batch_review", model=args.model or None, effort=args.effort or None)
+    refused = job_models.batch_refusal(plan, provider)
+    if provider != "anthropic":
+        print(f"ai-audit repo-run --batch: {refused}", file=sys.stderr)
+        return None
+    if refused:
+        sys.exit(f"ai-audit repo-run --batch: {refused}")
+    print(plan, file=sys.stderr)
+    if os.getenv("AI_AUDIT_LLM_MODEL") and not args.model:
+        print("  AI_AUDIT_LLM_MODEL doesn't set this job's model", file=sys.stderr)
+    claude = next(m for m in plan.models if model_scope.provider_class(m) == model_scope.ANTHROPIC)
+    os.environ["AI_AUDIT_LLM_MODEL"], os.environ["AI_AUDIT_LLM_EFFORT"] = claude, plan.effort
+    return plan
 
 
 def _compare_deadline(args: argparse.Namespace, now=None):
@@ -3566,6 +3711,18 @@ def _provider_usage(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _session_usage(args: argparse.Namespace, output_dir: str) -> None:
+    from auditor import session_usage
+
+    try:
+        rep = session_usage.collect(output_dir, dry_run=args.dry_run)
+    except session_usage.CollectError as exc:
+        raise SystemExit(f"session-usage collect: {exc}") from exc
+    print(json.dumps(rep, indent=2) if args.json else "\n".join(session_usage.lines(rep)))
+    if not rep["ok"]:
+        raise SystemExit(1)
+
+
 def _pct(rate: float | None) -> str:
     return "   -" if rate is None else f"{rate:4.0%}"
 
@@ -3647,6 +3804,9 @@ def main() -> None:
     if args.command == "provider-usage":
         _provider_usage(args)
         return
+    if args.command == "session-usage":
+        _session_usage(args, cfg.output_dir)
+        return
     if args.command in {"repo-run", "ecosystem-run"}:
         # The pipeline re-checks auth from the env: hand it the code and JWT accepted above (flags included)
         if provided_auth:
@@ -3654,6 +3814,7 @@ def main() -> None:
         if token:
             os.environ["AI_AUDIT_AUTH_TOKEN"] = token
     if args.command == "repo-run":
+        review_plan = _batch_review_plan(args) if args.batch or args.estimate else None
         if args.model:
             os.environ["AI_AUDIT_LLM_MODEL"] = args.model
         if args.effort:
@@ -3664,15 +3825,15 @@ def main() -> None:
         if args.estimate:
             from auditor.batch_review import prefetch_reviews
 
-            stats = prefetch_reviews(cfg.repos, dry_run=True)
-            print(json.dumps(stats.__dict__, indent=2, default=str))
+            stats = prefetch_reviews(cfg.repos, dry_run=True, plan=review_plan)
+            print(json.dumps({"runs": str(review_plan or ""), **stats.__dict__}, indent=2, default=str))
             return
         if args.sync_mirrors:
             from conductor.mirrors import sync_mirrors
 
             for r in sync_mirrors():
                 print(f"mirror {r.name}: {'ok' if r.ok else 'FAILED'} {r.action} {r.branch or ''} {r.error}".rstrip())
-        run_repo_audit()
+        run_repo_audit(**({"review_plan": review_plan} if review_plan else {}))
     elif args.command == "ecosystem-run":
         run_ecosystem_audit()
     elif args.command == "rest-run":
@@ -4166,14 +4327,17 @@ def main() -> None:
         fixes = fix_records.load(cfg.output_dir)
         print(json.dumps(fixes, indent=2) if args.json else fix_records.render(fixes))
     elif args.command == "trust" and args.view == "recompute":
-        from auditor import trust_recompute
+        from auditor import trust_metrics, trust_recompute
 
         rep = trust_recompute.run(cfg.output_dir)
         if args.json:
             print(json.dumps(rep, indent=2, default=str))
         else:
             for name, got in rep["steps"].items():
-                print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
+                if name in rep["failed"] and got.get("error"):  # whole: a refusal ends with the way out of it
+                    print(f"{name:16} FAILED {str(got['error'])[:trust_metrics.ERROR_CHARS]}")
+                else:
+                    print(f"{name:16} {'FAILED ' if name in rep['failed'] else ''}{json.dumps(got, default=str)[:300]}")
         other = [s for s in rep["failed"] if s not in rep["blocking"]]
         if other:  # read by no tag and no rank: said, and the tags go on
             print(f"ai-audit trust recompute: failed, not blocking the tags: {', '.join(other)}", file=sys.stderr)
@@ -4255,6 +4419,18 @@ def main() -> None:
         except ValueError as exc:
             sys.exit(f"ai-audit cost-efficiency: {exc}")
         print(json.dumps(rep, indent=2) if args.json else cost_efficiency.render(rep))
+    elif args.command == "pr-usage":
+        from auditor import cost_efficiency, pr_usage
+
+        out = load_ecosystem_config().output_dir
+        if args.refresh:
+            pr_usage.refresh_facts(out)
+        try:
+            rep = pr_usage.report(out, since=cost_efficiency.parse_when(args.since),
+                                  until=cost_efficiency.parse_when(args.until, end=True), all_repos=args.all_repos)
+        except ValueError as exc:
+            sys.exit(f"ai-audit pr-usage: {exc}")
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(pr_usage.lines(rep, args.top)))
     elif args.command == "pr-sizes":
         from auditor import pr_sizes
 
@@ -4262,6 +4438,8 @@ def main() -> None:
         print(json.dumps(pr_sizes.refresh(out, **({"limit": args.limit} if args.limit else {})), indent=2))
     elif args.command == "compare":
         _run_compare(args)
+    elif args.command == "mix":
+        _run_mix(args)
     elif args.command == "actions":
         from auditor import action_record
 
@@ -4316,6 +4494,8 @@ def main() -> None:
         _run_watchdog(args, _output_dir_default())
     elif args.command == "agent-box":
         _run_agent_box(args)
+    elif args.command == "agent-user":
+        _run_agent_user(args)
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "verification-targets":

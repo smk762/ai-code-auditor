@@ -91,7 +91,17 @@ def _own_secrets() -> list[str]:
              *(v for p in PROVIDERS for v in (p.key_env, p.own_env) if v)}
     values = {os.environ.get(n, "").strip() for n in names} | set(agent_tokens.session_secrets())
     values.update(*(_url_passwords(v) for v in os.environ.values()))
-    return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
+    # Keep every non-empty credential: a short password or PIN is still a secret the archive must scrub.
+    return sorted((v for v in values if v), key=len, reverse=True)
+
+
+def _replace_secret(text: str, secret: str) -> str:
+    """Replace *secret* in *text*. Values shorter than 8 characters match only as a whole token, so a
+    short password does not rewrite ordinary words that happen to contain it."""
+    repl = OWN_SECRET + "\n" * secret.count("\n")
+    if len(secret) >= 8:
+        return text.replace(secret, repl)
+    return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(secret)}(?![A-Za-z0-9_])", repl, text)
 
 
 def _scrub(value: Any, own: list[str], until: float) -> Any:
@@ -104,7 +114,7 @@ def _scrub(value: Any, own: list[str], until: float) -> Any:
         if len(value) > MAX_STRING:
             return f"<not kept: a string of {len(value)} characters>"
         for secret in own:
-            value = value.replace(secret, OWN_SECRET + "\n" * secret.count("\n"))
+            value = _replace_secret(value, secret)
         value = _AGENT_TOKEN.sub(OWN_SECRET, value)
         return secret_screen.screen_text(value, cache=False).text
     if isinstance(value, list):
@@ -142,11 +152,12 @@ def _subagents(path: Path) -> list[Path]:
     wrote that dir: one that resolves outside it (a symlink) is someone else's file, never read."""
     parent = path.parent.resolve()
     try:
-        session_dir = safe_join(parent, path.stem, label="session dir")
+        session = safe_name(path.stem, label="session")
+        session_dir = safe_join(parent, session, label="session dir")
         base = safe_join(session_dir, "subagents", label="subagents dir")
     except PathRefused:
         return []
-    if session_dir != parent / path.stem or base != session_dir / "subagents":
+    if session_dir != parent / session or base != session_dir / "subagents":  # a symlink, even to a sibling
         return []
     return [p for p in sorted(base.glob("agent-*.jsonl")) if p.resolve() == p and p.is_file()]
 

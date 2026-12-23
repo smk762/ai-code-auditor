@@ -144,7 +144,8 @@ export interface paths {
         /**
          * Get Alerts
          * @description Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
-         *     and the next step (``auditor/alerts.py``). Read-only, no auth.
+         *     and the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only
+         *     to a person's credential.
          */
         get: operations["get_alerts_audit_alerts_json_get"];
         put?: never;
@@ -501,6 +502,31 @@ export interface paths {
          *     Read-only and display only: cost never moves a rank.
          */
         get: operations["get_cost_efficiency_json_audit_cost_efficiency_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/cost/prs.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Prs Json
+         * @description What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the
+         *     interactive and loop sessions that worked on it, with what no PR accounts for by reason
+         *     (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the
+         *     ecosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.
+         *     Serves the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:
+         *     ``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.
+         */
+        get: operations["get_cost_prs_json_audit_cost_prs_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1597,6 +1623,28 @@ export interface paths {
          *     has run against a live system, and the rates per repo.
          */
         get: operations["get_trust_evidence_json_audit_trust_evidence_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/finders.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Finders Json
+         * @description What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units
+         *     reviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of
+         *     models better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored.
+         */
+        get: operations["get_trust_finders_json_audit_trust_finders_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2772,6 +2820,7 @@ export interface components {
                 [key: string]: number;
             };
             forced_not_counted: components["schemas"]["NotCounted"];
+            handed_over?: components["schemas"]["HandedOver"] | null;
             /** Held */
             held: {
                 [key: string]: number;
@@ -3683,6 +3732,17 @@ export interface components {
             /** Window Days */
             window_days: number | null;
         };
+        /** CountedShare */
+        CountedShare: {
+            /** Interval */
+            interval: number[] | null;
+            /** K */
+            k: number;
+            /** N */
+            n: number;
+            /** Share */
+            share: number | null;
+        };
         /** Counts */
         Counts: {
             /** Calls */
@@ -3929,6 +3989,14 @@ export interface components {
             /** Unit */
             unit: string;
         };
+        /** DecisionSpeed */
+        DecisionSpeed: {
+            /** Days */
+            days: number;
+            decided_in_time: components["schemas"]["CountedShare"];
+            /** Median Days */
+            median_days: number | null;
+        };
         /** DecisionWithdrawn */
         DecisionWithdrawn: {
             /** Decision */
@@ -3953,6 +4021,30 @@ export interface components {
             /** Tiers */
             tiers: components["schemas"]["TierRule"][];
             unit: components["schemas"]["TextItem"];
+        };
+        /** DelegatedUnits */
+        DelegatedUnits: {
+            /** Handed Over */
+            handed_over: number;
+            /** Taken Confirmed */
+            taken_confirmed: number;
+            /** Taken New Packs */
+            taken_new_packs: number;
+            /** Taken On */
+            taken_on: number;
+            /** Taken Reviewed */
+            taken_reviewed: number;
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** DollarsPer */
+        DollarsPer: {
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** Usd */
+            usd: number | null;
         };
         /** DraftPr */
         DraftPr: {
@@ -4218,6 +4310,11 @@ export interface components {
             reason: string;
             /** Repro */
             repro: string[];
+            /**
+             * Tests From
+             * @enum {string}
+             */
+            tests_from: "named" | "matched" | "whole_run" | "not_recorded" | "";
             /** Tool */
             tool: string;
             /** Waiver */
@@ -4275,6 +4372,15 @@ export interface components {
             /** Facet */
             facet: string;
         };
+        /** FactorBalance */
+        FactorBalance: {
+            /** Difference */
+            difference: number;
+            /** Group */
+            group: string;
+            /** Off */
+            off: boolean;
+        };
         /** Feedback */
         Feedback: {
             /** Agent */
@@ -4307,6 +4413,180 @@ export interface components {
              * @enum {string}
              */
             status: "insufficient" | "measured";
+        };
+        /** FinderArm */
+        FinderArm: {
+            /** Balance */
+            balance: {
+                [key: string]: components["schemas"]["FactorBalance"];
+            };
+            cost: components["schemas"]["FinderCost"];
+            delegated: components["schemas"]["DelegatedUnits"];
+            findings: components["schemas"]["FinderFindings"];
+            /** Judged By */
+            judged_by: {
+                [key: string]: number;
+            };
+            /** Model */
+            model: string;
+            others: components["schemas"]["JudgedPacks"];
+            own: components["schemas"]["JudgedPacks"];
+            packs: components["schemas"]["FinderPacks"];
+            /** Share Pct */
+            share_pct: number;
+            speed: components["schemas"]["DecisionSpeed"];
+            units: components["schemas"]["FinderUnits"];
+        };
+        /** FinderCost */
+        FinderCost: {
+            per_confirmed: components["schemas"]["DollarsPer"];
+            per_finding: components["schemas"]["DollarsPer"];
+            /** Per Unit */
+            per_unit: number | null;
+            /** Usd */
+            usd: number | null;
+        };
+        /** FinderFindings */
+        FinderFindings: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            per_100_units: components["schemas"]["PerHundred"];
+            /** Total */
+            total: number;
+        };
+        /** FinderMeasure */
+        FinderMeasure: {
+            /** A */
+            a: number | null;
+            /** B */
+            b: number | null;
+            /** Covers */
+            covers: number | null;
+            /** Detectable */
+            detectable: number | null;
+            /** Gap */
+            gap: number | null;
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** N A */
+            n_a: number;
+            /** N B */
+            n_b: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "better" | "worse" | "not_enough_data";
+            /** Why */
+            why: string;
+        };
+        /** FinderPacks */
+        FinderPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Confirmed Medium Up */
+            confirmed_medium_up: number;
+            confirmed_per_100_units: components["schemas"]["PerHundred"];
+            confirmed_share: components["schemas"]["CountedShare"];
+            decided_share: components["schemas"]["CountedShare"];
+            /** False Positive */
+            false_positive: number;
+            /** Fixed */
+            fixed: number;
+            /** New */
+            new: number;
+            /** No Verdict */
+            no_verdict: number;
+            /** Undecided */
+            undecided: number;
+            /** Wrong */
+            wrong: number;
+            wrong_share: components["schemas"]["CountedShare"];
+        };
+        /** FinderPair */
+        FinderPair: {
+            /** A */
+            a: string;
+            /** Adjusted For */
+            adjusted_for: string[];
+            /** B */
+            b: string;
+            /** Measures */
+            measures: {
+                [key: string]: components["schemas"]["FinderMeasure"];
+            };
+            nights: components["schemas"]["SharedNights"];
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "better" | "worse" | "not_enough_data";
+        };
+        /** FinderSpend */
+        FinderSpend: {
+            /** Closed Repos */
+            closed_repos: number;
+            /** Not Matched */
+            not_matched: number;
+            /** Own */
+            own: number;
+            /** Reviewed Again */
+            reviewed_again: number;
+            /** Taken On */
+            taken_on: number;
+        };
+        /** FinderUnits */
+        FinderUnits: {
+            /** Asked Again */
+            asked_again: number;
+            /** Closed Left Out */
+            closed_left_out: number;
+            /** Dealt */
+            dealt: number;
+            /** Deferred Ever */
+            deferred_ever: number;
+            /** Nights */
+            nights: number;
+            /** Nights Deferred */
+            nights_deferred: number;
+            /** Not Reviewed */
+            not_reviewed: {
+                [key: string]: number;
+            };
+            /** Reviewed */
+            reviewed: number;
+            reviewed_share: components["schemas"]["CountedShare"];
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** Finders */
+        Finders: {
+            /** Arms */
+            arms: components["schemas"]["FinderArm"][];
+            /** From */
+            from: string | null;
+            /** Generated At */
+            generated_at: string;
+            hunt: components["schemas"]["HuntTurns"];
+            /** Limits */
+            limits: string[];
+            /** Measures */
+            measures: {
+                [key: string]: string;
+            };
+            /** Missing */
+            missing: string[];
+            /** Mix */
+            mix: string;
+            /** Pairs */
+            pairs: components["schemas"]["FinderPair"][];
+            spend: components["schemas"]["FinderSpend"];
+            /** To */
+            to: string;
         };
         /** FindingDetail */
         FindingDetail: {
@@ -4943,6 +5223,23 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HandedOver */
+        HandedOver: {
+            /** Packs */
+            packs: number;
+            /** Reasons */
+            reasons: {
+                [key: string]: number;
+            };
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** To */
+            to: {
+                [key: string]: number;
+            };
+        };
         /** HandoffMany */
         HandoffMany: {
             /** Ids */
@@ -5166,6 +5463,15 @@ export interface components {
             /** Top Lane */
             top_lane: string;
         };
+        /** HuntTurns */
+        HuntTurns: {
+            /** Tasks */
+            tasks: {
+                [key: string]: number;
+            };
+            /** Text */
+            text: string;
+        };
         /** IdentityRule */
         IdentityRule: {
             /** How */
@@ -5273,6 +5579,15 @@ export interface components {
             scopes: ("read" | "work" | "admin")[];
             /** Tools */
             tools: string[];
+        };
+        /** JudgedPacks */
+        JudgedPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Fixed */
+            fixed: number;
+            /** Wrong */
+            wrong: number;
         };
         /** Jump */
         Jump: {
@@ -6765,6 +7080,15 @@ export interface components {
             /** Patterns */
             patterns: components["schemas"]["Pattern"][] | null;
         };
+        /** PerHundred */
+        PerHundred: {
+            /** Interval */
+            interval: number[] | null;
+            /** N */
+            n: number;
+            /** Rate */
+            rate: number | null;
+        };
         /** Persistence */
         Persistence: {
             /** Findings */
@@ -7008,6 +7332,15 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** PrFactsProblem */
+        PrFactsProblem: {
+            /** Count */
+            count: number;
+            /** Problem */
+            problem: string;
+            /** Repo */
+            repo: string | null;
+        };
         /** PrFix */
         PrFix: {
             /** Agent */
@@ -7090,6 +7423,47 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** PrMatched */
+        PrMatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrMean */
+        PrMean: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /**
+         * PrOutside
+         * @description The PRs of every repo the auditor doesn't cover, in one line and never named.
+         */
+        PrOutside: {
+            /** Est Usd */
+            est_usd: number;
+            /** Label */
+            label: string;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrReport */
         PrReport: {
             counts: components["schemas"]["PrStateCounts"];
@@ -7121,6 +7495,46 @@ export interface components {
             /** Stale Days */
             stale_days: number;
         };
+        /**
+         * PrSpend
+         * @description ``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them.
+         */
+        PrSpend: {
+            /** Est Usd */
+            est_usd: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendSessions */
+        PrSpendSessions: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendState */
+        PrSpendState: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrStateCounts */
         PrStateCounts: {
             /** Blocked */
@@ -7139,6 +7553,136 @@ export interface components {
             ready: number;
             /** Waiting */
             waiting: number;
+        };
+        /** PrTokens */
+        PrTokens: {
+            /** Cache Read */
+            cache_read: number;
+            /** Cache Write */
+            cache_write: number;
+            /** Input */
+            input: number;
+            /** Output */
+            output: number;
+        };
+        /** PrUnmatched */
+        PrUnmatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Reasons */
+            reasons: components["schemas"]["PrUnmatchedReason"][];
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrUnmatchedReason */
+        PrUnmatchedReason: {
+            /** Est Usd */
+            est_usd: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "no_pr" | "only_linked" | "made_elsewhere" | "not_logged" | "server_job";
+            /** Sessions */
+            sessions: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "interactive" | "loop" | "other";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+            /** Why */
+            why: string;
+        };
+        /** PrUsage */
+        PrUsage: {
+            /** Base */
+            base: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Est Usd */
+            est_usd: number;
+            /** Merged At */
+            merged_at: string | null;
+            /** Sessions */
+            sessions: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /** Sources */
+            sources: {
+                [key: string]: components["schemas"]["PrSpend"];
+            };
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Url */
+            url: string;
+            /** Usd */
+            usd: number;
+        };
+        /** PrUsageRecords */
+        PrUsageRecords: {
+            /** Credits Refused */
+            credits_refused: number;
+            /** Facts At */
+            facts_at: string | null;
+            /** Facts Problems */
+            facts_problems: components["schemas"]["PrFactsProblem"][];
+            /** In Both Records */
+            in_both_records: number;
+            /**
+             * Interactive
+             * @enum {string}
+             */
+            interactive: "read" | "missing" | "unreadable";
+            /** Interactive From */
+            interactive_from: string | null;
+            /**
+             * Ledger
+             * @enum {string}
+             */
+            ledger: "read" | "unreadable";
+            /** Unpriced Models */
+            unpriced_models: string[];
+        };
+        /** PrUsageReport */
+        PrUsageReport: {
+            /** By State */
+            by_state: components["schemas"]["PrSpendState"][];
+            /** Generated At */
+            generated_at: string;
+            matched: components["schemas"]["PrMatched"];
+            /** Merged In Window */
+            merged_in_window: number;
+            /** Merged Without Usage */
+            merged_without_usage: number;
+            outside: components["schemas"]["PrOutside"];
+            per_merged_pr: components["schemas"]["PrMean"] | null;
+            /** Prs */
+            prs: components["schemas"]["PrUsage"][];
+            /** Prs Total */
+            prs_total: number;
+            records: components["schemas"]["PrUsageRecords"];
+            /** Rule */
+            rule: string;
+            /** Since */
+            since: string;
+            total: components["schemas"]["PrSpendSessions"];
+            unmatched: components["schemas"]["PrUnmatched"];
+            /** Until */
+            until: string;
         };
         /** Precision */
         Precision: {
@@ -8669,6 +9213,15 @@ export interface components {
             value: string | number | boolean | unknown[] | {
                 [key: string]: unknown;
             } | null;
+        };
+        /** SharedNights */
+        SharedNights: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /** Shared */
+            shared: number;
         };
         /**
          * Sighting
@@ -10390,10 +10943,28 @@ export interface components {
             query: string;
         };
         /**
+         * WindowCheck
+         * @description The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against.
+         */
+        WindowCheck: {
+            /** Agrees */
+            agrees: boolean;
+            /** Projected Used Pct */
+            projected_used_pct: number;
+            /** Runs Out At */
+            runs_out_at: string | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "spare" | "on_track" | "running_out";
+        };
+        /**
          * WindowProjection
          * @description The recent rate carried from the last reading to the reset.
          */
         WindowProjection: {
+            at_so_far_rate: components["schemas"]["WindowCheck"] | null;
             /**
              * Basis
              * @constant
@@ -11775,6 +12346,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CostReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cost_prs_json_audit_cost_prs_json_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrUsageReport"];
                 };
             };
             /** @description Validation Error */
@@ -13397,6 +13999,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrustEvidence"];
+                };
+            };
+        };
+    };
+    get_trust_finders_json_audit_trust_finders_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Finders"];
                 };
             };
         };
