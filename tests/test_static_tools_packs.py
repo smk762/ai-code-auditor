@@ -74,3 +74,11 @@ def test_a_checkout_under_a_tests_directory_keeps_its_bandit_findings(monkeypatc
     assert [f.file_path for f in found] == [f"{root}/app/settings.py"]
     files = static_tools.run_static_checks_on_files("repo", [f"{root}/app/settings.py"], root=root)
     assert [f.file_path for f in files] == [f"{root}/app/settings.py"]
+
+
+def test_tool_path_rejects_paths_and_traversal_segments(tmp_path) -> None:
+    exe = tmp_path / "tool_bin"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    assert static_tools.tool_path(str(exe)) is None
+    assert static_tools.tool_path("../tool_bin") is None

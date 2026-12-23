@@ -195,6 +195,12 @@ describe("stackedBars with top", () => {
   it("changes nothing when every label fits", () => {
     expect(made(stackedBars({ labels: LABELS, series: TWO, top: 3 })).data.labels).toEqual(LABELS);
   });
+  it("leaves a fully-missing tail as null, not zero", () => {
+    const t = topped(["a", "b", "c", "d"], [{ label: "x", values: [4, 3, null, null] }, { label: "y", values: [1, 2, 0, null] }], 2);
+    expect(t.series.map((s) => s.values)).toEqual([[4, 3, null], [1, 2, 0]]);
+    const c = made(stackedBars({ labels: ["a", "b", "c", "d"], series: [{ label: "x", values: [4, 3, null, null] }], top: 2, horizontal: true }));
+    expect(c.data.datasets[0].data).toEqual([4, 3, null]);
+  });
 });
 
 describe("dotInterval at the end of its scale", () => {

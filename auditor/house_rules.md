@@ -169,6 +169,10 @@ say so in its body.
 (`gh run view <run> --log-failed` prints nothing for many runs).
 
 - A failure that looks unrelated or intermittent: rerun it once (`gh run rerun <run> --failed`).
+- A failure from outside your PR: the same check fails on `dev`, or on open PRs that share nothing with yours, or a
+  dependency's new release broke it. Don't fix it here and don't add `needs-human`. Add `blocked-by-dev` and comment
+  which check fails and why. Once `dev` passes that check, the server takes the label off and `dev` gets merged into
+  your branch. If nobody is fixing `dev` yet, open that fix as its own PR.
 - A real failure: fix it on the same branch and push. Up to 3 attempts.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
   a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.
@@ -270,6 +274,7 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |
 | `test-missing` | Tests pass, but nothing proves the fix: write a test that fails on dev and passes with it |
 | `test-env-error` | `validate_patch` couldn't run the tests (deps, services, no project) |

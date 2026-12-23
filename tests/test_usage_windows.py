@@ -40,9 +40,11 @@ def test_a_window_used_slowly_is_spare_with_what_it_was_worked_out_from(path) ->
     record([_read(12, 20.0), _read(6, 23.0), _read(0, 26.0)], path=path, now=AT)
     row = _row(path)
     assert row["used_pct"] == 26.0 and row["left_pct"] == 74.0 and row["resets_in_hours"] == 72.0
-    assert row["recent"] | {"since": None, "until": None, "reason": None} == {
-        "pct_per_hour": 0.5, "readings": 3, "span_hours": 12.0, "since": None, "until": None, "used_from_pct": 20.0,
-        "used_to_pct": 26.0, "period_hours": 24.0, "min_readings": 3, "min_span_hours": 6.0, "reason": None}
+    # since/until are the first and last reading of the recent span (12 h before NOW, and NOW), not ignored
+    assert row["recent"] == {
+        "pct_per_hour": 0.5, "readings": 3, "span_hours": 12.0, "since": "2026-12-16T00:00:00Z",
+        "until": "2026-12-16T12:00:00Z", "used_from_pct": 20.0, "used_to_pct": 26.0, "period_hours": 24.0,
+        "min_readings": 3, "min_span_hours": 6.0, "reason": None}
     assert row["projection"] == {
         "basis": "recent", "hours_to_reset": 72.0, "projected_used_pct": 62.0, "spare_pct": 38.0,
         "use_all_pct_per_hour": round(74 / 72, 4), "runs_out_at": None, "runs_out_hours_before_reset": None,
@@ -171,9 +173,29 @@ def test_a_window_not_started_has_no_reset_to_project_to(path) -> None:
 
 
 def test_a_spent_window_says_so(path) -> None:
-    record([_read(12, 80.0), _read(6, 90.0), _read(0, 100.0)], path=path, now=AT)
+    """At 100% with nothing to project from (one reading) it is spent, not a zero standing in for unknown."""
+    record([_read(0, 100.0)], path=path, now=AT)
     row = _row(path)
     assert row["verdict"] == "spent" and row["projection"] is None and row["left_pct"] == 0.0
+    assert row["no_projection"]["code"] == "spent"
+
+
+def test_an_already_exhausted_window_runs_out_at_the_reading_even_when_the_rate_has_stopped(path) -> None:
+    """A window already at 100% whose use has stopped is running out as of the reading, not on track with no time.
+    One already past 100% must not be dated before that reading."""
+    record([_read(12, 100.0), _read(6, 100.0), _read(0, 100.0)], path=path, now=AT)
+    row = _row(path)
+    assert row["recent"]["pct_per_hour"] == 0.0 and row["no_projection"] is None
+    assert row["verdict"] == "running_out"
+    assert row["projection"]["runs_out_at"] == "2026-12-16T12:00:00Z"
+    assert row["projection"]["runs_out_hours_before_reset"] == 72.0
+    assert row["projection"]["projected_used_pct"] == 100.0
+
+    over = ("antigravity", "All Models", "weekly")
+    record([_read(12, 100.0, key=over), _read(6, 105.0, key=over), _read(0, 110.0, key=over)], path=path, now=AT)
+    row = _row(path, over)
+    assert row["verdict"] == "running_out" and row["projection"]["runs_out_at"] == "2026-12-16T12:00:00Z"
+    assert row["projection"]["runs_out_hours_before_reset"] == 72.0
 
 
 def test_a_persons_readings_days_apart_give_a_rate_over_the_whole_window(path) -> None:

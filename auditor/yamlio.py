@@ -38,6 +38,17 @@ def safe_load_unique(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         loader.dispose()
 
 
+def _key_value(key: yaml.ScalarNode) -> Any:
+    """What the loader makes of a scalar key: ``yes`` and ``true`` are one key, as are ``0x1F`` and ``31``, and
+    ``1`` and ``true`` too (a dict holds them as one). A key no safe constructor builds (``<<``) is its own text."""
+    try:
+        value = yaml.constructor.SafeConstructor().construct_object(key)
+        hash(value)
+    except (yaml.YAMLError, TypeError, ValueError, OverflowError):
+        return (key.tag, key.value)
+    return value
+
+
 def _refuse_duplicates(root: yaml.Node) -> None:
     seen: set[int] = set()  # an alias is the same node again, and may point at its own parent
     todo = [root]
@@ -47,13 +58,16 @@ def _refuse_duplicates(root: yaml.Node) -> None:
             continue
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
-            keys: set[tuple[str, str]] = set()
+            keys: set[Any] = set()
             for key, value in node.value:
                 if isinstance(key, yaml.ScalarNode):
-                    if (key.tag, key.value) in keys:
+                    made = _key_value(key)
+                    if made in keys:
                         raise yaml.constructor.ConstructorError(
                             None, None, f"{key.value!r} is given twice", key.start_mark)
-                    keys.add((key.tag, key.value))
+                    keys.add(made)
+                else:  # a mapping or sequence as a key: the mappings inside it are checked like any other
+                    todo.append(key)
                 todo.append(value)
         elif isinstance(node, yaml.SequenceNode):
             todo.extend(node.value)
