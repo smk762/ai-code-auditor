@@ -307,6 +307,25 @@ def test_a_pair_is_compared_over_the_nights_both_reviewed(nights: Nights) -> Non
     assert _pair(rep, OPUS6, GROK)["measures"]["confirmed_units"]["state"] == "not_enough_data"
 
 
+def test_the_hour_a_models_reviews_came_back_does_not_split_a_night(nights: Nights) -> None:
+    """One model's batch is read back two hours after the other's: the same night, so every unit is compared."""
+    nights.model(OPUS, 1000, confirmed=80, wrong=20)
+    nights.model(OPUS6, 1000, confirmed=20, wrong=20, at=NIGHT + 7200)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    c = p["measures"]["confirmed_units"]
+    assert p["adjusted_for"] == [] and (c["n_a"], c["n_b"], c["state"]) == (1000, 1000, "better")
+
+
+def test_models_with_uneven_nights_are_compared_night_by_night(nights: Nights) -> None:
+    """Both confirm a bug in 5% of the first night's units and 15% of the second's. Most of one's units are the second's."""
+    nights.model(OPUS, 1000, confirmed=50, wrong=20)
+    nights.model(OPUS, 200, confirmed=30, wrong=20, at=NIGHT + DAY)
+    nights.model(OPUS6, 200, confirmed=10, wrong=20)
+    nights.model(OPUS6, 1000, confirmed=150, wrong=20, at=NIGHT + DAY)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert p["adjusted_for"] == ["night"] and p["measures"]["confirmed_units"]["gap"] == 0
+
+
 def test_who_judged_is_shown_and_a_models_own_verdicts_apart(nights: Nights) -> None:
     keys = nights.deal(OPUS, 100)
     nights.packs(keys[:4], "wrong", agent="claude-code:claude-opus-5.5")
