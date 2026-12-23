@@ -181,11 +181,8 @@ def parse(text: str) -> dict[str, Any] | None:
         except ValueError:
             continue
         if isinstance(got, dict) and got.get("label") in harm_labels.LABELS:
-            conf: float | None
-            try:
-                conf = min(1.0, max(0.0, float(got.get("confidence"))))  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                conf = None
+            raw = got.get("confidence")
+            conf = min(1.0, max(0.0, float(raw))) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
             return {"label": got["label"], "confidence": conf, "reason": str(got.get("reason") or "")[:REASON_LIMIT]}
     return None
 
@@ -357,8 +354,8 @@ def run(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0,
             except BudgetExceeded as exc:
                 got["stopped"] = str(exc)
                 return got
-            except Exception as exc:  # one member's failure leaves its seat empty; the others still answer
-                logger.warning("harm council: %s gave no answer for %s: %s", model, row["id"], exc)
+            except Exception:  # one member's failure leaves its seat empty; the others still answer
+                logger.warning("harm council: %s gave no answer for %s", model, row["id"], exc_info=True)
                 got["failed"] += 1
                 continue
             got["usd"] += usd

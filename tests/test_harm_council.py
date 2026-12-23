@@ -53,13 +53,15 @@ def test_the_judged_model_the_later_commits_author_and_an_uncallable_one_never_s
 
 
 def test_an_outside_model_sits_only_for_a_repo_that_opted_in() -> None:
-    refuse = lambda repo, model: "not opted in" if model == "grok-4.7" else None  # noqa: E731
-    got = harm_council.seats(_cand(agent="unknown"), models=POOL, refusal=refuse)
+    got = harm_council.seats(_cand(agent="unknown"), models=POOL,
+                             refusal=lambda repo, model: "not opted in" if model == "grok-4.7" else None)
     assert "grok-4.7" not in got["seats"] and got["left_out"]["grok-4.7"] == "not opted in"
 
 
 def test_the_seats_rotate_between_candidates_and_never_between_runs() -> None:
-    ok = lambda repo, model: None  # noqa: E731
+    def ok(repo: str, model: str) -> None:
+        return None
+
     orders = {tuple(harm_council.seats(_cand(f"{PR}@{i:08x}", "unknown"), models=POOL, refusal=ok)["seats"])
               for i in range(40)}
     assert len(orders) > 3  # not one fixed council
@@ -78,6 +80,7 @@ def test_the_prompt_names_no_agent_and_keeps_repo_text_in_its_blocks() -> None:
 def test_a_reply_is_read_only_when_it_holds_a_known_label() -> None:
     assert harm_council.parse(_reply("harmful")) == {"label": "harmful", "confidence": 0.8, "reason": "because"}
     assert harm_council.parse('{"label": "harmful", "confidence": "high"}')["confidence"] is None
+    assert harm_council.parse('{"label": "harmful", "confidence": 7}')["confidence"] == 1.0
     assert harm_council.parse('{"label": "meh"}') is None and harm_council.parse("harmful, I think") is None
 
 
@@ -118,7 +121,9 @@ def _answers(out: Path, cid: str, labels: dict[str, str], version: str = harm_co
 
 
 def test_the_council_answer_is_the_majority_or_split() -> None:
-    say = lambda *labels: harm_council.suggestion({str(i): {"label": lab} for i, lab in enumerate(labels)})  # noqa: E731
+    def say(*labels: str) -> dict:
+        return harm_council.suggestion({str(i): {"label": lab} for i, lab in enumerate(labels)})
+
     assert say("harmful", "harmful", "incomplete")["label"] == "harmful" and not say("harmful", "harmful", "incomplete")["unanimous"]
     assert say("harmful", "incomplete", "false_match")["label"] == harm_council.SPLIT
     assert say("harmful", "incomplete")["label"] == harm_council.SPLIT
