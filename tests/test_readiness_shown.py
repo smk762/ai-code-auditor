@@ -19,15 +19,20 @@ README = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n
 
 @pytest.fixture
 def patched(tmp_path: Path):
-    """``patched(diff)`` applies *diff* to a fresh repo as validate_patch does: (tree, index, applied diff)."""
+    """``patched(diff)`` applies *diff* to a fresh repo as validate_patch does: (tree, index, applied diff). *gone* are
+    files the repo's history holds and its tip has deleted."""
     made = iter(range(9))
 
-    def make(diff: str) -> tuple[Path, Path, str]:
+    def make(diff: str, gone: dict[str, str] | None = None) -> tuple[Path, Path, str]:
         n = next(made)
         tree, patch, index = tmp_path / f"t{n}", tmp_path / f"{n}.patch", tmp_path / f"{n}.index"
         tree.mkdir()
         (tree / "README.md").write_text("hi\n")
-        for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        for name, text in (gone or {}).items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text)
+        delete = [["rm", "-q", *gone], ["commit", "-qm", "y"]] if gone else []
+        for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"], *delete):
             subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=tree, check=True)
         patch.write_text(diff)
         mode, err = merge_trust.apply_patch(tree, patch)
@@ -62,6 +67,17 @@ def test_a_check_the_files_cannot_show_or_that_still_fails_shows_nothing(patched
     assert readiness_shown.on_patch("demo", {"a": "branch_rules"}, tree, tmp_path / "no" / "index")["a"][
         "status"] != "pass"
     assert not readiness_shown.shown(tmp_path, "demo", README)
+
+
+def test_a_doc_reference_to_a_deleted_directory_still_fails_on_the_patch(patched) -> None:
+    """The history says what was deleted, so the patched files are read as a commit on the base, not a bare tree."""
+    doc = ("diff --git a/AGENTS.md b/AGENTS.md\nnew file mode 100644\n--- /dev/null\n+++ b/AGENTS.md\n@@ -0,0 +1 @@\n"
+           "+Read `guides/setup.md` first.\n")
+    gone = {"guides/setup.md": "x\n"}
+    tree, index, _ = patched(doc, gone=gone)
+    assert readiness_shown.on_patch("demo", {PID: "doc_refs"}, tree, index)[PID]["status"] == "fail"
+    tree, index, _ = patched(doc.replace("guides/setup.md", "README.md"), gone=gone)
+    assert readiness_shown.on_patch("demo", {PID: "doc_refs"}, tree, index)[PID]["status"] == "pass"
 
 
 def test_the_patchs_own_code_cannot_write_the_answer(patched) -> None:

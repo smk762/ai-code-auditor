@@ -145,7 +145,7 @@ def _ready_on_patch(row: Any) -> bool:
 def _unproven(row: dict[str, Any]) -> str:
     """Why validate_patch left a pack unproven, in its own words."""
     ready = row.get("readiness_on_patch")
-    if isinstance(ready, dict):
+    if isinstance(ready, dict) and ready.get("status") != "pass":  # passing, something else held the pack
         return f"readiness check {ready.get('check')} is {ready.get('status')} on this change: {ready.get('why')}"
     return str(row.get("reason") or "not resolved")
 

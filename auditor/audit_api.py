@@ -3172,7 +3172,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
                          A readiness pack stays ``in_progress`` until its check passes on dev;
                          ``readiness_on_patch`` (``{check, status, why}``) says whether it passes on
-                         the patched files, which is what clears its PR's evidence labels.
+                         the patched files, which is what clears its PR's evidence labels. It is
+                         ``unknown`` while the patch re-lands a revert no person has reviewed.
         merge_trust_note: present only when the run isn't recorded for merge trust because the patch
                          needed a whitespace repair (and how to send it), or git couldn't diff it.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
@@ -3498,7 +3499,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     already_on_dev=lambda when, sources: already_on_dev(dev_tip, request.patch, when, sources),
                 )
             if passed and pid in readiness and not wire.tripped:
-                res["pack"]["readiness_on_patch"] = readiness[pid]
+                ready = readiness[pid]
+                # in_progress whatever the evidence bar said, so its reland hold is asked again here: a person's
+                # revert stands against the PR's evidence labels too
+                if hold := reland_hold(repro_cache.get("relands", ([], ""))[0], request.reland_reviewed or ""):
+                    ready = {**ready, "status": "unknown", "why": hold}
+                res["pack"]["readiness_on_patch"] = ready
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))

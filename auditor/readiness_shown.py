@@ -50,9 +50,14 @@ def on_patch(repo: str, checks: Mapping[str, str], tree: Path, index: Path) -> d
     try:
         from auditor.repo_readiness import _mirrors_config
 
-        sha = subprocess.run(["git", "write-tree"], cwd=tree, capture_output=True, encoding="utf-8", timeout=120,
-                             check=True, env={**os.environ, "GIT_INDEX_FILE": str(index)}).stdout.strip()
-        patched = MirrorTree(tree, rev=sha)
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=ai-audit", "-c", "user.email=ai-audit@localhost", *args],
+                                  cwd=tree, capture_output=True, encoding="utf-8", timeout=120, check=True,
+                                  env={**os.environ, "GIT_INDEX_FILE": str(index)}).stdout.strip()
+
+        # A commit on top of the base, not the bare tree: ``doc_refs`` asks the history what was deleted, and
+        # ``git log`` of a tree answers nothing without an error, so a dead reference read as a pass.
+        patched = MirrorTree(tree, rev=git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "the patch"))
         ctx = Ctx(repo, Mirrors(*_mirrors_config(None)), None)
         got = {}
         for pid, cid in checks.items():

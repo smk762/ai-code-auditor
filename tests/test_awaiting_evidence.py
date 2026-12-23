@@ -355,6 +355,10 @@ def test_a_readiness_pack_is_proven_by_its_check_on_the_patch(tmp_path):
     for status in ("fail", "unknown"):
         result, detail, _ = ae.classify(answer(status), both)
         assert result == "weak" and f"branch_rules is {status} on this change: what it read" in detail
+    held = answer("pass")
+    held["packs"][1] |= {"status": None, "updated": False, "reason": "1 'trust me' change(s) have a counterexample"}
+    result, detail, _ = ae.classify(held, both)
+    assert result == "weak" and "counterexample" in detail and "is pass" not in detail
 
 
 def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):
