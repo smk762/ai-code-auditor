@@ -553,9 +553,24 @@ def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: 
 
 # ── the levels ───────────────────────────────────────────────────────────────
 
+def _green_ci(o: Outcome, hub: TagHub, slug: str, sha: str, where: str) -> None:
+    """``ci_not_green`` unless *sha*'s check rollup reads SUCCESS (pending, missing or unreadable is not green).
+    *where* names the commit in the refusal."""
+    from auditor import repo_readiness
+
+    try:
+        ci = repo_readiness.rollup_result(hub.rollup(slug, sha), sha)
+    except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
+        o.refuse("ci_not_green", f"CI on {where} couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    o.facts["ci"] = ci.detail
+    if ci.status != repo_readiness.PASS:
+        o.refuse("ci_not_green", f"CI on {where} is not green: {ci.detail}")
+
+
 def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
              enforce_hub: Any) -> None:
-    from auditor import merge_enforcement, repo_readiness
+    from auditor import merge_enforcement
 
     day = now.astimezone(UTC).date()
     o.tag = f"{NIGHTLY_PREFIX}{day.isoformat()}"
@@ -567,14 +582,7 @@ def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
         o.refuse("forge_unreadable", f"GitHub: {DEV}'s tip couldn't be read: no commit")
     if tip:
         o.sha = tip
-        try:
-            ci = repo_readiness.rollup_result(hub.rollup(slug, tip), tip)
-        except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
-            o.refuse("ci_not_green", f"CI on {tip[:12]} couldn't be read: {type(exc).__name__}: {exc}")
-        else:
-            o.facts["ci"] = ci.detail
-            if ci.status != repo_readiness.PASS:
-                o.refuse("ci_not_green", f"CI on {DEV}'s tip {tip[:12]} is not green: {ci.detail}")
+        _green_ci(o, hub, slug, tip, f"{DEV}'s tip {tip[:12]}")
     try:
         row = merge_enforcement.check_repo(o.repo, slug, enforce_hub or merge_enforcement.GitHubReadHub())
     except Exception as exc:  # noqa: BLE001 — unread is not restricted
@@ -747,7 +755,8 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
             return
         if has:
             o.facts["rc"], o.facts["past_rc"] = name, True
-            _release_ci(o, hub, slug, head)
+            # it holds commits no nightly read CI on, so the head's own rollup must be green
+            _green_ci(o, hub, slug, head, f"the release head {head[:12]}, past its rc,")
             _release_harm(o, hub, slug, cfg, output_dir, now, head)
             return
     o.refuse("head_not_rc", f"PR #{pr['number']}'s head {head[:12] or 'unknown'} is not, and doesn't contain, an rc "
@@ -792,21 +801,6 @@ def _release_harm(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str 
     if hits:
         o.refuse("harm_in_release", f"{len(hits)} confirmed harm event(s) found since the release head "
                                     f"{head[:12]} on PRs it holds: " + "; ".join(_describe(e) for e in hits[:3]))
-
-
-def _release_ci(o: Outcome, hub: TagHub, slug: str, head: str) -> None:
-    """``ci_not_green`` at release: a head past its rc holds commits no nightly read CI on, so the head's own check
-    rollup must read SUCCESS (pending, missing or unreadable is not green)."""
-    from auditor import repo_readiness
-
-    try:
-        ci = repo_readiness.rollup_result(hub.rollup(slug, head), head)
-    except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
-        o.refuse("ci_not_green", f"CI on the release head {head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
-        return
-    o.facts["ci"] = ci.detail
-    if ci.status != repo_readiness.PASS:
-        o.refuse("ci_not_green", f"CI on the release head {head[:12]}, past its rc, is not green: {ci.detail}")
 
 
 def _rc_number(name: str) -> int:
