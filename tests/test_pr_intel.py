@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,26 +58,6 @@ def test_parse_dependencies_ref_forms():
         {"slug": "smk762/argus-mint", "number": 16, "verb": "depends"},
         {"slug": "other/lib", "number": 7, "verb": "depends"},
     ]
-
-
-def test_parse_dependencies_reads_a_whole_list_and_bold_text():
-    def numbers(body: str) -> list[int]:
-        return [d["number"] for d in parse_dependencies(body, owner="o", repo="r")]
-
-    assert numbers("Waiting for #12, #13 and #14.") == [12, 13, 14]
-    assert numbers("Waiting for PRs #12 & `lib#13`") == [12, 13]
-    assert numbers("**Waiting for:** #12") == numbers("**Waiting for**: #12") == numbers("Waiting for **#12**") == [12]
-    assert numbers("> **Draft — waiting on:** #12 to merge") == [12]
-    assert numbers("Depends on #12 and closes #13. See #14, #15.") == [12]
-
-
-def test_parse_dependencies_reads_any_description_in_linear_time():
-    gap = " " * 60_000
-    started = time.perf_counter()
-    for body in (f"Depends on:{gap}x", f"Depends on{gap}x", f"**Depends on:**{gap}x", f"Depends on #12{gap}x", f"Depends on #12,{gap}x",
-                 "Depends on #1" + ",requires-#2" * 5_000):
-        parse_dependencies(body, owner="o", repo="r")
-    assert time.perf_counter() - started < 5
 
 
 def test_parse_dependencies_ignores_mentions():

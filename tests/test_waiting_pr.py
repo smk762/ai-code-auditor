@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -79,6 +80,25 @@ FIX = f"{SLUG}#1590"
 ])
 def test_when_a_waiting_pr_is_let_go(forge, want) -> None:
     assert waiting_pr.verdict(SLUG, 1592, "h1", forge, NOW)[0] == want
+
+
+def test_every_pr_the_waiting_line_names_is_waited_for() -> None:
+    def numbers(body: str) -> list[int]:
+        return [n for _, n in waiting_pr.waits_for(body, owner="o", repo="r")]
+
+    assert numbers("Waiting for #12, #13 and #14.") == [12, 13, 14]
+    assert numbers("Waiting for PRs #12 & `lib#13`") == [12, 13]
+    assert numbers("**Waiting for:** #12") == numbers("**Waiting for**: #12") == numbers("Waiting for **#12**") == [12]
+    assert numbers("Waiting for https://github.com/o/r/pull/12 and [#13](https://github.com/o/r/pull/13)") == [12, 13]
+    assert numbers("Waiting for #12. Closes #13.\nSee #14.") == [12]
+    assert numbers("Waiting for #12.\n\nDepends on #7.") == [12, 7]
+
+
+def test_any_description_is_read_in_linear_time() -> None:
+    started = time.perf_counter()
+    for piece in ("waiting for ", "waiting for #1, ", "a", "waiting for a", "waiting for " + "a" * 600, "waiting for #1,requires-#2"):
+        waiting_pr.waits_for(piece * (65_000 // len(piece)), owner="o", repo="r")
+    assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize("others", [{FIX: OPEN}, {}])

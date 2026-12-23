@@ -22,35 +22,27 @@ _REF = (
     r"|#(?P<h_n>\d+))"
 )
 # "PR #12", and "PR#12" / "issue#7" with no space, which would otherwise read as a repo named "PR" or "issue".
-_PREFIX = r"(?:(?:PR|pull request|issue)s?(?:\s+|(?=#)))?"
+_PREFIX = r"(?:(?:PR|pull request|issue)(?:\s+|(?=#)))?"
 # A bare "after" is not a dependency ("regression introduced after #120"): only "merge/land after".
-# One \s* per gap, never two with only optional text between them: the match has to stay linear.
 _DEP_RE = re.compile(
     r"(?<![\w-])(?P<verb>stacked on(?: top of)?|depends on|blocked (?:by|on)|requires|waiting (?:for|on)"
-    r"|(?:merge|land)s? after)(?:\*{0,2}\s*[:\-–—]\s*(?:\*{1,2}\s*)?|\*{0,2}\s+)" + _PREFIX + r"[\[`(*]*" + _REF,
+    r"|(?:merge|land)s? after)(?:\s*[:\-–—]\s*|\s+)" + _PREFIX + r"[\[`(]*" + _REF,
     re.I,
 )
-# The rest of a list: "#12, #13 and #14" names three.
-_MORE_RE = re.compile(r"[\])`*]*(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)" + _PREFIX + r"[\[`(*]*" + _REF, re.I)
 
 
 def parse_dependencies(body: str, *, owner: str, repo: str) -> list[dict[str, Any]]:
     """Return ``[{"slug": "owner/repo", "number": N, "verb": …}]`` named as prerequisites."""
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
-    walked: set[int] = set()  # where the refs read so far ended: the rest of a list is walked once
     for m in _DEP_RE.finditer(body or ""):
-        verb = "stacked" if m.group("verb").lower().startswith("stacked") else "depends"
-        ref: re.Match[str] | None = m
-        while ref:
-            slug, n = _ref_from_match(ref.groupdict(), owner, repo)
-            key = (slug.lower(), n)
-            if key not in seen:
-                seen.add(key)
-                out.append({"slug": slug, "number": int(n), "verb": verb})
-            end = ref.end()
-            ref = None if end in walked else _MORE_RE.match(body, end)
-            walked.add(end)
+        slug, n = _ref_from_match(m.groupdict(), owner, repo)
+        key = (slug.lower(), n)
+        if key in seen:
+            continue
+        seen.add(key)
+        verb = m.group("verb").lower()
+        out.append({"slug": slug, "number": int(n), "verb": "stacked" if verb.startswith("stacked") else "depends"})
     return out
 
 
@@ -70,6 +62,15 @@ def _ref_from_match(g: dict[str, Any], owner: str, repo: str) -> tuple[str, int]
     if g["r_n"]:
         return f"{owner}/{g['r_repo']}", int(g["r_n"])
     return f"{owner}/{repo}", int(g["h_n"])
+
+
+_ANY_REF_RE = re.compile(_PREFIX + _REF, re.I)
+
+
+def refs_in(text: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
+    """Every PR or issue *text* names, as ``("owner/repo", N)``, once each. For a short piece of a description: the
+    pattern is not linear on a long one."""
+    return list(dict.fromkeys(_ref_from_match(m.groupdict(), owner, repo) for m in _ANY_REF_RE.finditer(text)))
 
 
 def parse_dependants(body: str, *, owner: str, repo: str) -> list[dict[str, Any]]:
