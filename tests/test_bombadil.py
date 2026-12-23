@@ -193,6 +193,15 @@ def test_a_run_steps_script_is_joined_to_its_working_directory_whatever_it_start
     assert wf is not None
     assert wf.leak_script == "scripts/scripts/check-leaks.mjs"
     assert wf.spec == "frontend/bombadil/spec.ts"  # an action input that names the working directory stays rooted
+    # a leak job with no working directory of its own runs at the root: its path is not joined twice
+    rooted = parse_workflow(NIGHTLY.replace("""\
+  leaks:
+    defaults:
+      run:
+        working-directory: frontend
+""", "  leaks:\n").replace("node scripts/check-leaks.mjs out", "node frontend/scripts/check-leaks.mjs out"),
+                            "bombadil-nightly.yml")
+    assert rooted is not None and rooted.leak_script == "frontend/scripts/check-leaks.mjs"
 
 
 @pytest.fixture
