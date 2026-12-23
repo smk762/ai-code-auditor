@@ -1,6 +1,8 @@
 // Formatting shared by every page.
 
 export const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] as const;
+/** How severe, as a number a table can sort by: info 1 up to critical 5, any case. One it doesn't know has none. */
+export const severityLevel = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 
 export const int = (x: number | null | undefined) => (x || 0).toLocaleString();
 export const plural = (n: number | null | undefined, word: string) => `${int(n)} ${word}${n === 1 ? "" : "s"}`;

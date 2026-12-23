@@ -2,10 +2,10 @@
 import { X } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { Badge, Empty, FoldCard, InfoTip, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { type Column, DataTable } from "@/components/DataTable";
+import { Badge, Empty, FoldCard, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { define, type Term } from "@/lib/glossary";
-import type { Column } from "@/lib/table";
 import { useApi } from "@/lib/api";
 import { int, plural } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
@@ -212,31 +212,22 @@ function Details({ data, node: n, open }: { data: MapData; node: MapNode; open: 
   );
 }
 
+const nodeColumns = (data: MapData, links: Map<string, number>, open: (id: string) => void): Column<MapNode>[] => [
+  { key: "name", label: "Name", value: (n) => (n.kind === "repo" ? n.id : n.label), render: (n) => <button type="button" className="link" onClick={() => open(n.id)}>{n.kind === "repo" ? n.id : n.label}</button> },
+  { key: "what", label: "What it is", className: "what", info: "For a repo, what its code shows it to be (UI, API, CLI, library and so on) and its role in the suite.",
+    value: (n) => (n.kind === "repo" ? [...n.badges, n.role].filter(Boolean).join(" ") : "External service"),
+    render: (n) => (n.kind === "repo" ? <>{n.badges.map((b) => <span key={b}><Badge>{b}</Badge> </span>)}{n.role}</> : "External service") },
+  { key: "stage", label: "Stage or kind", term: "pipeline_stage", value: (n) => (n.kind === "repo" ? data.groups[n.group] ?? n.group : n.category) },
+  { key: "links", label: "Links", num: true, info: "Every connection drawn to or from it, of any kind, whatever is switched off above the map.", value: (n) => links.get(n.id) ?? 0, render: (n) => int(links.get(n.id)) },
+  { key: "violations", label: "Violations", num: true, term: "violation", value: (n) => (n.kind === "repo" && n.violations ? n.violations : null),
+    render: (n) => (n.kind === "repo" && n.violations ? <span className="status critical">{int(n.violations)}</span> : "—") },
+];
+
+// Neither list has a filter box: the search above the map already narrows both.
 function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[]; selected?: string | undefined; open: (id: string) => void }) {
   const links = useMemo(() => degrees(data.edges), [data]);
   if (!nodes.length) return <Empty>No repo or service matches.</Empty>;
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr>
-        <Th>Name</Th>
-        <Th info="For a repo, what its code shows it to be (UI, API, CLI, library and so on) and its role in the suite.">What it is</Th>
-        <Th term="pipeline_stage">Stage or kind</Th>
-        <Th num info="Every connection drawn to or from it, of any kind, whatever is switched off above the map.">Links</Th>
-        <Th num term="violation">Violations</Th>
-      </tr></thead>
-      <tbody>
-        {nodes.map((n) => (
-          <tr key={n.id} data-open={n.id === selected || undefined}>
-            <td><button type="button" className="link" onClick={() => open(n.id)}>{n.kind === "repo" ? n.id : n.label}</button></td>
-            <td className="what">{n.kind === "repo" ? <>{n.badges.map((b) => <span key={b}><Badge>{b}</Badge> </span>)}{n.role}</> : "External service"}</td>
-            <td>{n.kind === "repo" ? data.groups[n.group] ?? n.group : n.category}</td>
-            <td className="num">{int(links.get(n.id))}</td>
-            <td className="num">{n.kind === "repo" && n.violations ? <span className="status critical">{int(n.violations)}</span> : "—"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
-  );
+  return <DataTable label="Repos and services" filter={false} columns={nodeColumns(data, links, open)} rows={nodes} keyOf={(n) => n.id} row={(n) => ({ "data-open": n.id === selected || undefined })} />;
 }
 
 type Row = { edge: Edge; from: string; to: string };
@@ -251,34 +242,30 @@ const CONNECTION: Column<Row>[] = [
   { key: "example", label: "Example", value: (r) => { const at = evidence(r.edge)[0]; return at ? `${at.path}:${at.line}` : ""; } },
 ];
 
+const rowKey = (r: Row) => `${r.edge.kind}:${r.edge.source}:${r.edge.target}:${r.edge.label}`;
+/** The list on the page: the download's columns less the two the Kind cell already says, with names that open. */
+const connectionList = (data: MapData, open: (id: string) => void): Column<Row>[] => {
+  const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
+  const of = (key: string) => CONNECTION.find((c) => c.key === key) as Column<Row>;
+  return [
+    { ...of("from"), render: (r) => name(r.edge.source) },
+    { ...of("to"), render: (r) => name(r.edge.target) },
+    { ...of("kind"), render: ({ edge: e }) => <>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</> },
+    of("files"),
+    { ...of("example"), className: "mono", info: "One place in the code the link was read from.", render: (r) => <Refs data={data} repo={r.edge.source} refs={evidence(r.edge).slice(0, 1)} /> },
+  ];
+};
+
 function Connections({ data, edges, open }: { data: MapData; edges: Edge[]; open: (id: string) => void }) {
   if (!edges.length) return <Empty>No connections to show.</Empty>;
-  const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
+  const rows = edges.map((edge) => ({ edge, from: nameOf(data, edge.source), to: nameOf(data, edge.target) }));
   return (
     <>
-      <div className="table-wrap"><table>
-        <thead><tr>
-          <Th>From</Th><Th>To</Th>
-          <Th info="What the link is: a documented flow, an import, the use of a service, or a broken rule.">Kind</Th>
-          <Th num info="How many files the link was found in. The map draws a link found in more files thicker.">Files</Th>
-          <Th info="One place in the code the link was read from.">Example</Th>
-        </tr></thead>
-        <tbody>
-          {edges.map((e) => (
-            <tr key={`${e.kind}:${e.source}:${e.target}:${e.label}`}>
-              <td>{name(e.source)}</td><td>{name(e.target)}</td>
-              <td>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</td>
-              <td className="num">{evidence(e).length ? int(e.weight) : "—"}</td>
-              <td className="mono"><Refs data={data} repo={e.source} refs={evidence(e).slice(0, 1)} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table></div>
+      <DataTable label="Connections" filter={false} columns={connectionList(data, open)} rows={rows} keyOf={rowKey} />
       <div className="chart-foot">
         <div />
         <ViewData id="connections" title="Connections" label="Download these connections" columns={CONNECTION}
-          rows={edges.map((edge) => ({ edge, from: nameOf(data, edge.source), to: nameOf(data, edge.target) }))}
-          keyOf={(r) => `${r.edge.kind}:${r.edge.source}:${r.edge.target}:${r.edge.label}`} note="The kinds switched on, and the searched names if there is a search" />
+          rows={rows} keyOf={rowKey} note="The kinds switched on, and the searched names if there is a search" />
       </div>
     </>
   );

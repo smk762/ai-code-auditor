@@ -16,6 +16,9 @@ head, and the cleanup crew takes it in two steps:
    try, whatever it answers; a call that fails before the server answers is tried again, :data:`TRIES` times in all.
    The merge is asked for as usual once the run is recorded.
 
+A red PR parked as ``blocked-by-dev`` takes the same two steps once dev has the fix (:mod:`auditor.dev_blocked`, code
+:data:`DEV_FIXED`).
+
 ``pack_loop/dev_moved.json``, ``{url: {head, code, at, tries, error}}``. Nothing here merges, validates or decides:
 the merge route and validate_patch do.
 """
@@ -31,11 +34,15 @@ from auditor.pr_lease import REPORT_DIR, locked
 
 NAME = "dev_moved.json"
 TRIES = 3  # calls that fail before the server answers, before the mark goes
+DEV_FIXED = "dev_fixed"  # not a refusal: a red PR waits for the fix dev now has (auditor/dev_blocked.py)
 CODES = ("dev_moved_here",)  # the merge route's refusals that merging dev in answers
 PROBLEM = ("dev changed the lines next to this PR's changes after they were validated, so the merge route won't "
            "merge it. Merge origin/dev into the branch even if it merges cleanly, commit, and push: if that changed "
            "none of the PR's own lines, the merge bot validates the new diff and asks for the merge. If it needed a "
            "conflict fix, validate the new diff yourself with validate_patch.")
+FIXED_PROBLEM = ("its CI is red for a reason outside the PR, and dev has passed the same checks since. Merge origin/dev "
+                 "into the branch even if it merges cleanly, commit, and push. Change nothing else: CI runs again on "
+                 "the new head. If it needed a conflict fix, validate the new diff yourself with validate_patch.")
 
 
 def _file(out: Path) -> Path:
@@ -76,6 +83,24 @@ def blocks(out: Path, url: str, head: str) -> bool:
     """Whether *url* at *head* waits for dev to be merged in: its head is still the one refused."""
     row = load(out).get(url) or {}
     return bool(head) and row.get("head") == head
+
+
+def shown(out: Path, url: str, head: str, state: str) -> str:
+    """*state*, or ``conflict`` where *url* at *head* waits for dev to be merged in: a green PR the merge route refused,
+    or a red one dev has the fix for. A refused PR that has since gone red is red."""
+    row = load(out).get(url) or {}  # read once: the merge bot may clear the mark at any time
+    if not head or row.get("head") != head:
+        return state
+    fixed = row.get("code") == DEV_FIXED
+    return "conflict" if state == ("red" if fixed else "green") else state
+
+
+def problem(out: Path, url: str, head: str) -> str:
+    """What to tell the session that merges dev into *url*, or "" when it isn't marked."""
+    row = load(out).get(url) or {}
+    if not head or row.get("head") != head:
+        return ""
+    return FIXED_PROBLEM if row.get("code") == DEV_FIXED else PROBLEM
 
 
 def due(out: Path, url: str, head: str) -> str:

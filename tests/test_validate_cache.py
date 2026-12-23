@@ -3,6 +3,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from auditor import validate_cache
 
 DAY = 86400
@@ -477,3 +479,91 @@ def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path
     cfg.rmdir()
     os.mkfifo(cfg)   # last: a read that waits for a writer would hang here
     assert refused()
+
+
+def test_mark_ready_leaves_no_partial_marker_or_temp_file_on_write_failure(tmp_path: Path, monkeypatch) -> None:
+    """When writing, fsyncing, or wrapping the descriptor fails, neither .ready nor the temp file is left behind."""
+    import pytest
+
+    entry = tmp_path / "proj-1"
+    entry.mkdir()
+    validate_cache.begin_build(entry)
+    real_fdopen = os.fdopen
+
+    class FailingWriter:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def write(self, _text: str) -> int:
+            self._fh.write("part")
+            self._fh.flush()
+            raise OSError("no space left on device")
+
+        def flush(self) -> None:
+            self._fh.flush()
+
+        def fileno(self) -> int:
+            return self._fh.fileno()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._fh.__exit__(*exc)
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", lambda fd, *a, **k: FailingWriter(real_fdopen(fd, *a, **k)))
+    with pytest.raises(OSError, match="no space left on device"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert not validate_cache.is_ready(entry)
+    assert (tmp_path / ".proj-1.building").exists()
+
+    def failing_fdopen(fd, *a, **k):
+        os.close(fd)
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", failing_fdopen)
+    with pytest.raises(OSError, match="fdopen failed"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert (tmp_path / ".proj-1.building").exists()
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", real_fdopen)
+
+    def failing_fsync(_fd: int) -> None:
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(validate_cache.os, "fsync", failing_fsync)
+    with pytest.raises(OSError, match="fsync failed"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert (tmp_path / ".proj-1.building").exists()
+
+    monkeypatch.undo()
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    (entry / ".ready").symlink_to(outside)
+    fsynced: list[int] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(validate_cache.os, "fsync", lambda fd: (fsynced.append(fd), real_fsync(fd)))
+    validate_cache.mark_ready(entry, "key-123")
+    assert fsynced
+    assert outside.read_text() == "kept"
+    assert (entry / ".ready").is_file() and not (entry / ".ready").is_symlink()
+    assert (entry / ".ready").read_text(encoding="utf-8") == "key-123"
+    assert [p.name for p in entry.iterdir()] == [".ready"]
+    assert not (tmp_path / ".proj-1.building").exists()
+    assert validate_cache.is_ready(entry)
+
+
+def test_a_non_utf8_pyvenv_cfg_is_an_oserror(tmp_path: Path) -> None:
+    """A malformed pyvenv.cfg is unreadable config, reported as OSError like a link or an oversized file.
+    UnicodeDecodeError is a ValueError, so it would escape a caller that only catches OSError."""
+    venv = tmp_path / "env"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_bytes(b"version = 3.12.4\n\xff")
+    with pytest.raises(OSError, match="not valid UTF-8"):
+        validate_cache.read_venv_config(venv)

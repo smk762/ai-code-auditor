@@ -304,6 +304,13 @@ def test_every_failure_is_an_alert_and_fails_sort_before_warns_then_by_kind(tmp_
         ("services:redis", "service", "warn")]
 
 
+def test_alert_sort_key_orders_severity_before_kind() -> None:
+    warn_watchdog = {"name": "watchdog", "kind": "watchdog", "level": "warn"}
+    crit_service = {"name": "services:redis", "kind": "service", "level": "critical"}
+    ordered = sorted([warn_watchdog, crit_service], key=alerts.alert_sort_key)
+    assert [a["kind"] for a in ordered] == ["service", "watchdog"]
+
+
 def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
     _report(tmp_path, watchdog.Check("services:x", "fail", "down"))
     got = alerts.open_alerts(tmp_path, now=datetime.now(UTC) + timedelta(hours=4))["alerts"]

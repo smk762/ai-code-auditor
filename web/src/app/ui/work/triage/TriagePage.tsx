@@ -2,14 +2,15 @@
 // The tasks worth a daytime session (GET /audit/work/triage, MCP triage_list), each picked up through the hand-off.
 import { useState } from "react";
 import { ChartCard } from "@/components/ChartCard";
+import { DataTable } from "@/components/DataTable";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Dot } from "@/components/marks";
 import { Pager } from "@/components/Pager";
 import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
-import { Empty, Grid, InfoTip, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Empty, Grid, InfoTip, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
-import { int, plural } from "@/lib/format";
+import { int, plural, severityLevel } from "@/lib/format";
 import { define, type Term } from "@/lib/glossary";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -62,6 +63,27 @@ function ByRepo({ repos }: { repos: Triage["repos"] }) {
 const REPORTED: Record<string, string> = {
   false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
 };
+/** A severity as a number, critical highest, so a heading sorts by how bad and not by the alphabet. */
+const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => unknown): Column<Task>[] => [
+  { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", sort: (t) => severityLevel(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
+  { key: "task", label: "Task", className: "title", value: (t) => [t.packs === 1 ? t.title : t.path, t.repo, t.why].filter(Boolean).join(" · "), render: (t) => (
+    <><TaskName task={t} />
+      <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>
+      {t.why && <div className="muted">{t.why}</div>}
+      {Object.entries(t.reported).map(([c, n]) => (
+        <div key={c} className="muted">An agent reported: {REPORTED[c] ?? c}{t.packs > 1 && ` (${plural(n, "pack")})`}</div>
+      ))}</>
+  ) },
+  { key: "kind", label: "Kind", className: "wide", info: <Defs rows={KIND_DEFS} />, value: (t) => NAME[t.kind] },
+  { key: "packs", label: "Packs", num: true, className: "packs", info: "How many open packs the task holds. For a task of several, the bar splits them by severity.",
+    render: (t) => <>{int(t.packs)}{t.packs > 1 && <StackBar parts={SEVERITY_PARTS} counts={t.by_severity} />}</> },
+  { key: "pick", label: "Pick up", className: "nowrap", sort: false, value: () => null, render: (t) => (
+    <button type="button" className="secondary" disabled={busy}
+      aria-label={`Hand over ${t.packs === 1 ? t.ids[0] : t.path}`}
+      onClick={() => { void handOff(t.ids, t.repo); window.scrollTo(0, 0); }}>
+      {t.packs > t.ids.length ? `Hand over the first ${int(t.ids.length)}` : "Hand over"}</button>
+  ) },
+];
 export const isKind = (k: string): k is Kind => KINDS.some(([key]) => key === k);
 
 export function TriagePage() {
@@ -104,33 +126,7 @@ export function TriagePage() {
         {!data ? <Waiting error={error} /> : !data.tasks.length ? (
           <Empty>Nothing to triage here. <a href={`/ui/work${f.repo ? `?repo=${encodeURIComponent(f.repo)}` : ""}`}>The pack list</a> has any smaller packs.</Empty>
         ) : (
-          <div className="table-wrap"><table className="rows">
-            <thead><tr>
-              <Th info="The severity of the task's most severe pack.">Severity</Th><Th>Task</Th>
-              <Th className="wide" info={<Defs rows={KIND_DEFS} />}>Kind</Th>
-              <Th num info="How many open packs the task holds. For a task of several, the bar splits them by severity.">Packs</Th>
-              <th aria-label="Pick up" />
-            </tr></thead>
-            <tbody>
-              {data.tasks.map((t) => (
-                <tr key={`${t.kind}:${t.ids[0]}`}>
-                  <td>{t.severity ? <Severity value={t.severity} /> : "—"}</td>
-                  <td className="title"><TaskName task={t} />
-                    <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>
-                    {t.why && <div className="muted">{t.why}</div>}
-                    {Object.entries(t.reported).map(([c, n]) => (
-                      <div key={c} className="muted">An agent reported: {REPORTED[c] ?? c}{t.packs > 1 && ` (${plural(n, "pack")})`}</div>
-                    ))}</td>
-                  <td className="wide">{NAME[t.kind]}</td>
-                  <td className="num packs">{int(t.packs)}{t.packs > 1 && <StackBar parts={SEVERITY_PARTS} counts={t.by_severity} />}</td>
-                  <td className="nowrap"><button type="button" className="secondary" disabled={hand.busy}
-                    aria-label={`Hand over ${t.packs === 1 ? t.ids[0] : t.path}`}
-                    onClick={() => { void handOff(t.ids, t.repo); window.scrollTo(0, 0); }}>
-                    {t.packs > t.ids.length ? `Hand over the first ${int(t.ids.length)}` : "Hand over"}</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
+          <DataTable tableClass="rows" label="Tasks" filter={false} columns={taskColumns(hand.busy, handOff)} rows={data.tasks} keyOf={(t) => `${t.kind}:${t.ids[0]}`} />
         )}
         {data && <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>

@@ -1,5 +1,6 @@
 "use client";
-import { Badge, Card, Empty, Grid, Kpi, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
+import { DataTable } from "@/components/DataTable";
+import { Badge, Card, Empty, Grid, Kpi, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import type { Column } from "@/lib/table";
@@ -32,6 +33,25 @@ function Scaled({ n, max, tone }: { n: number; max: number; tone?: "warn" }) {
     </span>
   );
 }
+
+/** The list on screen. `mostBehind` and `mostDropped` are the bars' scales: the largest in each column. */
+const listColumns = (mostBehind: number, mostDropped: number): Column<Repo>[] => [
+  { key: "repo", label: "Repo", className: "name", render: (r) => <a href={wikiUrl(r.repo, r.pages[0]?.slug ?? "overview")}>{r.repo}</a> },
+  { key: "pages", label: "Pages", info: "Each page of the repo's wiki. One marked stale could not be rebuilt last time, so its earlier version is shown.",
+    value: (r) => r.pages.map((p) => `${p.title}${p.stale ? " stale" : ""}`).join(" · "), sort: (r) => r.pages.length,
+    render: (r) => r.pages.map((p, i) => (
+      <span key={p.slug}>{i > 0 && " · "}<a href={wikiUrl(r.repo, p.slug)}>{p.title}</a>{p.stale && <> <Badge>stale</Badge></>}</span>
+    )) },
+  { key: "built_at", label: "Built", render: (r) => <span className="muted">{ago(r.built_at)}</span> },
+  { key: "source_sha", label: "Code", term: "wiki_behind", value: (r) => (r.source_sha ?? "").slice(0, 8), sort: (r) => (r.behind === null ? null : r.commits ?? 0), render: (r) => (
+    <>
+      <span className="mono">{(r.source_sha ?? "").slice(0, 8)}</span> <Fresh behind={r.behind} commits={r.commits} tip={r.tip_sha} />
+      {!!r.commits && <span className="bar behind" aria-hidden="true"><i className="warn" style={{ width: `${(r.commits / mostBehind) * 100}%` }} /></span>}
+    </>
+  ) },
+  { key: "citations", label: "Citations checked", num: true, term: "wiki_citation", render: (r) => int(r.citations) },
+  { key: "dropped_claims", label: "Claims dropped", num: true, term: "dropped_claim", render: (r) => <Scaled n={r.dropped_claims} max={mostDropped} tone="warn" /> },
+];
 
 function Results({ q, repo }: { q: string; repo: string }) {
   const { data, error } = useApi("/audit/wiki/search.json", { query: { q, repo } });
@@ -82,33 +102,7 @@ export function WikiHomePage() {
           {d && <StaleNote error={error} />}
           {!d ? <Waiting error={error} /> : !d.repos.length ? <Empty>No wiki built yet. Run <code>ai-audit wiki build --dry-run</code>.</Empty> : (
             <>
-              <div className="table-wrap"><table>
-                <thead><tr>
-                  <Th>Repo</Th>
-                  <Th info="Each page of the repo's wiki. One marked stale could not be rebuilt last time, so its earlier version is shown.">Pages</Th>
-                  <Th>Built</Th>
-                  <Th term="wiki_behind">Code</Th>
-                  <Th num term="wiki_citation">Citations checked</Th>
-                  <Th num term="dropped_claim">Claims dropped</Th>
-                </tr></thead>
-                <tbody>
-                  {d.repos.map((r) => (
-                    <tr key={r.repo}>
-                      <td className="name"><a href={wikiUrl(r.repo, r.pages[0]?.slug ?? "overview")}>{r.repo}</a></td>
-                      <td>{r.pages.map((p, i) => (
-                        <span key={p.slug}>{i > 0 && " · "}<a href={wikiUrl(r.repo, p.slug)}>{p.title}</a>{p.stale && <> <Badge>stale</Badge></>}</span>
-                      ))}</td>
-                      <td className="muted">{ago(r.built_at)}</td>
-                      <td>
-                        <span className="mono">{(r.source_sha ?? "").slice(0, 8)}</span> <Fresh behind={r.behind} commits={r.commits} tip={r.tip_sha} />
-                        {!!r.commits && <span className="bar behind" aria-hidden="true"><i className="warn" style={{ width: `${(r.commits / mostBehind) * 100}%` }} /></span>}
-                      </td>
-                      <td className="num">{int(r.citations)}</td>
-                      <td className="num"><Scaled n={r.dropped_claims} max={mostDropped} tone="warn" /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <DataTable label="Wikis" columns={listColumns(mostBehind, mostDropped)} rows={d.repos} keyOf={(r) => r.repo} />
               <div className="chart-foot">
                 <div>Bars compare the repos in this list with each other.</div>
                 <ViewData id="repos" title="Wikis by repo" columns={REPO} rows={d.repos} keyOf={(r) => r.repo} />

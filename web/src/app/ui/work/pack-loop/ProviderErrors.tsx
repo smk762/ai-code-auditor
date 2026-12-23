@@ -1,6 +1,7 @@
 "use client";
 import { Chart } from "@/components/Chart";
-import { Badge, Card, Empty, StaleNote, Th, Waiting } from "@/components/ui";
+import { DataTable } from "@/components/DataTable";
+import { Badge, Card, Empty, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
@@ -19,6 +20,17 @@ const PROVIDER: Column<Provider>[] = [
   { key: "errors", label: "Ended in an error", num: true },
   { key: "at_limit", label: "Stopped at a limit", num: true, term: "at_limit" },
   { key: "fine", label: "Ended normally", num: true, value: fine },
+];
+type Signature = Errors["signatures"][number];
+const SIGNATURE: Column<Signature>[] = [
+  { key: "label", label: "Provider", value: (s) => [s.label, ...s.models].join(", "), render: (s) => <>{s.label}<div className="ids">{s.models.join(", ")}</div></> },
+  { key: "text", label: "Error", term: "error_signature", className: "why" },
+  { key: "started", label: "When", info: "Before it started: the provider refused before the model was asked anything. During the session: the error came after work had begun.",
+    value: (s) => (s.started ? "during the session" : "before it started") },
+  { key: "sessions", label: "Sessions", num: true, render: (s) => int(s.sessions) },
+  { key: "nights", label: "Nights", num: true, info: "On how many nights the error was seen.", render: (s) => int(s.nights) },
+  { key: "first_seen", label: "First seen", render: (s) => <>{day(s.first_seen)}{s.new && <> <Badge title="First seen on the loop's latest night">new</Badge></>}</> },
+  { key: "last_seen", label: "Last seen", render: (s) => day(s.last_seen) },
 ];
 
 /** Each provider's sessions as one bar: how many ended in an error, how many stopped at a limit, and the rest. */
@@ -52,21 +64,9 @@ export function ProviderErrors() {
           <StaleNote error={error} />
           {!data.providers.length ? <Empty>No pack-loop session in the last {data.days} days.</Empty> : <Providers data={data} />}
           {!!data.signatures.length && (
-            <div className="table-wrap signatures"><table>
-              <thead><tr>
-                <Th>Provider</Th><Th term="error_signature">Error</Th>
-                <Th info="Before it started: the provider refused before the model was asked anything. During the session: the error came after work had begun.">When</Th>
-                <Th num>Sessions</Th><Th num info="On how many nights the error was seen.">Nights</Th><Th>First seen</Th><Th>Last seen</Th>
-              </tr></thead>
-              <tbody>{data.signatures.map((s) => (
-                <tr key={`${s.provider}:${s.started}:${s.text}`}>
-                  <td>{s.label}<div className="ids">{s.models.join(", ")}</div></td>
-                  <td className="why">{s.text}</td><td>{s.started ? "during the session" : "before it started"}</td>
-                  <td className="num">{int(s.sessions)}</td><td className="num">{int(s.nights)}</td>
-                  <td>{day(s.first_seen)}{s.new && <> <Badge title="First seen on the loop's latest night">new</Badge></>}</td><td>{day(s.last_seen)}</td>
-                </tr>
-              ))}</tbody>
-            </table></div>
+            <div className="signatures">
+              <DataTable label="Errors" columns={SIGNATURE} rows={data.signatures} keyOf={(s) => `${s.provider}:${s.started}:${s.text}`} />
+            </div>
           )}
           {data.total > data.signatures.length && <p className="hint">Showing the latest {int(data.signatures.length)} of {int(data.total)}.</p>}
         </>

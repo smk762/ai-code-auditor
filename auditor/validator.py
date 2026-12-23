@@ -1144,10 +1144,13 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
     ``validate.torch_cpu`` is off, or when a line names an index of its own.
 
     Only an exact pin: the version installed is then the one the project asked for, in its CPU build, and the
-    install that follows keeps it. A range, a URL, extras, a local version (``+cu124``), a marker that is false
-    for Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
-    torch takes its CPU build only when every torch package the project names does. What is returned is built
-    from the parsed name and version, never the line itself."""
+    install that follows keeps it. A range, a URL, a local version (``+cu124``), a marker that is false for
+    Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
+    torch takes its CPU build only when every torch package the project names does. Extras are not part of that
+    identity. ``torchaudio[opt]==2.9.1`` installs the same wheel as ``torchaudio==2.9.1``, so torchaudio is
+    returned in both; it is not returned when the torchaudio line itself is not one exact pin (a range, or two
+    versions of that name). The extra's dependencies are what the install that follows adds. What is returned
+    is built from the parsed name and version, never the line itself, so the brackets never reach the CPU step."""
     from packaging.requirements import InvalidRequirement, Requirement
 
     from auditor import limits
@@ -1171,7 +1174,8 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
         if not applies:
             continue
         specs = list(req.specifier)
-        exact = (not req.url and not req.extras and len(specs) == 1 and specs[0].operator == "=="
+        # an extra names dependencies, not another wheel: torchaudio[opt]==2.9.1 is torchaudio==2.9.1
+        exact = (not req.url and len(specs) == 1 and specs[0].operator == "=="
                  and _PLAIN_VERSION_RE.fullmatch(specs[0].version))
         pins.setdefault(name, set()).add(specs[0].version if exact else "")
     pinned = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
@@ -1306,7 +1310,8 @@ def has_untrusted_deps(
         return True
     patched_lines, sources = _dep_lines_and_sources(root_r, extra)
     if changed is not None:
-        if not changed:
+        # extra still forces the base comparison: an empty changed list is not "no new deps"
+        if not changed and not extra:
             return False
         dep_touched = False
         for f in changed:
@@ -1372,7 +1377,9 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     left as it is and not handed out either: the call returns an error, and a later one checks again.
 
     Where the project pins torch packages exactly and ``validate.torch_cpu`` is on, their CPU builds go in first
-    (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was."""
+    (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was. When a
+    companion from the usual index would not import beside that CPU torch, the env is built again without the CPU
+    step and stored under the key of that build, not the CPU one."""
     import fcntl
     import hashlib
     import sys
@@ -1490,18 +1497,51 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # import beside a CPU torch. The env is built again as it was before the CPU step existed.
                 logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
                                "builds instead", venv.name, ", ".join(cuda_built))
+                cpu_venv = venv
                 shutil.rmtree(venv)
-                # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
-                # cache). The second install, and the unconfined step that makes its venv, start from an empty one.
-                if not validate_cache.remove_scratch(scratch):
-                    raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
-                scratch.mkdir(mode=0o700)
-                if build_wire:
-                    build_wire.plant()
-                new_venv()
-                proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
-                         env=pip_env)
-            validate_cache.mark_ready(venv, key)
+                # That rebuild has no CPU step, so it is the env the same lines build with no torch-cpu line.
+                # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
+                validate_cache._building(cpu_venv).unlink(missing_ok=True)
+                key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
+                venv = cache_dir / f"{root.name or 'repo'}-{key}"
+                python = venv / "bin" / "python"
+                # cpu_pins is non-empty on this path, so this lock is not the one already held.
+                with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
+                    fcntl.flock(plain_lock, fcntl.LOCK_EX)
+                    starts = _interpreter_starts(python) if validate_cache.is_ready(venv) else False
+                    if starts:
+                        pass  # already the env these lines build without the CPU step
+                    elif starts is None:
+                        return None, (
+                            f"the cached test env {venv.name} could not be checked on this host just now, so it was "
+                            "neither used nor removed; try again")
+                    else:
+                        # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
+                        # cache). The second install, and the unconfined step that makes its venv, start from an
+                        # empty one.
+                        if not validate_cache.remove_scratch(scratch):
+                            raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
+                        scratch.mkdir(mode=0o700)
+                        if build_wire:
+                            build_wire.plant()
+                        validate_cache.begin_build(venv)
+                        shutil.rmtree(venv, ignore_errors=True)
+                        if os.path.lexists(venv):
+                            return None, (
+                                f"the test env {venv.name} left by an earlier build could not be removed, so no env "
+                                "was built over it; remove it by hand")
+                        new_venv()
+                        pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+                        install, why = netns.install_wrap(
+                            [*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
+                        if not install:
+                            shutil.rmtree(venv, ignore_errors=True)
+                            return None, why
+                        proc_run(install, check=True, capture_output=True, text=True,
+                                 timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
+                        validate_cache.mark_ready(venv, key)
+            else:
+                validate_cache.mark_ready(venv, key)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
@@ -1649,10 +1689,12 @@ def stub_version_files(root: Path) -> list[str]:
     scm = _table(tool.get("setuptools_scm"))
     wanted = [_table(hooks.get("vcs")).get("version-file"), scm.get("version_file"), scm.get("write_to")]
     written: list[str] = []
-    resolved_root = root.resolve()
     for rel in dict.fromkeys(w for w in wanted if isinstance(w, str) and w.endswith(".py")):
-        target = (root / rel).resolve()
-        if not target.is_relative_to(resolved_root) or target.exists():
+        try:
+            target = safe_join(root, rel, label="version stub")
+        except PathRefused:
+            continue
+        if target.exists():
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1761,7 +1803,9 @@ def pytest_counts(output: str) -> dict[str, Any]:
 def merge_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """One record for several runs. A run whose counts are unknown makes the whole record ``partial``."""
     known = [p for p in parts if p]
-    if not known:
+    # No runs at all is a true empty result. Runs that all lack a summary are unknown, not zero:
+    # returning {} here hid that, and a caller can read a missing record as zero passed/failed/skipped.
+    if not parts:
         return {}
     out: dict[str, Any] = {k: sum(p[k] for p in known)
                            for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "errors")}

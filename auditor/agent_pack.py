@@ -1092,8 +1092,13 @@ def list_packs(
     run_id: str = "",
     status: str = "",
     limit: int = 50,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """Filter INDEX entries. ``status`` may be comma-separated (e.g. ``open,claimed``)."""
+    """Filter INDEX entries. ``status`` may be comma-separated (e.g. ``open,claimed``).
+
+    ``offset`` skips that many matches before ``limit``, so a caller can page until a
+    short page. The listing itself never says it was cut short.
+    """
     entries = _index_entries(output_dir)
 
     repo_l = repo.lower().strip()
@@ -1105,6 +1110,8 @@ def list_packs(
     status_set = {s.strip().lower() for s in status.split(",") if s.strip()}
 
     out: list[dict[str, Any]] = []
+    skipped = 0
+    start = offset if offset > 0 else 0
     for entry in entries:
         if status_set and str(entry.get("status") or DEFAULT_PACK_STATUS).lower() not in status_set:
             continue
@@ -1130,6 +1137,9 @@ def list_packs(
             ).lower()
             if q_l not in hay:
                 continue
+        if skipped < start:
+            skipped += 1
+            continue
         out.append(entry)
         if len(out) >= max(1, limit):
             break

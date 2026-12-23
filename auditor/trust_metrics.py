@@ -1718,7 +1718,11 @@ def unit_metric(packs: list[PackView], events: list[dict[str, Any]], came_back: 
 
     by_id = {p.id: p for p in packs}
     last_event: dict[str, dict[str, Any]] = {}
-    for e in events:
+    # Latest resolution per pack by ``at``, not the last row in *events*. Callers do not pre-sort:
+    # ``resolution_events`` follows history order, and a store may group by pack or insert newest first.
+    # Untimed rows sort first so a timed one wins; equal stamps keep input order (stable sort).
+    untimed = datetime.min.replace(tzinfo=UTC)
+    for e in sorted(events, key=lambda e: _parse_ts(e.get("at")) or untimed):
         last_event[e["pack_id"]] = e
     units: dict[str, dict[str, Any]] = {}
 

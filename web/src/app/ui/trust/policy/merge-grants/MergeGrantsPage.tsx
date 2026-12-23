@@ -2,10 +2,11 @@
 import { type FormEvent, useState } from "react";
 import { CopyLine } from "@/components/Handoff";
 import { AppLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
 import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { agentLine, personLine } from "../../fmt";
-import { Code, Expires, List, Source, Table } from "../../parts";
+import { Code, Expires, List, Source } from "../../parts";
 import { useSection } from "../../sections";
 import { CommonInputs, LineForm, RevokeDialog, Said, useGrantForm, useWrite, type Write } from "../grants";
 
@@ -61,6 +62,26 @@ function AgentsLine() {
   );
 }
 
+const conditionColumns: Column<Policy["merge_route"]["conditions"][number]>[] = [
+  { key: "code", label: "Refusal code", term: "refusal_code", render: (r) => <Code>{r.code}</Code> },
+  { key: "rule", label: "Must hold" },
+  { key: "source", label: "Source", render: (r) => <Source>{r.source}</Source> },
+];
+
+const TIERS: string[] = ["LOW", "MEDIUM", "HIGH"];
+/** The live grants' columns. A grant with no ceiling covers every tier, so it sorts above HIGH. */
+const grantColumns = (busy: boolean, revoke: (id: string) => void): Column<Grants["grants"][number]>[] => [
+  { key: "agent", label: "Agent", value: (r) => `${r.agent} ${r.id}`, render: (r) => <><Code>{r.agent}</Code><div className="muted mono">{r.id}</div></> },
+  { key: "repos", label: "Repos", value: (r) => r.repos.join(", "), render: (r) => <List of={r.repos} /> },
+  { key: "tier_ceiling", label: "Tier up to", term: "tier_up_to", value: (r) => r.tier_ceiling || "any", sort: (r) => (r.tier_ceiling ? TIERS.indexOf(r.tier_ceiling) : TIERS.length),
+    render: (r) => <Code>{r.tier_ceiling || "any"}</Code> },
+  { key: "reason", label: "Reason", render: (r) => <div className="long">{r.reason}</div> },
+  { key: "by", label: "By" },
+  { key: "expires", label: "Expires", render: (r) => <span className="nowrap"><Expires iso={r.expires} /></span> },
+  { key: "revoke", label: "", sort: false, value: () => null,
+    render: (r) => <button type="button" className="secondary" disabled={busy} aria-label={`Revoke ${r.id}`} onClick={() => revoke(r.id)}>Revoke</button> },
+];
+
 function Conditions({ of: m, error }: { of: Policy["merge_route"]; error: string }) {
   const c = m.credential;
   return (
@@ -70,8 +91,7 @@ function Conditions({ of: m, error }: { of: Policy["merge_route"]; error: string
         Merge identity <Code>{c.setting}</Code>: {c.set ? c.text : <strong>{c.text}</strong>}{c.problem && `: ${c.problem}`}.
         {c.identity && <> Merges as <Code>{c.identity}</Code>.</>} <span className="muted">{c.rule}</span>
       </p>
-      <Table id="merge-conditions" heads={[{ label: "Refusal code", term: "refusal_code" }, "Must hold", "Source"]} rows={m.conditions} keyOf={(r) => r.code} empty="none"
-        cells={(r) => [<Code key="">{r.code}</Code>, r.rule, <Source key="">{r.source}</Source>]} />
+      <DataTable id="merge-conditions" label="Merge conditions" columns={conditionColumns} rows={m.conditions} keyOf={(r) => r.code} />
     </Card>
   );
 }
@@ -91,10 +111,7 @@ export function MergeGrantsPage() {
         <Card title="Live grants" term="merge_grant" hint={p && <>{p.merge_grants.rule} <Source>{p.merge_grants.source}</Source></>}>
           {g && <StaleNote error={grants.error} />}
           {!g ? <Waiting error={grants.error} /> : (
-            <Table id="grants" heads={["Agent", "Repos", { label: "Tier up to", term: "tier_up_to" }, "Reason", "By", "Expires", ""]} rows={g.grants} keyOf={(r) => r.id} empty="no live grant" cells={(r) => [
-              <><Code>{r.agent}</Code><div className="muted mono">{r.id}</div></>, <List key="" of={r.repos} />, <Code key="">{r.tier_ceiling || "any"}</Code>,
-              <div key="" className="long">{r.reason}</div>, r.by, <span key="" className="nowrap"><Expires iso={r.expires} /></span>,
-              <button key="" type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button>]} />
+            <DataTable id="grants" label="Merge grants" columns={grantColumns(write.busy, setRevoking)} rows={g.grants} keyOf={(r) => r.id} empty="no live grant" />
           )}
           <p className="hint" id="merge-who">
             A grant merges nothing by itself: it lets the merge route say yes when the agent asks, with its own agent token (MCP <Code>merge_pr</Code>, or the
