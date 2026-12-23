@@ -75,7 +75,8 @@ def test_parse_dependencies_reads_a_whole_list_and_bold_text():
 def test_parse_dependencies_reads_any_description_in_linear_time():
     gap = " " * 60_000
     started = time.perf_counter()
-    for body in (f"Depends on:{gap}x", f"Depends on{gap}x", f"**Depends on:**{gap}x", f"Depends on #12{gap}x", f"Depends on #12,{gap}x"):
+    for body in (f"Depends on:{gap}x", f"Depends on{gap}x", f"**Depends on:**{gap}x", f"Depends on #12{gap}x", f"Depends on #12,{gap}x",
+                 "Depends on #1" + ",requires-#2" * 5_000):
         parse_dependencies(body, owner="o", repo="r")
     assert time.perf_counter() - started < 5
 

@@ -38,6 +38,7 @@ def parse_dependencies(body: str, *, owner: str, repo: str) -> list[dict[str, An
     """Return ``[{"slug": "owner/repo", "number": N, "verb": …}]`` named as prerequisites."""
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
+    walked: set[int] = set()  # where the refs read so far ended: the rest of a list is walked once
     for m in _DEP_RE.finditer(body or ""):
         verb = "stacked" if m.group("verb").lower().startswith("stacked") else "depends"
         ref: re.Match[str] | None = m
@@ -47,7 +48,9 @@ def parse_dependencies(body: str, *, owner: str, repo: str) -> list[dict[str, An
             if key not in seen:
                 seen.add(key)
                 out.append({"slug": slug, "number": int(n), "verb": verb})
-            ref = _MORE_RE.match(body, ref.end())
+            end = ref.end()
+            ref = None if end in walked else _MORE_RE.match(body, end)
+            walked.add(end)
     return out
 
 
