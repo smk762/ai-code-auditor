@@ -220,7 +220,7 @@ def test_a_task_our_own_budget_stopped_waits_for_its_own_model(monkeypatch: pyte
     from auditor.spend_ledger import BudgetExceeded
 
     first, = _weeks(monkeypatch, tmp_path, [*"abcdef"], 1)
-    short = first["deals"][0]["first"]
+    short, = set(MIX) - {d["first"] for d in first["deals"]}  # the one model still to have a turn: it is dealt one next
     normal = hunter_loop.run_tool_loop
 
     def refused(*a: Any, **kw: Any) -> Any:
@@ -242,9 +242,10 @@ def test_a_task_our_own_budget_stopped_waits_for_its_own_model(monkeypatch: pyte
     for d in held:
         now, = [x for x in after["deals"] if x["repo"] == d["repo"]]
         assert (now["model"], now["again"]) == (short, True) and "deferred" not in now
-    turns = weekly_hunt._turns(tmp_path / "out", "finders")
-    assert sum(turns.values()) == 18 - len(held)  # a turn that waited counts once
-    assert weekly_hunt._waiting(tmp_path / "out", "finders") == {}
+    last = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    assert not any("again" in d for d in last["deals"])  # it waits no more
+    turns = [sum(d["first"] == m for w in (first, week, after, last) for d in w["deals"] if "again" not in d) for m in MIX]
+    assert sum(turns) == 23 and max(turns) - min(turns) <= 1, turns  # a turn that waited counts once
 
 
 def test_a_taker_over_our_budget_passes_the_task_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
