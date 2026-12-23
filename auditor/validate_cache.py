@@ -132,7 +132,8 @@ def is_ready(entry: Path) -> bool:
 
 
 def read_venv_config(venv: Path) -> str:
-    """*venv*'s ``pyvenv.cfg``. ``OSError`` for a link, anything but a regular file, or more than 64 KiB."""
+    """*venv*'s ``pyvenv.cfg``. ``OSError`` for a link, anything but a regular file, more than 64 KiB, or
+    bytes that are not UTF-8."""
     fd = os.open(venv / "pyvenv.cfg", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)  # here: fdopen refuses a directory and leaves its descriptor open
@@ -141,7 +142,12 @@ def read_venv_config(venv: Path) -> str:
         data = fh.read(65537)
     if len(data) > 65536:
         raise OSError("pyvenv.cfg is too large")
-    return data.decode("utf-8")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # UnicodeDecodeError is a ValueError, not an OSError: callers that treat an unreadable config as
+        # absent catch OSError, so a non-UTF-8 pyvenv.cfg must not escape as its own type.
+        raise OSError("pyvenv.cfg is not valid UTF-8") from exc
 
 
 def touch(entry: Path) -> bool:
