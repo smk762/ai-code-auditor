@@ -145,6 +145,34 @@ class SavedPairLabel(Shape):
 
 
 # ── harm ──
+class HarmPack(Shape):
+    id: str
+    title: str
+    came_back: str  # "" or how: ``regressed``, ...
+    later: str  # the pack that reported it coming back
+    later_in_commit: bool  # the later commit works that pack
+
+
+class HarmLaterPack(Shape):
+    id: str
+    title: str
+
+
+class HarmContext(Shape):
+    """``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
+    can't be read."""
+
+    pr_title: str
+    named: str
+    message: str
+    packs: list[HarmPack]
+    later_packs: list[HarmLaterPack]
+    shared_files: list[str]
+    pr_files: int
+    later_files: int
+    pr_diff: str
+
+
 class HarmCandidate(Shape):
     id: str
     pr: str | None
@@ -162,7 +190,8 @@ class HarmCandidate(Shape):
     note: str | None
     by: str | None
     labelled_at: str | None
-    diff: str | None = None  # left out past the first 50 (``harm_labels.DIFF_ITEMS``)
+    diff: str | None = None  # left out past the first 50 (``harm_labels.DIFF_ITEMS``), as is the context
+    context: HarmContext | None = None
 
 
 class HarmQueue(Shape):
