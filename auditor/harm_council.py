@@ -334,7 +334,7 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
     for c in harm_labels.candidates(output_dir):
         if only and c["id"] != only:
             continue
-        ctx = harm_context.context(c, _out(output_dir), mirrors=mirrors)
+        ctx = harm_context.context(c, _out(output_dir), mirrors=mirrors, unread_as_none=True)
         who = seats(c, _message(ctx), claimed=claimed.get(str(c.get("pr") or ""), ()))
         todo = [m for m in who["seats"] if m not in answers.get(c["id"], {})]
         if not todo:
@@ -352,9 +352,10 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
 
 def unreadable(context: dict[str, Any]) -> str:
     """Which diff of a candidate could not be read, or "". A member asked without both would answer from the commit
-    messages alone, and a seat that has answered is never asked again."""
+    messages alone, and a seat that has answered is never asked again. ``0`` means the diff was read and empty;
+    missing or ``None`` means it could not be read."""
     missing = [name for name, key in (("the pull request's diff", "pr_files"), ("the later commit's diff", "later_files"))
-               if not context.get(key)]
+               if key not in context or context[key] is None]
     return " and ".join(missing)
 
 

@@ -165,7 +165,7 @@ def test_a_candidate_whose_diffs_cant_be_read_is_not_asked_until_they_can(out: P
         asked.append(model)
         return _reply("harmful"), 0.01
 
-    gone = {**CTX, "pr_files": 0, "pr_diff": untrusted.block("")}
+    gone = {**CTX, "pr_files": None, "pr_diff": untrusted.block("")}
     monkeypatch.setattr(harm_context, "context", lambda c, o, **kw: dict(gone if c["id"] == A else CTX))
     rows = {r["id"]: r for r in harm_council.plan(out)}
     assert rows[A]["unread"] == "the pull request's diff" and not rows[A]["todo"] and not rows[A]["usd"]
@@ -192,6 +192,59 @@ def test_a_refused_budget_ends_the_run_and_a_profile_refuses_it(out: Path, monke
     monkeypatch.setattr(profile, "refuse", lambda what: (_ for _ in ()).throw(profile.ProfileRefused(what)))
     with pytest.raises(profile.ProfileRefused):
         harm_council.run(out, asker=broke)
+
+
+def test_an_empty_but_readable_diff_is_not_reported_as_unreadable(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    repo, out = tmp_path / "demo", tmp_path / "out"
+    repo.mkdir()
+    out.mkdir()
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com", "TZ": "UTC", "HOME": str(repo), "PATH": "/usr/bin:/bin"}
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+                              env=env).stdout.strip()
+
+    git("init", "-q", "-b", "dev")
+    (repo / "a.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    git("checkout", "-q", "-b", "empty-pr")
+    git("commit", "-q", "--allow-empty", "-m", "empty pr")
+    git("checkout", "-q", "dev")
+    git("merge", "-q", "--no-ff", "-m", "Merge pull request #7 from o/empty-pr", "empty-pr")
+    merge_sha = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "fix: follow up on #7")
+    empty_sha = git("rev-parse", "HEAD")
+
+    pr_empty = "https://github.com/o/demo/pull/7"
+    pr_missing = "https://github.com/o/demo/pull/8"
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [
+        {"url": pr_empty, "slug": "o/demo", "number": 7, "title": "empty pr", "merge_sha": merge_sha},
+        {"url": pr_missing, "slug": "o/demo", "number": 8, "title": "missing merge", "merge_sha": "e" * 40}]}))
+    (out / "trust.json").write_text(json.dumps({"by_unit": {"u": {
+        "agent": "claude-code:claude-opus-5.5", "tier": "LOW", "prs": [
+            {"url": pr_empty, "repo": "demo", "number": 7, "merged_at": "2026-11-20T00:00:00+00:00",
+             "attribution": "verified",
+             "fix_commits": [
+                 {"sha": empty_sha, "at": "2026-11-22T00:00:00+00:00", "subject": "fix: follow up on #7"},
+                 {"sha": "f" * 40, "at": "2026-11-22T00:00:00+00:00", "subject": "fix: missing commit"}]},
+            {"url": pr_missing, "repo": "demo", "number": 8, "merged_at": "2026-11-20T00:00:00+00:00",
+             "attribution": "verified",
+             "fix_commits": [
+                 {"sha": empty_sha, "at": "2026-11-22T00:00:00+00:00", "subject": "fix: follow up on #8"}]}]}}}))
+    monkeypatch.setattr(harm_council, "pool", lambda: list(POOL))
+    monkeypatch.setattr("auditor.model_scope.refusal", lambda repo, model, **kw: None)
+
+    rows = {r["id"]: r for r in harm_council.plan(out, mirrors={"demo": repo})}
+    empty_id = f"{pr_empty}@{empty_sha}"
+    assert rows[empty_id]["unread"] == "" and len(rows[empty_id]["todo"]) == harm_council.SEATS
+    assert rows[f"{pr_empty}@{'f' * 40}"]["unread"] == "the later commit's diff"
+    assert rows[f"{pr_empty}@{'f' * 40}"]["todo"] == []
+    assert rows[f"{pr_missing}@{empty_sha}"]["unread"] == "the pull request's diff"
+    assert rows[f"{pr_missing}@{empty_sha}"]["todo"] == []
 
 
 def _answers(out: Path, cid: str, labels: dict[str, str], version: str = harm_council.PROMPT_VERSION) -> None:
