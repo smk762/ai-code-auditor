@@ -178,6 +178,22 @@ def test_collecting_a_shared_message_with_no_id_does_not_insert_it_again(
     assert host.sql("SELECT message, session, side, day FROM shared_message") == [(None, A, "main", "2026-12-22")]
 
 
+def test_collecting_twice_is_unchanged_when_the_store_returns_rows(
+        host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``session-usage collect`` must not rewrite a row that did not change when fetchone() is a sqlite3.Row."""
+    real = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real(*args, **kwargs)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    host.write(A, said("m1", o=10))
+    assert host.collect()["rows"] == {"added": 1}
+    assert host.collect()["rows"] == {"unchanged": 1}
+
+
 def test_collecting_twice_changes_nothing(host: Host) -> None:
     host.write(A, said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7\n"))
     host.collect()
