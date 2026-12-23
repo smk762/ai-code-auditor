@@ -24,9 +24,10 @@ _REF = (
 # "PR #12", and "PR#12" / "issue#7" with no space, which would otherwise read as a repo named "PR" or "issue".
 _PREFIX = r"(?:(?:PR|pull request|issue)s?(?:\s+|(?=#)))?"
 # A bare "after" is not a dependency ("regression introduced after #120"): only "merge/land after".
+# One \s* per gap, never two with only optional text between them: the match has to stay linear.
 _DEP_RE = re.compile(
     r"(?<![\w-])(?P<verb>stacked on(?: top of)?|depends on|blocked (?:by|on)|requires|waiting (?:for|on)"
-    r"|(?:merge|land)s? after)(?:\*{0,2}\s*[:\-–—]\s*\*{0,2}\s*|\*{0,2}\s+)" + _PREFIX + r"[\[`(*]*" + _REF,
+    r"|(?:merge|land)s? after)(?:\*{0,2}\s*[:\-–—]\s*(?:\*{1,2}\s*)?|\*{0,2}\s+)" + _PREFIX + r"[\[`(*]*" + _REF,
     re.I,
 )
 # The rest of a list: "#12, #13 and #14" names three.

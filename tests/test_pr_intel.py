@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -69,6 +70,14 @@ def test_parse_dependencies_reads_a_whole_list_and_bold_text():
     assert numbers("**Waiting for:** #12") == numbers("**Waiting for**: #12") == numbers("Waiting for **#12**") == [12]
     assert numbers("> **Draft — waiting on:** #12 to merge") == [12]
     assert numbers("Depends on #12 and closes #13. See #14, #15.") == [12]
+
+
+def test_parse_dependencies_reads_any_description_in_linear_time():
+    gap = " " * 60_000
+    started = time.perf_counter()
+    for body in (f"Depends on:{gap}x", f"Depends on{gap}x", f"**Depends on:**{gap}x", f"Depends on #12{gap}x", f"Depends on #12,{gap}x"):
+        parse_dependencies(body, owner="o", repo="r")
+    assert time.perf_counter() - started < 5
 
 
 def test_parse_dependencies_ignores_mentions():
