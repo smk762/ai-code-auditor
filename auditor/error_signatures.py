@@ -126,8 +126,14 @@ def ended_in(row: dict[str, Any]) -> tuple[str, str]:
     subtype = str(row.get("subtype") or "") or (f"error_{ended.group(1)}" if ended else "")
     if row.get("limited") or subtype in AT_LIMIT:
         return "limit", ""
-    error = _BOX_NOTE.sub("", error)
+    error = without_box_note(error)
     return ("error", error) if error or row.get("is_error") else ("ok", "")
+
+
+def without_box_note(error: str) -> str:
+    """*error* without the loop's note of where it kept the session's box: the note says where the work is, not
+    that the session failed."""
+    return _BOX_NOTE.sub("", error)
 
 
 def _shape(trace: Iterable[Any]) -> str:

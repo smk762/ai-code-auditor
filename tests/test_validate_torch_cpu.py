@@ -179,6 +179,33 @@ def test_a_version_with_no_cpu_build_gets_the_usual_install(tmp_path, cpu_on, co
     assert "no CPU build" in caplog.text
 
 
+def test_a_cuda_companion_rebuild_is_stored_under_the_key_it_was_built_from(tmp_path, cpu_on, confined, monkeypatch,
+                                                                            set_limits):
+    """The fallback rebuilds with the default torch builds. That env is the one the same lines name with no
+    torch-cpu line: marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key."""
+    cpu_dirs: list[Path] = []
+
+    def fake_run(cmd, **kw):
+        if "-r" in cmd and not cpu_dirs:
+            site = next((tmp_path / "cache").glob("vision-*/lib/python*/site-packages"))
+            cpu_dirs.append(site.parents[2])  # site-packages / pythonX.Y / lib / venv
+            (site / "torchvision-0.24.1.dist-info").mkdir()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    root = _project(tmp_path / "vision", "torch==2.9.1", "timm==1.0.22")
+    cache = tmp_path / "cache"
+    python, err = validator.ensure_test_venv(root, cache)
+    assert err == "" and python is not None
+    env = python.parent.parent
+    # the directory the CPU step started in is not the one handed out, and it is not ready
+    assert cpu_dirs and env != cpu_dirs[0] and not (cpu_dirs[0] / ".ready").exists()
+    assert (env / ".ready").read_text() == env.name.removeprefix(f"{root.name}-")
+    set_limits({"validate.torch_cpu": False})
+    again, err = validator.ensure_test_venv(root, cache)
+    assert err == "" and again == python  # the key with no torch-cpu line finds this env
+
+
 def test_a_torch_package_another_dependency_brings_gets_the_env_built_the_usual_way(tmp_path, cpu_on, confined,
                                                                                        monkeypatch, caplog):
     """The project pins torch and names no torchvision, but a package it needs does. PyPI's torchvision doesn't

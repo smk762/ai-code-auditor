@@ -291,7 +291,7 @@ def gain_of(change: dict[str, Any], last: dict[str, Any] | None, spend: dict[str
         gain = -effect if change.get("better") == "down" else effect
     if (last and last.get("verdict") not in (None, "insufficient") and spend.get("usd") is not None
             # a gain within the observation's margin is chance, so it has no price
-            and gain is not None and gain > (last.get("margin") or 0)):
+            and gain is not None and gain > 0 and gain > (last.get("margin") or 0)):
         per_unit = round(spend["usd"] / gain, 4)
     return {"observed_effect": effect, "gain": gain, "usd_per_unit": per_unit}
 

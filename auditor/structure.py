@@ -589,8 +589,10 @@ _TEST_LIBS = frozenset({"pytest", "unittest", "hypothesis", "doctest"})
 
 def _may_hold_tests(text: str) -> bool:
     """Whether a test runner could collect anything from *text*, or a test file is likely to load it as a helper:
-    a function or class at any depth, an import or a module or class attribute whose name starts with ``test``, a
-    test library, a star import, or names made through ``globals()``. Text that doesn't parse may hold anything."""
+    a function or class at any depth, an import or a module or class attribute whose name starts with ``test``
+    (assigned, set on another object, or captured by a ``case``), a test library, a star import, or names made through
+    ``globals()``. Not the name of an ``except ... as``: it is unbound again when its handler ends. Text that doesn't
+    parse may hold anything."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -606,6 +608,13 @@ def _may_hold_tests(text: str) -> bool:
         elif isinstance(n, ast.Name):
             # what a function assigns or imports for itself (``tests = 3``) is nothing a runner sees
             names = ["test"] if n.id == "globals" else [n.id] if isinstance(n.ctx, ast.Store) and not local else []
+        elif isinstance(n, ast.Attribute):
+            # ``Helpers.test_x = ...`` at module or class level makes an attribute a test file can load
+            names = [n.attr] if isinstance(n.ctx, ast.Store) and not local else []
+        elif isinstance(n, (ast.MatchAs, ast.MatchStar)):
+            names = [n.name] if n.name and not local else []  # ``case test_x:`` binds the name like an assignment
+        elif isinstance(n, ast.MatchMapping):
+            names = [n.rest] if n.rest and not local else []
         elif isinstance(n, ast.Global):
             names = n.names
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
