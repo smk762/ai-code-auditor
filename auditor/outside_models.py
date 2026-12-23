@@ -394,11 +394,12 @@ def _xai_turn(model: str, effort: str, messages: list[dict[str, Any]], *, lane: 
 
 
 def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
-               readable: Callable[[str], bool], post: Callable[..., Any] | None = None) -> XaiReview:
+               readable: Callable[[str], bool], post: Callable[..., Any] | None = None,
+               ask_again: str = ASK_AGAIN) -> XaiReview:
     """One review by an xAI model. A reply that isn't *readable* and wasn't cut off by length is asked for once more
-    (:data:`ASK_AGAIN`). Each call is charged under *review_key*, so a unit's cost adds up. Raises only for the first
-    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply, and why
-    (``no_second``)."""
+    (*ask_again*, which names the shape the prompt asked for). Each call is charged under *review_key*, so a unit's
+    cost adds up. Raises only for the first call: from then on the unit was sent and paid for, so a second one that
+    fails leaves the first reply, and why (``no_second``)."""
     model_scope.check(repo, model)
     messages = [{"role": "user", "content": prompt}]
 
@@ -408,7 +409,7 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
     text, usd, ended = turn()
     if ended == "length" or readable(text):
         return XaiReview(text, usd)
-    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ASK_AGAIN}]
+    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ask_again}]
     try:
         again, more, _ = turn()
     except Exception as exc:

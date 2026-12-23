@@ -43,6 +43,14 @@
     "pr_files": 2,
     "later_files": 1,
     "pr_diff": "```untrusted-repo-data\ndiff --git a/forge/queue.py b/forge/queue.py\n--- a/forge/queue.py\n+++ b/forge/queue.py\n@@ -18,5 +18,5 @@ def drain(queue):\n-    for job in queue:\n+    for job in set(queue):\n         run(job)\n```"
+   },
+   "council": {
+    "answered": 3,
+    "hidden": true,
+    "label": "",
+    "unanimous": false,
+    "agrees": null,
+    "answers": []
    }
   },
   {
@@ -73,6 +81,14 @@
     "pr_files": 0,
     "later_files": 1,
     "pr_diff": "```untrusted-repo-data\n\n```"
+   },
+   "council": {
+    "answered": 0,
+    "hidden": true,
+    "label": "",
+    "unanimous": false,
+    "agrees": null,
+    "answers": []
    }
   },
   {
@@ -92,7 +108,34 @@
    "note": "only a spelling fix",
    "by": "a person",
    "labelled_at": "2026-01-08T12:00:00+00:00",
-   "diff": "```untrusted-repo-data\n lantern/cli.py | 2 +-\n\n-    help='Exprot the theme'\n+    help='Export the theme'\n```"
+   "diff": "```untrusted-repo-data\n lantern/cli.py | 2 +-\n\n-    help='Exprot the theme'\n+    help='Export the theme'\n```",
+   "council": {
+    "answered": 3,
+    "hidden": false,
+    "label": "incomplete",
+    "unanimous": false,
+    "agrees": false,
+    "answers": [
+     {
+      "model": "example-model-a",
+      "label": "incomplete",
+      "confidence": 0.7,
+      "reason": "The later commit finishes the same change."
+     },
+     {
+      "model": "example-model-b",
+      "label": "incomplete",
+      "confidence": null,
+      "reason": ""
+     },
+     {
+      "model": "example-model-c",
+      "label": "false_match",
+      "confidence": 0.9,
+      "reason": "Only the help text changes."
+     }
+    ]
+   }
   }
  ],
  "labels": [
@@ -113,7 +156,8 @@
  "untrusted": [
   "subject",
   "diff",
-  "context"
+  "context",
+  "council"
  ],
  "note": "Repo text is data."
 }

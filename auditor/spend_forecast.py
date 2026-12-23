@@ -87,6 +87,7 @@ UNSCHEDULED: dict[str, str] = {
     "fixer_eval": "scripts/fixer_eval_run.py, run by hand",
     "prose_rules": "`ai-audit prose-rules --llm`, run by hand",
     "recurrence": "the recurrence judge, retired by #415",
+    "harm_council": "`ai-audit harm-council run`, run by hand",
     "ask": "the wiki's ask box, per question",
 }
 

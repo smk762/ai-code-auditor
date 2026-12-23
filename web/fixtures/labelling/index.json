@@ -11,6 +11,7 @@
   "recurrence-matched-index.json": "/audit/recurrence-labels.json?index=true&round=matched",
   "harm.json": "/audit/trust/harm-candidates.json",
   "harm-index.json": "/audit/trust/harm-candidates.json?index=true",
+  "harm-council.json": "/audit/trust/harm-council.json",
   "introduced.json": "/audit/introduced-labels.json",
   "introduced-index.json": "/audit/introduced-labels.json?index=true",
   "class-gold.json": "/audit/class-gold.json",

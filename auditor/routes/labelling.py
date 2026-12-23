@@ -15,7 +15,8 @@ from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.labelling import (
-    ClassReview, GoldQueue, HarmQueue, IntroducedQueue, OutcomeQueue, PairQueue, Queues, RelabelQueue, ReproQueue)
+    ClassReview, GoldQueue, HarmCouncilScore, HarmQueue, IntroducedQueue, OutcomeQueue, PairQueue, Queues, RelabelQueue,
+    ReproQueue)
 from auditor.routes import UI_TAG, output_dir
 
 logger = logging.getLogger(__name__)
@@ -197,24 +198,37 @@ def get_harm_candidates_json(all: bool = Query(False), index: bool = INDEX,
     needs to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and
     diff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The
     subject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and
-    labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not."""
-    from auditor import harm_context, harm_labels, untrusted
+    labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not. ``council`` is the harm council's
+    suggestion (``auditor/harm_council.py``): a count while the candidate has no label, the answers once it has."""
+    from auditor import harm_context, harm_council, harm_labels, untrusted
 
     every = harm_labels.candidates(out_dir)
     items = [c for c in every if all or not c["label"]]
     got: dict[str, Any] = {"labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
                            "pending": sum(1 for c in items if not c["label"]),
-                           "untrusted": ["subject", "diff", "context"], "note": untrusted.NOTE}
+                           "untrusted": ["subject", "diff", "context", "council"], "note": untrusted.NOTE}
     if index:
         return JSONResponse({**got, "items": [], "index": [_signed(c) for c in items]})
     if one:
         items = [c for c in every if c["id"] == one]
         if not items:
             raise HTTPException(status_code=404, detail="That candidate is not in the trust report any more.")
+    answers_, first = harm_council.load(out_dir), harm_council.first_labels(out_dir)
     for c in items[:harm_labels.DIFF_ITEMS]:
         c["context"] = harm_context.context(c, out_dir)
         c["diff"] = c["context"].pop("diff")
+        c["council"] = harm_council.shown(c, answers_, first)
     return JSONResponse({"items": items, **got})
+
+
+@router.get("/audit/trust/harm-council.json", responses=answers(HarmCouncilScore))
+def get_harm_council_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """The harm council (``auditor/harm_council.py``) against the person's first labels: each member and the council,
+    with the harmful candidates it missed and the harm it called wrongly apart. Counts only: no answer for a
+    candidate a person hasn't labelled is in it."""
+    from auditor import harm_council
+
+    return JSONResponse(harm_council.score(out_dir))
 
 
 @router.get("/audit/introduced-labels.json", responses=answers(IntroducedQueue))

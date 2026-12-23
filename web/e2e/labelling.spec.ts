@@ -352,6 +352,8 @@ test("a desk shows how far the labels are toward what is needed, and explains it
 test("harm: waiting ones first, labelled ones on request, and a PR link only when it is https", async ({ page }) => {
   await page.goto("/ui/harm-labels");
   await expect(item(page).getByRole("link", { name: "PR #3" })).toHaveAttribute("href", "https://github.com/example/forge/pull/3");
+  await expect(item(page)).toContainText("3 models have answered. What they said shows here once you have labelled it");
+  await expect(item(page)).not.toContainText("The council said");
   // what the label turns on: the PR's own change, why the commit was matched, and what came back
   await expect(item(page)).toContainText("queue: drain each job once");
   await expect(item(page).getByLabel("Where the commit names the PR")).toContainText("after #3");
@@ -369,6 +371,9 @@ test("harm: waiting ones first, labelled ones on request, and a PR link only whe
   await expect(page.getByLabel("Only items waiting for a label")).not.toBeChecked();
   await page.keyboard.press("ArrowRight");
   await expect(answer(page)).toContainText("Labelled false match by a person");
+  // the council shows only on an item a person has labelled, with whether it matched the first label
+  await expect(item(page)).toContainText("The council said incomplete: your first label did not.");
+  await expect(item(page)).toContainText("example-model-c false match (90% sure) Only the help text changes.");
 });
 
 test("a skipped item is not counted as still needing a label", async ({ page, api }) => {

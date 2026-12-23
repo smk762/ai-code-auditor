@@ -38,6 +38,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
 | `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
+| `ai-audit harm-council` | Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and the agreement is counted (run --dry-run prices it) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | Re-validate open PRs labelled needs-evidence for a reason a re-run can clear (test-env-error, test-timeout, evidence-stale); marks a proven one ready, hands a failing one to a person |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
