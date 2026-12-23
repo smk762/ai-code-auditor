@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -192,7 +193,11 @@ def parse(text: str) -> dict[str, Any] | None:
             continue
         if isinstance(got, dict) and got.get("label") in harm_labels.LABELS:
             raw = got.get("confidence")
-            conf = min(1.0, max(0.0, float(raw))) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+            conf = None
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                f_raw = float(raw)
+                if math.isfinite(f_raw):
+                    conf = min(1.0, max(0.0, f_raw))
             return {"label": got["label"], "confidence": conf, "reason": str(got.get("reason") or "")[:REASON_LIMIT]}
     return None
 
