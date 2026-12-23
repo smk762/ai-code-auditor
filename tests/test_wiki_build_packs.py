@@ -238,3 +238,18 @@ def test_write_repo_refuses_repo_name_escaping_wiki_dir(ecosystem: Path) -> None
         build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=FakeClient(), poll_s=0),
                         pages={"svc": {"overview"}})
     assert not (outside / "overview.md").exists()
+
+
+def test_build_refuses_symlinked_raw_repo_dir_outside_wiki_root(ecosystem: Path) -> None:
+    from argus_cortex.fs import PathRefused
+
+    outside = ecosystem / "outside_raw"
+    outside.mkdir(parents=True)
+    raw_root = ecosystem / "wiki" / "_raw"
+    raw_root.mkdir(parents=True)
+    (raw_root / "svc").symlink_to(outside)
+
+    runner = Runner(ecosystem, client=FakeClient(), poll_s=0)
+    with pytest.raises(PathRefused):
+        build_mod.build(["svc"], ecosystem, runner=runner)
+    assert list(outside.iterdir()) == []

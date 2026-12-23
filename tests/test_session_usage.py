@@ -548,11 +548,16 @@ def test_the_watchdog_fails_when_the_last_full_collection_is_old(host: Host, mon
     assert host.health(NOW + timedelta(days=su.STALE_DAYS))["status"] == "ok"
     old = host.health(NOW + timedelta(days=su.STALE_DAYS, minutes=1))
     assert old["status"] == "fail" and old["alert_key"] == "stale" and su.STALE_DAYS <= 7
+    saved = host.db.read_bytes()
     host.db.write_text("not a database, and long enough to be read as one" * 40, encoding="utf-8")
-    assert host.health()["status"] == "fail"
+    assert host.health()["status"] == "fail" and host.health()["alert_key"] != "stale"
+    host.db.write_bytes(saved)  # healthy again: the real health() is not already the stale fail
+    assert host.health()["status"] == "ok"
     monkeypatch.setattr(su, "health", lambda: old)
     assert "interactive" in watchdog.CHECKS
-    assert [(c.name, c.status) for c in watchdog.RUNNERS["interactive"]()] == [("interactive", "fail")]
+    # alert_key "stale" is only on the patched dict; a runner that ignores the patch stays "ok"
+    assert [(c.name, c.status, c.alert_key) for c in watchdog.RUNNERS["interactive"]()] == [
+        ("interactive", "fail", "stale")]
 
 
 def test_a_store_never_created_fails_once_transcripts_have_waited(host: Host) -> None:
