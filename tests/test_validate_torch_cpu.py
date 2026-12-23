@@ -37,7 +37,6 @@ def test_exact_pins_of_the_torch_packages_are_the_cpu_step(cpu_on) -> None:
     "torch===2.9.1",
     "torch==2.9.1+cu124",                           # the project asked for a CUDA build
     "torch==2.9.1,!=2.9.0",
-    "torch[opt]==2.9.1",
     "torch @ https://example.invalid/torch-2.9.1-cp312-cp312-linux_x86_64.whl",
     "torch==2.9.1; python_version < '3.10'",       # not for this interpreter
     "torch==2.9.1 --index-url https://example.invalid/simple",   # no requirement at all: pip's to refuse
@@ -70,13 +69,22 @@ def test_two_pins_of_one_name_or_an_index_of_the_projects_own_leave_it_alone(cpu
 
 def test_torch_keeps_its_usual_build_unless_every_torch_package_named_takes_the_cpu_one(cpu_on) -> None:
     """PyPI's torchaudio and torchvision wheels load libtorch_cuda.so, which a CPU torch doesn't have: a CPU torch
-    beside one of them is an env whose native code doesn't load. The other way round works."""
+    beside one of them is an env whose native code doesn't load. The other way round works.
+
+    torchaudio is returned when that name is one exact pin, with or without an extra: ``torchaudio[opt]==2.9.1``
+    is the same distribution as ``torchaudio==2.9.1`` (the extra only names dependencies the usual install adds),
+    so both cases return ``torchaudio==2.9.1`` and torch keeps the CPU build when every other named torch package
+    is one exact pin too. It is not returned when the torchaudio line itself is not one exact pin — a range leaves
+    that name, and torch with it, to the usual install. Two pins of torchvision are that case for torchvision,
+    which is why torchaudio comes back alone there and torch does not."""
     assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio>=2.9"], "3.12") == []
     assert validator.torch_cpu_pins(["torch==2.9.1", "torchvision"], "3.12") == []
     assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio==2.9.1", "torchvision==0.24.1", "torchvision==0.24.0"],
                                     "3.12") == ["torchaudio==2.9.1"]
+    # same distribution as the pin above; brackets are not part of what is returned
     assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio[opt]==2.9.1", "torchcodec==0.9.1"],
-                                    "3.12") == ["torchcodec==0.9.1"]
+                                    "3.12") == ["torch==2.9.1", "torchaudio==2.9.1", "torchcodec==0.9.1"]
+    assert validator.torch_cpu_pins(["torch[opt]==2.9.1"], "3.12") == ["torch==2.9.1"]
     # one that isn't installed on this interpreter is no part of the env
     assert validator.torch_cpu_pins(["torch==2.9.1", "torchvision>=0.20; python_version < '3.10'"],
                                     "3.12") == ["torch==2.9.1"]
@@ -143,6 +151,22 @@ def test_the_cpu_wheels_go_in_first_from_the_fixed_index_and_nothing_else_does(t
     assert env2["PIP_EXTRA_INDEX_URL"] == "https://mirror.invalid/simple"
     reqs = Path(_pip(second)[-1]).read_text().splitlines()
     assert set(PINS) <= set(reqs) and "numpy==2.3.0" in reqs
+
+
+def test_a_requirements_extra_is_still_that_cpu_wheel(tmp_path, cpu_on, runs) -> None:
+    """A project's requirements line is the way in. ``torchaudio[opt]==2.9.1`` is the torchaudio 2.9.1 wheel, so
+    the CPU step pins that name and version — never the brackets — and torch keeps its CPU build. The usual
+    install still sees the extra, which is only dependencies. Two version pins of one name are a different
+    distribution: torchaudio is returned then and torch is not, which an extra does not cause."""
+    root = _project(tmp_path / "miso", "torch==2.9.1", "torchaudio[opt]==2.9.1", "torchcodec==0.9.1")
+    python, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert err == "" and python is not None
+    (first, _), (second, _) = [(c, e) for c, e in runs if "pip" in c]
+    pip = _pip(first)
+    assert pip[pip.index("--index-url") + 1:] == [validator.TORCH_CPU_INDEX, "torch==2.9.1",
+                                                  "torchaudio==2.9.1", "torchcodec==0.9.1"]
+    assert all("[" not in arg for arg in pip)
+    assert "torchaudio[opt]==2.9.1" in Path(_pip(second)[-1]).read_text().splitlines()
 
 
 def test_a_project_without_a_pin_installs_exactly_as_before(tmp_path, cpu_on, runs, set_limits):
