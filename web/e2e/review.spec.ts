@@ -133,7 +133,7 @@ test.describe("Repos", () => {
   test("a row opens with the reasons behind its state", async ({ page }) => {
     await page.goto("/ui/repos");
     await page.getByRole("link", { name: "lantern", exact: true }).click();
-    const panel = page.getByRole("region", { name: "Repo" });
+    const panel = page.getByRole("region", { name: "Repo", exact: true });
     await expect(panel).toContainText("web: missing tools (node)");
     await expect(panel).toContainText("Dependencies pinned: fail (2 unpinned)");
     await expect(panel.getByRole("link", { name: "Full page" })).toHaveAttribute("href", "/ui/repos/lantern");
@@ -193,7 +193,7 @@ test.describe("Repos", () => {
 
   test("the open row says an agent's standing in plain words, with the terms explained", async ({ page }) => {
     await page.goto("/ui/repos?open=forge");
-    const panel = page.getByRole("region", { name: "Repo" });
+    const panel = page.getByRole("region", { name: "Repo", exact: true });
     await expect(panel.getByRole("img", { name: "30 of 30 merges in a row without harm" })).toBeVisible();
     await expect(panel).toContainText("1 later fix waits for a person's label");
     await expect(panel.getByRole("img", { name: /^To do 6, In flight 1, Unverified 2, Resolved 14/ })).toBeVisible();
@@ -280,10 +280,10 @@ test.describe("Pull requests", () => {
     await page.getByRole("button", { name: "About clear these first (p0)" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: /^An open pull request or issue that holds up work in another repo/ })).toBeVisible();
     await page.keyboard.press("Escape");
-    await page.getByRole("columnheader", { name: /^State/ }).getByRole("button").click();
+    await page.getByRole("columnheader", { name: /^State/ }).getByRole("button", { name: /^About/ }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: /Stacked:.*Wrong base:.*Behind:/ })).toBeVisible();
     await page.keyboard.press("Escape");
-    await page.getByRole("columnheader", { name: /^Idle/ }).getByRole("button").click();
+    await page.getByRole("columnheader", { name: /^Idle/ }).getByRole("button", { name: /^About/ }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "at 14 days or more" })).toBeVisible();
   });
 

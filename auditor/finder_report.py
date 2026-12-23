@@ -294,7 +294,12 @@ def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], c
     """The share of *items* that count, each group weighted by *weights* (which must name only groups *items* has).
     With one group this is the exact binomial interval."""
     n, k = Counter(g for g, _ in items), Counter(g for g, hit in items if hit)
+    missing = [g for g in weights if g not in n]
+    if missing:
+        raise ValueError(f"every key in weights must appear in items, missing: {missing}")
     total = sum(weights.values())
+    if not total > 0:
+        raise ValueError(f"weights must sum to greater than zero, got {total}")
     p = lo = hi = 0.0
     for g, w in weights.items():
         share, (a, b) = k[g] / n[g], _exact(k[g], n[g], conf)

@@ -837,34 +837,30 @@ def test_the_night_budget_stops_the_room_too(night):
 
 
 def test_sessions_side_by_side_never_pass_the_room(night):
+    """Sessions stay in the worker until three are there together, so the room is checked with them side by side.
+
+    A fixed sleep loses that race on a busy runner: the pool has not started the third thread before the first has
+    left, and the overlap never happens."""
     import threading
 
     night.says["xai"] = NO_CREDIT
-    lock, now, most, handed_now = threading.Lock(), [0], [0], [0]
-    together, handed_together = threading.Event(), threading.Event()
+    lock, now, most = threading.Lock(), [0], [0]
+    three_in = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
-        handed = bool(kw.get("handed"))
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
-            if now[0] >= 3:
-                together.set()
-            if handed:
-                handed_now[0] += 1
-                if handed_now[0] >= 3:
-                    handed_together.set()
-        gate = handed_together if handed else together
-        if not gate.wait(5):
-            gate.set()
-        threading.Event().wait(0.02)
-        try:
-            return pack_loop.work_one(pick, **kw)
-        finally:
-            with lock:
-                now[0] -= 1
-                if handed:
-                    handed_now[0] -= 1
+            # Peak and current count meet when the third enters. A timeout must not open the gate: on a busy
+            # runner that thread starts after the first has waited out, and still has to meet the ones waiting.
+            if now[0] >= 3 or most[0] >= 3:
+                three_in.set()
+        if three_in.wait(5):
+            threading.Event().wait(0.02)  # already together: stay while the room is checked with them still in
+        o = pack_loop.work_one(pick, **kw)
+        with lock:
+            now[0] -= 1
+        return o
 
     rep = night.run(_packs(_dealt(GROK, 25)), parallel=4, per_provider=4, per_severity=CAPS, hand_over_room=5, worker=worker)
     assert most[0] >= 3 and len(night.by("gemini")) == 2 + 5

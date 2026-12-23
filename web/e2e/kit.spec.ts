@@ -27,6 +27,37 @@ async function expectInFull(page: Page, el: Locator) {
 
 test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-12-03T09:30:00Z")));
 
+test("a table sorts by a heading, three ways, and its box keeps the rows with the words typed", async ({ page }) => {
+  await page.goto("/ui/kit");
+  const table = card(page, "A table with its downloads").getByRole("region", { name: "Repos", exact: true });
+  const repos = table.locator("tbody tr td:first-child"); // read with an assertion that waits: the rows are drawn again a moment after a click
+  const head = (name: string) => table.locator("thead th").filter({ has: page.getByRole("button", { name, exact: true }) });
+  const given = ["forge", "lantern", "harbour", "orchard", "tideway-with-a-long-name"];
+  await expect(repos).toHaveText(given);
+
+  await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click(); // a figure: largest first, nothing last
+  await expect(head("Resolved")).toHaveAttribute("aria-sort", "descending");
+  await expect(repos).toHaveText(["harbour", "forge", "lantern", "tideway-with-a-long-name", "orchard"]);
+  await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click();
+  await expect(head("Resolved")).toHaveAttribute("aria-sort", "ascending");
+  await expect(repos).toHaveText(["tideway-with-a-long-name", "lantern", "forge", "harbour", "orchard"]);
+  await head("Resolved").getByRole("button", { name: "Resolved", exact: true }).click(); // the third click: the order given
+  await expect(head("Resolved")).toHaveAttribute("aria-sort", "none");
+  await expect(repos).toHaveText(given);
+
+  await head("Repo").getByRole("button", { name: "Repo", exact: true }).click(); // words: A to Z
+  await expect(repos).toHaveText([...given].sort());
+
+  const box = card(page, "A table with its downloads").getByRole("searchbox", { name: "Filter repos" });
+  await box.fill("WIDE few");
+  await expect(repos).toHaveText(["tideway-with-a-long-name"]);
+  await expect(card(page, "A table with its downloads").getByRole("status")).toHaveText("1 of 5");
+  await box.fill("no such repo");
+  await expect(table.locator("tbody tr")).toHaveText(["No row has “no such repo”."]);
+  await box.fill("");
+  await expect(repos).toHaveText([...given].sort()); // the sort stays
+});
+
 test.describe("info tips", () => {
   test("in a table heading: shown on hover and on focus, read as the button's description, and Escape hides it", async ({ page }) => {
     await page.goto("/ui/kit");
@@ -188,7 +219,7 @@ test.describe("view data", () => {
     await expect(window(page)).toContainText("Invented repos · 5 rows");
     await expect(window(page).getByRole("row").filter({ hasText: "orchard" })).toContainText("—"); // not measured is never 0%
     expect(await window(page).evaluate((d) => d.contains(document.activeElement))).toBe(true);
-    await window(page).getByRole("button", { name: "Close" }).click();
+    await window(page).getByRole("button", { name: "Close", exact: true }).click();
     await expect(window(page)).toBeHidden();
     await expect(page).toHaveURL(/\/ui\/kit$/);
     await expect(link(page)).toBeFocused();
@@ -219,7 +250,7 @@ test.describe("view data", () => {
     await page.goto("/ui/kit?open=forge&data=repos");
     await expect(window(page)).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await window(page).getByRole("button", { name: "Close" }).click();
+    await window(page).getByRole("button", { name: "Close", exact: true }).click();
     await expect(window(page)).toBeHidden();
     await expect(page).toHaveURL(/\/ui\/kit\?open=forge$/);
   });
@@ -274,7 +305,7 @@ test.describe("view data", () => {
     expect(box.y + box.height).toBeLessThanOrEqual(800);
     const scrolls = await dialog.getByRole("region", { name: "Repos" }).evaluate((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX === "auto");
     expect(scrolls).toBe(true);
-    await expect(dialog.getByRole("button", { name: "Close" })).toBeInViewport();
+    await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeInViewport();
     expect(await sideScroll(page)).toBeLessThanOrEqual(0);
   });
 });
