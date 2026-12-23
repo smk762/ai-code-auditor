@@ -160,8 +160,8 @@ does, and pass `colour` in the series. Colour is never the only sign: a legend, 
 - **One colour, one meaning, in one row or chart.** The severity scale repeats three of the state colours (low is the
   to-do blue, medium the unverified amber, high the wontfix orange). Where one row draws both, one of them gives up its
   hues: the Repos list draws findings as "high+" against the rest (`repos/marks.tsx`).
-- **A risk tier** (Trust flow, Earned) is a ramp of one hue, stronger with the risk: the `--tier-*` tokens. It is a hue
-  no pack state on those pages has.
+- **A risk tier** (Trust flow, Earned) takes the severity scale's colours, like risk everywhere else: low blue, medium
+  amber, high orange (`--sev-*`). Those are also three pack-state colours, so a chart draws tiers or pack ends, never both.
 - **Check a new set of colours, don't eyeball it**: neighbours must be told apart with and without colour vision, in
   both themes. `palette.test.ts` holds what is checked today.
 
