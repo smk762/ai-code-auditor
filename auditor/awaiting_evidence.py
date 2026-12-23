@@ -201,13 +201,15 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
     return add, remove
 
 
-def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True) -> str:
+def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_hold: bool = False) -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
         if o.held:
             note = (f"`{pr_labels.HOLD_LIFTED}` respected, `{NEEDS_HUMAN}` not re-added"
                     if hold_lifted else f"`{NEEDS_HUMAN}` added")
             then = f"it {'stays a draft' if draft else 'waits'} for a person: {next(iter(o.held.values()))} ({note})"
+        elif on_hold:  # an earlier failed try's needs-human, say: only a person takes it off, so say it is there
+            then = f"it {'stays a draft' if draft else 'waits'}: `{NEEDS_HUMAN}` is still on, and a person takes it off"
         elif o.kept_draft:
             then = "it stays a draft: its `Draft:` line waits on more than evidence, or it has none"
         else:
@@ -330,8 +332,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         return o
     try:
-        lifted = pr_labels.HOLD_LIFTED in {str(x).lower() for x in (pr.get("labels") or [])}
-        hub.comment(slug, n, _comment(o, hold_lifted=lifted, draft=bool(pr.get("draft"))))
+        had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
+        hub.comment(slug, n, _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
+                                      on_hold=NEEDS_HUMAN in had_lower))
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
@@ -394,26 +397,38 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     prs = [p for p in prs if selected(p, saved)]
     if limit:
         prs = prs[:limit]
-    outcomes = [process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held)
-                for p in prs]
+    outcomes: list[Outcome] = []
+    for p in prs:
+        outcomes.append(process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held))
+        if not dry_run:
+            # After each PR, not once at the end: the record alone says a commit was given up on, so a run stopped
+            # half way must keep it, or the next one validates that PR again and posts the same handoff twice.
+            _remember(saved, outcomes[-1])
+            _write_report(out, saved, outcomes)
     outcomes.extend(search_errors.values())
+    return _write_report(out, saved, outcomes, dry_run=dry_run)
+
+
+def _remember(saved: dict[str, Any], o: Outcome) -> None:
+    """Update the record of each PR (*saved*) with one outcome."""
     now = datetime.now(UTC).isoformat()
-    for o in outcomes:
-        if o.result == "env":
-            # keep a handoff's result: without it, a timed-out retry of a handed-off PR ends its retries for good
-            kept = {"result": (saved.get(o.url) or {}).get("result")} if (saved.get(o.url) or {}).get("result") else {}
-            saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
-        elif o.result in ("proven", "dry_run", "error") or dry_run:
-            if o.result == "proven":
-                saved.pop(o.url, None)
-        elif o.unposted:  # nobody was told, so this commit isn't given up on
-            continue
-        else:  # handed to a person: remembered by head, so a new commit is re-validated (selected)
-            saved[o.url] = {"head": o.head, "result": o.result, "at": now}
+    if o.result == "env":
+        # keep a handoff's result: without it, a timed-out retry of a handed-off PR ends its retries for good
+        kept = {"result": (saved.get(o.url) or {}).get("result")} if (saved.get(o.url) or {}).get("result") else {}
+        saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
+    elif o.result == "proven":
+        saved.pop(o.url, None)
+    elif o.result != "error" and not o.unposted:  # unposted: nobody was told, so this commit isn't given up on
+        # handed to a person: remembered by head, so a new commit is re-validated (selected)
+        saved[o.url] = {"head": o.head, "result": o.result, "at": now}
+
+
+def _write_report(out: Path, saved: dict[str, Any], outcomes: list[Outcome], *, dry_run: bool = False) -> dict[str, Any]:
+    """The run's report so far, written to ``awaiting_evidence.json`` unless *dry_run*."""
     counts: dict[str, int] = {}
     for o in outcomes:
         counts[o.result] = counts.get(o.result, 0) + 1
-    report = {"at": now, "dry_run": dry_run, "prs": saved, "counts": counts,
+    report = {"at": datetime.now(UTC).isoformat(), "dry_run": dry_run, "prs": saved, "counts": counts,
               "outcomes": [asdict(o) for o in outcomes]}
     if not dry_run:
         atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))

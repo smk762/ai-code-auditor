@@ -1002,6 +1002,20 @@ def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
     assert data["status"] == "in_progress" and "until its check passes on dev" in data["status_note"]
 
 
+def test_a_job_replaying_a_pr_never_undoes_a_resolve_it_has_less_evidence_for(mono, monkeypatch) -> None:
+    """The nightly sweeper sends no waiver and no pack_tests: a pack resolved with one must not fall to unverified."""
+    from auditor import action_log
+    from auditor.agent_pack import load_pack
+
+    assert _post(patch=FIX, pack_id=mono["pack"], evidence_waiver=WAIVER)["pack"]["status"] == "resolved"
+    with monkeypatch.context() as m:
+        m.setattr(action_log, "caller", lambda: "job:host:jobs")
+        body = _post(patch=FIX, pack_id=mono["pack"])
+    assert body["passed"] and not body["pack"]["updated"] and "status" not in body["pack"], body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
+    assert _post(patch=FIX, pack_id=mono["pack"])["pack"]["status"] == "unverified"  # an agent's own run still may
+
+
 def test_a_readiness_check_that_passes_on_the_patch_is_kept_for_its_pr_and_not_for_merge_trust(mono, tmp_path) -> None:
     """argus-cull#225: the pack resolves only on dev, so its PR carried test-missing with no way to clear it."""
     from auditor import merge_trust, readiness_shown

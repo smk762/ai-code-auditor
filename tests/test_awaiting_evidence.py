@@ -325,6 +325,33 @@ def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
     assert hub.label_calls[-1] == (7, [], [ae.LABEL, "test-missing", ae.SWEEP_FAILED]) and hub.ready == []
 
 
+def test_a_run_stopped_half_way_keeps_what_it_handed_over(tmp_path):
+    """The record alone says a commit was given up on: lost, the next night posts the same handoff again."""
+    first, second = _pr(labels=(ae.LABEL, "test-missing")), {**_pr(), "number": 8, "url": "u/8"}
+    answers = iter([WEAK])
+
+    def post(body):
+        for answer in answers:
+            return answer
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, FakeHub([first, second]), post)
+    first["labels"] += [ae.NEEDS_HUMAN, ae.SWEEP_FAILED]
+    hub = FakeHub([first])
+    assert _run(tmp_path, hub, lambda b: WEAK)["outcomes"] == [] and hub.comments == []
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_a_proven_pr_still_on_hold_says_a_person_takes_the_label_off(tmp_path, draft):
+    """needs-human from an earlier failed try stays: the comment names it, not the PR's Draft: line."""
+    pr = {**_pr(labels=(ae.LABEL, ae.NEEDS_HUMAN, ae.SWEEP_FAILED)), "draft": draft, "body": "Draft: evidence\n"}
+    hub = FakeHub([pr])
+    assert _run(tmp_path, hub, lambda b: _passed(PACK))["counts"] == {"proven": 1} and hub.ready == []
+    body = hub.comments[0][1]
+    assert "`needs-human` is still on" in body and "`Draft:` line" not in body and "already ready" not in body
+
+
 @pytest.mark.parametrize("labels", [
     ("human-only",), (ae.NEEDS_HUMAN, "touches-auth", "fix-attempts-exhausted"),
     (ae.NEEDS_HUMAN, ae.SWEEP_FAILED, "agent-unavailable"), ("human-only", ae.SWEEP_FAILED)])
