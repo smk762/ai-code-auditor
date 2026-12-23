@@ -227,6 +227,28 @@ def test_a_give_up_is_a_decision_not_a_miss(tmp_path):
     assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
 
 
+def test_a_give_up_whose_box_was_kept_is_still_a_decision(tmp_path):
+    """A boxed session that calls the finding wrong opens no PR, so its box is kept and the loop notes where in
+    ``error``. Three of those in a row are three verdicts: they must not end the provider's night."""
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="wontfix")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_a_session_that_failed_and_had_its_box_kept_is_a_miss(tmp_path):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="open")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"the session was interrupted; agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 3 and "in a row" in rep.stopped
+
+
 def test_ids_pick_a_sample(tmp_path):
     out = tmp_path / "out"
     _index(out, [_e("a", severity="LOW"), _e("b"), _e("c", severity="HIGH")])
