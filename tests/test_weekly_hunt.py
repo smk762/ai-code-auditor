@@ -144,6 +144,7 @@ def test_a_suspended_repo_is_not_hunted(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
 # ── on a mix (#1636) ─────────────────────────────────────────────────────────
 
+REAL_LOOP = hunter_loop.run_tool_loop
 MIX = ("claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon", "gemini-helium", "claude-sonnet-5-5",
        "claude-sonnet-5-6")
 
@@ -212,6 +213,57 @@ def test_a_model_that_is_out_passes_its_task_on_and_the_record_says_so(monkeypat
         assert sum(x == m for _, x in asked) <= 7
     turns = [sum(d["first"] == m for d in deals) for m in MIX]
     assert max(turns) - min(turns) <= 1, turns
+
+
+def test_a_task_our_own_budget_stopped_waits_for_its_own_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The real loop's word for it, then the pass: nobody takes the task, and its repo gets the same model next time."""
+    from auditor.spend_ledger import BudgetExceeded
+
+    first, = _weeks(monkeypatch, tmp_path, [*"abcdef"], 1)
+    short, = set(MIX) - {d["first"] for d in first["deals"]}  # the one model still to have a turn: it is dealt one next
+    normal = hunter_loop.run_tool_loop
+
+    def refused(*a: Any, **kw: Any) -> Any:
+        raise BudgetExceeded("monthly budget reached")
+
+    monkeypatch.setattr(hunter_loop, "RepoReader", lambda path: SimpleNamespace(sha="s"))
+    monkeypatch.setattr(hunter_loop.model_scope, "check", lambda *a: None)
+    monkeypatch.setattr(hunter_loop, "ChatMessages", lambda model: object())
+    monkeypatch.setattr(hunter_loop, "anthropic_client", lambda: object())
+    monkeypatch.setattr(hunter_loop, "tool_turn", refused)
+    monkeypatch.setattr(hunter_loop, "run_tool_loop",
+                        lambda task, *, model, **kw: (REAL_LOOP if model == short else normal)(task, model=model, **kw))
+    week = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    held = [d for d in week["deals"] if d["first"] == short]
+    assert held and all((d["model"], d["reason"], d["deferred"]) == (short, "", "monthly budget reached") for d in held)
+    assert all(week["statuses"][d["task"]] == ("FAILED" if d in held else "COMPLETED") for d in week["deals"])
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", normal)
+    after = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    for d in held:
+        now, = [x for x in after["deals"] if x["repo"] == d["repo"]]
+        assert (now["model"], now["again"]) == (short, True) and "deferred" not in now
+    last = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    assert not any("again" in d for d in last["deals"])  # it waits no more
+    turns = [sum(d["first"] == m for w in (first, week, after, last) for d in w["deals"] if "again" not in d) for m in MIX]
+    assert sum(turns) == 24 - len(held) and max(turns) - min(turns) <= 1, turns  # a turn that waited counts once
+
+
+def test_a_taker_over_our_budget_passes_the_task_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    _env(monkeypatch, tmp_path, _repos(tmp_path, *"ab"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+    asked: list[str] = []
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        asked.append(model)
+        state = {1: {"out": "exhausted"}, 2: {"over_limit": "monthly budget reached"}}.get(len(asked), {})
+        return WorkerResult(task_id=task.id, status="FAILED" if state else "COMPLETED", summary="s",
+                            trace={"cost_usd": 0.0, "model": model, **state})
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    w = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: None)
+    d, = w["deals"]
+    assert (d["first"], d["model"], d["reason"]) == (asked[0], asked[2], "exhausted") and "deferred" not in d
+    assert len(set(asked)) == 3 and set(w["statuses"].values()) == {"COMPLETED"}
 
 
 def test_what_a_model_spent_before_it_went_out_is_in_the_pass_cost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

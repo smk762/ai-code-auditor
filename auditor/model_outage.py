@@ -1,10 +1,13 @@
 """When a model of a mix is out for the night, so its work goes to the others (#1636).
 
-The owner's rule (2026-12-22): a model that is offline or exhausted hands its share to the other models. One failed
-reply is neither: that item is retried by its own model the next night, because the reply may be the item's fault, and
-handing it over would take the hard ones out of that model's results. What counts as out:
+The owner's rule (2026-12-23): work moves to the other models only when the provider's own service is out. Our own
+limits (a night share, a monthly cap, the ledger's ``BudgetExceeded``) move nothing: that work waits for its own model.
+One failed reply moves nothing either: that item is retried by its own model the next night, because the reply may be
+the item's fault, and handing it over would take the hard ones out of that model's results. What counts as out:
 
-- **exhausted**: its budget (ours) or its credit (the provider's) is spent, on the first refusal that says so.
+- **exhausted**: the provider says its credit is spent (a 402, or words as plain as :data:`_CREDIT_SPENT`), or that it
+  won't serve the account (:data:`_ACCOUNT_SHUT`: billing off, its own usage limit reached), on the first refusal that
+  says so. A rate limit's "quota" or "billing" is not that: it is out only when it outlasts the retries.
 - **offline**: it has no key, or its key is refused, on the first refusal; or it can't be reached or turns requests away
   (:func:`never_sent`) after the retries of a batch send or of a hunt's first turn; or :data:`FAILURES_IN_A_ROW` calls in
   a row fail, each after its own retries, for a model called once per unit. At one failure in ten by chance, a given run
@@ -24,7 +27,18 @@ from auditor.spend_ledger import BudgetExceeded
 
 EXHAUSTED, OFFLINE = "exhausted", "offline"
 FAILURES_IN_A_ROW = 5
-_CREDIT = re.compile(r"credit|billing|spending limit|quota|insufficient", re.IGNORECASE)
+# Not "quota", "billing" or "insufficient" alone: a plain rate limit's words name all three.
+_CREDIT_SPENT = re.compile(
+    r"(?i)credit balance is too low|used (?:up )?all (?:of )?(?:its |your |the )?(?:available |remaining |prepaid )?credits"
+    r"|(?:doesn't|does not|don't|do not) have any (?:remaining )?credits|out of credits|insufficient credits"
+    r"|credits (?:are|have been) (?:depleted|exhausted|used up)")
+# What a 400 or 403 says when the account, not the request, is why the provider won't serve us. Not read for a 429, whose
+# rate limits point at billing too, nor for a pack-loop session.
+_ACCOUNT_SHUT = re.compile(
+    r"(?i)\benable billing (?:on|for) (?:your |this |the )?(?:project|account)\b|\brequires billing to be enabled\b"
+    r"|\bbilling (?:is |has been |has )?(?:not (?:been )?enabled|disabled)\b"
+    r"|\bbilling account\b[^.\n]{0,80}\b(?:closed|disabled|suspended)\b"
+    r"|\breached your specified (?:workspace )?API usage limits\b")
 # Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
 _DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
@@ -51,14 +65,14 @@ def key_refused(exc: BaseException) -> str:
 
 
 def refused(exc: BaseException) -> str:
-    """:data:`EXHAUSTED` or :data:`OFFLINE` when *exc* says outright that the model won't answer tonight, or ""."""
-    if isinstance(exc, BudgetExceeded):
-        return EXHAUSTED
+    """:data:`EXHAUSTED` or :data:`OFFLINE` when *exc* says outright that the provider won't answer tonight, or ""."""
     status = _status(exc)
     body = str(getattr(getattr(exc, "response", None), "text", ""))
     if key_refused(exc):  # before the credit check: a dead key's answer may point at the billing page
         return OFFLINE
-    if status == 402 or status in (400, 403, 429) and _CREDIT.search(f"{exc} {body}"):
+    words = f"{exc} {body}"
+    if status == 402 or status in (400, 403, 429) and _CREDIT_SPENT.search(words) or (
+            status in (400, 403) and _ACCOUNT_SHUT.search(words)):
         return EXHAUSTED
     return OFFLINE if isinstance(exc, NoKey) else ""
 
@@ -88,14 +102,16 @@ def unclear(exc: BaseException) -> bool:
 
 
 def out(exc: BaseException) -> str:
-    """Why the model is out, when *exc* ended a send that had its retries; "" when it may have been taken or is about
-    this one request."""
+    """Why the model is out, when *exc* ended a send that had its retries; "" when it may have been taken, is about
+    this one request, or was stopped by our own budget."""
+    if isinstance(exc, BudgetExceeded):
+        return ""
     return refused(exc) or (OFFLINE if never_sent(exc) else "")
 
 
 # ── what ended a pack-loop session (auditor/pack_loop.py) ────────────────────
 #
-# Its own reading, narrower than the one above, which is the nightly review's and frozen while its models are compared.
+# Its own reading, narrower than the one above, which is the nightly review's.
 # A session's refusal there would end a provider's whole night, so only an answer that plainly says so does.
 
 NO_CREDIT, KEY = "no_credit", "key_refused"  # the provider is down, on the first one
@@ -105,11 +121,6 @@ RATE_LIMIT = "rate_limited"  # we are too fast: never down
 UNKNOWN_MODEL = "unknown_model"  # our config names a model the provider doesn't have
 OUR_BUDGET = "our_budget"  # our own ledger said no
 AT_ONCE = frozenset({NO_CREDIT, KEY})
-# Not "quota", "billing" or "insufficient" alone: a plain rate limit's words name all three.
-_CREDIT_SPENT = re.compile(
-    r"(?i)credit balance is too low|used (?:up )?all (?:of )?(?:its |your |the )?(?:available |remaining |prepaid )?credits"
-    r"|(?:doesn't|does not|don't|do not) have any (?:remaining )?credits|out of credits|insufficient credits"
-    r"|credits (?:are|have been) (?:depleted|exhausted|used up)")
 
 
 # What a 403 must say to be about the key: any other is about what was asked, or what the key may do.
