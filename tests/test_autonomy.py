@@ -128,6 +128,32 @@ def test_a_late_revert_breaks_the_run_and_demotes() -> None:
     assert tm.classify_followups(pr, later)["reverts"] == ["r1"]
 
 
+def test_a_harm_is_applied_in_merge_time_order_not_timestamp_string_order(tmp_path: Path) -> None:
+    """Nightly refresh walks a unit's PRs through ``assess``. A later harm whose stamp sorts first as text
+    (``.`` before ``Z``, or a ``+02:00`` hour after a ``Z`` hour) must not restart the run before the PR it
+    followed, and ``maturing`` stays oldest-first by the same instant. An unparseable stamp never counts."""
+    def unit(*rows: dict) -> dict:
+        got = au.refresh(tmp_path, trust_report={"by_unit": _units(list(rows))}, cfg=cfg(), now=NOW, labels={})
+        return got["units"][f"{CC}/LOW"]
+
+    earlier = {**_pr(1, days_ago=40), "merged_at": "2026-11-01T00:00:00Z"}
+    later = {**_pr(2, days_ago=40, reverts=("abc1234def",)), "merged_at": "2026-11-01T00:00:00.5Z"}
+    bad = {**_pr(0, days_ago=40), "merged_at": None}
+    got = unit(later, bad, earlier)
+    assert (got["run"], got["harms"], got["prs"], got["not_counted"]) == (0, 1, 2, 1)
+    assert got["last_harm"]["pr"].endswith("/pull/2")
+
+    earlier = {**_pr(1, days_ago=40), "merged_at": "2026-11-01T22:00:00+02:00"}
+    later = {**_pr(2, days_ago=40, reverts=("abc1234def",)), "merged_at": "2026-11-01T21:00:00Z"}
+    assert (unit(later, earlier)["run"], unit(later, earlier)["harms"]) == (0, 1)
+
+    # 22:00+02:00 is 20:00Z, before 21:00Z, but "22" sorts after "21"
+    pending_earlier = {**_pr(1, days_ago=1), "merged_at": "2026-12-19T22:00:00+02:00"}
+    pending_later = {**_pr(2, days_ago=1), "merged_at": "2026-12-19T21:00:00Z"}
+    assert [m["pr"] for m in unit(pending_later, pending_earlier)["maturing"]] == [
+        "https://github.com/o/a/pull/1", "https://github.com/o/a/pull/2"]
+
+
 def test_a_recurrence_never_breaks_the_harm_run() -> None:
     back = {"pack": "p1", "at": "2026-12-01T00:00:00+00:00", "source": "link", "kind": "regressed"}
     got = au.compute(_units([_pr(1, days_ago=40, came_back=(back,)), _pr(2, days_ago=30)]), cfg(), NOW)[f"{CC}/LOW"]
