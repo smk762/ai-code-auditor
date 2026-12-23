@@ -484,6 +484,16 @@ def test_a_renamed_token_field_is_not_stored_as_zero(host: Host, name: str) -> N
     assert host.usage("messages, output") == [(1, 1)] and rep["malformed"] == {f"-home-me-demo/{A}.jsonl": 1}
 
 
+@pytest.mark.parametrize("bad_split", ["not-a-dict", ["list"], True])
+def test_a_non_dict_cache_creation_field_is_tolerated(host: Host, bad_split: Any) -> None:
+    row = said("m1", o=5, w=10)
+    row["message"]["usage"]["cache_creation"] = bad_split
+    host.write(A, row)
+    rep = host.collect()
+    assert rep["ok"] and not rep["malformed"]
+    assert host.usage("messages, output") == [(1, 5)]
+
+
 def test_transcripts_without_usage_are_a_failed_collection(host: Host) -> None:
     host.write(A, said("m1", o=1))
     host.collect()
