@@ -456,6 +456,7 @@ def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tm
 
     def urlopen(req, *, timeout):
         sent.append(dict(req.header_items()))
+        assert not {"X-api-token", "X-auth-code", "Authorization"} & set(req.headers)  # these would follow a redirect
         r = api.post("/audit/merge", content=req.data, headers=sent[-1])
         assert r.status_code == 202, r.text
         return io.BytesIO(r.content)

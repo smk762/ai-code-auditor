@@ -3671,18 +3671,19 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if tok:
-        headers["X-API-Token"] = tok
-    if auth_code:
-        headers["X-Auth-Code"] = auth_code
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
     req = urllib.request.Request(
         f"{base}/audit/merge",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
     )
+    # Unredirected: urllib copies ordinary headers to wherever a redirect points, another host included.
+    if tok:
+        req.add_unredirected_header("X-API-Token", tok)
+    if auth_code:
+        req.add_unredirected_header("X-Auth-Code", auth_code)
+    if auth_token:
+        req.add_unredirected_header("Authorization", f"Bearer {auth_token}")
     from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
