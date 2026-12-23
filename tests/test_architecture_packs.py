@@ -66,6 +66,28 @@ def test_an_unreported_pack_closes_and_a_comeback_reopens_it(tmp_path: Path) -> 
     assert load_pack(tmp_path, darkroom)["status"] == "open"
 
 
+def test_a_write_failing_midway_still_indexes_the_architecture_packs_already_closed(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    emit(tmp_path, [call(), ui()], "run-1")
+    real, calls = auditor.agent_pack.write_pack, []
+
+    def flaky(pack, output_dir, **kw):
+        calls.append(pack.work_item_id)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(pack, output_dir, **kw)
+
+    monkeypatch.setattr(auditor.agent_pack, "write_pack", flaky)
+    with pytest.raises(OSError):
+        pack_gc.close_unreported_architecture(tmp_path, [], {"argus-assay", "agent-composer"}, unread={}, force=True)
+    index = json.loads((tmp_path / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in (index["packs"] if isinstance(index, dict) else index)}
+    assert load_pack(tmp_path, calls[0])["status"] == "obsolete"
+    assert entries[calls[0]]["status"] == "obsolete"  # the disk and the index agree
+    assert entries[calls[1]]["status"] == "open"
+
+
 @pytest.mark.parametrize("status", ["claimed", "in_progress", "unverified", "wontfix", "resolved"])
 def test_only_open_architecture_packs_are_closed(tmp_path: Path, status: str) -> None:
     emit(tmp_path, [call()], "run-1")

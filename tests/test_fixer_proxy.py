@@ -88,7 +88,8 @@ def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, 
         srv.server_close()
 
 
-def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter):
+@pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
+def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter, never_sent):
     import socket
     import threading
     from http.server import ThreadingHTTPServer
@@ -97,7 +98,7 @@ def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter)
 
     class _Down:
         def stream(self, *a, **kw):
-            raise httpx.ConnectError("connection refused")
+            raise getattr(httpx, never_sent)("no connection was made")
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Down(), "access-key"))
     threading.Thread(target=srv.serve_forever, daemon=True).start()

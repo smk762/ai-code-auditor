@@ -897,22 +897,25 @@ def close_unreported_architecture(output_dir: str | Path, reported: list[Any], s
     if not dry_run and p["closures"]:
         now = datetime.now(UTC).isoformat()
         with pack_lock(out):
-            for c in p["closures"]:
-                data = load_pack(out, c.pack_id)
-                if data is None:
-                    continue
-                pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-                if (pack.status or "open") != "open" or pack.governance.get("duplicate_of"):
-                    continue  # changed since planning
-                if c.rule == "duplicate":
-                    pack.apply_status("wontfix", f"duplicate of {c.reason}")
-                    pack.governance["duplicate_of"] = c.reason
-                else:
-                    pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}")
-                    pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": "open"}
-                write_pack(pack, out, preserve_status=False)
-                closed.append(pack)
-            upsert_index_entries(out, closed, public_base_url=public_base_url)
+            try:
+                for c in p["closures"]:
+                    data = load_pack(out, c.pack_id)
+                    if data is None:
+                        continue
+                    pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
+                    if (pack.status or "open") != "open" or pack.governance.get("duplicate_of"):
+                        continue  # changed since planning
+                    if c.rule == "duplicate":
+                        pack.apply_status("wontfix", f"duplicate of {c.reason}")
+                        pack.governance["duplicate_of"] = c.reason
+                    else:
+                        pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}")
+                        pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": "open"}
+                    write_pack(pack, out, preserve_status=False)
+                    closed.append(pack)
+            finally:
+                # as in apply(): the packs already written closed reach the index even when a later write raises
+                upsert_index_entries(out, closed, public_base_url=public_base_url)
         for pack in closed:  # network calls, outside the lock
             refresh_pack_rag(out, pack.to_dict())
     by_rule: dict[str, int] = defaultdict(int)

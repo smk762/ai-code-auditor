@@ -96,8 +96,10 @@ def few_shot(rows: list[dict[str, Any]], tax: Taxonomy) -> dict[str, str]:
 
 def _item(i: int, row: dict[str, Any]) -> str:
     desc = " ".join(str(row.get("desc") or "").split())[:DESC_CHARS]
-    path = str(row.get("path") or "").strip()
-    return f"{i}. " + (f"[{path}] " if path else "") + row["title"] + (f" — {desc}" if desc else "")
+    # one line per finding: a path or title from the scanned repo with a newline in it would read as further items
+    path = " ".join(str(row.get("path") or "").split())
+    title = " ".join(str(row["title"]).split())
+    return f"{i}. " + (f"[{path}] " if path else "") + title + (f" — {desc}" if desc else "")
 
 
 def with_paths(rows: list[dict[str, Any]], output_dir: str | Path) -> list[dict[str, Any]]:
