@@ -17,7 +17,10 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
   (``auditor/awaiting_evidence.py``) retries the ones a re-run can fix. ``test-missing`` waits for someone to write
   a test.
 
-What code may take off: only the evidence labels, and only once the facts were read whole and show the evidence.
+``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
+fix (``auditor/dev_blocked.py``, which takes the label off again).
+
+What this module may take off: only the evidence labels, and only once the facts were read whole and show the evidence.
 Code never removes ``needs-human`` or a ``touches-*`` label. A person lifts a hold (house rules §3).
 """
 from __future__ import annotations
@@ -38,7 +41,7 @@ class Label:
     name: str
     color: str
     description: str  # GitHub's limit is 100 characters
-    group: str        # "human" | "evidence" | "override"
+    group: str        # "human" | "evidence" | "override" | "wait"
     primary: bool = False
 
 
@@ -56,6 +59,7 @@ TOUCHES_DATA_DELETION = "touches-data-deletion"
 TOUCHES_PAYMENTS = "touches-payments"
 FIX_ATTEMPTS_EXHAUSTED = "fix-attempts-exhausted"
 AGENT_UNAVAILABLE = "agent-unavailable"
+BLOCKED_BY_DEV = "blocked-by-dev"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
 
@@ -83,6 +87,7 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
     Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
           "override"),
+    Label(BLOCKED_BY_DEV, "C5DEF5", "Red CI from outside this PR: dev needs the fix first, then dev is merged in here", "wait"),
     Label(NEEDS_EVIDENCE, _YELLOW, "No validate_patch evidence on this head yet; a test-*/evidence-* label says why",
           "evidence", primary=True),
     Label(TEST_MISSING, "FEF2C0", "Tests pass, but none fails on dev and passes with the fix: write one", "evidence"),

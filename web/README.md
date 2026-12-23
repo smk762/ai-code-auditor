@@ -74,7 +74,18 @@ const COLUMNS: Column<Row>[] = [
 <DataTable columns={COLUMNS} rows={rows} keyOf={(r) => r.repo} empty="no repo spent" />
 ```
 
-A hand-written `<table>` (rows that open, sortable headings) keeps working: use `<Th>` for a heading that needs a tip.
+Every `DataTable` sorts and filters without being asked:
+
+- **A click on a heading sorts by it**: figures largest first, words A to Z, then the other way, then back to the order
+  the rows came in. It sorts by `value`. Give a column `sort: (row) => …` where the order isn't the value's (a rank by
+  what it allows, a bar by its share), and `sort: false` where there is nothing to order (a row's buttons). `start`
+  is the sort a table opens with.
+- **A filter box** appears from eight rows and keeps the rows holding every word typed, in any column's `value`.
+  `filter={false}` where the page has a search of its own, or the table is one page of a longer list.
+- **Rows that open** pass `row={(r) => rowProps(panel, r.id)}` and `tableClass="rows"`.
+
+A table `DataTable` can't draw (two heading rows, a cell across rows) stays hand-written and takes the same behaviour
+from `useTable(columns, rows)`: it gives the rows to draw, each heading's `sort` for `<Th>`, and the filter box.
 
 ### The table behind a link: `ViewData`, with CSV and JSON
 
@@ -160,8 +171,8 @@ does, and pass `colour` in the series. Colour is never the only sign: a legend, 
 - **One colour, one meaning, in one row or chart.** The severity scale repeats three of the state colours (low is the
   to-do blue, medium the unverified amber, high the wontfix orange). Where one row draws both, one of them gives up its
   hues: the Repos list draws findings as "high+" against the rest (`repos/marks.tsx`).
-- **A risk tier** (Trust flow, Earned) is a ramp of one hue, stronger with the risk: the `--tier-*` tokens. It is a hue
-  no pack state on those pages has.
+- **A risk tier** (Trust flow, Earned) takes the severity scale's colours, like risk everywhere else: low blue, medium
+  amber, high orange (`--sev-*`). Those are also three pack-state colours, so a chart draws tiers or pack ends, never both.
 - **Check a new set of colours, don't eyeball it**: neighbours must be told apart with and without colour vision, in
   both themes. `palette.test.ts` holds what is checked today.
 

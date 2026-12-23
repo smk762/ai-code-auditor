@@ -178,9 +178,14 @@ def _files(git_dir: Path, *args: str) -> list[str]:
 
 def _patch_id(git_dir: Path, sha: str) -> str | None:
     """Stable patch-id of *sha*'s change, ``""`` for an empty commit, or ``None`` when git fails or
-    the diff has no patch-id (merge commit, mode change, empty file). A hung or undecodable
-    ``patch-id`` returns ``""`` (not fatal; message fallback still runs)."""
-    shown = _git(git_dir, "diff-tree", "-r", "-p", "--binary", "--root", "--no-ext-diff", sha)
+    the diff has no patch-id (merge commit, mode change, empty file). A hung ``patch-id`` returns
+    ``""`` (not fatal; message fallback still runs). The diff is hashed as bytes: ``text=True`` with
+    no encoding uses the process locale, so a C/ASCII locale mis-reads a non-ASCII patch as ``""``."""
+    # Bytes, not text=True. LC_ALL=C keeps git's own messages stable; it must not select Python's codec.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    shown = subprocess.run(
+        ["git", f"--git-dir={git_dir}", "diff-tree", "-r", "-p", "--binary", "--root", "--no-ext-diff", sha],
+        capture_output=True, timeout=120, check=False, env=env)
     if shown.returncode != 0:
         return None
     # An empty commit prints nothing, or only its sha, depending on git. Either is "", so a hung
@@ -190,14 +195,17 @@ def _patch_id(git_dir: Path, sha: str) -> str | None:
         parents = _git(git_dir, "rev-list", "--parents", "-n", "1", sha).stdout.split()
         return "" if 1 <= len(parents) <= 2 else None
     try:
-        r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
-                           timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
-    except (subprocess.TimeoutExpired, UnicodeDecodeError):
-        return ""  # hung or undecodable: not fatal; "" keeps message fallback, same as an empty commit
+        r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True,
+                           timeout=120, check=False, env=env)
+    except subprocess.TimeoutExpired:
+        return ""  # hung: not fatal; "" keeps message fallback, same as an empty commit
     if r.returncode != 0:
         return None
     parts = r.stdout.split()
-    return parts[0] if parts else None
+    try:
+        return parts[0].decode("ascii") if parts else None
+    except UnicodeDecodeError:
+        return None
 
 
 def _commit_message(git_dir: Path, sha: str) -> str:

@@ -79,6 +79,23 @@ def test_the_fix_loops_words_and_long_lists_are_kept_in_one_shape(tmp_path: Path
     assert len(rf.path(tmp_path).read_text().splitlines()) == 1
 
 
+def test_control_characters_above_0x1f_are_filtered_from_text(tmp_path: Path) -> None:
+    raw = [{"file": "pkg/m\x7f.py", "severity": "HIGH", "status": "open",
+            "what": "escape \x9b31m text \x7f and C1 \x80 \x9f control"}]
+    row = rf.record(tmp_path, repo="r", pr_url=URL, head=A, reviewer="rev\x7fiewer",
+                    source="pack\x9bloop", findings=raw)
+    assert row is not None
+    f = row["findings"][0]
+    assert "\x7f" not in f["file"] and "\x7f" not in f["what"]
+    assert "\x9b" not in f["what"] and "\x80" not in f["what"] and "\x9f" not in f["what"]
+    assert f["file"] == "pkg/m .py"
+    assert f["what"] == "escape 31m text and C1 control"
+    assert row["reviewer"] == "rev iewer"
+    assert row["source"] == "pack loop"
+    assert "\x7f" not in rf.path(tmp_path).read_text(encoding="utf-8")
+    assert "\x9b" not in rf.path(tmp_path).read_text(encoding="utf-8")
+
+
 def test_a_sessions_findings_line_is_read_from_its_result() -> None:
     text = f"notes\nFINDINGS: [{json.dumps(BUG)}]\nRESULT: reviewed 1 findings"
     assert rf.parse(text) == [BUG]
