@@ -1016,6 +1016,23 @@ def test_a_job_replaying_a_pr_never_undoes_a_resolve_it_has_less_evidence_for(mo
     assert _post(patch=FIX, pack_id=mono["pack"])["pack"]["status"] == "unverified"  # an agent's own run still may
 
 
+@pytest.mark.parametrize("closed", ["wontfix", "obsolete"])
+def test_a_job_replaying_a_pr_never_reopens_a_closed_pack(mono, monkeypatch, closed: str) -> None:
+    """A pack closed while its PR is open: the sweeper's replay, short of evidence, must not make it work again."""
+    from auditor import action_log
+    from auditor.agent_pack import load_pack, update_pack_status, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    write_pack(build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40),
+               mono["out"])
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    for pid in (mono["pack"], pack_id("mono", "branch_rules")):  # one would fall to unverified, one to in_progress
+        update_pack_status(mono["out"], pid, closed, "a person closed it")
+        body = _post(patch=FIX, pack_id=pid)
+        assert body["passed"] and not body["pack"]["updated"], body["pack"]
+        assert load_pack(mono["out"], pid)["status"] == closed
+
+
 def test_a_readiness_check_that_passes_on_the_patch_is_kept_for_its_pr_and_not_for_merge_trust(mono, tmp_path) -> None:
     """argus-cull#225: the pack resolves only on dev, so its PR carried test-missing with no way to clear it."""
     from auditor import merge_trust, readiness_shown

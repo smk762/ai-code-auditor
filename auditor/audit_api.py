@@ -2920,12 +2920,17 @@ def _judge_evidence(
         # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
         status = "in_progress"
         note = f"{note}; readiness stays in progress until its check passes on dev"
-    if (status == "unverified" and pack.get("status") == "resolved" and not relands
-            and action_log.caller().startswith("job:")):
+    had = pack.get("status")
+    if action_log.caller().startswith("job:"):
         # The nightly sweeper replays a PR's diff without the waiver or pack_tests its agent sent: less evidence than
         # the pack resolved on is no reason to undo it. A revert since then still is.
-        return {"pack": {"id": pid, "updated": False, "evidence": d.kind,
-                         "reason": f"{d.reason} (the pack stays resolved on the evidence it has)"}}
+        stays = "resolved on the evidence it has" if (
+            status == "unverified" and had == "resolved" and not relands) else ""
+        if status in ("unverified", "in_progress") and had in ("wontfix", "obsolete"):
+            stays = str(had)  # closed while its PR was open: a replay that proves nothing doesn't reopen it
+        if stays:
+            return {"pack": {"id": pid, "updated": False, "evidence": d.kind,
+                             "reason": f"{d.reason} (the pack stays {stays})"}}
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
