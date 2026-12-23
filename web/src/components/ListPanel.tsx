@@ -2,7 +2,7 @@
 // A list whose rows open in a panel beside it. The open item is `?open=<id>` in the address, so Back closes it and
 // a shared link opens it; the rows underneath keep their filters, sort and scroll position.
 import { Maximize2, X } from "lucide-react";
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useKeys } from "@/lib/keys";
 import { useUrlState } from "@/lib/location";
 import { around, useRecordTrail, useScrollMemory } from "@/lib/trail";
@@ -16,19 +16,32 @@ export type ListPanel = {
   close: () => void;
   ids: readonly string[];
   urlOf: (id: string) => string;
+  /** Tells the panel the rows as the table draws them, once sorted or filtered (DataTable's `order`). */
+  order: (ids: readonly string[]) => void;
 };
 
-/** `list` names the list for its detail pages' previous/next; `ids` are the rows shown, in order (undefined until
- *  they load); `urlOf` is an item's full page. */
-export function useListPanel(list: string, ids: readonly string[] | undefined, urlOf: (id: string) => string): ListPanel {
+const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** `list` names the list for its detail pages' previous/next; `ids` are the rows read, in order (undefined until
+ *  they load); `urlOf` is an item's full page. Next and previous go by `ids` until the table says, through `order`,
+ *  which of them it draws and in what order. */
+export function useListPanel(list: string, given: readonly string[] | undefined, urlOf: (id: string) => string): ListPanel {
   const { state, set, push } = useUrlState(OPEN);
   const openId = state.open || null;
+  const [drawn, setDrawn] = useState<readonly string[] | null>(null);
+  const order = useCallback((to: readonly string[]) => setDrawn((was) => (was && same(was, to) ? was : to)), []);
+  // The table's order holds only for the rows it was drawn from: after a new read, the rows as read until it draws again.
+  const ids = useMemo(() => {
+    if (!given || !drawn) return given;
+    const read = new Set(given);
+    return drawn.every((id) => read.has(id)) ? drawn : given;
+  }, [given, drawn]);
   useRecordTrail(list, ids);
   useScrollMemory(ids !== undefined);
   // Opening adds a history entry, so Back closes it; stepping through items replaces that one.
   const show = useCallback((id: string) => (openId ? set({ open: id }) : push({ open: id })), [openId, set, push]);
   const close = useCallback(() => set({ open: "" }), [set]);
-  return { openId, show, close, ids: ids ?? [], urlOf };
+  return { openId, show, close, ids: ids ?? [], urlOf, order };
 }
 
 /** A row's link: a plain click opens the panel; with Ctrl, Cmd, Shift or the middle button it is the full page. */

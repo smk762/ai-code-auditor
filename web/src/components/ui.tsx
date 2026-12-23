@@ -97,9 +97,20 @@ export function Kpi({ label, value, note, term, info, span = 3 }: TipProps & {
   );
 }
 
-/** A table heading. `num` right-aligns it over figures; `term` or `info` puts an info tip after it. */
-export function Th({ children, num, term, info, className = "" }: TipProps & { children?: ReactNode; num?: boolean; className?: string }) {
-  return <th scope="col" className={`${num ? "num" : ""} ${className}`.trim() || undefined}>{children}<Tip term={term} info={info} of={children} /></th>;
+/** A table heading. `num` right-aligns it over figures; `term` or `info` puts an info tip after it. With `sort` the
+ *  heading is a button that sorts by its column: `dir` is how the table is sorted by it now, if it is. */
+export function Th({ children, num, term, info, className = "", sort }: TipProps & {
+  children?: ReactNode; num?: boolean; className?: string; sort?: { dir?: "asc" | "desc"; turn: () => void };
+}) {
+  return (
+    <th scope="col" className={`${num ? "num" : ""} ${className}`.trim() || undefined}
+      aria-sort={sort ? (sort.dir === "asc" ? "ascending" : sort.dir === "desc" ? "descending" : "none") : undefined}>
+      {sort ? <button type="button" className="sort" onClick={sort.turn}>{children}</button> : children}
+      {/* beside the button, not in it: the arrow is no part of the heading's name, and aria-sort already says it */}
+      {sort?.dir && <span aria-hidden="true">{sort.dir === "asc" ? " ↑" : " ↓"}</span>}
+      <Tip term={term} info={info} of={children} />
+    </th>
+  );
 }
 
 export const Grid = ({ children, label }: { children: ReactNode; label?: string }) =>

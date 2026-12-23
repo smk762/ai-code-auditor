@@ -1,7 +1,8 @@
 "use client";
 import { type FormEvent, useCallback, useRef, useState } from "react";
 import { AppLink } from "@/components/AppLink";
-import { Card, Empty, Grid, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
+import { type Column, DataTable } from "@/components/DataTable";
+import { Card, Empty, Grid, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
 import { apiUrl, type Json, send, useApi } from "@/lib/api";
 import { ago, int, plural, until, when } from "@/lib/format";
 import { define } from "@/lib/glossary";
@@ -21,6 +22,8 @@ const BLANK: Issue = { tool: "claude-code", model: "", scope: "work", expires_da
 const TONE: Record<Token["state"], string> = { live: "ok", rotating: "warn", revoked: "critical", expired: "critical" };
 const choices = (values: string[] | undefined) => Object.fromEntries((values ?? []).map((v) => [v, null]));
 const live = (t: Token) => t.state === "live" || t.state === "rotating";
+/** A state sorts by how far the token is from working, not by its name. */
+const STATES: Token["state"][] = ["live", "rotating", "expired", "revoked"];
 
 export function TokensPage() {
   const { state: f, set } = useUrlState(FILTERS);
@@ -79,6 +82,30 @@ export function TokensPage() {
 
   const rows = data?.tokens.filter((t) => f.dead === "1" || live(t)) ?? [];
   const hidden = (data?.tokens.length ?? 0) - rows.length;
+  const columns: Column<Token>[] = [
+    { key: "agent", label: "Agent", render: (t) => <span className="mono">{t.agent ?? "—"}</span> },
+    { key: "scope", label: "Scope", term: "token_scope", render: (t) => t.scope ?? "—" },
+    { key: "label", label: "Machine", term: "machine_label", render: (t) => <>{t.label || "—"}{t.note && <div className="muted">{t.note}</div>}</> },
+    { key: "created", label: "Created", className: "nowrap", render: (t) => when(t.created) },
+    { key: "expires", label: "Expires", className: "nowrap", render: (t) => <span title={when(t.expires)}>{t.expires ? until(t.expires) : "never"}</span> },
+    { key: "last_used", label: "Last used", className: "nowrap", info: "Its last write request: the log keeps no reads.",
+      render: (t) => <span title={when(t.last_used)}>{t.last_used ? ago(t.last_used) : "never recorded"}</span> },
+    { key: "state", label: "State", info: <>Live, rotating, revoked or expired. <b>Rotating</b>: {define("rotating")}</>, sort: (t) => STATES.indexOf(t.state), render: (t) => (
+      <>
+        <span className={`status ${TONE[t.state]}`}>{t.state}</span>
+        {t.state === "rotating" && <div className="muted">stops {until(t.revoke_at)}</div>}
+        {t.rotated_to && <div className="muted">now <span className="mono">{t.rotated_to}</span></div>}
+      </>
+    ) },
+    { key: "sha256", label: "sha256", info: "The first characters of the token's hash: enough to name a token, never enough to use it.", render: (t) => <span className="mono">{t.sha256}</span> },
+    { key: "actions", label: "Actions", className: "nowrap", sort: false, render: (t) => (
+      <>
+        {t.state === "live" && <><button type="button" className="secondary" aria-label={`Rotate ${t.sha256}`} disabled={busy || !!shown} onClick={() => rotate(t)}>Rotate</button>{" "}</>}
+        {live(t) && <button type="button" className="secondary" aria-label={`Revoke ${t.sha256}`} disabled={busy}
+          onClick={() => revoke({ sha_prefix: t.sha256, agent: "", label: "" }, `Revoke ${t.sha256} now?`, `${t.agent ?? "Its agent"}${t.label ? ` on ${t.label}` : ""} is refused from its next request on.`)}>Revoke</button>}
+      </>
+    ) },
+  ];
   return (
     <div className="agents-page">
       <PageHead title="Agent tokens" sub={data
@@ -98,36 +125,7 @@ export function TokensPage() {
           </div>
           {data && <StaleNote error={error} />}
           {!data ? <Waiting error={error} /> : !rows.length ? <Empty>No tokens match.{hidden ? ` ${plural(hidden, "revoked or expired one")} not shown.` : ""}</Empty> : (
-            <div className="table-wrap"><table>
-              <thead><tr>
-                <Th>Agent</Th><Th term="token_scope">Scope</Th><Th term="machine_label">Machine</Th><Th>Created</Th><Th>Expires</Th>
-                <Th info="Its last write request: the log keeps no reads.">Last used</Th>
-                <Th info={<>Live, rotating, revoked or expired. <b>Rotating</b>: {define("rotating")}</>}>State</Th>
-                <Th info="The first characters of the token's hash: enough to name a token, never enough to use it.">sha256</Th>
-                <th><span className="muted">Actions</span></th>
-              </tr></thead>
-              <tbody>
-                {rows.map((t) => (
-                  <tr key={t.sha256}>
-                    <td className="mono">{t.agent ?? "—"}</td>
-                    <td>{t.scope ?? "—"}</td>
-                    <td>{t.label || "—"}{t.note && <div className="muted">{t.note}</div>}</td>
-                    <td className="nowrap">{when(t.created)}</td>
-                    <td className="nowrap" title={when(t.expires)}>{t.expires ? until(t.expires) : "never"}</td>
-                    <td className="nowrap" title={when(t.last_used)}>{t.last_used ? ago(t.last_used) : "never recorded"}</td>
-                    <td><span className={`status ${TONE[t.state]}`}>{t.state}</span>
-                      {t.state === "rotating" && <div className="muted">stops {until(t.revoke_at)}</div>}
-                      {t.rotated_to && <div className="muted">now <span className="mono">{t.rotated_to}</span></div>}</td>
-                    <td className="mono">{t.sha256}</td>
-                    <td className="nowrap">
-                      {t.state === "live" && <><button type="button" className="secondary" aria-label={`Rotate ${t.sha256}`} disabled={busy || !!shown} onClick={() => rotate(t)}>Rotate</button>{" "}</>}
-                      {live(t) && <button type="button" className="secondary" aria-label={`Revoke ${t.sha256}`} disabled={busy}
-                        onClick={() => revoke({ sha_prefix: t.sha256, agent: "", label: "" }, `Revoke ${t.sha256} now?`, `${t.agent ?? "Its agent"}${t.label ? ` on ${t.label}` : ""} is refused from its next request on.`)}>Revoke</button>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable label="Tokens" filter={false} columns={columns} rows={rows} keyOf={(t) => t.sha256} />
           )}
           <Shell lines={[listLine(`${base}${apiUrl("/audit/agents/tokens.json", { query })}`), "ai-audit agent-token list"]} />
         </Card>

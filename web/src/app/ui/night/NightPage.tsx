@@ -4,16 +4,16 @@ import { Fragment, type MouseEvent } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { ChartRows } from "@/components/ChartCard";
 import { type Part, StackBar } from "@/components/StackBar";
-import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { type Column, DataTable } from "@/components/DataTable";
+import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { stackedBars } from "@/lib/charts";
 import { ago, int, money, plural } from "@/lib/format";
 import { neutral, series, status, type Token } from "@/lib/palette";
-import type { Column } from "@/lib/table";
 import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { olderThan } from "./age";
-import { byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings } from "./night";
+import { byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings, troubleRank } from "./night";
 import { ClassCoverage } from "./ClassCoverage";
 
 const when = (iso: string | null) =>
@@ -79,10 +79,18 @@ function Top({ s }: { s: Session }) {
   );
 }
 
+type Outcome = { repo: string; title: string | null; url?: string | null; state: string; why: string };
+const OUTCOME: Column<Outcome>[] = [
+  { key: "repo", label: "Repo" },
+  { key: "title", label: "Fix", className: "fix", render: (r) => (r.url !== undefined ? <ExtLink href={r.url}>{r.title}</ExtLink> : r.title) },
+  { key: "state", label: "Outcome", info: "A draft pull request, or why there is none: held at rank report (the agent's rank allows a report only) or unverified (its worker could not finish checking it, so it stays a pack)." },
+  { key: "why", label: "Why", className: "why", render: (r) => (r.why ? cut(r.why, 400) : "—") },
+];
+
 /** What became of the confirmed fixes: the draft PRs, and why the others have none. */
 function Outcomes({ s }: { s: Session }) {
-  const rows = [
-    ...s.draft_prs.map((p) => ({ repo: p.repo, title: <ExtLink href={p.url}>{p.title}</ExtLink>, state: `draft PR: ${p.action}`,
+  const rows: Outcome[] = [
+    ...s.draft_prs.map((p) => ({ repo: p.repo, title: p.title, url: p.url, state: `draft PR: ${p.action}`,
       why: [p.autonomy, p.code_review && `code review (${p.code_review.intensity}): ${p.code_review.status}, ${plural(p.code_review.findings_count, "finding")}`].filter(Boolean).join(" · ") })),
     ...s.autonomy_held.map((h) => ({ repo: h.repo, title: h.title, state: "held at rank report", why: `${h.scope}: ${h.reason}` })),
     ...s.unverified_held.map((h) => ({ repo: h.repo, title: h.title, state: "unverified: pack only", why: h.reason })),
@@ -90,38 +98,35 @@ function Outcomes({ s }: { s: Session }) {
   if (!rows.length) return null;
   return (
     <Card title="Draft PRs and fixes held back" term="held_at_report" hint="A confirmed finding is always a pack. It gets a draft PR only when its worker finished checking it and the agent's rank allows one.">
-      <div className="table-wrap"><table>
-        <thead><tr><Th>Repo</Th><Th>Fix</Th><Th info="A draft pull request, or why there is none: held at rank report (the agent's rank allows a report only) or unverified (its worker could not finish checking it, so it stays a pack).">Outcome</Th><Th>Why</Th></tr></thead>
-        <tbody>{rows.map((r, i) => <tr key={i}><td>{r.repo}</td><td className="fix">{r.title}</td><td>{r.state}</td><td className="why">{r.why ? cut(r.why, 400) : "—"}</td></tr>)}</tbody>
-      </table></div>
+      <DataTable label="Fixes" columns={OUTCOME} rows={rows} />
     </Card>
   );
 }
 
+type Mission = Session["missions"][number];
+const why = (m: Mission) => m.escalate_reason || m.summary;
+/** A status sorts from what went wrong to what went well, as the list opens. */
+const MISSION: Column<Mission>[] = [
+  { key: "repo", label: "Repo", render: (m) => <AppLink href={findingsUrl({ repo: m.repo })}>{m.repo}</AppLink> },
+  { key: "mission", label: "Mission", term: "mission" },
+  { key: "status", label: "Status", info: "Completed, partial (it ran out of turns or time with some of the work done), escalated (handed back for a person to judge) or failed.",
+    value: (m) => statusLabel(m.status), sort: (m) => troubleRank(m.status), render: (m) => <span className={`status ${statusTone(m.status)}`}>{statusLabel(m.status)}</span> },
+  { key: "findings", label: "Findings", num: true, value: (m) => m.findings.length, render: (m) => int(m.findings.length) },
+  { key: "why", label: "Summary / reason", className: "why", value: why, render: (m) => (
+    <>
+      {why(m) ? cut(why(m) ?? "", 400) : <span className="muted">no summary</span>}
+      {!!m.findings.length && (
+        <details><summary>{plural(m.findings.length, "finding")}</summary>
+          <ul>{m.findings.map((f, i) => <li key={i}><Severity value={f.severity} /> {f.title}{f.recommendation && <div className="muted">{cut(f.recommendation, 300)}</div>}</li>)}</ul>
+        </details>
+      )}
+    </>
+  ) },
+];
+
 function Missions({ s }: { s: Session }) {
   if (!s.missions.length) return <Empty>No mission files in this session.</Empty>;
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr><Th>Repo</Th><Th term="mission">Mission</Th><Th info="Completed, partial (it ran out of turns or time with some of the work done), escalated (handed back for a person to judge) or failed.">Status</Th><Th num>Findings</Th><Th>Summary / reason</Th></tr></thead>
-      <tbody>
-        {[...s.missions].sort(byTrouble).map((m) => {
-          const why = m.escalate_reason || m.summary;
-          return (
-            <tr key={m.id}>
-              <td><AppLink href={findingsUrl({ repo: m.repo })}>{m.repo}</AppLink></td><td>{m.mission}</td>
-              <td><span className={`status ${statusTone(m.status)}`}>{statusLabel(m.status)}</span></td><td className="num">{int(m.findings.length)}</td>
-              <td className="why">{why ? cut(why, 400) : <span className="muted">no summary</span>}
-                {!!m.findings.length && (
-                  <details><summary>{plural(m.findings.length, "finding")}</summary>
-                    <ul>{m.findings.map((f, i) => <li key={i}><Severity value={f.severity} /> {f.title}{f.recommendation && <div className="muted">{cut(f.recommendation, 300)}</div>}</li>)}</ul>
-                  </details>
-                )}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table></div>
-  );
+  return <DataTable label="Missions" columns={MISSION} rows={[...s.missions].sort(byTrouble)} keyOf={(m) => m.id} />;
 }
 
 type NightRow = Night["history"][number];
@@ -137,6 +142,18 @@ const NIGHT: Column<NightRow>[] = [
   { key: "draft_prs", label: "Draft PRs", num: true, value: (h) => h.draft_prs.length },
   { key: "decisions_needed", label: "Decisions", num: true, info: "Questions the session left for a person." },
   { key: "spend_usd", label: "Spend", num: true, value: (h) => h.spend?.usd ?? null, render: (h) => (h.spend ? money(h.spend.usd) : "—") },
+];
+
+/** The list under the charts: fewer columns than the download, and a session's id opens its night. */
+const nightList = (shown: string, go: (id: string) => (e: MouseEvent) => void): Column<NightRow>[] => [
+  { key: "started_at", label: "Started", render: (h) => when(h.started_at) },
+  { key: "findings", label: "Findings", num: true, term: "night_checked", value: found, render: (h) => int(found(h)) },
+  { key: "scanner_errors", label: "Scanner errors", num: true, term: "scanner_error", value: (h) => h.scanner_errors.length,
+    render: (h) => (h.scanner_errors.length ? <span className="status warn">{int(h.scanner_errors.length)}</span> : "0") },
+  { key: "draft_prs", label: "Draft PRs", num: true, value: (h) => h.draft_prs.length, render: (h) => int(h.draft_prs.length) },
+  { key: "decisions_needed", label: "Decisions", num: true, info: "Questions the session left for a person.",
+    render: (h) => (h.decisions_needed ? <span className="status warn">{int(h.decisions_needed)}</span> : "0") },
+  { key: "run_id", label: "Session", render: (h) => <a className="mono" href={`/ui/night?run=${encodeURIComponent(h.run_id)}`} aria-current={h.run_id === shown ? "true" : undefined} onClick={go(h.run_id)}>{h.run_id}</a> },
 ];
 
 /** The nights as a series, oldest on the left: how each night's missions ended, and what it spent, one chart under
@@ -168,21 +185,7 @@ function History({ nights, shown, open }: { nights: Night["history"]; shown: str
           <p>{int(byNight.length)} nights, the oldest on the left.</p>
         </ChartRows>
       )}
-      <div className="table-wrap"><table>
-        <thead><tr><Th>Started</Th><Th num term="night_checked">Findings</Th><Th num term="scanner_error">Scanner errors</Th><Th num>Draft PRs</Th>
-          <Th num info="Questions the session left for a person.">Decisions</Th><Th>Session</Th></tr></thead>
-        <tbody>
-          {nights.map((h) => (
-            <tr key={h.run_id} data-open={h.run_id === shown || undefined}>
-              <td>{when(h.started_at)}</td><td className="num">{int(found(h))}</td>
-              <td className="num">{h.scanner_errors.length ? <span className="status warn">{int(h.scanner_errors.length)}</span> : "0"}</td>
-              <td className="num">{int(h.draft_prs.length)}</td>
-              <td className="num">{h.decisions_needed ? <span className="status warn">{int(h.decisions_needed)}</span> : "0"}</td>
-              <td><a className="mono" href={`/ui/night?run=${encodeURIComponent(h.run_id)}`} aria-current={h.run_id === shown ? "true" : undefined} onClick={go(h.run_id)}>{h.run_id}</a></td>
-            </tr>
-          ))}
-        </tbody>
-      </table></div>
+      <DataTable label="Nights" columns={nightList(shown, go)} rows={nights} keyOf={(h) => h.run_id} row={(h) => ({ "data-open": h.run_id === shown || undefined })} />
     </>
   );
 }

@@ -134,6 +134,11 @@ describe("the app's source", () => {
     ])("allows %s", (_, text) => expect(found(text)).toEqual([]));
   });
 
+  it("draws a table with headings in one place: DataTable, or a table of its own that takes useTable's sorting and filter", () => {
+    // pack-savings keeps its sort in the address, so its table sorts by its own headings and filters with filterRows
+    const own = ["app/ui/pack-savings/SavingsPage.tsx", "components/DataTable.tsx"];
+    expect(holding(/<thead\b/).filter((f) => !own.includes(f) && !/\buseTable[<(]/.test(files.find((x) => x.name === f)?.text ?? ""))).toEqual([]);
+  });
   it("works out no trust rank: the rule's inputs are only shown", () => {
     expect(holding(/promotion_needs|\b(run|upper|lower)\s*(>=|<=|<|>)\s*[\w.]*(earn|tolerance|min_sample)/)).toEqual([]);
   });

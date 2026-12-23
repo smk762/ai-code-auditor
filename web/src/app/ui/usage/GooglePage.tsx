@@ -5,7 +5,7 @@ import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
-import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { divergingBars } from "@/lib/charts";
@@ -25,17 +25,18 @@ const TONE: Record<string, string> = { ok: "ok", error: "critical", off: "", nev
 const SAYS: Record<string, string> = { ok: "read", error: "failed", off: "not set up", never: "never run" };
 const service = (name: string) => name.replace(/\.googleapis\.com$/, "");
 
+type Source = Google["sources"][number];
+const SOURCE: Column<Source>[] = [
+  { key: "label", label: "Source" },
+  { key: "status", label: "State", info: "Read: the last try worked. Failed: it didn't, and the figures on this page are the last good ones. Not set up and never run are not errors.",
+    value: (s) => SAYS[s.status] ?? s.status, render: (s) => <span className={`status ${TONE[s.status] ?? ""}`}>{SAYS[s.status] ?? s.status}</span> },
+  { key: "ok_at", label: "Last read", info: "When this source last answered. Everything on the page from it is as of then.",
+    render: (s) => <span title={when(s.ok_at)}>{s.ok_at ? ago(s.ok_at) : "never"}</span> },
+  { key: "detail", label: "Detail", className: "text wide", render: (s) => s.detail || "—" },
+];
+
 function Sources({ rows }: { rows: Google["sources"] }) {
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Source</th><Th info="Read: the last try worked. Failed: it didn't, and the figures on this page are the last good ones. Not set up and never run are not errors.">State</Th>
-        <Th info="When this source last answered. Everything on the page from it is as of then.">Last read</Th><th>Detail</th></tr></thead>
-      <tbody>{rows.map((s) => (
-        <tr key={s.id}><td>{s.label}</td><td><span className={`status ${TONE[s.status] ?? ""}`}>{SAYS[s.status] ?? s.status}</span></td>
-          <td title={when(s.ok_at)}>{s.ok_at ? ago(s.ok_at) : "never"}</td><td className="text wide">{s.detail || "—"}</td></tr>
-      ))}</tbody>
-    </table></div>
-  );
+  return <DataTable label="Sources" columns={SOURCE} rows={rows} keyOf={(s) => s.id} />;
 }
 
 function Headline({ g, bill }: { g: Google; bill: Bill }) {
