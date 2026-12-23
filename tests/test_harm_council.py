@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import audit_api, harm_context, harm_council, harm_labels, profile, untrusted
-from auditor.spend_ledger import BudgetExceeded
+from auditor.spend_ledger import BudgetExceeded, get_ledger
 
 PR = "https://github.com/o/demo/pull/7"
 A, B = f"{PR}@aaaa1111", f"{PR}@bbbb2222"
@@ -94,13 +94,16 @@ def test_the_prompt_leaves_out_who_wrote_the_later_commit() -> None:
 def test_an_unreadable_grok_reply_is_asked_again_for_the_councils_object(monkeypatch) -> None:
     sent: list[list[dict]] = []
 
-    def turn(model, effort, messages, **kw):
-        sent.append(list(messages))
-        return ("I'd open a file first" if len(sent) == 1 else _reply("incomplete")), 0.01, "stop"
+    def reply(model, body, **kw):
+        sent.append(list(body["messages"]))
+        text = "I'd open a file first" if len(sent) == 1 else _reply("incomplete")
+        return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
     monkeypatch.setattr("auditor.model_scope.check", lambda repo, model: None)
-    monkeypatch.setattr("auditor.outside_models._xai_turn", turn)
+    monkeypatch.setattr("auditor.outside_models.post_chat", reply)
     text, usd = harm_council.ask("grok-4.7", "demo", "the question", note="n")
-    assert harm_council.parse(text)["label"] == "incomplete" and usd == pytest.approx(0.02)
+    assert harm_council.parse(text)["label"] == "incomplete"
+    assert len(sent) == 2 and usd > 0 and usd == pytest.approx(get_ledger().spent(harm_council.LANE))  # both are charged
     assert sent[1][-1] == {"role": "user", "content": harm_council.ASK_AGAIN}
     assert "JSON object" in harm_council.ASK_AGAIN and "array" not in harm_council.ASK_AGAIN
 
