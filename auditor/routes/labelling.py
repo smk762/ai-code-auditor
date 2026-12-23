@@ -193,16 +193,18 @@ def get_recurrence_labels_json(round: str = Query("", max_length=20), index: boo
 def get_harm_candidates_json(all: bool = Query(False), index: bool = INDEX,
                              one: str = Query(default="", alias="id", max_length=600),
                              out_dir: str = Depends(output_dir)) -> JSONResponse:
-    """Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
-    commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.
-    ``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not."""
-    from auditor import harm_labels, untrusted
+    """Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person
+    needs to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and
+    diff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The
+    subject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and
+    labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not."""
+    from auditor import harm_context, harm_labels, untrusted
 
     every = harm_labels.candidates(out_dir)
     items = [c for c in every if all or not c["label"]]
     got: dict[str, Any] = {"labels": [{"id": k, "text": v} for k, v in harm_labels.LABEL_TEXT.items()],
-                           "pending": sum(1 for c in items if not c["label"]), "untrusted": ["subject", "diff"],
-                           "note": untrusted.NOTE}
+                           "pending": sum(1 for c in items if not c["label"]),
+                           "untrusted": ["subject", "diff", "context"], "note": untrusted.NOTE}
     if index:
         return JSONResponse({**got, "items": [], "index": [_signed(c) for c in items]})
     if one:
@@ -210,7 +212,8 @@ def get_harm_candidates_json(all: bool = Query(False), index: bool = INDEX,
         if not items:
             raise HTTPException(status_code=404, detail="That candidate is not in the trust report any more.")
     for c in items[:harm_labels.DIFF_ITEMS]:
-        c["diff"] = untrusted.block(harm_labels.diff(str(c.get("repo") or ""), str(c.get("sha") or "")))
+        c["context"] = harm_context.context(c, out_dir)
+        c["diff"] = c["context"].pop("diff")
     return JSONResponse({"items": items, **got})
 
 
