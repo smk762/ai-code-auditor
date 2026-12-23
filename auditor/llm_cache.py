@@ -107,9 +107,9 @@ def legacy_review_key(*, provider: str, model: str, effort: str, instructions: s
                  unit.raw_text])
 
 
-# How a night ended for a unit a mix dealt. deferred: not sent (out of budget, no key, a send that failed). sent: sent, but
+# How a night ended for a unit a mix dealt. deferred: not sent (over a limit of ours, a send that failed, or nobody to take it). sent: sent, but
 # what came of it wasn't read. running: its batch had not ended. A unit read back on a later night gets a row then.
-# delegated: its model was out, so another took it the same night; how that ended is under the other model's key.
+# delegated: its model's provider was out, so another took it the same night; how that ended is under the other model's key.
 DEAL_STATES = ("deferred", "sent", "reviewed", "failed", "running", "delegated")
 DEAL_NIGHTS_DAYS = 90  # longer than any comparison runs
 

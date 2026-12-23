@@ -278,8 +278,8 @@ def test_when_the_lane_is_short_no_harmless_unit_goes_before_a_risky_one(world) 
     got = _got(world)
     assert 0 < len(got) < 20 and all(t.startswith("password") for t in got)
     assert stats.deferred_for_budget == 120 - len(got)
-    assert {r["why"] for r in _rows("deal_nights") if r["state"] == "deferred"} == {
-        "the batch review's monthly budget is used up"}
+    whys = {r["why"] for r in _rows("deal_nights") if r["state"] == "deferred"}
+    assert "the batch review's monthly budget is used up" in whys and all("budget" in w for w in whys)
 
 
 def _by_text(world: SimpleNamespace) -> dict[str, list[dict[str, Any]]]:
@@ -302,46 +302,97 @@ def _adds_up(stats: Any) -> None:
     assert sum(a["taken"] for a in stats.arms.values()) == sum(a["delegated"] for a in stats.arms.values())
 
 
+def _ledger_refuses(world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    """The ledger turns *provider*'s holds down once the night is planned, as when another process spent the money."""
+    ledger = get_ledger()
+
+    def refuse(real: Any) -> Any:
+        def call(lane: str, *a: Any, model: str | None = None, **kw: Any) -> Any:
+            if model and br.Reviewer(model, "").provider == provider:
+                raise br.BudgetExceeded("audit_batch: $1.00 to reserve, but $0.00 is left")
+            return real(lane, *a, model=model, **kw)
+        return call
+
+    monkeypatch.setattr(ledger, "reserve", refuse(ledger.reserve))
+    monkeypatch.setattr(ledger, "hold", refuse(ledger.hold))
+
+
 @pytest.mark.parametrize(("limit", "models"), [
     ({"spend.finder_night_usd.gemini": 0.2}, {NEON, HELIUM}),
     ({"spend.finder_night_usd.xai": None}, {GROK}),
     ({"spend.providers.xai_usd": 0}, {GROK}),
+    ("xai", {GROK}), ("gemini", {NEON, HELIUM}),  # the ledger refuses them while they are sent
 ])
-def test_a_model_out_of_budget_hands_what_it_cannot_pay_for_to_the_others(world, limit: dict[str, Any],
-                                                                           models: set[str]) -> None:
-    world.limits(limit)
+def test_what_our_own_limits_do_not_cover_waits_for_its_own_model(world, monkeypatch, limit: Any,
+                                                                  models: set[str]) -> None:
+    planned = isinstance(limit, dict)
+    if planned:
+        world.limits(limit)
+    else:
+        _ledger_refuses(world, monkeypatch, limit)
     dry = world.night(dry_run=True)
     stats = world.night()
     want, got = _dealt(world), _got(world)
-    moved = {t for t in want if got[t] != want[t]}
-    assert set(got) == set(want) and len(world.w.sent) == 120 == stats.cached_new  # all of it, once, the same night
-    assert moved and {want[t] for t in moved} <= models and not {got[t] for t in moved} & models
-    assert not any(t.startswith("closed_") for t in moved)
+    assert all(want[t] == m for t, m in got.items()) and len(world.w.sent) == len(got)  # nobody else's, and once
+    waits = set(want) - set(got)
+    assert waits and {want[t] for t in waits} <= models
     _adds_up(stats)
     for m, a in stats.arms.items():
-        assert a["deferred"] == 0 and a["delegated"] == sum(want[t] == m for t in moved)
-        assert a["taken"] == sum(got[t] == m for t in moved)
-        assert ("used up" in a["why"]) == (m in models)
-        assert {k: dry.arms[m][k] for k in ("dealt", "delegated", "taken", "deferred")} == {
-            k: a[k] for k in ("dealt", "delegated", "taken", "deferred")}  # a dry run says so beforehand
+        assert (a["deferred"], a["delegated"], a["taken"], a["failed"]) == (sum(want[t] == m for t in waits), 0, 0, 0)
+        assert bool(a["why"]) == (m in models)
+        if planned:
+            assert dry.arms[m]["deferred"] == a["deferred"]  # a dry run says so beforehand
     if limit == {"spend.finder_night_usd.gemini": 0.2}:  # a little money: it keeps what that pays for
-        assert 0 < sum(stats.arms[m]["sent"] for m in models) < sum(stats.arms[m]["dealt"] for m in models)
-        spent = sum(dry.arms[m]["estimated_usd"] for m in models)
-        assert 0.15 < spent <= 0.2
-    rows = _by_text(world)
-    for t, rs in rows.items():
-        assert {r["unit"] for r in rs} == {rs[0]["unit"]} and {r["first"] for r in rs} == {rs[0]["first"]}
-        if t not in moved:
-            assert [(r["model"], [e[0] for e in r["ends"]]) for r in rs] == [(want[t], ["reviewed"])], t
-            continue
-        own, taker = rs
-        assert (own["model"], own["first"], own["reason"], own["ends"][0][0]) == (want[t], want[t], "", "delegated")
-        assert own["ends"][0][1].startswith("exhausted: ") and "used up" in own["ends"][0][1]
-        assert (taker["model"], taker["reason"], taker["ends"]) == (got[t], "exhausted", [("reviewed", "")])
+        assert 0.15 < sum(dry.arms[m]["estimated_usd"] for m in models) <= 0.2
+    else:
+        assert not set(got.values()) & models
+    for t, rows in _by_text(world).items():
+        (own,) = rows
+        assert own["model"] == want[t]
+        if t in waits:
+            (state, why), = own["ends"]
+            assert state == "deferred" and (("used up" if planned else "our own budget refused it") in why)
+    if planned:  # the next night, with money again, each goes to the model it waited for
+        world.limits(dict.fromkeys(limit, 50))
+        world.night()
+        assert _got(world) == want
+
+
+def test_a_takers_own_limit_passes_a_unit_on_and_its_own_units_wait(world, monkeypatch) -> None:
+    """Grok has no key; the ledger refuses Google's holds: Google's units wait, and what it took from Grok goes to Claude."""
+    _ledger_refuses(world, monkeypatch, "gemini")
+    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY")
+    stats = world.night()
+    want, got = _dealt(world), _got(world)
+    assert {t for t in want if t not in got} == {t for t, m in want.items() if m in (NEON, HELIUM)}
+    assert all(got[t] in CLAUDE for t, m in want.items() if m == GROK)
+    assert any(r["model"] in (NEON, HELIUM) for t, rs in _by_text(world).items() if want[t] == GROK for r in rs)
+    _adds_up(stats)
+
+
+@pytest.mark.parametrize("found", ["before", "while sending"])
+def test_an_outage_moves_only_what_the_share_would_have_paid_for(world, monkeypatch, found: str) -> None:
+    arm = world.night(dry_run=True).arms[GROK]
+    keep = arm["dealt"] // 2
+    world.limits({"spend.finder_night_usd.xai": arm["dealt_usd"] / arm["dealt"] * (keep + 0.5)})
+    if found == "before":
+        monkeypatch.delenv("AI_AUDIT_XAI_API_KEY")
+    else:
+        world.w.down = {GROK: 402}
+        # enough of the share for one call's worst case, so that Grok is asked at all
+        monkeypatch.setattr(outside_models, "MAX_OUTPUT_TOKENS", 100)
+    stats = world.night()
+    want, got = _dealt(world), _got(world)
+    a = stats.arms[GROK]
+    assert (a["delegated"], a["deferred"], a["sent"]) == (keep, arm["dealt"] - keep, 0)
+    mine = sorted((rs[0]["unit"], t) for t, rs in _by_text(world).items() if want[t] == GROK)
+    assert [t in got for _, t in mine] == [True] * keep + [False] * (len(mine) - keep)
+    assert all("used up" in _by_text(world)[t][0]["ends"][0][1] for _, t in mine[keep:])
+    _adds_up(stats)
 
 
 def test_a_handed_over_units_finding_says_so(world) -> None:
-    world.limits({"spend.finder_night_usd.xai": None})
+    world.w.down = {GROK: 402}
     stats = world.night()
     llm = LLMClient()
     llm.cache_only, llm.reviewers = True, stats.reviewers
@@ -356,33 +407,29 @@ def test_a_handed_over_units_finding_says_so(world) -> None:
             assert f.found_by["first"] == GROK
 
 
-def test_which_units_are_handed_over_has_nothing_to_do_with_their_risk(world) -> None:
-    """Risky first would leave a model that runs out the risky ones, and the others its harmless ones."""
-    def handed() -> list[int]:
-        world.night(dry_run=True)
-        mix, root = job_models.plan(PLAN).mix, world.repos[0].path
-        units = sorted((br.unit_key(u, root), u.raw_text) for f in br.scan_repo(world.repos[0])
-                       for u in br.extract_code_units("open", f)
-                       if job_models.deal(mix, br.unit_key(u, root), lambda m: "").model == GROK)
-        world.night()
-        got = _got(world)
-        return [got[t.strip()] != GROK for _, t in units], ["password" in t for _, t in units]
-
+def test_a_short_share_goes_to_risky_units_first_and_then_by_the_hash(world) -> None:
+    """What ``finder_report`` assumes of a model short of budget: it compares such a pair within risk groups."""
     for i in range(0, 60, 2):
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
     arm = world.night(dry_run=True).arms[GROK]
-    keep = arm["dealt"] // 2
+    risky = sum("password" in t for t, m in _dealt(world).items() if m == GROK)
+    keep = risky + 2
+    assert 0 < risky and keep < arm["dealt"]
     world.limits({"spend.finder_night_usd.xai": arm["dealt_usd"] / arm["dealt"] * (keep + 0.5)})
-    moved, risky = handed()
-    assert moved == [False] * keep + [True] * (len(moved) - keep)  # in the order of the hash
-    assert any(risky[keep:]) and not all(risky[:keep])  # risky ones among those handed over, harmless ones kept
+    stats = world.night()
+    got = _got(world)
+    mine = sorted((not r["risky"], r["unit"], t) for t, rs in _by_text(world).items() for r in rs if r["model"] == GROK)
+    assert [t in got for *_, t in mine] == [True] * keep + [False] * (len(mine) - keep)
+    assert stats.arms[GROK]["delegated"] == 0
 
 
 @pytest.mark.parametrize(("model", "status", "says", "reason"), [
     (GROK, 401, "", "offline"), (GROK, 429, "Your team has used all available credits", "exhausted"),
+    (GROK, 402, "", "exhausted"), (HELIUM, 429, "Your prepayment credits are depleted", "exhausted"),
+    (GROK, 429, "You exceeded your current quota, check your plan and billing details", "offline"),
     (GROK, 503, "", "offline"), (GROK, requests.ConnectTimeout("no route"), "", "offline"),
     (GROK, 400, DEAD[1], "offline"), (NEON, 400, DEAD[0], "offline"),
-    (NEON, 503, "", "offline"), (HELIUM, 403, "You exceeded your current quota", "exhausted"),
+    (NEON, 503, "", "offline"), (HELIUM, 429, "You exceeded your current quota", "offline"),
     (CLAUDE[0], 529, "", "offline"), ])
 def test_a_model_found_out_while_sending_hands_its_units_over_the_same_night(
         world, model: str, status: Any, says: str, reason: str) -> None:
@@ -407,9 +454,10 @@ def test_a_model_found_out_while_sending_hands_its_units_over_the_same_night(
     assert world.night().candidates == 0 and len(world.w.sent) == before
 
 
-def test_one_failed_reply_is_not_an_outage_and_waits_for_its_own_model(world) -> None:
+@pytest.mark.parametrize(("status", "says"), [(503, ""), (429, "You exceeded your current quota, see billing")])
+def test_one_failed_reply_is_not_an_outage_and_waits_for_its_own_model(world, status: int, says: str) -> None:
     n = br.model_outage.FAILURES_IN_A_ROW - 1
-    world.w.once = {GROK: [503] * n}
+    world.w.once, world.w.says = {GROK: [status] * n}, says
     want = _dealt(world)
     assert sum(m == GROK for m in want.values()) > n
     stats = world.night()
@@ -488,7 +536,7 @@ def test_last_nights_running_batch_does_not_use_up_tonights_share(world, later) 
     left = need * 1.6 - sum(stats.arms[m]["estimated_usd"] for m in (NEON, HELIUM))
     third = world.night(dry_run=True)
     assert 0 < sum(third.arms[m]["estimated_usd"] for m in (NEON, HELIUM)) <= left + 1e-3
-    assert third.arms[NEON]["delegated"] + third.arms[HELIUM]["delegated"] > 0
+    assert third.arms[NEON]["deferred"] + third.arms[HELIUM]["deferred"] > 0
 
 
 @pytest.mark.parametrize("listed", [True, False])
@@ -680,10 +728,10 @@ def test_with_no_model_left_the_units_wait(world) -> None:
         t: m for t, m in want.items() if t.startswith("closed_")}  # each its own model, as if nothing had happened
 
 
-def test_a_night_stays_inside_the_lanes_budget_with_the_units_handed_over(world) -> None:
+def test_a_night_stays_inside_the_lanes_budget_with_the_units_handed_over(world, monkeypatch) -> None:
     for i in range(0, 60, 4):
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
-    world.limits({"spend.finder_night_usd.xai": None})
+    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY")
     whole = world.night(dry_run=True)
     cap = whole.estimated_usd / 2
     world.limits({"spend.lanes.audit_batch_usd": cap})
@@ -712,7 +760,8 @@ def test_every_unit_dealt_is_recorded_with_how_each_night_ended_for_it(world) ->
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
     world.night(dry_run=True)
     assert _rows("deals") == _rows("deal_nights") == []
-    world.w.down, world.w.gemini_running = {GROK: 400, CLAUDE[1]: 500}, True  # requests it won't take; maybe sent
+    # requests it won't take; maybe sent; its provider overloaded
+    world.w.down, world.w.gemini_running = {GROK: 400, CLAUDE[1]: 500, CLAUDE[2]: 529}, True
     world.limits({"scan.outside_batch_max_wait_s": 1, "spend.finder_night_usd.gemini": 0.2})
     stats = world.night()
     deals, first = {d["key"]: d for d in _rows("deals")}, _rows("deal_nights")
@@ -780,7 +829,7 @@ def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world) -> None:
     # what is left at the big one would pay for a small one, and not for it
     world.limits({"spend.finder_night_usd.xai": small * (big + 1.2)})
     arm = world.night(dry_run=True).arms[GROK]
-    assert arm["dealt"] == len(order) and arm["dealt"] - arm["delegated"] == big
+    assert arm["dealt"] == len(order) and arm["dealt"] - arm["deferred"] == big
 
 
 def test_a_gemini_batch_still_running_is_read_the_next_night_and_not_sent_twice(world) -> None:
@@ -956,7 +1005,7 @@ def test_a_second_ask_that_fails_leaves_the_unit_failed_and_hands_nothing_over(w
     ends = _grok_ends(world)
     assert sum(s == "failed" for s, _ in ends) == a["failed"] == 1 and n > 1
     if second == "budget":  # and the budget then stops the others, which were never sent
-        assert a["delegated"] == n - 1
+        assert (a["deferred"], a["delegated"]) == (n - 1, 0)
     else:
         assert a["reviewed"] == n - 1 and a["delegated"] == 0
     why = next(w for s, w in ends if s == "failed")  # not only in the log

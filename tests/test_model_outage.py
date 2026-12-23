@@ -36,13 +36,13 @@ def _unreached(cause: Exception) -> Exception:
 
 
 @pytest.mark.parametrize(("exc", "out", "never_sent"), [
-    (BudgetExceeded("lane"), "exhausted", True),
+    (BudgetExceeded("lane"), "", True),  # our own limit: the work waits
     (mo.NoKey("unset"), "offline", True),
     (_http(401), "offline", True), (_sdk(401), "offline", True),
     (_http(400, DEAD[0]), "offline", True), (_http(400, DEAD[1]), "offline", True),
     (_http(402), "exhausted", True),
     (_http(429, "used all available credits"), "exhausted", True),
-    (_http(403, "monthly spending limit reached"), "exhausted", True),
+    (_http(429, "You exceeded your current quota, check your plan and billing details"), "offline", True),  # a rate limit
     (_sdk(400, "Your credit balance is too low"), "exhausted", True),
     (_http(429, "slow down"), "offline", True),  # after its retries
     (_http(503), "offline", True), (_sdk(503), "offline", True), (_sdk(529), "offline", True),
@@ -60,3 +60,12 @@ def _unreached(cause: Exception) -> Exception:
 ])
 def test_what_counts_as_out_and_what_was_never_sent(exc: Any, out: str, never_sent: bool) -> None:
     assert (mo.out(exc), mo.never_sent(exc)) == (out, never_sent)
+
+
+@pytest.mark.parametrize(("exc", "want"), [
+    (_http(429, "You exceeded your current quota, check your plan and billing details"), ""),
+    (_http(429, "insufficient quota for this minute"), ""), (_http(403, "billing"), ""), (BudgetExceeded("lane"), ""),
+    (_http(402), "exhausted"), (_http(429, "Your prepayment credits are depleted"), "exhausted"),
+    (_sdk(400, "Your credit balance is too low"), "exhausted"), (_http(401), "offline")])
+def test_only_plain_words_say_on_one_reply_that_credit_is_spent(exc: Any, want: str) -> None:
+    assert mo.refused(exc) == want

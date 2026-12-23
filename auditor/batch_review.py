@@ -24,14 +24,15 @@ uncached unit is dealt to one of them (``auditor/job_models.py``) and the deal i
 (``ReviewCache.add_deals``, sent or not; ``add_deal_nights`` says how each night ended for it). Claude models get a Message Batch each, Google's a Gemini batch each, xAI's one call per
 unit, or two (``auditor/outside_models.py``).
 
-A model that is out for the night (budget or credit spent, no key, offline: ``auditor/model_outage.py``) hands the units
-it has not sent to the others (``job_models.delegate``), which review them the same night after their own. Which units
-those are is decided by the unit's hash alone, and its budget is cut at the first that doesn't fit: handing over the
-harmless or the dear ones would leave it an easier or riskier set than the others have. Security-relevant units go first
-only where units really wait, when the lane's own budget is short: that cut falls on every model alike. A unit that was
-sent is never handed over, though its reply failed or its batch still runs: it would be paid for twice. It goes to its
-own model again another night. An outside batch still running after ``scan.outside_batch_max_wait_s`` is read the next
-night, and its units are not sent again while it runs.
+A model whose provider is out for the night (credit spent, no key, offline: ``auditor/model_outage.py``) hands the units it
+has not sent to the others (``job_models.delegate``), which review them the same night after their own. It hands over
+only what its own share would have paid for. Our own limits (a provider's night share, a monthly cap, the ledger's
+refusal) hand nothing over: what they don't cover waits for its own model, as does a unit nobody else can take. A budget
+goes to security-relevant units first, then by the unit's hash, and is cut at the first unit that doesn't fit, so the
+small ones don't jump ahead. The order is the same every night, so while new work alone uses a share up, the harmless
+units last by their hash keep waiting. A unit that was sent is never handed over, though its reply failed or its batch
+still runs: it would be paid for twice. It goes to its own model again another night. An outside batch still running
+after ``scan.outside_batch_max_wait_s`` is read the next night, and its units are not sent again while it runs.
 """
 from __future__ import annotations
 
@@ -570,6 +571,10 @@ class _Candidate:
     def place(self) -> tuple[str, str, int]:
         return self.unit.repo, self.unit.file_path, self.unit.start_line
 
+    def turn(self) -> tuple[bool, str]:
+        """Its place in the order a budget is spent in: security-relevant units first, then by their hashes."""
+        return not self.risky, self.unit_id
+
     @property
     def prompt(self) -> str:
         return "".join(b["text"] for b in self.blocks)
@@ -580,12 +585,14 @@ def _claude_params(c: _Candidate) -> dict[str, Any]:
 
 
 class _Purse:
-    """What tonight's budgets have left, and which models are out and why."""
+    """What tonight's budgets have left, which providers' are used up, and which models are out and why. Only the last
+    moves units to other models."""
 
     def __init__(self, models: Sequence[str], night_left: dict[str, float]) -> None:
         ledger = get_ledger()
         self.lane = self._lane_left()
         self.left: dict[str, float] = {}  # by provider, the lane's budget aside: that cut is place()'s, risky units last
+        self.full: dict[str, str] = {}  # provider: which of our limits is used up
         self.out: dict[str, tuple[str, str]] = {}  # model or provider: (why it is out, "" if only unsure; the detail)
         self._names: dict[str, str] = {}
         for model in models:
@@ -613,14 +620,29 @@ class _Purse:
     def why_out(self, arm: Reviewer) -> tuple[str, str] | None:
         return self.out.get(arm.provider) or self.out.get(arm.model)
 
+    def usable(self, arm: Reviewer) -> bool:
+        return not self.why_out(arm) and arm.provider not in self.full
+
+    def hands_over(self, arm: Reviewer) -> bool:
+        """Whether *arm*'s provider is out, for certain: not over a limit of ours, nor only unsure."""
+        return bool((self.why_out(arm) or ("",))[0])
+
+    def why_not(self, arm: Reviewer) -> str:
+        """Why *arm* gets nothing more: our own limit, else its outage."""
+        return self.full.get(arm.provider) or (self.why_out(arm) or ("", ""))[1]
+
     def take(self, c: _Candidate) -> bool:
-        """Pay for *c*. The first unit that doesn't fit ends its provider's night: letting later, smaller ones through
-        would give the model the easy ones."""
-        if self.why_out(c.arm):
-            return False
+        """Pay for *c*, unless its model is out or its provider's budget is used up."""
+        return not self.why_out(c.arm) and self.covers(c)
+
+    def covers(self, c: _Candidate) -> bool:
+        """Take *c*'s estimate from its provider's budget. The first unit that doesn't fit ends that provider's night:
+        letting later, smaller ones through would give the model the easy ones."""
         p = c.arm.provider
+        if p in self.full:
+            return False
         if c.usd > self.left[p]:
-            self.out[p] = (model_outage.EXHAUSTED, f"{self._names[p]} is used up")
+            self.full[p] = f"{self._names[p]} is used up"
             return False
         self.left[p] -= c.usd
         return True
@@ -645,45 +667,50 @@ class _Night:
     sent: set[str] = field(default_factory=set)  # the review keys, under the models the units were dealt to
 
     def _hand_over(self, c: _Candidate) -> _Candidate | None:
-        """*c* with a model that can pay for it, by the unit's hash between those that are not out and may see its repo,
-        both looked up now."""
+        """*c*, whose own model is out, with a model that can pay for it, by the unit's hash between those that are not
+        out and may see its repo, both looked up now."""
         own = c.own or c
         if own.key in self.unread:
             return None
         blocked = job_models.repo_block(c.unit.repo)
-        while m := job_models.delegate(self.mix, c.unit_id, lambda m: not (
-                self.purse.why_out(Reviewer(m, "")) or blocked(m))):
+        while m := job_models.delegate(self.mix, c.unit_id, lambda m: (
+                self.purse.usable(Reviewer(m, "")) and not blocked(m))):
             taker = replace(self.by_model(own, m), own=own, reason=(self.purse.why_out(own.arm) or ("", ""))[0])
             if self.purse.take(taker):
                 return taker
         return None
 
-    def place(self, units: list[_Candidate]) -> list[_Candidate]:
-        """Give each of *units* to its model, and what that can't do to the others, in the order of the units' hashes.
-        Then cut what the lane can't pay for, security-relevant units last. Returns the units to send."""
+    def place(self, units: list[_Candidate], *, back: bool = False) -> list[_Candidate]:
+        """Give each of *units* to its model, and to the others what a model that is out can't do, security-relevant
+        units first and then by the units' hashes. What our own limits don't cover waits. Then cut what the lane can't
+        pay for, in the same order. *back*: they had a place, and their model then couldn't do them. Returns the units to
+        send."""
         placed: list[tuple[_Candidate, _Candidate]] = []  # as it came in, as it goes out
         over = []
-        for c in sorted(units, key=lambda c: c.unit_id):
+        for c in sorted(units, key=_Candidate.turn):
             if self.purse.take(c):
                 placed.append((c, c))
-            else:
+            # a unit its own model's budget wouldn't have paid for tonight doesn't move because that model is out too
+            elif self.purse.hands_over((c.own or c).arm) and (back or self.purse.covers(c)):
                 over.append(c)
+            else:
+                self.wait(c, self.purse.why_not(c.arm))
         for c in over:
             if taker := self._hand_over(c):
                 placed.append((c, taker))
             else:
-                self.wait(c, (self.purse.why_out(c.arm) or ("", ""))[1])
+                self.wait(c, (self.purse.why_out((c.own or c).arm) or ("", ""))[1])
         out: list[_Candidate] = []
         full = False
-        for was, c in sorted(placed, key=lambda p: (not p[1].risky, p[1].unit_id)):
+        for was, c in sorted(placed, key=lambda p: p[1].turn()):
             if full := full or c.usd > self.purse.lane:
                 self.purse.left[c.arm.provider] += c.usd
                 self.wait(was, "the batch review's monthly budget is used up")
                 continue
             self.purse.lane -= c.usd
             if c is not was:
-                reason, why = self.purse.why_out(was.arm) or ("", "")
-                self.ends[was.key] = ("delegated", f"{reason}: {why}")
+                reason, why = self.purse.why_out(was.arm) or ("", self.purse.why_not(was.arm))
+                self.ends[was.key] = ("delegated", f"{reason}: {why}" if reason else why)
                 self.arms[was.arm.model].why = why
             self.ends[c.key] = ("deferred", "")  # until it is sent
             self.doing[c.key] = c
@@ -756,7 +783,7 @@ def _mix_night(mix: Any, candidates: list[_Candidate], stats: BatchStats, cache:
         night.record_deals(candidates)
         batches: list[tuple[Any, str, str, bool]] = []  # client, batch id, model, outside
         try:
-            while chosen:  # each round again puts at least one more model out, so it ends
+            while chosen:  # each round again puts one more model out or budget at its end, so it ends
                 night.record_deals(c for c in chosen if c.own)
                 back = _send_mix(chosen, night, client, batches)
                 write_state(night.sent)
@@ -767,7 +794,7 @@ def _mix_night(mix: Any, candidates: list[_Candidate], stats: BatchStats, cache:
                         night.wait(c, "the run's time is up")
                     break
                 night.purse.look_again()
-                chosen = night.place(back)
+                chosen = night.place(back, back=True)
             _read_mix(batches, night, poll_s=poll_s, wait_left=wait_left)
         finally:
             _keep(stats, "tonight's results", lambda: cache.add_deal_nights(night.ends))
@@ -780,8 +807,8 @@ def _mix_night(mix: Any, candidates: list[_Candidate], stats: BatchStats, cache:
 
 def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
               batches: list[tuple[Any, str, str, bool]]) -> list[_Candidate]:
-    """Send *chosen*, adding to *batches*. Returns the units of the models that turned out to be out: not sent, for
-    others to take."""
+    """Send *chosen*, adding to *batches*. Returns the units, not sent, of the models that turned out to be out or over a
+    limit of ours: ``_Night.place`` says which others take."""
     by_model: dict[str, list[_Candidate]] = {}
     for c in chosen:
         by_model.setdefault(c.arm.model, []).append(c)
@@ -824,6 +851,11 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
         except Exception as exc:
             why = f"could not be sent its units: {model_outage.key_refused(exc) or f'{type(exc).__name__}: {str(exc)[:200]}'}"
             rest = [c for c in mine if night.ends[c.key][0] != "sent"]
+            if isinstance(exc, BudgetExceeded):  # our own limit, which another process may have used up since
+                night.purse.full[mine[0].arm.provider] = f"our own budget refused it: {exc}"[:200]
+                back += rest
+                logger.warning("batch prefetch: %s has %d units our budget doesn't cover: %s", model, len(rest), exc)
+                continue
             reason = "" if _unanswered(exc) else model_outage.out(exc)
             night.purse.out[mine[0].arm.provider if model_outage.refused(exc) else model] = (reason, why)
             night.arms[model].why = why
@@ -926,10 +958,9 @@ def _grok_answered(text: str, unit: CodeUnit) -> bool:
 
 
 def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
-    """Review *mine* with single calls, :data:`XAI_WORKERS` at a time, until they are done or the model is out: its share
-    of the night is spent, it is refused, or ``FAILURES_IN_A_ROW`` calls in a row failed. Returns the units it then has
-    left, the ones it turned away in that row included. They go in the order of their hashes, so which ones those are
-    has nothing to do with the code."""
+    """Review *mine* with single calls, :data:`XAI_WORKERS` at a time, until they are done, a limit of ours is used up, or
+    the model is out: it is refused, or ``FAILURES_IN_A_ROW`` calls in a row failed. Returns the units it then has left,
+    the ones it turned away in that row included. Security-relevant units go first: what a limit leaves waits."""
     lock = threading.Condition()
     active = ended = failures = 0
     turned_away: list[_Candidate] = []  # since the last answer: failed, and certainly not taken
@@ -937,16 +968,21 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
     stop = False
     stats = night.stats
 
-    def out(arm: Reviewer, reason: str, why: str) -> None:
+    def end(arm: Reviewer, reason: str, why: str) -> None:
+        """No more calls tonight. *reason*: why the model is out, "" when it is only a limit of ours."""
         nonlocal stop
         stop = True
-        night.purse.out[arm.provider] = (reason, why)
+        if reason:
+            night.purse.out[arm.provider] = (reason, why)
+        else:
+            night.purse.full[arm.provider] = why
         night.arms[arm.model].why = why
-        logger.warning("batch prefetch: %s is %s, others take over its units: %s", arm.model, reason, why)
+        logger.warning("batch prefetch: %s is %s: %s", arm.model,
+                       f"{reason}, others take over its units" if reason else "over a limit of ours, its units wait", why)
         lock.notify_all()
 
     def call(c: _Candidate) -> outside_models.XaiReview | None:
-        """The answer, or None when the model is out before *c* was sent. Each call holds a high estimate while it runs, many
+        """The answer, or None when the night ended before *c* was sent. Each call holds a high estimate while it runs, many
         times what most cost, so a budget is spent only once it refuses a call with no other under way."""
         nonlocal active, ended
         while True:
@@ -955,7 +991,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                     if active:
                         lock.wait()
                     else:
-                        out(c.arm, model_outage.EXHAUSTED,
+                        end(c.arm, "",
                             "xai's share of the night (spend.finder_night_usd.xai) is used up")
                 if stop:
                     return None
@@ -977,7 +1013,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             with lock:
                 night.was_sent([c], back=True)
                 if not active and ended == before and not stop:
-                    out(c.arm, model_outage.EXHAUSTED, str(refusal)[:200])
+                    end(c.arm, "", f"our own budget refused it: {refusal}"[:200])
                 lock.wait_for(lambda: stop or not active or ended != before)
 
     def one(c: _Candidate) -> None:
@@ -1004,7 +1040,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 reason = model_outage.refused(exc) or (
                     model_outage.OFFLINE if failures >= model_outage.FAILURES_IN_A_ROW else "")
                 if reason and not stop:
-                    out(c.arm, reason, why)
+                    end(c.arm, reason, why)
             return
         ok = _grok_answered(got.text, c.unit)
         why = "" if ok else UNREADABLE
@@ -1034,7 +1070,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 stats.errored += why != UNREADABLE
 
     with ThreadPoolExecutor(max_workers=XAI_WORKERS) as pool:
-        list(pool.map(one, sorted(mine, key=lambda c: c.unit_id)))
+        list(pool.map(one, sorted(mine, key=_Candidate.turn)))
     if not stop:
         return []
     night.was_sent(turned_away, back=True)

@@ -134,7 +134,8 @@ def run_tool_loop(
     note: str = "",
 ) -> WorkerResult:
     """Run *task* as a tool-use loop on *model*; returns its WorkerResult with ``trace`` set. ``trace["out"]`` says why
-    the model is out (``auditor/model_outage.py``) when that kept it from answering at all, else it is empty or absent."""
+    the model is out (``auditor/model_outage.py``) when that kept it from answering at all, else it is empty or absent.
+    ``trace["over_limit"]``: the same for a budget of ours."""
     budget = budget or load_budget()
     note = note or f"{task.mission}:{task.id}"
     trace: dict[str, Any] = {"model": model.split("/", 1)[-1], "effort": effort or "", "calls": [], "turns": [],
@@ -249,7 +250,7 @@ def run_tool_loop(
         # same PARTIAL path as a turn or tool-byte cap: FAILED here drops every finding already gathered.
         trace["budget_hit"] = "cost"
         if last is None:
-            trace["out"] = model_outage.out(exc)
+            trace["over_limit"] = str(exc)
             return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
         return finish(last, partial=True)
     except Exception as exc:  # an API or tool failure is this task's FAILED result

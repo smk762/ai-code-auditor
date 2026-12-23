@@ -67,7 +67,8 @@ spend:
     openai: null    # no OpenAI model takes packs
   # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
   # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
-  # it go to the mix's other models the same night. null = that provider reviews nothing. Default null.
+  # it wait for their own model, security-relevant ones first in line: only a provider that is itself out hands units to
+  # the others. null = that provider reviews nothing, so its units wait for as long as it is in the mix. Default null.
   # Raised on 2026-12-22 for December (xai was 3, gemini 4); to be scaled back in January (#501).
   finder_night_usd:
     xai: 8        # xAI (Grok)
