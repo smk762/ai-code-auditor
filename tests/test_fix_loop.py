@@ -1153,7 +1153,8 @@ def test_a_diff_is_screened_before_a_part_of_it_is_picked(tree: Path, tmp_path: 
     assert "+after = 1" in sent and "11: after = 1" in sent and "fakeKEY" not in sent
 
 
-def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                      monkeypatch) -> None:
     rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
     key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
     conf = tree / "conf.py"
@@ -1163,6 +1164,8 @@ def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path,
     _git(tree, "push", "-q", "origin", "HEAD:dev")
     conf.write_text(conf.read_text().replace("AFTER = 1", "AFTER = 2").replace("return 1", "return 2\n"))
     _git(tree, "commit", "-qam", "beside it")
+    for name, value in (("COUNT", "1"), ("KEY_0", "color.ui"), ("VALUE_0", "always")):  # a host's own git config
+        monkeypatch.setenv(f"GIT_CONFIG_{name}", value)
     provider = Provider([_call("read_diff", path="conf.py")], [_call("cant_fix", reason="stop")])
     _review(tree, tmp_path, provider)
     sent = "".join(b["body"] for b in provider.bodies)
