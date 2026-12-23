@@ -116,3 +116,26 @@ def test_what_cant_be_read_is_left_empty(case, tmp_path: Path) -> None:
     got = harm_context.context(cand, tmp_path / "nothing", mirrors=mirrors)  # no PR cache, no trust report
     assert (got["pr_title"], got["packs"], got["pr_diff"], got["shared_files"]) == ("", [], empty, [])
     assert got["later_files"] == 4
+
+
+def test_unvalidated_merge_sha_is_skipped_and_hex_is_lowercased(case, monkeypatch) -> None:
+    from auditor import trust_metrics
+
+    cand, out, mirrors = case
+    prs_path = out / "trust_prs.json"
+    prs = json.loads(prs_path.read_text())
+    merge = prs["prs"][0]["merge_sha"]
+    called: list[str] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(trust_metrics, "merged_diff", lambda _path, sha, **_kw: called.append(sha) or "")
+        for bad in ("--output=x", "HEAD", "abc"):
+            prs["prs"][0]["merge_sha"] = bad
+            prs_path.write_text(json.dumps(prs))
+            got = harm_context.context(cand, out, mirrors=mirrors)
+            assert called == []
+            assert (got["pr_diff"], got["pr_files"], got["shared_files"]) == (untrusted.block(""), 0, [])
+    prs["prs"][0]["merge_sha"] = merge.upper()
+    prs_path.write_text(json.dumps(prs))
+    got = harm_context.context(cand, out, mirrors=mirrors)
+    assert got["pr_files"] == 2 and "+cors = 'localhost'" in got["pr_diff"]
+

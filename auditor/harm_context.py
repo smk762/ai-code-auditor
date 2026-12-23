@@ -125,13 +125,14 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     out = Path(output_dir)
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
+    merge_sha = str(listed.get("merge_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     message, later, pr = "", [], []
     if path and _SHA_RE.fullmatch(sha):
         message = _git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()
         later = split_files(_git(path, *_SHOW, "--format=", "--patch", sha, "--"))
-    if path and listed.get("merge_sha"):
-        pr = split_files(merged_diff(path, str(listed["merge_sha"])) or "")
+    if path and _SHA_RE.fullmatch(merge_sha):
+        pr = split_files(merged_diff(path, merge_sha) or "")
     shared = {f for f, _ in pr} & {f for f, _ in later}
 
     # every ``Pack:`` line, not only the last paragraph's (``trailers.parse``): a reader wants the ones a later
