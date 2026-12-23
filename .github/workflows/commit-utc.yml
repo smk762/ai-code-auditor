@@ -36,7 +36,8 @@ jobs:
           printf '%s\n' "$out"
           if [ "$code" -ne 1 ]; then exit "$code"; fi
           # the script lists each miss as "  <sha> <which date and offset>: <subject>"
-          printf '%s\n' "$out" | grep -E '^  [0-9a-f]{12} ' | while IFS= read -r line; do
+          # "|| true": a listing no line of which matches must not end the step (pipefail), it is still advisory
+          printf '%s\n' "$out" | { grep -E '^  [0-9a-f]{12} ' || true; } | while IFS= read -r line; do
             echo "::warning title=Commit not dated in UTC::${line#  }"
           done
           {
