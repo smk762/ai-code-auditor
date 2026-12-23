@@ -101,9 +101,9 @@ def _pr_facts(output_dir: Path, url: str) -> tuple[dict[str, Any], dict[str, Any
     """The PR as GitHub listed it (title, merge commit) and its row in the trust report (packs, what came back)."""
     from auditor.trust_metrics import PRS_CACHE_NAME
 
-    listed = next((p for p in _json(output_dir / PRS_CACHE_NAME).get("prs") or []
+    listed: dict[str, Any] = next((p for p in _json(output_dir / PRS_CACHE_NAME).get("prs") or []
                    if isinstance(p, dict) and p.get("url") == url), {})
-    row = next((p for u in (_json(output_dir / "trust.json").get("by_unit") or {}).values()
+    row: dict[str, Any] = next((p for u in (_json(output_dir / "trust.json").get("by_unit") or {}).values()
                 for p in u.get("prs") or [] if p.get("url") == url), {})
     return listed, row
 
