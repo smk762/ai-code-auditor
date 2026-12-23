@@ -57,6 +57,34 @@ def test_a_check_that_passes_on_the_patch_clears_that_diff_only(patched, tmp_pat
     assert pr_labels.NEEDS_EVIDENCE in pr_labels.evidence([pack, fixed], [], [PID])  # it vouches for itself alone
 
 
+@pytest.mark.parametrize("dev_passed_first", [False, True])
+def test_a_check_dev_passed_and_lost_again_needs_a_new_run(patched, tmp_path: Path, dev_passed_first: bool) -> None:
+    """The change merged and was reverted: the run from before says nothing for a PR that lands it again."""
+    from datetime import UTC, datetime, timedelta
+
+    from auditor.agent_pack import write_pack
+    from auditor.readiness_packs import build_pack
+
+    pack = build_pack("demo", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40)
+    pid, now = pack.work_item_id, datetime.now(UTC)
+    _, _, applied = patched(RULES)
+    readiness_shown.record(tmp_path, repo="demo", applied=applied, got={pid: {"check": "branch_rules", "status": "pass"}})
+
+    def history(*steps: tuple[str, int]) -> None:
+        pack.status = steps[-1][0]
+        pack.status_history = [{"status": s, "note": "", "at": (now + timedelta(hours=h)).isoformat()} for s, h in steps]
+        write_pack(pack, tmp_path, preserve_status=False)
+
+    resolved = ("resolved", -1 if dev_passed_first else 1)
+    for steps in ((("in_progress", 1),), (("in_progress", 1), ("open", 2)), (resolved,)):
+        history(*steps)
+        assert readiness_shown.shown(tmp_path, "demo", RULES) == {pid}, steps
+    history(resolved, ("open", 2), ("in_progress", 3))
+    assert not readiness_shown.shown(tmp_path, "demo", RULES)
+    history(("resolved", -3), ("open", -2))  # reopened before the run: the run still counts
+    assert readiness_shown.shown(tmp_path, "demo", RULES) == {pid}
+
+
 def test_a_check_the_files_cannot_show_or_that_still_fails_shows_nothing(patched, tmp_path: Path) -> None:
     tree, index, applied = patched(README)
     got = readiness_shown.on_patch("demo", {"a": "branch_rules", "b": "test_env", "c": "ci_green", "d": "gone"},

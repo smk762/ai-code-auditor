@@ -1033,15 +1033,16 @@ def test_a_job_replaying_a_pr_never_reopens_a_closed_pack(mono, monkeypatch, clo
         assert load_pack(mono["out"], pid)["status"] == closed
 
 
-def test_a_job_replaying_a_pr_never_frees_a_pack_an_agent_holds(mono, monkeypatch) -> None:
+@pytest.mark.parametrize("holding", ["claimed", "in_progress"])
+def test_a_job_replaying_a_pr_never_frees_a_pack_an_agent_holds(mono, monkeypatch, holding: str) -> None:
     from auditor import action_log
     from auditor.agent_pack import load_pack, update_pack_status
 
-    update_pack_status(mono["out"], mono["pack"], "claimed", "writing the missing test")
+    update_pack_status(mono["out"], mono["pack"], holding, "writing the missing test")
     monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
     body = _post(patch=FIX, pack_id=mono["pack"])
-    assert body["passed"] and body["pack"]["stays"] == "claimed", body["pack"]
-    assert load_pack(mono["out"], mono["pack"])["status"] == "claimed"
+    assert body["passed"] and body["pack"]["stays"] == holding, body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == holding
 
 
 def test_a_job_replaying_a_pr_never_reopens_a_readiness_pack_dev_already_passes(mono, tmp_path, monkeypatch) -> None:

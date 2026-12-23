@@ -2929,8 +2929,8 @@ def _judge_evidence(
             status == "in_progress" or (status == "unverified" and not relands)) else ""
         if status in ("unverified", "in_progress") and had in ("wontfix", "obsolete"):
             stays = str(had)  # closed while its PR was open: a replay that proves nothing doesn't reopen it
-        if status == "unverified" and had == "claimed":
-            stays = "claimed"  # an agent holds it, to write the missing test say: a replay doesn't free it for another
+        if status == "unverified" and had in HOLDING_STATUSES:
+            stays = str(had)  # an agent holds it, to write the missing test say: a replay doesn't free it for another
         if stays:
             return {"pack": {"id": pid, "updated": False, "stays": str(had), "evidence": d.kind,
                              "reason": f"{d.reason} (the pack stays {stays})"}}

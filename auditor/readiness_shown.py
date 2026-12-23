@@ -22,6 +22,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +113,8 @@ def record(output_dir: str | Path, *, repo: str, applied: str, got: Mapping[str,
 
 
 def shown(output_dir: str | Path, repo: str, diff: str) -> frozenset[str]:
-    """The readiness packs whose check passed on exactly the change *diff* makes. Empty when it can't be told."""
+    """The readiness packs whose check passed on exactly the change *diff* makes, and that ``dev`` hasn't passed and
+    lost again since (a revert). Empty when it can't be told."""
     try:
         keys = _keys(diff)
         # strict-decode: a damaged record shows nothing, so the labels stay on
@@ -126,8 +128,23 @@ def shown(output_dir: str | Path, repo: str, diff: str) -> frozenset[str]:
         except ValueError:
             continue
         if keys and isinstance(rec, dict) and rec.get("repo") == repo and merge_trust.run_matches(rec, *keys):
-            out |= set(rec.get("packs") or {})
+            out |= {pid for pid in rec.get("packs") or {} if not _lost_since(output_dir, pid, str(rec.get("at") or ""))}
     return frozenset(out)
+
+
+def _lost_since(output_dir: str | Path, pack_id: str, at: str) -> bool:
+    """Whether ``dev`` passed *pack_id*'s check and failed it again after *at*: the change was merged and then undone,
+    so what was shown before that says nothing for a PR that lands it again (``auditor/reland.py``)."""
+    from auditor.agent_pack import load_pack
+
+    try:
+        history = (load_pack(output_dir, pack_id) or {}).get("status_history") or []
+        return any(was.get("status") == "resolved" and now.get("status") == "open"
+                   and datetime.fromisoformat(str(now.get("at"))) > datetime.fromisoformat(at)
+                   for was, now in pairwise(history))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:  # can't tell: the labels stay on
+        logger.warning("readiness shown for %s not used, its history is unreadable: %s", pack_id, exc)
+        return True
 
 
 def _keys(diff: str) -> tuple[str, str] | None:
