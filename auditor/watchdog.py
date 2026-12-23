@@ -1035,7 +1035,8 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), or whose failing ended its
     night in the pack loop, in the last day of the loop's two logs: the packs' and the PR sessions'. A refused PR session
     costs its PR no attempt, so the PR waits without ever reaching a person, and this is what says so. The next session it
-    answers clears it.
+    answers clears it. A provider that showed up in that window and is not refusing is an explicit ``ok``
+    (``refusals:<id>``): a missing check is not the same as all clear.
 
     The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
     refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
@@ -1075,8 +1076,13 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
             run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):
-        # one is enough when it ended the provider's night (pack_loop): no second one will come
+        # one is enough when it ended the provider's night (pack_loop): no second one will come.
+        # explicit ok, not a skipped name: absence must not be read as "no alert"
         if len(run) < REFUSED_RUN and not any(_ended_night(r) for r in run):
+            label = BY_ID[pid].label
+            detail = (f"{label} is not refusing sessions" if not run else
+                      f"{label} refused {len(run)} session(s) in the last day, under the alert line of {REFUSED_RUN}")
+            out.append(Check(f"refusals:{pid}", "ok", detail))
             continue
         code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
         prs = len({r["url"] for r in run if r.get("url")})
@@ -1098,7 +1104,9 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          "Run ai-audit agent-box check --repo REPO on the pack-loop host: it says what is wrong and how "
                          "to fix it. The sessions start again by themselves", alert_key="box_refused"))
-    return out or [Check("refusals", "ok", "no provider and no agent box is refusing sessions")]
+    if not any(c.status == "fail" for c in out):
+        out.append(Check("refusals", "ok", "no provider and no agent box is refusing sessions"))
+    return out
 
 
 def check_interactive() -> list[Check]:
