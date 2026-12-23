@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import fix_loop
+from auditor import fix_loop, secret_screen
 
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
@@ -32,16 +32,40 @@ def _commit(repo: Path, files: dict[str, str]) -> None:
     _git(repo, "commit", "-q", "--allow-empty", "-m", "x")
 
 
-def test_text_after_an_odd_line_break_keeps_its_plus(repo: Path) -> None:
-    """Shown on a line of its own, it would read as code that was there before, or as a deletion."""
-    _commit(repo, {"a.py": "x = 1\n", "crlf.txt": "a\r\nb\r\n"})
+BREAKS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def test_text_after_an_odd_line_break_keeps_its_mark(repo: Path) -> None:
+    """Shown without one, it would read as code that was there before, or as a deletion."""
+    _commit(repo, {"a.py": "x = 1\nold\x0c+kept\n", "crlf.txt": "a\r\nb\r\n"})
     _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
-    breaks = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
-    _commit(repo, {"a.py": "x = 1\n" + "".join(f"# n{c}-gone()\n" for c in breaks), "crlf.txt": "a\r\nc\r\n"})
+    _commit(repo, {"a.py": "x = 1\n" + "".join(f"# n{c}-gone()\n" for c in BREAKS), "crlf.txt": "a\r\nc\r\n"})
     diff = fix_loop.ReviewDiff(repo)
-    added = diff.read("a.py").split("\n@@ ")[1].splitlines()[2:-1]
-    assert len(added) == len(breaks) and added[2] == "+# n\\x0c-gone()" and all(ln.startswith("+# n\\") for ln in added)
+    shown = diff.read("a.py").split("\n@@ ")[1].splitlines()[2:-1]
+    assert shown == ["-old", "- +kept"] + ["+# n", "+ -gone()"] * len(BREAKS)
     assert " a\n-b\n+c\n" in diff.read("crlf.txt") and diff.left == {}
+
+
+TOKENS = ("xai" + "-" + "EXAMPLEfake0" * 6, "AI" + "za" + ("SyEXAMPLEfake" * 3)[:35], "sk-" + "ant-api03-" + "EXAMPLEfakeKEY" * 6,
+          "github_" + "pat_" + "11EXAMPLE0" * 8, "AKIA" + "IOSFODNN7EXAMPLE")
+ROWS = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(6)]
+HEAD, FOOT = ("-----" + word + " RSA PRIVATE KEY-----" for word in ("BEGIN", "END"))
+
+
+@pytest.mark.parametrize("added", [True, False])
+@pytest.mark.parametrize("br", BREAKS)
+def test_a_credential_beside_an_odd_line_break_is_still_replaced(repo: Path, br: str, added: bool) -> None:
+    """However the breaks are shown, the screen on the way out finds what it finds on whole lines."""
+    aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+    lines = [f"a = 1{br}{token}{br}b" for token in TOKENS]
+    lines += [br.join([HEAD, "Proc-Type: 4,ENCRYPTED", *ROWS, FOOT]), f"aws_secret_access_key ={br}{aws}"]
+    sides = ["x = 1\n", "x = 1\n" + "\n".join(lines) + "\n"]
+    _commit(repo, {"a.py": sides[not added]})
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    _commit(repo, {"a.py": sides[added]})
+    sent = secret_screen.screen_text(fix_loop.ReviewDiff(repo).read("a.py")).text
+    assert not [t for t in (*TOKENS, *ROWS, aws) if t in sent]
+    assert sent.count("<secret:") == len(lines)
 
 
 KINDS = ("none", "file", "link", "dir", "sub1", "sub2")
