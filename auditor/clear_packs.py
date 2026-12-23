@@ -97,17 +97,19 @@ def _contained_checkout(repo: str, mirror: Path) -> Path | None:
 
     The name comes from a request and is joined under the mirrors root (``root / repo``). ``.`` and
     ``..`` are not names, a ``..`` segment leaves that root, and a symlink whose target resolves
-    outside the checkout's parent is the same escape. None for all of those, and for a path that
-    is not a directory."""
+    outside the checkout's parent is the same escape. None for all of those, for a symlink loop,
+    and for a path that is not a directory."""
     if not isinstance(repo, str) or repo in {".", ".."} or _REPO_NAME.fullmatch(repo) is None:
         return None
     path = Path(mirror)
     if any(part in {".", ".."} for part in path.parts):
         return None
     try:
-        root = path.parent.resolve()
-        resolved = path.resolve()
-    except OSError:
+        # strict: a symlink cycle is an error here, not a path left unresolved. OSError on 3.13+;
+        # RuntimeError ("Symlink loop") before that, which is still a supported interpreter.
+        root = path.parent.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
         return None
     if resolved == root or not resolved.is_relative_to(root) or not resolved.is_dir():
         return None
