@@ -322,7 +322,9 @@ def score(output_dir: str | Path | None = None) -> dict[str, Any]:
 def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0,
          mirrors: dict[str, Path] | None = None) -> list[dict[str, Any]]:
     """What a run would send: for each candidate with an empty seat, the seats still to answer, who was left out,
-    the prompt, and what each call is expected to cost. Reads the mirrors, sends nothing."""
+    the prompt, and what each call is expected to cost. A candidate whose diffs can't be read has nothing to ask
+    and says which is missing (``unread``): its seats stay empty for a run that can read them. Reads the mirrors,
+    sends nothing."""
     from auditor import harm_context, trust_metrics
     from auditor.spend_ledger import cost_usd
 
@@ -337,14 +339,23 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
         todo = [m for m in who["seats"] if m not in answers.get(c["id"], {})]
         if not todo:
             continue
-        text = prompt(c, ctx)
+        unread = unreadable(ctx)
+        text = "" if unread else prompt(c, ctx)
         tokens = int(len(text) / 3.5)
         rows.append({"id": c["id"], "repo": c.get("repo"), "seats": who["seats"], "left_out": who["left_out"],
-                     "todo": todo, "prompt": text, "input_tokens": tokens,
-                     "usd": {m: cost_usd(m, tokens, OUTPUT_GUESS) for m in todo}})
-        if limit and len(rows) >= limit:
+                     "todo": [] if unread else todo, "unread": unread, "prompt": text, "input_tokens": tokens,
+                     "usd": {} if unread else {m: cost_usd(m, tokens, OUTPUT_GUESS) for m in todo}})
+        if limit and sum(1 for r in rows if r["todo"]) >= limit:
             break
     return rows
+
+
+def unreadable(context: dict[str, Any]) -> str:
+    """Which diff of a candidate could not be read, or "". A member asked without both would answer from the commit
+    messages alone, and a seat that has answered is never asked again."""
+    missing = [name for name, key in (("the pull request's diff", "pr_files"), ("the later commit's diff", "later_files"))
+               if not context.get(key)]
+    return " and ".join(missing)
 
 
 def _message(context: dict[str, Any]) -> str:
@@ -358,7 +369,8 @@ def run(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0,
         asker: Callable[..., tuple[str, float]] | None = None, now: datetime | None = None,
         mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
     """Ask every empty seat and append each readable answer. A member that fails or answers unreadably leaves its
-    seat empty for the next run; a refused budget ends the run. Returns counts and the spend, never the answers:
+    seat empty for the next run, and so does a candidate whose diffs can't be read (``unread``, never asked); a
+    refused budget ends the run. Returns counts and the spend, never the answers:
     whoever runs this may be the person who labels."""
     from auditor import profile
     from auditor.fsutil import append_line
@@ -367,8 +379,12 @@ def run(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0,
     profile.refuse("the harm council (it sends a suite repo's code to models and scores a person's labels)")
     asker = asker or ask
     path = _out(output_dir) / LOG_NAME
-    got: dict[str, Any] = {"candidates": 0, "answers": 0, "unreadable": 0, "failed": 0, "usd": 0.0, "stopped": ""}
+    got: dict[str, Any] = {"candidates": 0, "answers": 0, "unreadable": 0, "failed": 0, "unread": 0, "usd": 0.0,
+                           "stopped": ""}
     for row in plan(output_dir, only=only, limit=limit, mirrors=mirrors):
+        if row["unread"]:
+            got["unread"] += 1
+            continue
         got["candidates"] += 1
         for model in row["todo"]:
             note = f"harm-council {row['repo']} {row['id'].rsplit('@', 1)[-1][:12]} {model}"

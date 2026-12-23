@@ -2253,19 +2253,26 @@ def _run_harm_council(args: argparse.Namespace, output_dir: str) -> None:
             print(json.dumps([{k: v for k, v in r.items() if k != "prompt"} for r in rows], indent=2))
             return
         for r in rows:
+            if r["unread"]:
+                print(f"{r['id']}\n  not asked: {r['unread']} can't be read")
+                continue
             print(f"{r['id']}\n  seats: {', '.join(r['seats']) or 'none'}; to ask: {', '.join(r['todo'])}; "
                   f"~{r['input_tokens']} input tokens each")
             for model, why in r["left_out"].items():
                 print(f"  left out: {model} ({why})")
-        print(f"{len(rows)} candidates with an empty seat, {calls} calls, about ${usd:.2f} "
-              f"(lane {harm_council.LANE}; replies priced at {harm_council.OUTPUT_GUESS} tokens)")
+        unread = sum(1 for r in rows if r["unread"])
+        print(f"{len(rows) - unread} candidates with an empty seat, {calls} calls, about ${usd:.2f} "
+              f"(lane {harm_council.LANE}; replies priced at {harm_council.OUTPUT_GUESS} tokens)"
+              + (f"; {unread} not asked: a diff can't be read" if unread else ""))
         return
     got = harm_council.run(output_dir, only=args.id, limit=args.limit)
     if args.json:
         print(json.dumps(got, indent=2))
         return
     print(f"{got['answers']} answers for {got['candidates']} candidates, ${got['usd']:.2f}; "
-          f"{got['unreadable']} unreadable, {got['failed']} failed. They show once a person has labelled the candidate.")
+          f"{got['unreadable']} unreadable, {got['failed']} failed"
+          + (f", {got['unread']} candidates not asked (a diff can't be read)" if got["unread"] else "")
+          + ". They show once a person has labelled the candidate.")
     if got["stopped"]:
         raise SystemExit(f"ai-audit harm-council run: stopped: {got['stopped']}")
 
