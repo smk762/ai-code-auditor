@@ -598,6 +598,14 @@ def test_ci_state():
     assert s({"state": "MERGED"}) == "merged"
 
 
+@pytest.mark.parametrize("rollup", [{}, {"statusCheckRollup": None}, {"statusCheckRollup": []},
+                                    {"statusCheckRollup": ["not a check"]}])
+def test_a_pr_that_shows_no_check_is_pending_never_green(rollup):
+    assert pack_loop.ci_state({"state": "OPEN", **rollup}) == "pending"
+    assert pack_loop.ci_state({"state": "OPEN", "mergeable": "CONFLICTING", **rollup}) == "conflict"
+    assert pack_loop.ci_state({"state": "CLOSED", **rollup}) == "closed"
+
+
 def _follow(out: Path, urls: dict[str, dict]) -> None:
     (out / "pack_loop").mkdir(parents=True, exist_ok=True)
     (out / "pack_loop" / "prs.json").write_text(json.dumps(
