@@ -2923,13 +2923,16 @@ def _judge_evidence(
     had = pack.get("status")
     if action_log.caller().startswith("job:"):
         # The nightly sweeper replays a PR's diff without the waiver or pack_tests its agent sent: less evidence than
-        # the pack resolved on is no reason to undo it. A revert since then still is.
-        stays = "resolved on the evidence it has" if (
-            status == "unverified" and had == "resolved" and not relands) else ""
+        # the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
+        # extraction pack (in_progress here): those resolve on what dev holds, which an open PR says nothing about.
+        stays = "resolved on the evidence it has" if had == "resolved" and (
+            status == "in_progress" or (status == "unverified" and not relands)) else ""
         if status in ("unverified", "in_progress") and had in ("wontfix", "obsolete"):
             stays = str(had)  # closed while its PR was open: a replay that proves nothing doesn't reopen it
+        if status == "unverified" and had == "claimed":
+            stays = "claimed"  # an agent holds it, to write the missing test say: a replay doesn't free it for another
         if stays:
-            return {"pack": {"id": pid, "updated": False, "evidence": d.kind,
+            return {"pack": {"id": pid, "updated": False, "stays": str(had), "evidence": d.kind,
                              "reason": f"{d.reason} (the pack stays {stays})"}}
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
@@ -3541,7 +3544,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             try:
                 readiness_shown.record(cfg.output_dir, repo=request.repo, applied=applied, got={
                     str(r["pack"].get("id")): r["pack"]["readiness_on_patch"] for r in results
-                    if r["pack"].get("updated") and "readiness_on_patch" in r["pack"]})
+                    if (r["pack"].get("updated") or r["pack"].get("stays") == "resolved")
+                    and "readiness_on_patch" in r["pack"]})
             except OSError as exc:  # the validation stands; the PR's evidence labels then stay on
                 logger.warning("readiness shown on the patch not recorded: %s", exc)
         _note_validation(response, results)

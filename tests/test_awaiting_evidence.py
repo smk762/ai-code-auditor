@@ -382,6 +382,10 @@ def test_a_readiness_pack_is_proven_by_its_check_on_the_patch(tmp_path):
     for status in ("fail", "unknown"):
         result, detail, _ = ae.classify(answer(status), both)
         assert result == "weak" and f"branch_rules is {status} on this change: what it read" in detail
+    resolved = answer("pass")  # dev passes the check already, so the replay left the pack alone
+    del resolved["packs"][1]["status"]
+    resolved["packs"][1] |= {"updated": False, "stays": "resolved"}
+    assert ae.classify(resolved, both)[0] == "proven"
     held = answer("pass")
     held["packs"][1] |= {"status": None, "updated": False, "reason": "1 'trust me' change(s) have a counterexample"}
     result, detail, _ = ae.classify(held, both)

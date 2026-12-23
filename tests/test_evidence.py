@@ -1033,6 +1033,36 @@ def test_a_job_replaying_a_pr_never_reopens_a_closed_pack(mono, monkeypatch, clo
         assert load_pack(mono["out"], pid)["status"] == closed
 
 
+def test_a_job_replaying_a_pr_never_frees_a_pack_an_agent_holds(mono, monkeypatch) -> None:
+    from auditor import action_log
+    from auditor.agent_pack import load_pack, update_pack_status
+
+    update_pack_status(mono["out"], mono["pack"], "claimed", "writing the missing test")
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    body = _post(patch=FIX, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["stays"] == "claimed", body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == "claimed"
+
+
+def test_a_job_replaying_a_pr_never_reopens_a_readiness_pack_dev_already_passes(mono, tmp_path, monkeypatch) -> None:
+    """The nightly sync resolved it on dev while its PR was open: the replay clears the PR, the pack stays resolved."""
+    from auditor import action_log, readiness_shown
+    from auditor.agent_pack import load_pack, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    pack = build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40)
+    pack.apply_status("resolved", "readiness check branch_rules passes on dev")
+    write_pack(pack, mono["out"], preserve_status=False)
+    pid = pack_id("mono", "branch_rules")
+    diff = pr_diff(tmp_path / "mono", FIX + NEW_TEST + "--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n"
+                   "@@ -0,0 +1,3 @@\n+name: Branch rules\n+on: [push]\n+jobs: {}\n")
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    body = _post(patch=diff, pack_id=pid)
+    assert body["pack"]["stays"] == "resolved" and body["pack"]["readiness_on_patch"]["status"] == "pass", body["pack"]
+    assert load_pack(mono["out"], pid)["status"] == "resolved"
+    assert readiness_shown.shown(mono["out"], "mono", diff) == {pid}
+
+
 def test_a_readiness_check_that_passes_on_the_patch_is_kept_for_its_pr_and_not_for_merge_trust(mono, tmp_path) -> None:
     """argus-cull#225: the pack resolves only on dev, so its PR carried test-missing with no way to clear it."""
     from auditor import merge_trust, readiness_shown

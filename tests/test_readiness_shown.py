@@ -90,6 +90,12 @@ def test_the_patchs_own_code_cannot_write_the_answer(patched) -> None:
     assert body.index("readiness_shown.on_patch(") < body.index("val_result = validate_patch_tree(")
 
 
+def test_a_check_that_takes_too_long_is_unknown(patched, monkeypatch) -> None:
+    tree, index, _ = patched(RULES)
+    monkeypatch.setattr(readiness_shown, "READ_TIMEOUT_S", 0.0)
+    assert readiness_shown.on_patch("demo", {PID: "branch_rules"}, tree, index)[PID]["status"] == "unknown"
+
+
 def test_only_the_labels_and_the_sweeper_read_it() -> None:
     readers = {f.name for f in (ROOT / "auditor").rglob("*.py")
                if "readiness_shown" in f.read_text(encoding="utf-8")} - {"readiness_shown.py"}

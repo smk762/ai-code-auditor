@@ -139,7 +139,8 @@ def pack_ids(pr: dict[str, Any]) -> list[str]:
 def _ready_on_patch(row: Any) -> bool:
     """Whether a validate_patch row is a readiness pack whose check passes on the patched files."""
     ready = row.get("readiness_on_patch") if isinstance(row, dict) else None
-    return isinstance(ready, dict) and ready.get("status") == "pass" and row.get("status") == "in_progress"
+    return (isinstance(ready, dict) and ready.get("status") == "pass"
+            and (row.get("status") == "in_progress" or row.get("stays") == "resolved"))  # stays: dev passes already
 
 
 def _unproven(row: dict[str, Any]) -> str:
