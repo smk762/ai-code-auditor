@@ -478,7 +478,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ae = sub.add_parser(
         "awaiting-evidence",
         help="The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven "
-             "one, hand one it can't prove to a person as sweeper-unblock-failed",
+             "one, label one it can't prove sweeper-unblock-failed",
     )
     ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
     ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")

@@ -34,10 +34,11 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
      retry uncounted like a 5xx other than 504; 408 and 504 count like a timeout), **no_packs**, **no_patch**: hand it
      to a person.
 
-   A handoff adds ``needs-human`` and the reason now known (``test-failing``, ``test-missing``, ``test-timeout``,
+   Giving up adds ``needs-human`` and the reason now known (``test-failing``, ``test-missing``, ``test-timeout``,
    ``test-env-error``, ``evidence-stale``: :func:`verdict_labels`) and ``sweeper-unblock-failed``, and keeps
    ``needs-evidence`` on, so the PR shows all three: a person to act, the evidence still missing, and that the sweeper
-   has tried.
+   has tried. Two get no ``needs-human``: a **weak** one, because agents work no PR a person holds and what it mostly
+   lacks is a test one could write, and one with ``hold-lifted``, where a person has said not to put it back.
 
 A new commit on the PR resets its count, and a PR the sweeper gave up on is taken again. ``sweeper-unblock-failed``
 comes off with the evidence labels once the PR is proven; ``needs-human`` is a person's to take off. A draft is marked ready on proof only when it
@@ -182,10 +183,16 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
                    "rejected": pr_labels.EVIDENCE_STALE, "no_packs": pr_labels.EVIDENCE_STALE}
 
 
+def _to_person(o: Outcome, have_lower: set[str]) -> bool:
+    """Whether giving up on a PR puts ``needs-human`` on: not when it only lacks proof (``weak``), which would stop the
+    agents who could write the test, and never after a person's ``hold-lifted`` (house rules §8)."""
+    return o.result != "weak" and pr_labels.HOLD_LIFTED not in have_lower
+
+
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
     """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off, and respects
-    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise the PR goes to a person with
-    ``needs-human``, ``sweeper-unblock-failed``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
+    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise ``needs-human`` when :func:`_to_person` says
+    so, ``sweeper-unblock-failed``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
     have cleared (#1456)."""
     have_lower = {str(c).lower() for c in current}
     if o.result == "proven":
@@ -197,12 +204,14 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
     reason = _HANDOFF_REASON.get(o.result) or (
         pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
         else pr_labels.TEST_ENV_ERROR)
-    add = [x for x in (NEEDS_HUMAN, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
+    hold = (NEEDS_HUMAN,) if _to_person(o, have_lower) else ()
+    add = [x for x in (*hold, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
     remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x.lower() in have_lower and x != reason]
     return add, remove
 
 
-def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_hold: bool = False) -> str:
+def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_hold: bool = False,
+             to_person: bool = True) -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
         if o.held:
@@ -225,6 +234,11 @@ def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_ho
            "no_patch": "this PR's diff couldn't be validated",
            "rejected": "the audit API refused the validation request",
            "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
+    if not to_person:
+        held = f" `{NEEDS_HUMAN}` was already on, and a person takes it off." if on_hold else ""
+        return (f"{SWEEP_FAILED}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has labelled this PR "
+                f"`{SWEEP_FAILED}` and leaves this commit alone.{held}\n\n{o.detail}\n\nThe way past: fix the cause and "
+                "push (the next night re-validates a new head), or re-run validate_patch by hand.")
     return (f"{NEEDS_HUMAN}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has handed this "
             f"PR to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
             f"a new head), or re-run validate_patch by hand; a person takes `{NEEDS_HUMAN}` off.")
@@ -335,7 +349,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     try:
         had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
         hub.comment(slug, n, _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
-                                      on_hold=NEEDS_HUMAN in had_lower))
+                                      on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower)))
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never

@@ -275,8 +275,6 @@ def test_the_default_per_run_timeout_is_the_validator_limit(tmp_path, set_limits
 @pytest.mark.parametrize(("body", "result", "reason"), [
     ({"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}, "failed",
      "test-failing"),
-    ({"passed": True, "patch_applied": True,
-      "packs": [{"id": PACK, "status": "unverified", "reason": "no test fails on dev"}]}, "weak", "test-missing"),
     ({"passed": False, "patch_applied": False, "patch_error": "does not apply"}, "no_patch", "evidence-stale"),
 ])
 def test_a_real_failure_goes_to_a_person_at_once(tmp_path, body, result, reason):
@@ -308,6 +306,27 @@ def test_needs_human_prs_and_other_repos_are_left_alone(tmp_path):
 
 
 WEAK = {"passed": True, "patch_applied": True, "packs": [{"id": PACK, "status": "unverified", "reason": "no test"}]}
+
+
+def test_a_pr_that_only_lacks_proof_stays_with_the_agents(tmp_path):
+    """needs-human would stop the agents who could write the test it lacks."""
+    hub = FakeHub([_pr()])
+    assert _run(tmp_path, hub, lambda b: WEAK)["counts"] == {"weak": 1}
+    [(number, added, _)] = hub.label_calls
+    assert number == 7 and {"test-missing", ae.SWEEP_FAILED} <= set(added) and ae.NEEDS_HUMAN not in added
+    assert hub.comments[0][1].startswith(ae.SWEEP_FAILED) and ae.NEEDS_HUMAN not in hub.comments[0][1]
+    hub.prs = [_pr(labels=(ae.LABEL, "test-missing", ae.SWEEP_FAILED))]
+    assert _run(tmp_path, hub, lambda b: WEAK)["outcomes"] == []  # still one try per commit
+
+
+@pytest.mark.parametrize("answer", [WEAK, {"passed": False, "patch_applied": True, "failure_summary": ["test_x failed"]},
+                                    {"passed": False, "patch_applied": False, "patch_error": "does not apply"}])
+def test_a_failed_sweep_never_puts_a_lifted_hold_back(tmp_path, answer):
+    hub = FakeHub([_pr(labels=(ae.LABEL, "hold-lifted"))])
+    _run(tmp_path, hub, lambda b: answer)
+    [(_, added, removed)] = hub.label_calls
+    assert ae.SWEEP_FAILED in added and ae.NEEDS_HUMAN not in added and "hold-lifted" not in removed
+    assert ae.NEEDS_HUMAN not in hub.comments[0][1]
 
 
 def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
