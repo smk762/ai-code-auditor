@@ -156,6 +156,33 @@ def test_a_run_asks_each_empty_seat_once_and_says_no_answer(out: Path) -> None:
     assert all(a["label"] == "incomplete" for answers in harm_council.load(out).values() for a in answers.values())
 
 
+def test_a_candidate_whose_diffs_cant_be_read_is_not_asked_until_they_can(out: Path, monkeypatch, capsys) -> None:
+    import cli
+
+    asked: list[str] = []
+
+    def asker(model: str, repo: str, text: str, *, note: str) -> tuple[str, float]:
+        asked.append(model)
+        return _reply("harmful"), 0.01
+
+    gone = {**CTX, "pr_files": 0, "pr_diff": untrusted.block("")}
+    monkeypatch.setattr(harm_context, "context", lambda c, o, **kw: dict(gone if c["id"] == A else CTX))
+    rows = {r["id"]: r for r in harm_council.plan(out)}
+    assert rows[A]["unread"] == "the pull request's diff" and not rows[A]["todo"] and not rows[A]["usd"]
+    assert not rows[B]["unread"] and len(rows[B]["todo"]) == 3
+    assert [r["id"] for r in harm_council.plan(out, limit=1)][-1] == B  # the limit counts candidates to ask
+    monkeypatch.setattr("sys.argv", ["ai-audit", "harm-council", "run", "--dry-run"])
+    cli.main()
+    assert "1 candidates with an empty seat, 3 calls" in (said := capsys.readouterr().out)
+    assert "1 not asked" in said and "not asked: the pull request's diff can't be read" in said
+
+    got = harm_council.run(out, asker=asker)
+    assert (got["candidates"], got["answers"], got["unread"], len(asked)) == (1, 3, 1, 3)
+    assert A not in harm_council.load(out)
+    monkeypatch.setattr(harm_context, "context", lambda c, o, **kw: dict(CTX))
+    assert harm_council.run(out, asker=asker)["answers"] == 3 and len(harm_council.load(out)[A]) == 3
+
+
 def test_a_refused_budget_ends_the_run_and_a_profile_refuses_it(out: Path, monkeypatch) -> None:
     def broke(*a: object, **k: object) -> tuple[str, float]:
         raise BudgetExceeded("lane spent")
