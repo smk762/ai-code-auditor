@@ -1231,6 +1231,9 @@ def check_branch_rules(tree: Tree, ctx: Ctx) -> Result:
     for path, name in ci.workflows:
         if _BRANCH_RULE_RE.search(PurePosixPath(path).name) or _BRANCH_RULE_RE.search(name):
             return Result(PASS, path)
+    for u in ci.uses:  # argus-ci's reusable workflow, called from a job in any workflow
+        if _BRANCH_RULE_RE.search(PurePosixPath(u.partition("@")[0]).name):
+            return Result(PASS, f"CI uses {u}")
     if any("check_branch_rules" in c for c in ci.commands):
         return Result(PASS, "CI runs check_branch_rules")
     if ci.unread:
@@ -1263,6 +1266,17 @@ CHECKS: tuple[Check, ...] = (
 
 # ── levels ───────────────────────────────────────────────────────────────────
 
+def run_check(c: Check, tree: Tree, ctx: Ctx) -> Result:
+    """One check on *tree*: unknown when something it reads can't be read, or it crashes."""
+    try:
+        return c.fn(tree, ctx)
+    except Unreadable as exc:
+        return Result(UNKNOWN, str(exc)[:300])
+    except Exception as exc:
+        logger.warning("readiness check %s crashed on %s", c.id, ctx.repo, exc_info=True)
+        return Result(UNKNOWN, f"check crashed: {type(exc).__name__}: {exc}"[:300])
+
+
 def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
     out = []
     for c in CHECKS:
@@ -1274,13 +1288,7 @@ def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
                     "id": c.id, "level": c.level, "label": c.label}
             out.append(kept if c.scored else {**kept, "scored": False})
             continue
-        try:
-            r = c.fn(tree, ctx)
-        except Unreadable as exc:
-            r = Result(UNKNOWN, str(exc)[:300])
-        except Exception as exc:
-            logger.warning("readiness check %s crashed on %s", c.id, ctx.repo, exc_info=True)
-            r = Result(UNKNOWN, f"check crashed: {type(exc).__name__}: {exc}"[:300])
+        r = run_check(c, tree, ctx)
         got = {"id": c.id, "level": c.level, "label": c.label, "status": r.status, "detail": r.detail[:300]}
         if not c.scored:
             got["scored"] = False

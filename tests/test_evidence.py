@@ -1002,6 +1002,27 @@ def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
     assert data["status"] == "in_progress" and "until its check passes on dev" in data["status_note"]
 
 
+def test_a_readiness_check_that_passes_on_the_patch_is_kept_for_its_pr_and_not_for_merge_trust(mono, tmp_path) -> None:
+    """argus-cull#225: the pack resolves only on dev, so its PR carried test-missing with no way to clear it."""
+    from auditor import merge_trust, readiness_shown
+    from auditor.agent_pack import write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    write_pack(build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40),
+               mono["out"])
+    pid = pack_id("mono", "branch_rules")
+    rules = ("--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n@@ -0,0 +1,3 @@\n+name: Branch rules\n"
+             "+on: [push]\n+jobs: {}\n")
+    for patch, status, kept in ((FIX + NEW_TEST, "fail", set()), (FIX + NEW_TEST + rules, "pass", {pid})):
+        diff = pr_diff(tmp_path / "mono", patch)
+        body = _post(patch=diff, pack_id=pid)
+        assert body["passed"] and body["pack"]["status"] == "in_progress", body["pack"]
+        assert body["pack"]["readiness_on_patch"]["status"] == status
+        assert readiness_shown.shown(mono["out"], "mono", diff) == kept
+        assert not merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(diff),
+                                        merge_trust.context_fingerprint(diff))
+
+
 def test_endpoint_test_that_passes_on_dev_is_not_proof(mono) -> None:
     passes_anyway = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from app.calc import add\n+\n+\n"
                      "+def test_add_zero():\n+    assert add(0, 0) == 0\n")

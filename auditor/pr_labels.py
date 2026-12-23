@@ -13,14 +13,14 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
   (workflows, the harness), because a missed sensitive change costs more than a false alarm. The others come from
   the loops: ``fix-attempts-exhausted``, ``agent-unavailable``, and ``test-failing`` after a re-validation.
 * ``needs-evidence``: nothing proves the fix on this head yet. Gardener agents look for this flag and repair the
-  PR. Its secondaries (:data:`EVIDENCE_REASONS`) say what is missing. The nightly re-validation
-  (``auditor/awaiting_evidence.py``) retries the ones a re-run can fix. ``test-missing`` waits for someone to write
-  a test.
+  PR. Its secondaries (:data:`EVIDENCE_REASONS`) say what is missing. The nightly sweeper
+  (``auditor/awaiting_evidence.py``) re-validates every one and takes the labels off a proven PR. One it couldn't clear
+  also gets ``sweeper-unblock-failed``, which stays until the PR is proven.
 
 ``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
 fix (``auditor/dev_blocked.py``, which takes the label off again).
 
-What this module may take off: only the evidence labels, and only once the facts were read whole and show the evidence.
+What this module may take off: only the evidence labels (``sweeper-unblock-failed`` with them), and only once the facts were read whole and show the evidence.
 Code never removes ``needs-human`` or a ``touches-*`` label. A person lifts a hold (house rules §3).
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ class Label:
     name: str
     color: str
     description: str  # GitHub's limit is 100 characters
-    group: str        # "human" | "evidence" | "override" | "wait"
+    group: str        # "human" | "evidence" | "override" | "wait" | "sweep"
     primary: bool = False
 
 
@@ -62,6 +62,7 @@ AGENT_UNAVAILABLE = "agent-unavailable"
 BLOCKED_BY_DEV = "blocked-by-dev"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
+SWEEP_FAILED = "sweeper-unblock-failed"
 
 TEST_MISSING = "test-missing"
 TEST_ENV_ERROR = "test-env-error"
@@ -97,6 +98,7 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(TEST_FAILING, _AMBER, "validate_patch ran the tests and one failed", "evidence"),
     Label(EVIDENCE_STALE, "FEF2C0", "No validate_patch run on this exact diff (never run, or the PR changed since)",
           "evidence"),
+    Label(SWEEP_FAILED, _AMBER, "The nightly sweeper tried to clear needs-evidence on this head and couldn't", "sweep"),
 )}
 EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
@@ -214,15 +216,17 @@ class PackEvidence:
         return TEST_MISSING, f"{self.id}: {self.status or 'not resolved'}: {self.last_reason[:150] or 'no evidence'}"
 
 
-def evidence(packs: Sequence[PackEvidence], matched: Iterable[str]) -> dict[str, str]:
+def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Iterable[str] = ()) -> dict[str, str]:
     """``{evidence label: why}`` for a pack PR, ``{}`` when every pack it names is proven on its exact diff.
-    *matched* are the packs a validate_patch run resolved on that diff (``merge_trust.derive``)."""
+    *matched* are the packs a validate_patch run resolved on that diff (``merge_trust.derive``), *shown* the readiness
+    packs whose check passed on it (``readiness_shown.shown``): those resolve only once ``dev`` passes."""
     got: dict[str, str] = {}
+    shown = set(shown)
     for p in packs:
-        if not p.proven():
+        if not p.proven() and p.id not in shown:
             label, why = p.missing()
             got.setdefault(label, why)
-    if not got and (stale := [p.id for p in packs if p.id not in set(matched)]):
+    if not got and (stale := [p.id for p in packs if p.id not in {*matched, *shown}]):
         got[EVIDENCE_STALE] = (f"{', '.join(stale[:3])} resolved, but no validate_patch run on this PR's exact diff: "
                                "merge dev in if needed and validate the diff the PR carries")
     if got:
@@ -275,6 +279,8 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
             remove.append(LEGACY_EVIDENCE)
     if v.evidence_known:
         remove += [n for n in (NEEDS_EVIDENCE, *sorted(EVIDENCE_REASONS)) if n in have and n not in v.want]
+        if SWEEP_FAILED in have and NEEDS_EVIDENCE not in v.want:  # proven since the sweeper gave up
+            remove.append(SWEEP_FAILED)
     return add, remove
 
 

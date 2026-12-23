@@ -1,0 +1,80 @@
+"""A readiness pack's check run on a PR's change (auditor/readiness_shown.py): what clears that PR's evidence labels
+before it merges. Real git, no network."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from auditor import merge_trust, pr_labels, readiness_shown
+
+ROOT = Path(__file__).resolve().parents[1]
+PID = "pack-ready-demo-branch-rules"
+RULES = ("diff --git a/.github/workflows/branch-rules.yml b/.github/workflows/branch-rules.yml\nnew file mode 100644\n"
+         "--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n@@ -0,0 +1,6 @@\n+name: Branch rules\n+on: [push]\n"
+         "+jobs:\n+  a:\n+    runs-on: x\n+    steps: [{run: check}]\n")
+README = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hi\n+hello\n"
+
+
+@pytest.fixture
+def patched(tmp_path: Path):
+    """``patched(diff)`` applies *diff* to a fresh repo as validate_patch does: (tree, index, applied diff)."""
+    made = iter(range(9))
+
+    def make(diff: str) -> tuple[Path, Path, str]:
+        n = next(made)
+        tree, patch, index = tmp_path / f"t{n}", tmp_path / f"{n}.patch", tmp_path / f"{n}.index"
+        tree.mkdir()
+        (tree / "README.md").write_text("hi\n")
+        for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=tree, check=True)
+        patch.write_text(diff)
+        mode, err = merge_trust.apply_patch(tree, patch)
+        assert mode, err
+        return tree, index, merge_trust.applied_diff(tree, patch, mode, index)
+
+    return make
+
+
+def test_a_check_that_passes_on_the_patch_clears_that_diff_only(patched, tmp_path: Path) -> None:
+    tree, index, applied = patched(RULES)
+    got = readiness_shown.on_patch("demo", {PID: "branch_rules"}, tree, index)
+    assert got[PID]["status"] == "pass"
+    assert readiness_shown.record(tmp_path, repo="demo", applied=applied, got=got)
+    assert readiness_shown.shown(tmp_path, "demo", RULES) == {PID}
+    assert not readiness_shown.shown(tmp_path, "other", RULES)
+    assert not readiness_shown.shown(tmp_path, "demo", RULES.replace("run: check", "run: other"))
+    pack = pr_labels.PackEvidence(PID, status="in_progress", last_outcome="in_progress")
+    assert pr_labels.evidence([pack], [], [PID]) == {}
+    assert pr_labels.TEST_MISSING in pr_labels.evidence([pack], [])
+    fixed = pr_labels.PackEvidence("pack-demo-0123456789", status="unverified", last_outcome="unverified")
+    assert pr_labels.NEEDS_EVIDENCE in pr_labels.evidence([pack, fixed], [], [PID])  # it vouches for itself alone
+
+
+def test_a_check_the_files_cannot_show_or_that_still_fails_shows_nothing(patched, tmp_path: Path) -> None:
+    tree, index, applied = patched(README)
+    got = readiness_shown.on_patch("demo", {"a": "branch_rules", "b": "test_env", "c": "ci_green", "d": "gone"},
+                                   tree, index)
+    assert got["a"]["status"] == "fail" and got["b"]["status"] == got["d"]["status"] == "unknown"
+    assert got["c"]["status"] != "pass"
+    assert not readiness_shown.record(tmp_path, repo="demo", applied=applied, got=got)
+    assert readiness_shown.on_patch("demo", {"a": "branch_rules"}, tree, tmp_path / "no" / "index")["a"][
+        "status"] != "pass"
+    assert not readiness_shown.shown(tmp_path, "demo", README)
+
+
+def test_the_patchs_own_code_cannot_write_the_answer(patched) -> None:
+    tree, index, _ = patched(README)
+    (tree / ".github/workflows").mkdir(parents=True)
+    (tree / ".github/workflows/branch-rules.yml").write_text("name: Branch rules\non: [push]\njobs: {}\n")
+    assert readiness_shown.on_patch("demo", {PID: "branch_rules"}, tree, index)[PID]["status"] == "fail"
+    src = (ROOT / "auditor/audit_api.py").read_text(encoding="utf-8")
+    body = src[src.index("def validate_patch_endpoint("):]
+    assert body.index("readiness_shown.on_patch(") < body.index("val_result = validate_patch_tree(")
+
+
+def test_only_the_labels_and_the_sweeper_read_it() -> None:
+    readers = {f.name for f in (ROOT / "auditor").rglob("*.py")
+               if "readiness_shown" in f.read_text(encoding="utf-8")} - {"readiness_shown.py"}
+    assert readers == {"audit_api.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py"}

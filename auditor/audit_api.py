@@ -3170,6 +3170,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          becomes ``unverified`` and ``reason`` says what is missing. A patch that
                          re-lands what a recent revert removed stays ``unverified`` whatever the
                          waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
+                         A readiness pack stays ``in_progress`` until its check passes on dev;
+                         ``readiness_on_patch`` (``{check, status, why}``) says whether it passes on
+                         the patched files, which is what clears its PR's evidence labels.
         merge_trust_note: present only when the run isn't recorded for merge trust because the patch
                          needed a whitespace repair (and how to send it), or git couldn't diff it.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
@@ -3225,7 +3228,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
-    from auditor import merge_trust, netns
+    from auditor import merge_trust, netns, readiness_shown
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
     net_scope = netns.set_scope(request.repo, tmp_root)
@@ -3290,6 +3293,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         patch_applied = True
         # now, before any of the patch's code runs: what merge trust records
         applied = merge_trust.applied_diff(repo_copy, patch_file, apply_mode, tmp_root / "applied.index")
+        # also before it runs: whether each readiness pack's check passes on the patched files
+        readiness = readiness_shown.on_patch(
+            request.repo, {pid: cid for pid in _request_pack_ids(request)
+                           if (cid := readiness_shown.check_id(_load_pack_for_repo(pid, request.repo)[0]))},
+            repo_copy, tmp_root / "applied.index") if applied else {}
         # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
         readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
@@ -3489,6 +3497,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     reland_scan=lambda: _reland_scan(readings, base),
                     already_on_dev=lambda when, sources: already_on_dev(dev_tip, request.patch, when, sources),
                 )
+            if passed and pid in readiness and not wire.tripped:
+                res["pack"]["readiness_on_patch"] = readiness[pid]
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
@@ -3510,6 +3520,13 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         elif not applied:
             response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
+        if response.get("passed") and not repaired and not request.revalidate:
+            try:
+                readiness_shown.record(cfg.output_dir, repo=request.repo, applied=applied, got={
+                    str(r["pack"].get("id")): r["pack"]["readiness_on_patch"] for r in results
+                    if r["pack"].get("updated") and "readiness_on_patch" in r["pack"]})
+            except OSError as exc:  # the validation stands; the PR's evidence labels then stay on
+                logger.warning("readiness shown on the patch not recorded: %s", exc)
         _note_validation(response, results)
         # Not a run where an env kept another Python than the request's: reused, it would build no env, so nothing
         # would say again that part of it wasn't on the requested version.

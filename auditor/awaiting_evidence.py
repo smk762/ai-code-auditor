@@ -1,4 +1,4 @@
-"""Open agent PRs waiting on validate_patch evidence a re-run can give: re-validate them nightly.
+"""The evidence sweeper: each night, re-validate the open agent PRs labelled ``needs-evidence`` and clear the proven.
 
 An agent that fixes a pack but can't get validate_patch to finish (the validator's test run timed out,
 its environment couldn't run the suite) has no evidence to resolve the pack with, so it opens its PR as
@@ -8,15 +8,17 @@ waited for a person to re-run validate_patch by hand once the validator was fixe
 
 Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evidence`` by hand) this:
 
-1. finds the open PRs labelled ``needs-evidence`` in the scanned repos, except those labelled ``needs-human`` or
-   carrying a reason only a new commit can clear (``test-missing``, ``test-failing``);
+1. finds the open PRs labelled ``needs-evidence`` in the scanned repos, whatever the reason, except those handed to a
+   person (``human-only``, or ``needs-human`` for more than what the diff touches: a ``touches-*`` hold stops the
+   merge, not this) and those it already gave up on at this commit (:func:`selected`);
 2. takes each PR's change from GitHub (the compare diff from its base branch to its head) and the merge
    base it applies to, and the packs it names (``Pack:`` trailers and pack ids in the body);
 3. sends that to ``POST /audit/validate_patch`` with ``base_ref`` = the merge base. The API runs the
    evidence bar as usual and resolves each pack that passes with evidence: nothing here resolves a pack;
 4. acts on the result:
 
-   * **proven** (passed, every pack resolved): mark the PR ready for review, drop the evidence labels, then comment
+   * **proven** (passed, every pack resolved; a readiness pack, which resolves only on ``dev``, counts when its check
+     passes on the patched files, :mod:`auditor.readiness_shown`): mark the PR ready for review, drop the evidence labels, then comment
      with each pack's evidence. Ready goes before the label drop, and both go before the comment: a
      comment posted first survives a failed label update, and the next night selects that PR again and
      posts the same verdict; dropping the label before ready leaves a proven draft unselected, still a
@@ -33,11 +35,12 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
      to a person.
 
    A handoff adds ``needs-human`` and the reason now known (``test-failing``, ``test-missing``, ``test-timeout``,
-   ``test-env-error``, ``evidence-stale``: :func:`verdict_labels`) and keeps ``needs-evidence`` on, so the PR shows
-   both: a person to act, and the evidence still missing.
+   ``test-env-error``, ``evidence-stale``: :func:`verdict_labels`) and ``sweeper-unblock-failed``, and keeps
+   ``needs-evidence`` on, so the PR shows all three: a person to act, the evidence still missing, and that the sweeper
+   has tried.
 
-A new commit on the PR resets its count. Only a PR without ``needs-human`` is selected, and a PR drafted for
-another reason (auth, secrets, migrations, data deletion) carries it. A draft is marked ready on proof only when it
+A new commit on the PR resets its count, and a PR the sweeper gave up on is taken again. ``sweeper-unblock-failed``
+comes off with the evidence labels once the PR is proven; ``needs-human`` is a person's to take off. A draft is marked ready on proof only when it
 waited on evidence alone (``pr_labels.may_ready``: its ``Draft:`` line says ``evidence`` and nothing else, or it has no
 line and the old ``awaiting-evidence`` label); any other draft stays one, with its evidence labels cleared.
 ``awaiting_evidence.json`` keeps each PR's outcome and its count.
@@ -58,7 +61,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels
+from auditor import http_open, limits, pr_labels, readiness_shown
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -66,7 +69,8 @@ logger = logging.getLogger(__name__)
 LABEL = pr_labels.NEEDS_EVIDENCE
 LEGACY = pr_labels.LEGACY_EVIDENCE  # the old name, still selected until the label sweep has swapped it
 NEEDS_HUMAN = pr_labels.NEEDS_HUMAN
-# Evidence a re-run can't change: the PR waits for a new commit (a test written, a failure fixed), not for a night.
+SWEEP_FAILED = pr_labels.SWEEP_FAILED
+# Once this pass has given up on a commit, only a new one (a test written, a failure fixed) changes these.
 NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
@@ -109,6 +113,7 @@ class Outcome:
     evidence: dict[str, str] = field(default_factory=dict)
     env_failures: int = 0
     held: dict[str, str] = field(default_factory=dict)  # sensitive labels a proven draft keeps it a draft for
+    unposted: bool = False  # GitHub refused the labels or the comment: tried again the next night
     kept_draft: bool = False  # a proven draft left a draft: its Draft: line waits on more than evidence
 
 
@@ -131,17 +136,27 @@ def pack_ids(pr: dict[str, Any]) -> list[str]:
     return seen
 
 
+def _unproven(row: dict[str, Any]) -> str:
+    """Why validate_patch left a pack unproven, in its own words."""
+    ready = row.get("readiness_on_patch")
+    if isinstance(ready, dict):
+        return f"readiness check {ready.get('check')} is {ready.get('status')} on this change: {ready.get('why')}"
+    return str(row.get("reason") or "not resolved")
+
+
 def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str, str]]:
     """``(result, detail, {pack: evidence})`` for one validate_patch response."""
     rows = body.get("packs") or ([body["pack"]] if body.get("pack") else [])
     evidence = {str(p.get("id")): str(p.get("evidence") or "") for p in rows
                 if isinstance(p, dict) and p.get("status") == "resolved"}
+    evidence |= {str(p.get("id")): f"readiness: {p['readiness_on_patch'].get('check')} passes on this change"
+                 for p in rows if readiness_shown.passed(p) and p.get("status") == "in_progress"}
     if not body.get("patch_applied", True):
         return "no_patch", "the PR's diff didn't apply to its merge base: " + str(body.get("patch_error") or "")[:200], {}
     if body.get("passed"):
         missing = [p for p in packs if p not in evidence]
         if missing:
-            why = "; ".join(f"{p.get('id')}: {p.get('reason') or 'not resolved'}" for p in rows
+            why = "; ".join(f"{p.get('id')}: {_unproven(p)}" for p in rows
                             if isinstance(p, dict) and p.get("id") in missing)
             return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
         return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
@@ -162,35 +177,35 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
     """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off, and respects
-    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise the PR goes to a person with both flags on
-    (#1456): ``needs-human``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
-    have cleared."""
+    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise the PR goes to a person with
+    ``needs-human``, ``sweeper-unblock-failed``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
+    have cleared (#1456)."""
     have_lower = {str(c).lower() for c in current}
     if o.result == "proven":
         # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456),
         # unless a person explicitly added hold-lifted.
         lifted = pr_labels.HOLD_LIFTED in have_lower
         held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
-        return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS)) if x.lower() in have_lower]
+        return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS), SWEEP_FAILED) if x.lower() in have_lower]
     reason = _HANDOFF_REASON.get(o.result) or (
         pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
         else pr_labels.TEST_ENV_ERROR)
-    add = [x for x in (NEEDS_HUMAN, LABEL, reason) if x.lower() not in have_lower]
+    add = [x for x in (NEEDS_HUMAN, LABEL, reason, SWEEP_FAILED) if x.lower() not in have_lower]
     remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x.lower() in have_lower and x != reason]
     return add, remove
 
 
-def _comment(o: Outcome, *, hold_lifted: bool = False) -> str:
+def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True) -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
         if o.held:
             note = (f"`{pr_labels.HOLD_LIFTED}` respected, `{NEEDS_HUMAN}` not re-added"
                     if hold_lifted else f"`{NEEDS_HUMAN}` added")
-            then = f"it stays a draft for a person: {next(iter(o.held.values()))} ({note})"
+            then = f"it {'stays a draft' if draft else 'waits'} for a person: {next(iter(o.held.values()))} ({note})"
         elif o.kept_draft:
             then = "it stays a draft: its `Draft:` line waits on more than evidence, or it has none"
         else:
-            then = "marked ready for review"
+            then = "marked ready for review" if draft else "it was already ready for review"
         return (f"validate_patch passed on this PR's diff (head `{o.head[:12]}`), so it is no longer waiting for "
                 f"evidence: label `{LABEL}` removed, {then}.\n\n| Pack | Evidence |\n|---|---|\n{rows}\n\n"
                 "Merging still follows `/audit/autonomy/decide`.")
@@ -201,8 +216,8 @@ def _comment(o: Outcome, *, hold_lifted: bool = False) -> str:
            "no_patch": "this PR's diff couldn't be validated",
            "rejected": "the audit API refused the validation request",
            "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
-    return (f"{NEEDS_HUMAN}: {why}, so the nightly re-validation (`ai-audit awaiting-evidence`) has handed this "
-            f"PR to a person.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
+    return (f"{NEEDS_HUMAN}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has handed this "
+            f"PR to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
             f"a new head), or re-run validate_patch by hand; a person takes `{NEEDS_HUMAN}` off.")
 
 
@@ -306,17 +321,17 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         hub.labels(slug, n, add=add, remove=remove)
     except Exception as exc:  # a failure before the label change leaves the PR selected, so the next night retries it
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
-        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         return o
     try:
         lifted = pr_labels.HOLD_LIFTED in {str(x).lower() for x in (pr.get("labels") or [])}
-        hub.comment(slug, n, _comment(o, hold_lifted=lifted))
+        hub.comment(slug, n, _comment(o, hold_lifted=lifted, draft=bool(pr.get("draft"))))
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
         # posted. A label the PR already had stays.
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
-        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         try:
             had = set(pr.get("labels") or [])
             hub.labels(slug, n, add=remove, remove=[a for a in add if a not in had])
@@ -385,6 +400,8 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         elif o.result in ("proven", "dry_run", "error") or dry_run:
             if o.result == "proven":
                 saved.pop(o.url, None)
+        elif o.unposted:  # nobody was told, so this commit isn't given up on
+            continue
         else:  # handed to a person: remembered by head, so a new commit is re-validated (selected)
             saved[o.url] = {"head": o.head, "result": o.result, "at": now}
     counts: dict[str, int] = {}
@@ -398,17 +415,17 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
 
 
 def selected(pr: dict[str, Any], saved: dict[str, Any]) -> bool:
-    """Whether the pass takes *pr* tonight. Never one a person holds (``needs-human`` or ``human-only``). One with a
-    reason only a new commit clears (``test-missing``, ``test-failing``) only when this pass handed it over on another
-    head: the handoff says the next night re-validates a new head. A sweep's own such label is never taken, or a
-    re-run would hand a PR it never drafted to a person."""
+    """Whether the sweeper takes *pr* tonight. Never one a person holds: ``human-only``, or ``needs-human`` for more than
+    what the diff touches, unless this pass put it on (``sweeper-unblock-failed`` says so). One it gave up on, or with a
+    reason only a new commit clears (:data:`NOT_RERUN`), gets one try per commit."""
     labels = {str(x).lower() for x in (pr.get("labels") or [])}
-    if NEEDS_HUMAN in labels or pr_labels.HUMAN_ONLY in labels:
+    ours = SWEEP_FAILED in labels and not labels & (pr_labels.HUMAN_REASONS - pr_labels.TOUCHES)
+    if pr_labels.handed_off(labels) and not ours:
         return False
-    if NOT_RERUN & labels:
-        prev = saved.get(pr["url"]) or {}
-        return bool(prev.get("result")) and prev.get("head") != pr.get("head")
-    return True
+    prev = saved.get(pr["url"]) or {}
+    # a timeout after a handoff keeps the old result beside its count: that commit is still being tried
+    gave_up = bool(prev.get("result")) and "env_failures" not in prev and prev.get("head") == pr.get("head")
+    return not (gave_up and labels & {SWEEP_FAILED, *NOT_RERUN})
 
 
 def enabled() -> bool:

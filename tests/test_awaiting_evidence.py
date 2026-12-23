@@ -58,7 +58,7 @@ TIMED_OUT = {"passed": False, "patch_applied": True, "errors": ["tests timed out
 
 def _handed(reason):
     """The one label call of a handoff: needs-human and the reason on, needs-evidence kept (#1456)."""
-    return [(7, [ae.NEEDS_HUMAN, reason], [])]
+    return [(7, [ae.NEEDS_HUMAN, reason, ae.SWEEP_FAILED], [])]
 
 
 def _run(tmp_path, hub, post, **kw):
@@ -168,11 +168,12 @@ def test_a_failed_handoff_comment_takes_needs_human_back_off(tmp_path):
               "failure_summary": ["assert 1 == 2"]}
     rep = _run(tmp_path, hub, lambda b: failed)
     assert hub.comments == []
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, "test-failing"], []), (7, [], [ae.NEEDS_HUMAN, "test-failing"])]
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, "test-failing", ae.SWEEP_FAILED], []),
+                               (7, [], [ae.NEEDS_HUMAN, "test-failing", ae.SWEEP_FAILED])]
     assert "PR update failed" in rep["outcomes"][0]["detail"]
 
     rep = _run(tmp_path, hub, lambda b: failed)
-    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN, "test-failing"], [])
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN, "test-failing", ae.SWEEP_FAILED], [])
     assert rep["counts"] == {"failed": 1}
 
 
@@ -304,6 +305,56 @@ def test_needs_human_prs_and_other_repos_are_left_alone(tmp_path):
     hub, sent = FakeHub([_pr(1, labels=(ae.LABEL, ae.NEEDS_HUMAN)), _pr(2, repo="elsewhere")]), []
     rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK))
     assert rep["outcomes"] == [] and sent == [] and hub.comments == []
+
+
+WEAK = {"passed": True, "patch_applied": True, "packs": [{"id": PACK, "status": "unverified", "reason": "no test"}]}
+
+
+def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
+    """A touches-* hold stops the merge, not the sweeper (argus-cull#225 was never tried); what it can't clear gets
+    sweeper-unblock-failed and is left alone until a new commit."""
+    held = (ae.LABEL, ae.NEEDS_HUMAN, "touches-workflows", "test-missing")
+    hub = FakeHub([_pr(labels=held)])
+    assert _run(tmp_path, hub, lambda b: WEAK)["counts"] == {"weak": 1}
+    assert hub.label_calls == [(7, [ae.SWEEP_FAILED], [])] and ae.SWEEP_FAILED in hub.comments[0][1]
+    hub.prs = [_pr(labels=(*held, ae.SWEEP_FAILED))]
+    assert _run(tmp_path, hub, lambda b: WEAK)["outcomes"] == []  # this commit: given up on
+    hub.prs = [_pr(labels=(*held, ae.SWEEP_FAILED), head="c" * 40)]
+    assert _run(tmp_path, hub, lambda b: TIMED_OUT)["counts"] == {"env": 1}
+    assert _run(tmp_path, hub, lambda b: _passed(PACK))["counts"] == {"proven": 1}  # a timeout gives nothing up
+    assert hub.label_calls[-1] == (7, [], [ae.LABEL, "test-missing", ae.SWEEP_FAILED]) and hub.ready == []
+
+
+@pytest.mark.parametrize("labels", [
+    ("human-only",), (ae.NEEDS_HUMAN, "touches-auth", "fix-attempts-exhausted"),
+    (ae.NEEDS_HUMAN, ae.SWEEP_FAILED, "agent-unavailable"), ("human-only", ae.SWEEP_FAILED)])
+def test_the_sweeper_leaves_what_a_person_holds(labels):
+    assert not ae.selected(_pr(labels=(ae.LABEL, *labels)), {})
+
+
+def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            raise RuntimeError("comments down")
+
+    hub = Hub([_pr(labels=(ae.LABEL, "test-missing"))])
+    for _ in range(2):  # the labels were put back, so the PR says nothing of the first try
+        assert _run(tmp_path, hub, lambda b: WEAK)["counts"] == {"weak": 1}
+
+
+def test_a_readiness_pack_is_proven_by_its_check_on_the_patch(tmp_path):
+    def answer(status):
+        return {"passed": True, "patch_applied": True, "packs": [
+            {"id": PACK, "status": "resolved", "evidence": "repro"},
+            {"id": "pack-ready-ai-code-auditor-branch-rules", "status": "in_progress",
+             "readiness_on_patch": {"check": "branch_rules", "status": status, "why": "what it read"}}]}
+
+    both = [PACK, "pack-ready-ai-code-auditor-branch-rules"]
+    result, _, evidence = ae.classify(answer("pass"), both)
+    assert result == "proven" and "branch_rules passes" in evidence[both[1]]
+    for status in ("fail", "unknown"):
+        result, detail, _ = ae.classify(answer(status), both)
+        assert result == "weak" and f"branch_rules is {status} on this change: what it read" in detail
 
 
 def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):

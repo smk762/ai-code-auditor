@@ -322,11 +322,12 @@ def test_a_handed_off_pr_whose_retry_times_out_is_still_retried_on_the_next_head
     assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["counts"] == {"proven": 1}
 
 
-def test_a_test_missing_label_the_sweep_set_is_never_re_validated(tmp_path: Path) -> None:
-    """Only this pass's own handoff is retried on a new head: a sweep's test-missing on a ready PR stays the
-    gardener's, or re-validation would hand it to a person."""
-    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING))])
-    assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["outcomes"] == []
+def test_the_sweeper_label_comes_off_only_with_the_evidence() -> None:
+    on = [pr_labels.NEEDS_HUMAN, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING, pr_labels.SWEEP_FAILED]
+    want = {pr_labels.NEEDS_EVIDENCE: "x", pr_labels.TEST_MISSING: "x"}
+    assert pr_labels.plan(on, pr_labels.Verdict(want=want, evidence_known=True)) == ([], [])
+    assert pr_labels.plan(on, pr_labels.Verdict()) == ([], [])  # evidence not read
+    assert pr_labels.plan(on, pr_labels.Verdict(evidence_known=True)) == ([], on[1:])
 
 
 def test_the_old_evidence_label_is_swapped_for_the_new_one() -> None:
@@ -579,9 +580,10 @@ def test_the_re_validation_selects_what_a_re_run_can_clear(tmp_path: Path) -> No
                        {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING)), "number": 3, "url": "u/3"},
                        {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.NEEDS_HUMAN)), "number": 4, "url": "u/4"}])
     rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})
-    assert sorted(o["number"] for o in rep["outcomes"]) == [1, 2]
+    assert sorted(o["number"] for o in rep["outcomes"]) == [1, 2, 3]
     assert sorted(hub.label_calls) == [(1, [], [pr_labels.LEGACY_EVIDENCE]),
-                                       (2, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+                                       (2, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]),
+                                       (3, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING])]
 
 
 def test_a_proven_draft_with_a_sensitive_diff_stays_a_draft_for_a_person(tmp_path: Path) -> None:

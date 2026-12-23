@@ -87,6 +87,13 @@ def _run_one(check_id: str, files: dict, test_env) -> rr.Result:
     return check.fn(DictTree(files), ctx(test_env))
 
 
+def test_a_job_that_calls_the_shared_branch_rules_workflow_checks_them() -> None:
+    """argus-cull#225 added argus-ci's documented job, and the check still failed: its pack could never resolve."""
+    job = "jobs:\n  rules:\n    uses: smk762/argus-ci/.github/workflows/{}.yml@abc # v1.3.0\n"
+    for called, want in (("branch-rules", rr.PASS), ("suite-rules", rr.FAIL)):
+        assert _run_one("branch_rules", {".github/workflows/ci.yml": job.format(called)}, TEST_ENV_READY).status == want
+
+
 @pytest.mark.parametrize("check_id, passing, failing, envs", FIXTURES, ids=[f[0] for f in FIXTURES])
 def test_each_check_has_a_passing_and_a_failing_fixture(check_id, passing, failing, envs) -> None:
     ok_env, bad_env = envs or (TEST_ENV_READY, TEST_ENV_READY)
