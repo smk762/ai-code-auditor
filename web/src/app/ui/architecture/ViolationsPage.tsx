@@ -2,15 +2,15 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AppLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
 import { Pager } from "@/components/Pager";
-import { Card, Empty, Grid, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
-import { useApi } from "@/lib/api";
-import { ago, int, plural, words } from "@/lib/format";
+import { type Json, useApi } from "@/lib/api";
+import { ago, int, plural, SEVERITIES, words } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { series } from "@/lib/palette";
-import type { Column } from "@/lib/table";
 import { movedTo } from "./moved";
 import { PackLink, RepoLink } from "./parts";
 
@@ -25,6 +25,22 @@ const COUNTS = (what: string, name: (c: Count) => string): Column<Count>[] => [
 ];
 const ranked = (counts: Record<string, number>): Count[] =>
   Object.entries(counts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+type Violation = Json<"/audit/architecture/violations.json">["violations"][number];
+const level = (severity: string | null | undefined) => {
+  const at = (SEVERITIES as readonly string[]).indexOf(String(severity ?? "").toUpperCase());
+  return at < 0 ? 0 : SEVERITIES.length - 1 - at;
+};
+/** The list's columns. A severity sorts by its level, critical highest; one the list doesn't know reads as info. */
+const VIOLATION: Column<Violation>[] = [
+  { key: "severity", label: "Severity", term: "severity", sort: (v) => level(v.severity), render: (v) => <Severity value={v.severity} /> },
+  { key: "rule", label: "Rule", term: "architecture_rule", value: (v) => words(v.rule) },
+  { key: "repo", label: "Repo", render: (v) => (v.repo ? <RepoLink name={v.repo} /> : <span className="muted">—</span>) },
+  { key: "path", label: "Where", info: "The file and line, or the two repos, where the rule is broken.", className: "arch-path", render: (v) => <span className="mono">{v.path}</span> },
+  { key: "evidence", label: "Evidence", info: "What the run saw there, in its own words.", className: "arch-ev", render: (v) => v.evidence },
+  { key: "pack", label: "Pack", info: "The work filed for it, and how far that is. A dash means the run has not filed a pack yet.",
+    value: (v) => v.pack?.status, render: (v) => (v.pack ? <PackLink pack={v.pack} /> : <span className="muted">—</span>) },
+];
 
 /** Counts as ranked bars. A name is a switch: pressing it filters the list below to it, pressing it again clears that. */
 function Breakdown({ id, title, what, rows, value, name, onPick }: {
@@ -91,26 +107,7 @@ export function ViolationsPage() {
               {filtered && <button type="button" className="secondary" onClick={() => set({ rule: "", repo: "", offset: "" })}>Show all {int(all)}</button>}
             </div>
             {!data.violations.length ? <Empty>{data.total ? "Nothing on this page." : all ? "No violations match these filters." : "No architecture violations detected."}</Empty> : (
-              <div className="table-wrap"><table>
-                <thead><tr>
-                  <Th term="severity">Severity</Th><Th term="architecture_rule">Rule</Th><Th>Repo</Th>
-                  <Th info="The file and line, or the two repos, where the rule is broken.">Where</Th>
-                  <Th info="What the run saw there, in its own words.">Evidence</Th>
-                  <Th info="The work filed for it, and how far that is. A dash means the run has not filed a pack yet.">Pack</Th>
-                </tr></thead>
-                <tbody>
-                  {data.violations.map((v, i) => (
-                    <tr key={`${v.rule}:${v.path}:${i}`}>
-                      <td><Severity value={v.severity} /></td>
-                      <td>{words(v.rule)}</td>
-                      <td>{v.repo ? <RepoLink name={v.repo} /> : <span className="muted">—</span>}</td>
-                      <td className="mono arch-path">{v.path}</td>
-                      <td className="arch-ev">{v.evidence}</td>
-                      <td>{v.pack ? <PackLink pack={v.pack} /> : <span className="muted">—</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <DataTable label="Violations" columns={VIOLATION} rows={data.violations} filter={false} />
             )}
             <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { set({ offset: String(o) }); window.scrollTo(0, 0); }} />
           </>

@@ -1,12 +1,12 @@
 "use client";
 import { useState } from "react";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { type Column, DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { ChartCard } from "@/components/ChartCard";
 import { Bars } from "@/components/marks";
-import { Card, Empty, Grid, InfoTip, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, InfoTip, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
 import { rankedBars } from "@/lib/charts";
 import { neutral, series, type Token } from "@/lib/palette";
-import type { Column } from "@/lib/table";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -38,6 +38,28 @@ const REPO: Column<RepoRow>[] = [
   { key: "whole", label: "Read whole", term: "not_read_whole" },
 ];
 const count = (values: string[]) => values.reduce<Record<string, number>>((n, v) => ({ ...n, [v]: (n[v] ?? 0) + 1 }), {});
+/** The list's columns. The cuts sort by how many there are. */
+const cycleColumns = (panel: ListPanel, view: View): Column<Row>[] => [
+  { key: "cycle", label: "Cycle", term: "module_cycle", value: (c) => `${c.repo} · ${plural(c.members.length, "module")}`, render: (c) => (
+    <>
+      <RowLink panel={panel} id={c.id}><b>{c.repo}</b> · {plural(c.members.length, "module")}</RowLink>
+      <div className="muted mono arch-path arch-members">{c.members.map((m) => <span key={m}>{m}</span>)}</div>
+      <div className="muted mono">{[c.id, seen(c.reported)].filter(Boolean).join(" · ")}</div>
+      {c.was && <div className="muted">Still or again a cycle after {c.was} was resolved: needs a fresh approval</div>}
+      {c.decision_note && <div className="muted">{c.decision_note}</div>}
+      {!c.decision && PROPOSAL[c.proposal_state] && <div className="muted">{PROPOSAL[c.proposal_state]}</div>}
+    </>
+  ) },
+  { key: "cuts", label: "Fewest cuts (hint)", term: "fewest_cuts", className: "arch-ev", value: (c) => c.cuts.map((e) => `${e.from} → ${e.to} (${e.names.join(", ")})`).join("; "),
+    sort: (c) => c.cuts.length || null, render: (c) => (
+      <div className="mono">
+        {c.cuts.length ? c.cuts.map((e) => (
+          <div key={`${e.from}>${e.to}`}>{e.from} → {e.to} ({e.names.slice(0, 4).join(", ")}{e.names.length > 4 ? `, and ${int(e.names.length - 4)} more` : ""})</div>
+        )) : "—"}
+      </div>
+    ) },
+  ...(view === "approved" ? [{ key: "pack", label: "Pack", term: "pack", value: (c) => c.pack?.status, render: (c) => (c.pack ? <PackLink pack={c.pack} /> : "—") } satisfies Column<Row>] : []),
+];
 
 export function CyclesPage() {
   const { state: f, set } = useUrlState(FILTERS);
@@ -100,33 +122,7 @@ export function CyclesPage() {
         )}
         {!data ? <Waiting error={error} /> : !scanned ? <Empty>{data.decisions_error ? "No cycles to show." : "No structure scan yet: it runs nightly."}</Empty>
           : !rows.length ? <Empty>{inView.length ? "No cycles match these filters." : noneIn(view)}</Empty> : (
-            <div className="table-wrap"><table className="rows">
-              <thead><tr>
-                <Th term="module_cycle">Cycle</Th>
-                <Th term="fewest_cuts">Fewest cuts (hint)</Th>
-                {view === "approved" && <Th term="pack">Pack</Th>}
-              </tr></thead>
-              <tbody>
-                {rows.map((c) => (
-                  <tr key={c.id} {...rowProps(panel, c.id)}>
-                    <td>
-                      <RowLink panel={panel} id={c.id}><b>{c.repo}</b> · {plural(c.members.length, "module")}</RowLink>
-                      <div className="muted mono arch-path arch-members">{c.members.map((m) => <span key={m}>{m}</span>)}</div>
-                      <div className="muted mono">{[c.id, seen(c.reported)].filter(Boolean).join(" · ")}</div>
-                      {c.was && <div className="muted">Still or again a cycle after {c.was} was resolved: needs a fresh approval</div>}
-                      {c.decision_note && <div className="muted">{c.decision_note}</div>}
-                      {!c.decision && PROPOSAL[c.proposal_state] && <div className="muted">{PROPOSAL[c.proposal_state]}</div>}
-                    </td>
-                    <td className="arch-ev mono">
-                      {c.cuts.length ? c.cuts.map((e) => (
-                        <div key={`${e.from}>${e.to}`}>{e.from} → {e.to} ({e.names.slice(0, 4).join(", ")}{e.names.length > 4 ? `, and ${int(e.names.length - 4)} more` : ""})</div>
-                      )) : "—"}
-                    </td>
-                    {view === "approved" && <td>{c.pack ? <PackLink pack={c.pack} /> : "—"}</td>}
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable tableClass="rows" label="Cycles" columns={cycleColumns(panel, view)} rows={rows} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} filter={false} />
           )}
       </Card>
       <SidePanel panel={panel} label="Cycle">
