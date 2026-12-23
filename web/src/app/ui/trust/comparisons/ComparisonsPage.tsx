@@ -72,6 +72,7 @@ const ARMS: Column<Arm>[] = [
   { key: "attempted", label: "Attempted", num: true, term: "attempted" },
   { key: "sessions", label: "Sessions", num: true },
   { key: "forced", label: "Forced, not counted", num: true, info: "Packs a person ran by hand on this arm's model with pack-loop --model: the hash didn't pick them, so they stay out of the comparison.", value: (a) => a.forced_not_counted.packs },
+  { key: "handed_over", label: "Handed over, not counted", num: true, info: "This arm's packs another model worked while the arm's was down for the night (credit, key, or its provider failing). They count for no arm.", value: (a) => a.handed_over?.packs ?? 0 },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
   { key: "resolve_rate", label: "Resolve rate", num: true, term: "resolve_rate", render: (a) => pct(a.resolve_rate) },
   { key: "lower", label: "Rate from", num: true, term: "interval", value: (a) => a.resolve_interval?.[0] ?? null, render: (a) => pct(a.resolve_interval?.[0]) },
@@ -150,6 +151,25 @@ function Pairs({ of: c }: { of: Report }) {
   );
 }
 
+function CostPerResolved({ arms }: { arms: readonly Arm[] }) {
+  const priced = arms.flatMap((a) => (a.cost.usd_per_resolved == null ? [] : [{
+    key: a.agent, label: <span className="mono">{a.agent}</span>, value: a.cost.usd_per_resolved, token: neutral(),
+    amount: <>{usd(a.cost.usd_per_resolved)} · {usd(a.cost.usd)} in all</>,
+  }]));
+  const unpriced = arms.filter((a) => a.cost.usd_per_resolved == null);
+  return (
+    <>
+      {!!priced.length && <Bars rows={priced} />}
+      {unpriced.map((a) => (
+        <p key={a.agent} className="muted">
+          <span className="mono">{a.agent}</span>: {a.resolved ? (a.cost.priced_packs ? "no priced resolved packs" : "not priced") : "no resolved packs"}
+          {a.cost.usd != null && <> · {usd(a.cost.usd)} in all</>}
+        </p>
+      ))}
+    </>
+  );
+}
+
 function Comparison({ of: c }: { of: Report }) {
   const measured = c.arms.filter((a) => a.attempted);
   return (
@@ -178,8 +198,7 @@ function Comparison({ of: c }: { of: Report }) {
         </div>
         <div>
           <h3>Cost per resolved pack</h3>
-          <Bars rows={c.arms.map((a) => ({ key: a.agent, label: <span className="mono">{a.agent}</span>, value: a.cost.usd_per_resolved ?? 0, token: neutral(),
-            amount: <>{usd(a.cost.usd_per_resolved)} · {usd(a.cost.usd)} in all</> }))} />
+          <CostPerResolved arms={c.arms} />
         </div>
       </div>
       <div className="chart-foot">

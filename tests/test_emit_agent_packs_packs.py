@@ -181,3 +181,28 @@ def test_a_no_world_run_keeps_the_world_model_packs(env, monkeypatch) -> None:
     mod.main()
     assert (packs / "pack-w.yaml").exists()  # not regenerated, so not judged stale
     assert not (packs / "pack-stale.yaml").exists()
+
+
+def test_reload_includes_packs_past_the_ten_thousand_cap(tmp_path, monkeypatch) -> None:
+    # list_packs stops at its limit and does not say the listing was cut. RAG ingest reloads
+    # through _load_packs; a directory past the old 10_000 cap must come back whole, not short.
+    import json
+
+    spec = importlib.util.spec_from_file_location(
+        "emit_agent_packs_reload", ROOT / "scripts" / "emit_agent_packs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    n = 10_001
+    ids = [f"pack-{i:05d}" for i in range(n)]
+    packs_dir = tmp_path / "agent_packs"
+    packs_dir.mkdir()
+    (packs_dir / "INDEX.json").write_text(json.dumps(
+        {"packs": [{"id": pid, "kind": "finding", "status": "open"} for pid in ids]}))
+
+    def load_pack(_out, pack_id):
+        return {"work_item_id": pack_id, "kind": "finding", "status": "open"} if pack_id else None
+
+    monkeypatch.setattr("auditor.agent_pack.load_pack", load_pack)
+    loaded = mod._load_packs(tmp_path)
+    assert [p.work_item_id for p in loaded] == ids

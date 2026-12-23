@@ -75,6 +75,48 @@ def test_a_mismatched_interpreter_runs_the_check_in_the_api_image(monkeypatch) -
         ter.run(Path("/tmp/elsewhere"))
 
 
+def _only(*tools: str):
+    return lambda tool: f"/usr/bin/{tool}" if tool in tools else None
+
+
+def test_a_host_without_node_runs_the_check_in_the_api_image(tmp_path: Path, monkeypatch) -> None:
+    """A systemd unit's PATH has no nvm: run there, every npm project read ``env_failed`` ("No such file or
+    directory: 'npm'") though validate_patch's image has node, and readiness scored the repos on it."""
+    monkeypatch.setattr(ter, "REPO_ROOT", tmp_path)
+    out = tmp_path / "reports"
+    out.mkdir()
+    monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())  # the interpreter is the validator's
+    monkeypatch.setattr(ter.shutil, "which", _only("docker"))
+    assert ter.not_the_validators_env() == "no node or npm on PATH here, but validate_patch runs with both"
+    calls = []
+
+    def in_image(cmd, **kw):  # the image's run writes the report
+        calls.append(cmd)
+        (out / ter.REPORT_NAME).write_text(json.dumps({"python": ter.this_python(), "repos": {"r": {}}}))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(ter.subprocess, "run", in_image)
+    monkeypatch.setattr(ter, "check_repo", lambda *a, **k: pytest.fail("checked on the host"))
+    assert ter.run(out)["repos"] == {"r": {}}
+    [cmd] = calls
+    assert cmd[:3] == ["docker", "compose", "run"] and cmd[8:11] == ["audit-api", "ai-audit", "test-env"]
+
+
+def test_a_host_without_npm_and_without_docker_refuses(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())
+    monkeypatch.setattr(ter.shutil, "which", _only("node"))
+    with pytest.raises(ter.InterpreterMismatch, match="no npm on PATH here"):
+        ter.run(tmp_path)
+    assert not (tmp_path / ter.REPORT_NAME).exists()  # no report calling every npm project env_failed
+    assert "no npm on PATH" in ter.run_quietly(tmp_path)["skipped"]
+
+
+def test_a_host_with_the_validators_python_node_and_npm_checks_here(monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())
+    monkeypatch.setattr(ter.shutil, "which", _only("node", "npm"))
+    assert ter.not_the_validators_env() == ""
+
+
 def test_a_partial_run_never_keeps_another_interpreters_statuses(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())
     (tmp_path / ter.REPORT_NAME).write_text(json.dumps({"python": "1.0", "repos": {"old": {"projects": []}}}))
@@ -83,5 +125,6 @@ def test_a_partial_run_never_keeps_another_interpreters_statuses(tmp_path: Path,
     monkeypatch.setattr(ter, "check_repo", lambda *a, **k: {"projects": []})
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: tmp_path)
     monkeypatch.setenv("AI_AUDIT_VALIDATOR_PYTHON", ter.this_python())
+    monkeypatch.setattr(ter.shutil, "which", _only("node", "npm"))  # the validator's env, wherever this runs
     rep = ter.run(tmp_path, repos=["r"])
     assert list(rep["repos"]) == ["r"]

@@ -11,6 +11,16 @@ import type { Column } from "@/lib/table";
 export type List = Json<"/audit/findings/list.json">;
 const sum = (o: Record<string, number> | undefined) => Object.values(o ?? {}).reduce((a, b) => a + b, 0);
 
+/** The run's total against the previous run's, over every repo either run held: a repo whose findings all dropped out
+ *  still counts. Repos the previous run didn't scan are left out. */
+export function headlineChange(matrix: Record<string, Record<string, number>>, prev: Record<string, Record<string, number>> | null | undefined, first: ReadonlySet<string>): number | null {
+  if (!prev) return null;
+  const repos = new Set([...Object.keys(matrix), ...Object.keys(prev)]);
+  let change = 0;
+  for (const r of repos) if (!first.has(r)) change += sum(matrix[r]) - sum(prev[r]);
+  return change;
+}
+
 /** One repo's line of the run: its counts, what changed since the previous run, and its packs agents resolved. */
 type Row = { repo: string; counts: Record<string, number>; total: number; change: number | null; first: boolean; resolved: number; trend: readonly number[] };
 
@@ -44,7 +54,7 @@ export function SeverityByRepo({ data, repo, severity, pick }: { data: List; rep
   });
   if (!rows.length) return <Empty>No findings stored for this run.</Empty>;
   const all = Object.fromEntries(SEVERITIES.map((s) => [s, rows.reduce((a, r) => a + (r.counts[s] ?? 0), 0)]));
-  const change = prev ? rows.reduce((a, r) => a + (r.change ?? 0), 0) : null;
+  const change = headlineChange(matrix, prev, first);
   const resolved = rows.reduce((a, r) => a + r.resolved, 0);
   const max = Math.max(1, ...rows.map((r) => r.total));
   const runs = data.trend_all.length;

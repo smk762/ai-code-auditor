@@ -73,7 +73,7 @@ import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier
 
-from auditor import doc_refs
+from auditor import check_runs, doc_refs
 from auditor.fsutil import atomic_write_text
 from auditor.repo_tree import DictTree, Mirrors, MirrorTree, Tree, Unreadable
 from auditor.repo_tree import skipped as _skipped
@@ -864,9 +864,9 @@ _ROLLUP_QUERY = """
 query($owner: String!, $name: String!, $sha: GitObjectID!) {
   repository(owner: $owner, name: $name) {
     object(oid: $sha) { ... on Commit { statusCheckRollup { state
-      contexts(first: 100) { nodes {
+      contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
-        ... on CheckRun { name conclusion status }
+        ... on CheckRun { name conclusion status """ + check_runs.RUN_FIELDS + """ }
         ... on StatusContext { context state }
       } }
     } } }
@@ -874,25 +874,24 @@ query($owner: String!, $name: String!, $sha: GitObjectID!) {
 }
 """
 ROLLUP_QUERY = _ROLLUP_QUERY  # the merge route (auditor/server_merge.py) reads a PR head's rollup with it
-_RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
 
 
 def rollup_result(obj: Any, sha: str, where: str = "dev") -> Result:
-    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks. *where* names
-    the commit in the detail: dev's tip for readiness, a PR's head for the merge route."""
+    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks. A
+    cancelled run a later one replaced doesn't count (``check_runs``). *where* names the commit in the detail: dev's
+    tip for readiness, a PR's head for the merge route."""
     short = sha[:12]
     if not isinstance(obj, dict):
         return Result(UNKNOWN, f"GitHub doesn't have {where}'s commit {short}")
     rollup = obj.get("statusCheckRollup")
     if not isinstance(rollup, dict):
         return Result(UNKNOWN, f"no CI ran on {where}'s commit {short}")
-    state = str(rollup.get("state") or "").upper()
+    state = check_runs.rollup_state(rollup)
     if state == "SUCCESS":
         return Result(PASS, f"CI green on {where} ({short})")
     if state in ("FAILURE", "ERROR"):
         nodes = ((rollup.get("contexts") or {}).get("nodes") or [])
-        red = sorted({str(n.get("name") or n.get("context") or "?") for n in nodes if isinstance(n, dict)
-                      and str(n.get("conclusion") or n.get("state") or "").upper() in _RED})
+        red = sorted({check_runs.label(n) or "?" for n in check_runs.current(nodes) if check_runs.is_red(n)})
         return Result(FAIL, f"CI red on {where} ({short}): " + (", ".join(red[:8]) or state.lower()))
     return Result(UNKNOWN, f"CI on {where} ({short}) is {state.lower() or 'not reported'}")
 

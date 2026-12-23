@@ -40,12 +40,13 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import check_runs
+
 logger = logging.getLogger(__name__)
 
 HOOK_MODULE = "auditor.stranded"
 REPORT_NAME = "stranded.json"
 NEEDS_HUMAN = "needs-human"
-RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 _GIT_TIMEOUT_S = 10
 _GH_TIMEOUT_S = 15
 QUIET_S = 6 * 3600  # a merged worktree is pruned only after this long untouched
@@ -173,7 +174,10 @@ def _tip_blob(path: Path, base: str, rel: str) -> str:
 
 def _work_blob(path: Path, rel: str) -> str | None:
     """The working-tree blob of *rel*, "" when it is gone, None when it isn't a file we can hash."""
-    file = path / rel
+    try:
+        file = safe_join(path, rel, label="working-tree file")
+    except PathRefused:
+        return None
     if file.is_file():
         try:
             return _git(path, "hash-object", "--", rel).strip()
@@ -512,8 +516,8 @@ def pr_items(repo: str, path: Path, prs: list[dict[str, Any]]) -> list[Item]:
             out.append(Item("needs_human", repo, str(path), head, f"#{num} {pr.get('title', '')}", url))
         if pr.get("mergeable") == "CONFLICTING":
             out.append(Item("conflicting", repo, str(path), head, f"#{num} conflicts with its base", url))
-        red = sorted({str(c.get("name") or c.get("context") or "?") for c in pr.get("statusCheckRollup") or []
-                      if str(c.get("conclusion") or c.get("state") or "").upper() in RED})
+        red = sorted({check_runs.label(c) or "?" for c in check_runs.current(pr.get("statusCheckRollup"))
+                      if check_runs.is_red(c)})
         if red:
             out.append(Item("red_ci", repo, str(path), head, f"#{num} failing: {', '.join(red)}", url))
     return out

@@ -119,7 +119,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 |---|---|---|
 | `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
 | `ai-audit-batch-review` | daily 00:45, after the 00:30 rest session (a few minutes) | `repo-run --batch`: the nightly repo audit of changed code (Batch APIs, on the model or mix of `jobs.batch_review` in `config/models.yaml`; an outside model only sees opted-in repos and needs `XAI_API_KEY` or `GEMINI_API_KEY` in the unit's environment), then GC and the pack stages, then starts the pack loop and runs revalidate, merge reconciliation, trust and gates beside it |
-| `ai-audit-pack-loop` | once the batch review's packs are ready (it runs its tail beside the loop), else when the batch review ends, succeeded or failed; only the night's first start runs (`auditor/night_start.py`) | first `ai-audit compare run` on a comparison's fixed sample for `pack_loop.compare_window_minutes`, then `ai-audit pack-loop` (`auditor/pack_loop.py`): one session per resolvable pack, most severe first, `pack_loop.night_sessions` at once and at most `pack_loop.night_sessions_per_provider` of them one provider's, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop` | once the batch review's packs are ready (it runs its tail beside the loop), else when the batch review ends, succeeded or failed; only the night's first start runs (`auditor/night_start.py`) | first `ai-audit compare run` on a comparison's fixed sample for `pack_loop.compare_window_minutes`, then `ai-audit pack-loop` (`auditor/pack_loop.py`): one session per resolvable pack, most severe first, `pack_loop.night_sessions` at once and at most `pack_loop.night_sessions_per_provider` of them one provider's, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; a model that is really down for the night (credit spent, key refused, its provider failing; not our own budgets) hands its packs to the tier's others, once those have done their own, and each may then work `pack_loop.hand_over_packs_per_severity` of them past its cap; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
 | `ai-audit-pack-loop-day` | daily 15:00, opt-in (`install_overnight_timers.sh --day-pack-loop`; the default install leaves it out) | `ai-audit pack-loop --budget-usd 5 --per-pack-usd 3 --limit 10 --claude-only --until 16:00`: the same loop by day, on Claude alone, under its own $5. `--claude-only` gives Grok and Gemini no budget, so the packs their comparisons deal wait for the night; it never claims a night (`auditor/night_start.py`), and `pack_loop.run_lock` keeps it off a running night loop. Its spend is in the same `pack_loop` lane as the night's, so the month's lane cap covers both. Change the budget or time with `systemctl --user edit`. Until a host enables it, `/ui/timers` shows it paused, not off |
 | `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
 | `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
@@ -198,6 +198,28 @@ What the figures mean:
   A new export starts at the earliest on the first day of the month before, so a reading older than that gives no
   balance: take a new one.
 - Promotional credit is already taken off the net bill. Its own remaining balance isn't tracked.
+
+## A separate user for interactive agents
+
+An agent started in an editor or a terminal can read whatever the account it runs in can. In yours that includes
+`.env`, the token store and a GitHub login that may bypass the merge rules. Give agents an account of their own:
+
+1. **User.** `sudo adduser --disabled-password --comment "Coding agents" agent`, with your SSH public key in its
+   `authorized_keys`. Add it to no other group: `docker` and `sudo` both amount to root.
+2. **GitHub.** A machine account with write access, never admin, logged in there with `gh auth login`.
+3. **Tokens.** Its own `~/.config/argus/suite.env` (mode 600) with only the `AUDIT_WORK_*` lines and
+   `AI_AUDIT_PUBLIC_BASE_URL`. Leave out the shared token and the provider keys, and don't copy your
+   `~/.claude/settings.json`.
+4. **Editor.** Open its remote window as that user, with SSH agent forwarding and Git credential sharing turned off.
+5. **Its own checkouts.** Never run git as yourself in them: a repo's config can name commands for git to run.
+
+Then prove it, as that user, from the terminal the agents will use:
+
+```bash
+ai-audit agent-user check --owner <your user> --repo <owner>/<name>
+```
+
+It exits 1 while anything is open, and says what to change. `auditor/agent_user.py` lists what it doesn't cover.
 
 ## Audit profiles
 

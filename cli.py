@@ -851,7 +851,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run. To "
+                         "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
                          "(its running sessions finish first)")
     pl.add_argument("--limit", type=int, default=None,
@@ -914,6 +914,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ab.add_argument("action", choices=["setup", "check", "probe"])
     ab.add_argument("--repo", default="", help="With check: mint the agent App's token for this repo's GitHub slug")
     ab.add_argument("--json", action="store_true", help="Print the result as JSON")
+
+    au = sub.add_parser("agent-user", help="The OS user interactive agents run as (auditor/agent_user.py): check, run as "
+                        "that user, tries what it must not be able to do to the owner's account (no LLM)")
+    au.add_argument("action", choices=["check"])
+    au.add_argument("--owner", required=True, help="The owner's user name on this host")
+    au.add_argument("--repo", action="append", required=True, metavar="OWNER/NAME",
+                    help="A GitHub repo agents push to: its login must be able to push and not administer it (repeatable)")
+    au.add_argument("--json", action="store_true", help="Print the results as JSON")
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
@@ -1564,6 +1572,19 @@ def _run_agent_box(args) -> None:
         sys.exit(1)
 
 
+def _run_agent_user(args) -> None:
+    from auditor import agent_user
+
+    try:
+        results = agent_user.check(args.owner, args.repo)
+    except agent_user.NotTheAgentUser as exc:
+        sys.exit(str(exc))
+    except KeyError:
+        sys.exit(f"no user {args.owner!r} on this host")
+    print(json.dumps([asdict(r) for r in results], indent=1) if args.json else agent_user.render(results))
+    sys.exit(0 if all(r.ok for r in results) else 1)
+
+
 @contextlib.contextmanager
 def stop_on_interrupt():
     """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual."""
@@ -1610,9 +1631,11 @@ def _run_pack_loop(args, out: str) -> None:
         args.budget_usd = night["anthropic"]
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
+        hand_over_room = limits.hand_over_packs_per_severity()
         provider_budgets = dict(night)  # anthropic: run takes budget_usd for it
     else:
         per_severity = None
+        hand_over_room = 0
         provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
     if getattr(args, "claude_only", False):
@@ -1650,6 +1673,7 @@ def _run_pack_loop(args, out: str) -> None:
     # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
     with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
+                            hand_over_room=hand_over_room,
                             # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
@@ -4470,6 +4494,8 @@ def main() -> None:
         _run_watchdog(args, _output_dir_default())
     elif args.command == "agent-box":
         _run_agent_box(args)
+    elif args.command == "agent-user":
+        _run_agent_user(args)
     elif args.command == "prose-rules":
         _run_prose_rules(args)
     elif args.command == "verification-targets":

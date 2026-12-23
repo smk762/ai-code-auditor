@@ -4,8 +4,9 @@ import type { ChartConfiguration } from "chart.js";
 import { type FormEvent, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
+import { DataTable } from "@/components/DataTable";
 import { Meter } from "@/components/marks";
-import { Card, Empty, FoldCard, Grid, Kpi, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, FoldCard, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -36,32 +37,29 @@ function Headline({ m }: { m: Budget["month"] }) {
   );
 }
 
+type Account = Budget["accounts"][number];
+const ACCOUNT: Column<Account>[] = [
+  { key: "label", label: "Provider" },
+  // each bar is the share used up: of the cap, and of the reading since it was taken
+  { key: "budget", label: "Budget left", num: true, term: "budget_left", value: ({ budget: b }) => (b.cap == null ? null : b.left),
+    render: ({ label, budget: b }) => (b.cap == null ? <>no cap <span className="muted">({money(b.spent)} spent)</span></>
+      : <><span className={(b.left ?? 0) < 0 ? "status critical" : undefined}>{left(b.left)}</span> <span className="muted">of {money(b.cap)}</span>
+        {b.cap > 0 && <Meter value={b.spent} of={b.cap} tone={(b.left ?? 0) <= 0 ? "critical" : undefined} label={`${label}: ${ofCap(b.spent, b.cap)} of the ${money(b.cap)} budget spent`} />}</>) },
+  // no reading is "unknown" and a hatched bar, never $0 or an empty one
+  { key: "credit_left", label: "Credit left", num: true, term: "credit_left", value: ({ credit: c, credit_left }) => (c ? credit_left : null),
+    render: ({ label, credit: c, credit_left }) => (credit_left == null || !c ? <><span className="status warn">unknown</span><Unread label={`${label}: no credit reading, so the credit left is unknown`} /></>
+      : <><span className={credit_left < 0 ? "status critical" : undefined}>{left(credit_left, "overdrawn")}</span>
+        {c.reading > 0 && <Meter value={c.spent_since} of={c.reading} tone={credit_left <= 0 ? "critical" : undefined} label={`${label}: ${money(c.spent_since)} of the ${money(c.reading)} reading spent since it was taken`} />}</>) },
+  { key: "reading", label: "Reading", term: "credit_reading", className: "text", value: ({ credit: c }) => (c ? `${money(c.reading)} · ${c.age_days} d ago${c.note ? ` · ${c.note}` : ""}` : null), sort: ({ credit: c }) => c?.read_at,
+    render: ({ credit: c }) => (c ? <span title={`${c.read_at.replace("T", " ").slice(0, 16)} UTC`}>{money(c.reading)} · <b>{c.age_days} d ago</b>{c.note ? <span className="muted"> · {c.note}</span> : ""}</span> : "no reading") },
+  { key: "burn_per_day", label: "Burn/day", num: true, term: "burn_rate", render: (a) => money(a.burn_per_day) },
+  { key: "run_out", label: "Runs out", term: "run_out", value: (a) => a.run_out?.date,
+    render: ({ run_out, resets }) => (!run_out ? "—" : run_out.warn ? <span className="status critical">⚠ ~{day(run_out.date)}, before the {day(resets)} reset</span> : `~${day(run_out.date)}`) },
+];
+
 function Accounts({ rows }: { rows: Budget["accounts"] }) {
   if (!rows.length) return <Empty>No providers.</Empty>;
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Provider</th><Th num term="budget_left">Budget left</Th><Th num term="credit_left">Credit left</Th><Th term="credit_reading">Reading</Th>
-        <Th num term="burn_rate">Burn/day</Th><Th term="run_out">Runs out</Th></tr></thead>
-      <tbody>
-        {rows.map(({ id, label, budget: b, credit: c, credit_left, burn_per_day, run_out, resets }) => (
-          <tr key={id}>
-            <td>{label}</td>
-            {/* each bar is the share used up: of the cap, and of the reading since it was taken */}
-            <td className="num">{b.cap == null ? <>no cap <span className="muted">({money(b.spent)} spent)</span></>
-              : <><span className={(b.left ?? 0) < 0 ? "status critical" : undefined}>{left(b.left)}</span> <span className="muted">of {money(b.cap)}</span>
-                {b.cap > 0 && <Meter value={b.spent} of={b.cap} tone={(b.left ?? 0) <= 0 ? "critical" : undefined} label={`${label}: ${ofCap(b.spent, b.cap)} of the ${money(b.cap)} budget spent`} />}</>}</td>
-            {/* no reading is "unknown" and a hatched bar, never $0 or an empty one */}
-            <td className="num">{credit_left == null || !c ? <><span className="status warn">unknown</span><Unread label={`${label}: no credit reading, so the credit left is unknown`} /></>
-              : <><span className={credit_left < 0 ? "status critical" : undefined}>{left(credit_left, "overdrawn")}</span>
-                {c.reading > 0 && <Meter value={c.spent_since} of={c.reading} tone={credit_left <= 0 ? "critical" : undefined} label={`${label}: ${money(c.spent_since)} of the ${money(c.reading)} reading spent since it was taken`} />}</>}</td>
-            <td className="text" title={c ? `${c.read_at.replace("T", " ").slice(0, 16)} UTC` : undefined}>{c ? <>{money(c.reading)} · <b>{c.age_days} d ago</b>{c.note ? <span className="muted"> · {c.note}</span> : ""}</> : "no reading"}</td>
-            <td className="num">{money(burn_per_day)}</td>
-            <td>{!run_out ? "—" : run_out.warn ? <span className="status critical">⚠ ~{day(run_out.date)}, before the {day(resets)} reset</span> : `~${day(run_out.date)}`}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
-  );
+  return <DataTable label="Providers" columns={ACCOUNT} rows={rows} keyOf={(a) => a.id} />;
 }
 
 const PROVIDERS = { anthropic: "Anthropic", xai: "xAI", gemini: "Gemini", openai: "OpenAI" };
@@ -189,18 +187,23 @@ function Burn() {
   );
 }
 
-const RunRow = ({ run: r }: { run: Run }) => (
-  <tr>
-    <td className="when">{r.when}</td>
-    <td>{r.job}</td>
-    <td className="text">{r.stages.map((s) => (
+/** The scheduled runs' columns. "Short of" sorts by what the tightest cap has left, so the run furthest short comes first. */
+const RUN: Column<Run>[] = [
+  { key: "when", label: "When", className: "when", sort: (r) => r.at },
+  { key: "job", label: "Job" },
+  { key: "stages", label: "Expected (basis)", term: "expected_cost", className: "text",
+    value: (r) => r.stages.map((s) => (s.expected_usd == null ? `${s.stage}: no history` : `${s.stage} ${money(s.expected_usd)} (${s.basis})`)).join("; "),
+    sort: (r) => (r.stages.some((s) => s.expected_usd != null) ? r.stages.reduce((a, s) => a + (s.expected_usd ?? 0), 0) : null),
+    render: (r) => r.stages.map((s) => (
       <div key={s.lane}>{s.stage}{s.expected_usd == null ? <>: <span className="muted">no history</span></> : <> {money(s.expected_usd)} <span className="muted">({s.basis})</span></>}</div>
-    ))}</td>
-    <td>{!r.hits.length ? (r.no_history.length ? <span className="status warn">unknown: no history for {r.no_history.map(laneLabel).join(", ")}</span> : <span className="muted">fits</span>) : r.hits.map((h) => (
+    )) },
+  { key: "hits", label: "Short of", term: "short_of",
+    value: (r) => (r.hits.length ? r.hits.map((h) => h.key).join(", ") : r.no_history.length ? `unknown: no history for ${r.no_history.map(laneLabel).join(", ")}` : "fits"),
+    sort: (r) => (r.hits.length ? Math.min(...r.hits.map((h) => h.left)) : null),
+    render: (r) => (!r.hits.length ? (r.no_history.length ? <span className="status warn">unknown: no history for {r.no_history.map(laneLabel).join(", ")}</span> : <span className="muted">fits</span>) : r.hits.map((h) => (
       <div key={h.cap}><span className={`status ${r.warn ? "critical" : "warn"}`} title={h.label}>{h.key}</span> {left(h.left, h.cap.startsWith("credit:") ? "overdrawn" : "over")}{h.left < 0 ? "" : " left"}, needs {money(h.need + h.before)}</div>
-    ))}</td>
-  </tr>
-);
+    ))) },
+];
 
 const FILTER = { show: "" };
 
@@ -228,10 +231,7 @@ function Scheduled() {
                 <span className="muted">{int(short.length)} of {int(data.runs.length)} runs are short of a cap</span>
               </div>
               {!rows.length ? <Empty>No scheduled run is known to be short of a cap.</Empty> : (
-                <div className="table-wrap"><table>
-                  <thead><tr><th>When</th><th>Job</th><Th term="expected_cost">Expected (basis)</Th><Th term="short_of">Short of</Th></tr></thead>
-                  <tbody>{rows.map((r) => <RunRow key={`${r.unit}:${r.at}`} run={r} />)}</tbody>
-                </table></div>
+                <DataTable label="Scheduled runs" columns={RUN} rows={rows} keyOf={(r) => `${r.unit}:${r.at}`} />
               )}
             </>
           )}

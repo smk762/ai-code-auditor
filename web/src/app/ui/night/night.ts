@@ -13,8 +13,10 @@ const STATUS: Record<string, { at: number; tone: string; label?: string }> = {
 export const statusLabel = (s: string) => STATUS[s]?.label ?? words(s).toLowerCase();
 export const statusTone = (s: string) => STATUS[s]?.tone ?? "";
 
+/** Where a status stands from what went wrong to what went well. */
+export const troubleRank = (s: string) => STATUS[s]?.at ?? 9;
 /** What went wrong first, then by repo. */
-export const byTrouble = (a: Mission, b: Mission) => (STATUS[a.status]?.at ?? 9) - (STATUS[b.status]?.at ?? 9) || a.repo.localeCompare(b.repo);
+export const byTrouble = (a: Mission, b: Mission) => troubleRank(a.status) - troubleRank(b.status) || a.repo.localeCompare(b.repo);
 
 /** "3 completed · 1 failed" from the counts, the worst last as the API lists them; zeroes left out. */
 export const countParts = (counts: Record<string, number>) =>

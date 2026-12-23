@@ -109,13 +109,10 @@ def test_a_hung_gh_clone_does_not_hang_the_migration(monkeypatch, capsys) -> Non
             rc = m.main(["--repo", "argus-x", "--yes"])
         except _UnboundedWait as exc:
             raise AssertionError("the migration waited on a hung gh clone with no timeout") from exc
-        except subprocess.TimeoutExpired:
-            rc = 1
-        else:
-            assert rc == 1
-            out = capsys.readouterr().out
-            assert "timed out" in out
-            assert "still alive" in out
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert "timed out" in out
+        assert "still alive" in out
         assert hung.commands and hung.commands[0][:3] == ["gh", "repo", "clone"]
         assert hung.killed
         assert hung.communicate_timeouts and all(t is not None for t in hung.communicate_timeouts)

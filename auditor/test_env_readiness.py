@@ -34,7 +34,8 @@ key, depend on the Python version. That's the API image's (``ARG PYTHON_VERSION`
 ``AI_AUDIT_VALIDATOR_PYTHON`` in the image or to override). Run anywhere else, such as the host's
 nightly, the check runs itself in the API image (``docker compose run audit-api ai-audit test-env``),
 and refuses when it can't, rather than report another interpreter's statuses. A report written on
-another interpreter is served with ``stale_interpreter`` set.
+another interpreter is served with ``stale_interpreter`` set. The same goes for a host with no ``node`` or
+``npm`` on PATH (a systemd unit's PATH has no nvm): there every npm project would read ``env_failed``.
 """
 from __future__ import annotations
 
@@ -295,8 +296,21 @@ def stale_interpreter(report: dict[str, Any]) -> str:
     return f"built on Python {had}, but validate_patch runs on {want}" if want and had and had != want else ""
 
 
+def not_the_validators_env() -> str:
+    """Why a check run here would not describe the env validate_patch runs in, or "" when it would. The
+    interpreter decides which pins install (#136). Without node or npm every npm project would be reported
+    ``env_failed``, though the API image, where validate_patch runs, has both."""
+    want = validator_python()
+    if want and want != this_python():
+        return f"Python {this_python()} here, but validate_patch runs on {want}"
+    missing = [tool for tool in ("node", "npm") if shutil.which(tool) is None]
+    if missing:
+        return f"no {' or '.join(missing)} on PATH here, but validate_patch runs with both"
+    return ""
+
+
 def _in_api_image(out: Path, repos: list[str] | None, workers: int,
-                  timeout_s: int = COLLECT_TIMEOUT_S) -> dict[str, Any]:
+                  timeout_s: int = COLLECT_TIMEOUT_S, why: str = "") -> dict[str, Any]:
     """Run the check in the API's image, where validate_patch runs, and return the report it wrote."""
     mounted = REPO_ROOT / "reports"  # docker-compose.yml mounts ./reports at the image's output dir
     if out.resolve() != mounted.resolve():
@@ -309,8 +323,7 @@ def _in_api_image(out: Path, repos: list[str] | None, workers: int,
         cmd += ["--repo", r]
     if timeout_s != COLLECT_TIMEOUT_S:  # only when set, so an image without the flag still runs the default
         cmd += ["--timeout", str(timeout_s)]
-    logger.info("test env: Python %s here, %s in the API image: running the check there", this_python(),
-                validator_python())
+    logger.info("test env: %s: running the check in the API image", why or "this is not the validator's env")
     before = _report_stamp(out / REPORT_NAME)  # a report this run didn't write is an earlier run's, not this one's
     try:
         proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
@@ -355,16 +368,14 @@ def _output_dir(output_dir: str | Path | None, cfg: Any = None) -> Path:
 
 def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None, workers: int = 3,
         timeout_s: int = COLLECT_TIMEOUT_S, write: bool = True) -> dict[str, Any]:
-    """Check every enabled repo in the ecosystem config (or *repos*); write the report. On an
-    interpreter other than the validator's, run in the API image instead, or refuse (#136)."""
-    want = validator_python()
-    if want and want != this_python():
+    """Check every enabled repo in the ecosystem config (or *repos*); write the report. Where the env is not
+    the validator's (another interpreter, #136, or no node and npm), run in the API image instead, or refuse."""
+    if why := not_the_validators_env():
         out = _output_dir(output_dir)
         if write and shutil.which("docker") and os.getenv("AI_AUDIT_TEST_ENV_IN_IMAGE", "1").strip().lower() not in (
                 "0", "false", "no", "off"):
-            return _in_api_image(out, repos, workers, timeout_s)
-        raise InterpreterMismatch(f"Python {this_python()} here, but validate_patch runs on {want}: the report would "
-                                  "describe the wrong interpreter. Run it in the API image "
+            return _in_api_image(out, repos, workers, timeout_s, why)
+        raise InterpreterMismatch(f"{why}: the report would describe another env. Run it in the API image "
                                   "(docker compose run --rm --no-deps audit-api ai-audit test-env)")
     from auditor.config import load_ecosystem_config
     from auditor.repo_resolver import resolve_repo_path

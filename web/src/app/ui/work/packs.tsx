@@ -38,7 +38,7 @@ export function PackPanel({ id }: { id: string }) {
         {p.path && <><dt>Location</dt><dd className="mono">{place(p)}</dd></>}
         <dt>Repo</dt><dd>{p.repo} · <a href={findingsUrl({ repo: p.repo })}>findings</a> · <a href={`/ui/wiki/${encodeURIComponent(p.repo)}`}>wiki</a></dd>
       </dl>
-      {canHandOver(p.status) && !state.open && (
+      {canHandOver(p.status, p.kind) && !state.open && (
         <button type="button" className="primary" onClick={() => void handOff([p.id], p.repo)}>Hand this pack to an agent</button>
       )}
       <HandoffBox state={state} close={close} />

@@ -10,6 +10,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor.config import RepoConfig, get_secret_from_env
 
 logger = logging.getLogger(__name__)
@@ -172,10 +174,12 @@ def _is_remote(path: str) -> bool:
 
 def _cache_dir(repo: RepoConfig) -> tuple[Path, Path]:
     """``(cache_root, repo_dir)`` for *repo*; refuses a name that would leave the cache."""
-    name = repo.name or ""
-    if not _SAFE_REPO_NAME.match(name) or name in (".", ".."):
-        msg = f"repo name {name!r} is not a safe cache directory name"
-        raise ValueError(msg)
+    raw = repo.name or ""
+    try:
+        name = safe_name(raw, label="repo cache dir")
+    except PathRefused as exc:
+        msg = f"repo name {raw!r} is not a safe cache directory name"
+        raise ValueError(msg) from exc
     cache_root = Path(repo.local_cache_path or ".cache/repos")
     return cache_root, cache_root / name
 

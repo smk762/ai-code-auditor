@@ -372,6 +372,23 @@ def test_repo_page_tolerates_pr_records_with_missing_optional_fields(tmp_path: P
     }]
 
 
+def test_repos_data_refuses_symlinked_wiki_dir_outside_output_dir(tmp_path: Path, memdb, monkeypatch) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "INDEX.json").write_text("{}", encoding="utf-8")
+    out_dir = tmp_path / "reports"
+    (out_dir / "wiki").mkdir(parents=True)
+    (out_dir / "wiki" / "argus-cortex").symlink_to(outside)
+
+    class _Cfg:
+        repos = [RepoConfig("argus-cortex", "", enabled=True)]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    data = ui_repos.repos_data(out_dir)
+    cards = {c["name"]: c for c in data["repos"]}
+    assert cards["argus-cortex"]["wiki"] is False
+
+
 def test_repos_data_does_not_probe_wiki_outside_wiki_dir(tmp_path: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-b24a9bd659: repo.name must be validated before checking wiki/<repo>/INDEX.json."""
     from auditor import config, ui_repos
