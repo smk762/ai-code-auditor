@@ -64,6 +64,15 @@ def _ref_from_match(g: dict[str, Any], owner: str, repo: str) -> tuple[str, int]
     return f"{owner}/{repo}", int(g["h_n"])
 
 
+_ANY_REF_RE = re.compile(_PREFIX + _REF, re.I)
+
+
+def refs_in(text: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
+    """Every PR or issue *text* names, as ``("owner/repo", N)``, once each. For a short piece of a description: the
+    pattern is not linear on a long one."""
+    return list(dict.fromkeys(_ref_from_match(m.groupdict(), owner, repo) for m in _ANY_REF_RE.finditer(text)))
+
+
 def parse_dependants(body: str, *, owner: str, repo: str) -> list[dict[str, Any]]:
     """Return ``[{"slug", "number"}]`` that the body says wait on this PR/issue."""
     out: list[dict[str, Any]] = []

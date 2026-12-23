@@ -181,6 +181,7 @@ from auditor import (
     session_archive,
     suspension,
     untrusted,
+    waiting_pr,
     work,
 )
 from auditor import proc as procs
@@ -2079,7 +2080,7 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
 
 
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
-    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before ``blocked-by-dev`` comes off."""
+    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before the parking label comes off."""
     needs_human(url, cwd, why, must_label=True)
 
 
@@ -2159,13 +2160,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # stays. Read again each pass, not kept: a person who takes the label off hands the PR back. A touches-*
             # hold alone holds only the merge (pr_labels.handed_off).
             r.action = "needs_human"
-        elif pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}:
-            r.action, r.error = "left", f"{pr_labels.BLOCKED_BY_DEV}: it waits for a fix on dev (auditor/dev_blocked.py)"
+        elif parked := [(by, name) for by, name in ((waiting_pr, pr_labels.WAITING_FOR_PR), (dev_blocked, pr_labels.BLOCKED_BY_DEV))
+                        if name in {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}]:
+            by, name = parked[0]
+            r.action, r.error = "left", f"{name}: it is parked, so no session runs on it ({by.__name__})"
             if kinds is None and state not in _TERMINAL_PR_STATES and not (read := _read_leases(out))[1]:  # one bot's pass leaves it to the conflict bot
-                came = dev_blocked.release(
+                came = by.release(
                     out, [{"url": url, "head": str(v.get("headRefOid") or ""), "lease": read[0].get(url)}],
                     now=datetime.now(UTC), hand_over=partial(hand_over_parked, Path.home()))
-                r.error = f"{pr_labels.BLOCKED_BY_DEV}: {came[url]}"[:500] if url in came else r.error
+                r.error = f"{name}: {came[url]}"[:500] if url in came else r.error
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():

@@ -19,6 +19,9 @@ of the pack loop (it parks PRs too, and goes on when the bot is off or its term 
 * ``person``: still blocked :data:`WAIT` after its failure. Somebody has to fix ``dev``, so a person is told.
 * ``wait``: anything else, an unreadable forge included.
 
+A PR that waits for one other PR, by number, is :mod:`auditor.waiting_pr`: another label and question, let go by the
+same :func:`release`.
+
 The label is an agent's word. All a wrong one buys is a wait of at most :data:`WAIT`: it never makes a red check pass,
 and the merge route still refuses red CI.
 """
@@ -30,6 +33,7 @@ import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -41,6 +45,7 @@ logger = logging.getLogger(__name__)
 STATE = "dev_blocked"  # what unblock.state_of calls a PR that carries the label
 WAIT = timedelta(hours=48)
 Api = Callable[[str, str], list[dict[str, Any]]]  # (path, jq filter) -> the objects it printed, every page
+Ask = Callable[[str, int, str, Api, datetime], tuple[str, str]]  # (slug, number, head, api, now) -> what to do, why
 
 _PR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
 _RUNS = ".check_runs[] | {name, status, conclusion, started_at, completed_at}"
@@ -56,7 +61,8 @@ def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def _at(value: Any) -> datetime | None:
+def when(value: Any) -> datetime | None:
+    """A GitHub timestamp as an aware time, None when it isn't one."""
     try:
         got = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
     except ValueError:
@@ -90,8 +96,17 @@ def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
         if r.get("conclusion") == "success":
             since = None
         elif check_runs.is_red(r):
-            since = since or _at(r.get("completed_at"))
+            since = since or when(r.get("completed_at"))
     return since
+
+
+def red_checks(slug: str, head: str, api: Api) -> list[str]:
+    """The names of the checks that are red at *head* now."""
+    return sorted(n for n, r in _newest(_checks(slug, head, api)).items() if check_runs.is_red(r))
+
+
+def _ask(slug: str, _number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
+    return verdict(slug, head, api, now)
 
 
 def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
@@ -113,7 +128,7 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     unmet = []
     for name in red:
         run, failed_at = devs.get(name) or {}, failed[name]
-        began = _at(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
+        began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
         if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
                 and began > failed_at):
             unmet.append(name)
@@ -152,19 +167,20 @@ def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list
     return True
 
 
-def _unlabel(url: str) -> None:
+def _unlabel(url: str, label: str) -> None:
     m = _PR.match(url)
     if m:
         subprocess.run(["gh", "api", "--method", "DELETE",
-                        f"repos/{m.group(1)}/issues/{int(m.group(2))}/labels/{quote(pr_labels.BLOCKED_BY_DEV, safe='')}"],
+                        f"repos/{m.group(1)}/issues/{int(m.group(2))}/labels/{quote(label, safe='')}"],
                        capture_output=True, timeout=60, check=True)
 
 
 def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: datetime,
             hand_over: Callable[[str, str], None], api: Api | None = None,
-            unlabel: Callable[[str], None] = _unlabel) -> dict[str, str]:
-    """Ask :func:`verdict` about each parked agent PR in *items* (``unblock.selection`` in :data:`STATE`, with heads)
-    and act on it: ``{url: what came of it}``. One PR's failure leaves it parked and the rest go on. The caller's next
+            unlabel: Callable[[str], None] | None = None, ask: Ask = _ask,
+            label: str = pr_labels.BLOCKED_BY_DEV) -> dict[str, str]:
+    """Ask *ask* (:func:`verdict`) about each agent PR in *items* parked with *label* (``unblock.selection`` in
+    :data:`STATE`, with heads) and act on it: ``{url: what came of it}``. One PR's failure leaves it parked and the rest go on. The caller's next
     read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
     raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
@@ -174,15 +190,15 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = verdict(m.group(1), head, api or gh_api, now)
+            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
             if what != "wait":
-                unlabel(url)
+                (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
-        except (subprocess.SubprocessError, OSError, ValueError) as exc:
-            logger.warning("dev-blocked: %s stays parked: %s", url, exc, exc_info=True)
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
+            logger.warning("%s: %s stays parked: %s", label, url, exc, exc_info=True)
             done[url] = f"wait: {type(exc).__name__}"
     return done
