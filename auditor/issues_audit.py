@@ -71,6 +71,7 @@ BUSY = frozenset({"CHANGELOG.md", "INVARIANTS.md", "README.md", "CLAUDE.md", "AG
 
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|ya?ml|md|sh|tsx?|json|toml|sql|service|timer))\b")
 _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
+_HIT = re.compile(rf"{re.escape(REF)}:([^\0]+)\0(\d+)\0")  # ``git grep -n -z``: rev:path NUL line NUL text
 _BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\]", re.MULTILINE)
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
@@ -225,6 +226,7 @@ class Dev:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._texts: dict[str, str] = {}
         # -z, decoded as UTF-8: without -z, core.quotePath wraps a non-ASCII, quoted or backslash path in
         # C-style quotes, so a mention of the real path never matches and a move of one is read as gone.
         listed = self._git("ls-tree", "-r", "-z", "--name-only", REF, encoding="utf-8")
@@ -297,10 +299,22 @@ class Dev:
         """How dev spells *name*, and where: ``Class.method`` is written so only where it is called, if there."""
         tail = name.rpartition(".")[2]
         for spelled in dict.fromkeys((name, f"def {tail}", tail) if tail != name and len(tail) > 2 else (name,)):
-            hits = self._git("grep", "-nF", "--max-count=2", "-e", spelled, REF, "--", ":!*.json", ":!*.lock", ok=(0, 1))
-            if hits:
-                return spelled, [line.removeprefix(REF + ":")[:200] for line in hits.splitlines()[:5]]
+            hits = self._git("grep", "-nF", "-z", "--max-count=2", "-e", spelled, REF, "--", ":!*.json", ":!*.lock",
+                             encoding="utf-8", ok=(0, 1))
+            rows = [m for line in hits.split("\n") if (m := _HIT.match(line))][:5]
+            if rows:
+                return spelled, [f"{m[1]}:{m[2]}:{self._line(m[1], int(m[2]))}"[:200] for m in rows]
         return name, []
+
+    def _text(self, path: str) -> str:
+        """A file on dev, screened whole: what is picked from it can be part of a credential that starts elsewhere."""
+        if path not in self._texts:
+            self._texts[path] = secret_screen.screen_text(self._git("show", f"{REF}:{path}"), cache=False).text
+        return self._texts[path]
+
+    def _line(self, path: str, number: int) -> str:
+        rows = self._text(path).split("\n")
+        return rows[number - 1] if number <= len(rows) else ""
 
     def code(self, paths: list[str], names: list[str]) -> str:
         """What the issue names, as it is on dev: each file around the *names* it holds (its start when it holds none),
@@ -312,7 +326,7 @@ class Dev:
             if room <= 0:
                 parts.append(f"(not shown: {path})")
                 continue
-            text = _around(self._git("show", f"{REF}:{path}"), names)[:min(MAX_FILE, room)]
+            text = _around(self._text(path), names)[:min(MAX_FILE, room)]
             room -= len(text)
             parts.append(f"== {path}\n{text}")
         for name, (spelled, rows) in places.items():

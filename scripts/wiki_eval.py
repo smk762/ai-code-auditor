@@ -567,7 +567,8 @@ def cited_code(md: str, repo, pad: int = 3, cap_chars: int = 120_000) -> str:
         if f is None:
             parts.append(f"\n===== {path} (FILE DOES NOT EXIST) =====")
             continue
-        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        # screened whole, before any lines are picked
+        lines = secret_screen.screen_text(f.read_text(encoding="utf-8", errors="replace"), cache=False).text.splitlines()
         merged: list[list[int]] = []
         for a, b in sorted(set(rs)):
             if not 1 <= a <= b <= len(lines):

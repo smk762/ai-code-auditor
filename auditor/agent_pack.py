@@ -477,7 +477,8 @@ def read_code_snippet(
     screened: bool = False,
 ) -> str:
     """*screened*: the whole file goes through the secret screen before the window is cut, so a multi-line value
-    (a key whose header sits above the window) is never quoted in part."""
+    (a key whose header sits above the window) is never quoted in part. Otherwise the code is quoted as it is
+    (``secret_screen``, task 3), but for a private key the window would hold only part of."""
     if not file_path:
         return ""
     # file_path comes from model output: only ever read inside the repo (no "..", no outside
@@ -504,6 +505,8 @@ def read_code_snippet(
         idx = 0
     start = max(0, idx - radius)
     end = min(len(lines), idx + radius + 1)
+    if not screened:
+        lines = secret_screen.hide_cut_keys("\n".join(lines), start + 1, end).split("\n")
     numbered = [f"{i + 1:>5}| {lines[i]}" for i in range(start, end)]
     return "\n".join(numbered)
 

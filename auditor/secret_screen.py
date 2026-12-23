@@ -225,15 +225,37 @@ def _jwt_valid(token: str) -> bool:
     return bool(JwtTokenDetector.is_formally_valid(token))
 
 
-def _jwt_end(text: str, start: int, end: int) -> int | None:
-    """Where the JWT the detector matched at *start*..*end* ends: its tail taken in, then cut back at each
-    separator in that tail (a path segment or a sentence's full stop after it) until it is a valid token."""
-    tail = _JWT_TAIL.match(text, end).end()  # type: ignore[union-attr]  # always matches
-    cuts = [tail] + [i for i in range(tail - 1, end - 1, -1) if text[i] in "./+="] + [end]
-    for cut in dict.fromkeys(cuts):
-        if _jwt_valid(text[start:cut]):
-            return cut
-    return None
+_JWT_TRIES = 64  # cuts tried inside one part of a token: a real one needs a few
+
+
+def _jwt_end(text: str, start: int, end: int, tail: int) -> int | None:
+    """Where the JWT the detector matched at *start*..*end* ends: its *tail* taken in, then cut back at each
+    separator in that tail (a path segment or a sentence's full stop after it) until it is a valid token.
+
+    The parts between full stops are checked one by one, each once: a token is valid when every part is, so the end is
+    in the first part that isn't, or just before it. Checking the whole token at every cut was quadratic. Past
+    :data:`_JWT_TRIES` cuts in that part, all of it is taken: more is hidden, never less."""
+    first, a = "", start  # stand-ins for the parts before this one, and where this one starts
+    while True:
+        dot = text.find(".", a, tail)
+        b = tail if dot < 0 else dot
+        if not _jwt_valid(first + text[a:b]):
+            break
+        if dot < 0:
+            return tail
+        first, a = ("e30." if not first else "e30.e30."), dot + 1  # e30: {}
+    if not first:
+        return None  # its header is no JSON
+    tried = 0
+    for i in range(b - 1, max(a, end) - 1, -1):
+        if text[i] not in "/+=" and i != end:
+            continue
+        if tried == _JWT_TRIES:
+            return b
+        tried += 1
+        if _jwt_valid(first + text[a:i]):
+            return i
+    return a - 1 if a - 1 >= end else None
 
 
 def _grep_gutter(text: str, head: int) -> re.Pattern[str] | None:
@@ -296,13 +318,30 @@ def _url_slot(value: str) -> bool:
             or bool(_TEMPLATE.search(value)))
 
 
+def _keys(text: str) -> list[tuple[int, int]]:
+    """(start, end) of every private key."""
+    ends = ((m.start(), _key_end(text, m.start(), m.end())) for m in _KEY_HEAD.finditer(text))
+    return [(start, end) for start, end in ends if end is not None]
+
+
+def hide_cut_keys(text: str, first: int, last: int) -> str:
+    """*text* with every private key that lines *first* to *last* (from 1) hold only part of replaced: without its
+    header, a part can't be told from other text once the lines are cut out. Same line count. A key those lines hold
+    whole stays: it is found there."""
+    out, pos = [], 0
+    for start, end in _keys(text):
+        top = text.count("\n", 0, start) + 1
+        bottom = top + text.count("\n", start, end)
+        if start >= pos and top <= last and bottom >= first and not (first <= top and bottom <= last):
+            out += [text[pos:start], PLACEHOLDER.format(kind="private-key"), "\n" * (bottom - top)]
+            pos = end
+    return "".join([*out, text[pos:]])
+
+
 def _spans(text: str) -> list[tuple[int, int, str]]:
     """(start, end, kind) of every hit, overlaps merged (the earlier start wins), in text order."""
-    found: list[tuple[int, int, str]] = []
-    for m in _KEY_HEAD.finditer(text):
-        end = _key_end(text, m.start(), m.end())
-        if end is not None:
-            found.append((m.start(), end, "private-key"))
+    found = [(start, end, "private-key") for start, end in _keys(text)]
+    run = done = 0  # the end of the characters a JWT may hold around the last one matched, and of the last one found
     for kind, rx in (*_patterns(), *BUILTIN):
         for m in rx.finditer(text):
             start, end = m.span()
@@ -314,9 +353,16 @@ def _spans(text: str) -> list[tuple[int, int, str]]:
             if end <= start:
                 continue
             if kind == "jwt":
-                end = _jwt_end(text, start, end)
-                if end is None:
+                if start < done:
+                    continue  # inside the last one, which ends where it would: at the first part that is no base64
+                if end > run:
+                    run = _JWT_TAIL.match(text, end).end()  # type: ignore[union-attr]  # always matches
+                token_end = _jwt_end(text, start, end, run)
+                if token_end is None:
                     continue
+                end = token_end
+                if text.find(".", text.find(".", start) + 1, end) > 0:
+                    done = end  # past its two JSON parts
             elif kind == "url-password" and _url_slot(text[start:end]):
                 continue
             found.append((start, end, kind))
