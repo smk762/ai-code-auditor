@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import secret_screen
@@ -97,10 +97,18 @@ def _write_top_index(output_dir: str | Path) -> None:
             idx = json.loads(idx_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(idx, dict) or not idx.get("repo"):
-            continue  # an older-format or foreign file must not stop every other repo's entry
-        repos[idx["repo"]] = {"built_at": idx.get("built_at"), "source_sha": idx.get("source_sha"),
-                              "branch": idx.get("branch"), "pages": len(idx.get("pages") or [])}
+        # an older-format or foreign file must not stop every other repo's entry: a truthy
+        # non-string repo (a list or dict) is unhashable and would abort before the write
+        if not isinstance(idx, dict):
+            continue
+        repo, pages = idx.get("repo"), idx.get("pages")
+        built_at, source_sha, branch = idx.get("built_at"), idx.get("source_sha"), idx.get("branch")
+        if (not isinstance(repo, str) or not repo
+                or (pages is not None and not isinstance(pages, list))
+                or any(v is not None and not isinstance(v, str) for v in (built_at, source_sha, branch))):
+            continue
+        repos[repo] = {"built_at": built_at, "source_sha": source_sha,
+                       "branch": branch, "pages": len(pages or [])}
     atomic_write_text(root / "INDEX.json", json.dumps({"updated_at": utc_now_iso(), "repos": repos}, indent=2))
 
 
@@ -277,7 +285,8 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                 *, public: bool = False) -> list[str]:
     """Write the repo's pages and INDEX.json; returns the LLM pages written this run."""
     repo, root, res = c["repo"], c["root"], report.repos[name]
-    d = wiki_dir(out) / "_public" / name if public else wiki_dir(out) / name
+    repo_name = safe_name(name, label="repo")
+    d = safe_join(wiki_dir(out) / "_public" if public else wiki_dir(out), repo_name, label="wiki repo")
     d.mkdir(parents=True, exist_ok=True)
     try:
         prev_idx = json.loads((d / "INDEX.json").read_text(encoding="utf-8"))
@@ -323,9 +332,9 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         # model prose, served and exported: a credential that slipped past the request screen stops here (#759)
         raw_text = secret_screen.redact(r.text or "", where=f"wiki {name}/{page}")
         if not public:
-            raw_dir = wiki_dir(out) / "_raw" / name
+            raw_dir = safe_join(wiki_dir(out) / "_raw", repo_name, label="wiki raw repo")
             raw_dir.mkdir(parents=True, exist_ok=True)
-            (raw_dir / f"{page}.md").write_text(raw_text, encoding="utf-8")
+            safe_join(raw_dir, f"{page}.md", label="wiki raw page").write_text(raw_text, encoding="utf-8")
         md, dropped = citations.drop_failed_claims(raw_text, root)
         rep = citations.check(md, root)
         (d / f"{page}.md").write_text(md, encoding="utf-8")

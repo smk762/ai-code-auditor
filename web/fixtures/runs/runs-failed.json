@@ -12,7 +12,7 @@
    ],
    "scanned_files": 240,
    "code_units": 1800,
-   "findings": 12,
+   "findings": 0,
    "violations": 3,
    "errors": [
     "reports: failed to write the run report"
@@ -30,7 +30,7 @@
     "reports": "failed"
    },
    "extra": {},
-   "findings_stored": 12
+   "findings_stored": 0
   },
   {
    "run_id": "ecosystem-audit-0014",
@@ -76,7 +76,7 @@
    ],
    "scanned_files": 240,
    "code_units": 1800,
-   "findings": 12,
+   "findings": 0,
    "violations": 1,
    "errors": [
     "reports: failed to write the run report"
@@ -94,7 +94,7 @@
     "reports": "failed"
    },
    "extra": {},
-   "findings_stored": 12
+   "findings_stored": 0
   },
   {
    "run_id": "ecosystem-audit-0028",
@@ -140,7 +140,7 @@
    ],
    "scanned_files": 240,
    "code_units": 1800,
-   "findings": 12,
+   "findings": 0,
    "violations": 3,
    "errors": [
     "reports: failed to write the run report"
@@ -158,7 +158,7 @@
     "reports": "failed"
    },
    "extra": {},
-   "findings_stored": 12
+   "findings_stored": 0
   },
   {
    "run_id": "ecosystem-audit-0042",
@@ -204,7 +204,7 @@
    ],
    "scanned_files": 240,
    "code_units": 1800,
-   "findings": 12,
+   "findings": 0,
    "violations": 1,
    "errors": [
     "reports: failed to write the run report"
@@ -222,7 +222,7 @@
     "reports": "failed"
    },
    "extra": {},
-   "findings_stored": 12
+   "findings_stored": 0
   },
   {
    "run_id": "ecosystem-audit-0056",

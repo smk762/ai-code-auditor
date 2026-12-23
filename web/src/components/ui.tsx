@@ -1,8 +1,10 @@
 "use client";
 // The small shared pieces: cards, number tiles, badges, notes. Classes are in src/app/globals.css.
-import { ChevronDown, Info } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { isValidElement, type ReactNode, useId, useState } from "react";
 import { SEVERITIES, words } from "@/lib/format";
+import { type Term, termName } from "@/lib/glossary";
+import { InfoTip } from "./InfoTip";
 import { usePref } from "@/lib/prefs";
 import { usePathname } from "next/navigation";
 
@@ -16,12 +18,39 @@ export function PageHead({ title, sub, children }: { title: ReactNode; sub?: Rea
   );
 }
 
-type CardProps = { title?: ReactNode; hint?: ReactNode; span?: 3 | 4 | 5 | 6 | 7 | 8 | 12; className?: string; children?: ReactNode };
+export { InfoTip };
 
-export function Card({ title, hint, span = 12, className = "", children }: CardProps) {
+/** An info tip for a heading: `term` is a glossary key (lib/glossary), `info` is words of the page's own. Give one. */
+export type TipProps = { term?: Term; info?: ReactNode };
+
+/** The info icon after a heading, or nothing when it has neither a term nor words. `of` is the heading, which names
+ *  the icon for a screen reader. */
+export function Tip({ term, info, of }: TipProps & { of?: ReactNode }) {
+  if (info == null && !term) return null;
+  const said = textOf(of).replace(/\s+/g, " ").trim();
+  const label = `About ${said ? said.toLowerCase() : term ? termName(term) : "this"}`;
+  return info != null ? <InfoTip label={label}>{info}</InfoTip> : term ? <InfoTip term={term} label={label} /> : null;
+}
+
+/** The words in a heading, whatever it is made of: a heading of several pieces still names its tip. */
+export function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? textOf(node.props.children) : "";
+}
+
+/** A card's heading with its info tip beside it. The tip sits outside the <h2>, so the heading's name stays its words. */
+function Headed({ term, info, of, after, children }: TipProps & { of: ReactNode; after?: ReactNode; children: ReactNode }) {
+  if (info == null && !term) return children;
+  return <div className="card-head">{children}<Tip term={term} info={info} of={of} />{after}</div>;
+}
+
+type CardProps = TipProps & { id?: string; title?: ReactNode; hint?: ReactNode; span?: 3 | 4 | 5 | 6 | 7 | 8 | 12; className?: string; children?: ReactNode };
+
+export function Card({ id, title, hint, term, info, span = 12, className = "", children }: CardProps) {
   return (
-    <section className={`card span-${span} ${className}`}>
-      {title != null && <h2>{title}</h2>}
+    <section id={id} className={`card span-${span} ${className}`}>
+      {title != null && <Headed term={term} info={info} of={title}><h2>{title}</h2></Headed>}
       {hint != null && <p className="hint">{hint}</p>}
       {children}
     </section>
@@ -31,7 +60,7 @@ export function Card({ title, hint, span = 12, className = "", children }: CardP
 /** A card that folds to its heading, remembered per page in this browser. `panel` names it. `openWhen` opens it
  *  whenever it turns true (something in it needs reading), whatever was remembered, until it is folded by hand: the
  *  remembered fold is left as it was for the next visit. */
-export function FoldCard({ panel, title, hint, span = 12, className = "", startClosed = false, openWhen = false, children }:
+export function FoldCard({ panel, title, hint, term, info, span = 12, className = "", startClosed = false, openWhen = false, children }:
   CardProps & { panel: string; title: ReactNode; startClosed?: boolean; openWhen?: boolean }) {
   const [stored, store] = usePref(`ai-audit-panel:${usePathname()}:${panel}`);
   const id = useId();
@@ -40,41 +69,47 @@ export function FoldCard({ panel, title, hint, span = 12, className = "", startC
   if (openWhen !== was) { setWas(openWhen); if (openWhen) setOpened(true); }
   const open = opened || (stored === "" ? !startClosed : stored === "1");
   const flip = () => { setOpened(false); store(open ? "0" : "1"); };
+  const tipped = info != null || !!term;
   return (
     <section className={`card fold span-${span} ${className}`}>
-      <h2>
-        <button type="button" aria-expanded={open} aria-controls={id} onClick={flip}>
-          <span>{title}</span><ChevronDown size={14} aria-hidden="true" />
-        </button>
-      </h2>
+      {/* with a tip, the arrow goes after it (title, tip, arrow): a second way to press the same button, for a pointer only */}
+      <Headed term={term} info={info} of={title}
+        after={<button type="button" className="fold-mark" tabIndex={-1} aria-hidden="true" data-open={open} onClick={flip}><ChevronDown size={14} /></button>}>
+        <h2>
+          <button type="button" aria-expanded={open} aria-controls={id} onClick={flip}>
+            <span>{title}</span>{tipped || <ChevronDown size={14} aria-hidden="true" />}
+          </button>
+        </h2>
+      </Headed>
       {open && <div id={id}>{hint != null && <p className="hint">{hint}</p>}{children}</div>}
     </section>
   );
 }
 
-/** An info icon that shows *children* on hover or keyboard focus; Escape hides it again. *label* names the icon for
- * screen readers, which also read the text through aria-describedby. */
-export function InfoTip({ label, children }: { label: string; children: ReactNode }) {
-  const id = useId();
-  return (
-    <span className="infotip">
-      <button type="button" aria-label={label} aria-describedby={id}
-        onKeyDown={(e) => { if (e.key === "Escape") e.currentTarget.blur(); }}>
-        <Info size={13} strokeWidth={2} aria-hidden="true" />
-      </button>
-      <span role="tooltip" id={id}>{children}</span>
-    </span>
-  );
-}
-
-export function Kpi({ label, value, note, info, span = 3 }: {
-  label: ReactNode; value: ReactNode; note?: ReactNode; info?: ReactNode; span?: 3 | 4 | 6;
+export function Kpi({ label, value, note, term, info, span = 3 }: TipProps & {
+  label: ReactNode; value: ReactNode; note?: ReactNode; span?: 3 | 4 | 6;
 }) {
   return (
     <div className={`card kpi span-${span}`}>
-      <div className="label">{label}{info != null && <InfoTip label={`About ${typeof label === "string" ? label.toLowerCase() : "this number"}`}>{info}</InfoTip>}</div>
+      <div className="label">{label}<Tip term={term} info={info} of={label} /></div>
       <div className="value">{value}</div><div className="note">{note}</div>
     </div>
+  );
+}
+
+/** A table heading. `num` right-aligns it over figures; `term` or `info` puts an info tip after it. With `sort` the
+ *  heading is a button that sorts by its column: `dir` is how the table is sorted by it now, if it is. */
+export function Th({ children, num, term, info, className = "", sort }: TipProps & {
+  children?: ReactNode; num?: boolean; className?: string; sort?: { dir?: "asc" | "desc"; turn: () => void };
+}) {
+  return (
+    <th scope="col" className={`${num ? "num" : ""} ${className}`.trim() || undefined}
+      aria-sort={sort ? (sort.dir === "asc" ? "ascending" : sort.dir === "desc" ? "descending" : "none") : undefined}>
+      {sort ? <button type="button" className="sort" onClick={sort.turn}>{children}</button> : children}
+      {/* beside the button, not in it: the arrow is no part of the heading's name, and aria-sort already says it */}
+      {sort?.dir && <span aria-hidden="true">{sort.dir === "asc" ? " ↑" : " ↓"}</span>}
+      <Tip term={term} info={info} of={children} />
+    </th>
   );
 }
 
@@ -88,7 +123,7 @@ export function Severity({ value }: { value: string | null | undefined }) {
 }
 
 const RUN_TONE: Record<string, string> = {
-  success: "ok", completed: "ok", failed: "critical", partial_success: "warn", running: "warn", pending: "warn",
+  success: "ok", completed: "ok", failed: "critical", timed_out: "critical", partial_success: "warn", running: "warn", pending: "warn",
 };
 export const RunStatus = ({ value }: { value: string | null | undefined }) =>
   <span className={`status ${RUN_TONE[value ?? ""] ?? ""}`}>{words(value)}</span>;

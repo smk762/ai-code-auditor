@@ -4,14 +4,14 @@ across every page.
 It reads the watchdog's last report (``watchdog.json``), which until 2026-12-19 reached only the status webhooks. Every
 failure is an alert; of the warnings, only a service's (a job goes on without it, but loses something) and the jobs'
 (there was no timers snapshot, so none was checked). The rest (a model with no price, a key to rotate) are notices the
-webhooks send once.
+webhooks send once. What a reader without login may not see (``watchdog_report.PRIVATE_FAMILIES``) is left out unless the
+caller asks for *detail*, which it does only for a person's credential.
 
 The watchdog can't report its own death, so its report's age is judged here: past ``STALE_S``, "nothing is failing" is
 not known, and that is the first alert.
 """
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,27 +46,28 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
             "commands": ["systemctl --user status ai-audit-watchdog.timer ai-audit-watchdog.service --no-pager"]}
 
 
-def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
+def alert_sort_key(a: dict[str, Any]) -> tuple[bool, bool, int]:
+    return (a["level"] != "critical", a["kind"] != "watchdog", _RANK[a["kind"]])
+
+
+def open_alerts(output_dir: str | Path, *, now: datetime | None = None, detail: bool = False) -> dict[str, Any]:
     """``{"ran_at", "alerts"}``, worst first. Before the watchdog's first run ``ran_at`` is None and nothing is listed;
     a report that can't be read raises, so a page never takes it for all clear."""
-    from auditor.watchdog import REPORT_NAME
+    from auditor.watchdog_report import REPORT_NAME, read_report
 
-    path = Path(output_dir) / REPORT_NAME
-    if not path.is_file():
+    if not (Path(output_dir) / REPORT_NAME).is_file():
         return {"ran_at": None, "alerts": []}
-    rep = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(rep, dict) or not isinstance(rep.get("checks"), list):
-        raise ValueError(f"{REPORT_NAME} is not a watchdog report")
+    rep = read_report(output_dir, detail=detail)
     ran_at = str(rep.get("ran_at") or "")
     out: list[dict[str, Any]] = []
     for c in rep["checks"]:
         name, kind = str(c["name"]), _kind(str(c["name"]))
         if c["status"] == "fail" or (c["status"] == "warn" and name.startswith(("services:", "jobs:"))):
-            detail = str(c.get("detail") or "")
+            text = str(c.get("detail") or "")
             if not name.startswith(("services:", "jobs:")):  # the others' details don't say what they are about
-                detail = f"{name}: {detail}" if detail else name
+                text = f"{name}: {text}" if text else name
             out.append({"name": name, "kind": kind, "level": "critical" if c["status"] == "fail" else "warn",
-                        "text": detail or name, "next_step": str(c.get("next_step") or ""),
+                        "text": text or name, "next_step": str(c.get("next_step") or ""),
                         "commands": [str(x) for x in c.get("commands") or []],
                         "affects": [str(a) for a in c.get("affects") or []], "since": str(c.get("since") or ran_at)})
     ran = {str(c["name"]).split(":", 1)[0] for c in rep["checks"]}
@@ -78,5 +79,5 @@ def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[
                         "commands": ["ai-audit watchdog"]})
     if stopped := _stopped(ran_at, now or datetime.now(UTC)):
         out.append(stopped)
-    out.sort(key=lambda a: (a["kind"] != "watchdog", a["level"] != "critical", _RANK[a["kind"]]))
+    out.sort(key=alert_sort_key)
     return {"ran_at": ran_at, "alerts": out}

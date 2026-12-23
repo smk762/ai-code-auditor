@@ -31,11 +31,13 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import usage_windows
 from auditor.git_ops import redact_secrets
 from auditor.provider_usage import DAY, SOURCES, BillRow, LiveRow, QuotaRow, UsageStore
 
@@ -48,6 +50,7 @@ OVERLAP_S = 900
 FIRST_READ_S = DAY
 MAX_READ_S = 7 * DAY  # after a longer gap the minutes before it are lost
 AGY_TIMEOUT_S = 30
+_END_OF_1970 = datetime(1971, 1, 1, tzinfo=UTC).timestamp()
 GEMINI = "generativelanguage.googleapis.com"
 # [domain:]project.dataset.table: it goes into the query's text, where a parameter can't name a table
 _TABLE = re.compile(r"(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,61}[a-z0-9]\.\w{1,1024}\.[\w-]{1,1024}")
@@ -271,7 +274,9 @@ def _reset(text: Any) -> float | None:
     except ValueError as exc:
         raise SourceError("agy usage: a reset time that isn't a date") from exc
     ts = (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
-    return ts if ts > 0 else None
+    # Compared to the end of 1970, not to 0: the sentinel written with an offset (1970-01-01T00:00:00-05:00) is hours
+    # after the epoch.
+    return ts if ts >= _END_OF_1970 else None
 
 
 def parse_agy(text: str) -> list[QuotaRow]:
@@ -315,7 +320,20 @@ def collect_antigravity(store: UsageStore, *, now: float) -> str:
             raise SourceError(f"agy couldn't be started ({type(exc).__name__})") from exc
     if r.returncode != 0:
         raise SourceError(f"agy usage exited {r.returncode}: signed out, or older than 1.5.22?")
-    store.replace_quota("antigravity", parse_agy(r.stdout), now=now)
+    rows = parse_agy(r.stdout)
+    store.replace_quota("antigravity", rows, now=now)
+    # Two buckets of one group with the same window (or none given) are two windows: each is named by its bucket too,
+    # or their readings would alternate in one history and no rate could be worked out from either.
+    shared = Counter((q.label, q.span) for q in rows)
+    try:  # the history burn rates are worked out from (auditor/usage_windows.py); the quota itself is already stored
+        usage_windows.record(
+            [usage_windows.Reading(at=now, provider="antigravity", window=q.span, resets_at=q.resets_at,
+                                   group=q.label if shared[(q.label, q.span)] == 1 else f"{q.label} ({q.bucket})",
+                                   used_pct=None if q.remaining_pct is None else round(100 - q.remaining_pct, 2))
+             for q in rows], path=usage_windows.history_path(store.path), now=now)
+    except OSError as exc:
+        logger.warning("antigravity: the quota history couldn't be written: %s", exc)
+        return f"read, but its history for burn rates couldn't be written ({type(exc).__name__})"
     return ""
 
 
@@ -363,6 +381,10 @@ def sync(sources: list[str] | None = None, *, force: bool = False, store: UsageS
         except Exception as exc:  # one source's failure is shown, and never stops the next
             status, detail = "error", _said(exc)
             logger.exception("provider usage: %s failed", source)
-        store.synced(source, status, detail, now=at)
+        try:
+            store.synced(source, status, detail, now=at)
+        except Exception as exc:  # the store's failure is this source's too, and never stops the next either
+            logger.exception("provider usage: %s's outcome (%s) couldn't be recorded", source, status)
+            status, detail = "error", f"its outcome ({status}) couldn't be recorded: {_said(exc)}"
         out[source] = {"status": status, "detail": detail}
     return out

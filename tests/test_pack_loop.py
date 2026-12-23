@@ -1,8 +1,12 @@
 """The pack loop (auditor/pack_loop.py): what it picks, in what order, and when it stops."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
 import subprocess
+import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -10,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import limits, pack_feedback, pack_loop
+from auditor import limits, pack_feedback, pack_loop, pre_merge_review, session_archive
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -221,6 +225,28 @@ def test_a_give_up_is_a_decision_not_a_miss(tmp_path):
         return o
     rep = _run(tmp_path, 6, worker=work)
     assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_a_give_up_whose_box_was_kept_is_still_a_decision(tmp_path):
+    """A boxed session that calls the finding wrong opens no PR, so its box is kept and the loop notes where in
+    ``error``. Three of those in a row are three verdicts: they must not end the provider's night."""
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="wontfix")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_a_session_that_failed_and_had_its_box_kept_is_a_miss(tmp_path):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="open")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"the session was interrupted; agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 3 and "in a row" in rep.stopped
 
 
 def test_ids_pick_a_sample(tmp_path):
@@ -537,6 +563,25 @@ def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, 
     assert seen["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h" and seen["env"]["SOME_HOST_VAR"] == "kept"
 
 
+
+def test_a_timed_out_session_does_not_wait_on_a_tool_that_left_its_group(tmp_path: Path, monkeypatch) -> None:
+    """#1146: after the kill the session's output was read to its end with no timeout, so a tool process in a session
+    of its own (it keeps the pipes open) held the loop until it exited."""
+    pidfile = tmp_path / "pid"
+    binary = tmp_path / "claude"
+    binary.write_text(f"#!/bin/sh\nsetsid sh -c 'echo $$ > {pidfile}; exec sleep 30' &\nsleep 30\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(pack_loop.procs, "DRAIN_TIMEOUT_S", 0.5)
+    t0 = time.monotonic()
+    try:
+        res = pack_loop.run_session(str(binary), "p", tmp_path, budget_usd=1, timeout_s=2, billing="plan")
+        assert time.monotonic() - t0 < 10
+        assert "timed out after 2s" in json.dumps(res)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
 # ── the CI pass ──────────────────────────────────────────────────────────────
 
 def _check(conclusion=None, status="COMPLETED", url="https://github.com/o/r/actions/runs/7/job/1"):
@@ -551,6 +596,14 @@ def test_ci_state():
     assert s({"state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": []}) == "conflict"
     assert s({"state": "OPEN", "statusCheckRollup": [{"context": "gg", "state": "ERROR"}]}) == "red"
     assert s({"state": "MERGED"}) == "merged"
+
+
+@pytest.mark.parametrize("rollup", [{}, {"statusCheckRollup": None}, {"statusCheckRollup": []},
+                                    {"statusCheckRollup": ["not a check"]}])
+def test_a_pr_that_shows_no_check_is_pending_never_green(rollup):
+    assert pack_loop.ci_state({"state": "OPEN", **rollup}) == "pending"
+    assert pack_loop.ci_state({"state": "OPEN", "mergeable": "CONFLICTING", **rollup}) == "conflict"
+    assert pack_loop.ci_state({"state": "CLOSED", **rollup}) == "closed"
 
 
 def _follow(out: Path, urls: dict[str, dict]) -> None:
@@ -639,7 +692,7 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(t
 
     res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
                             view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
-    assert sorted(sessions) == [("u/2", "red", pack_loop.MODEL, 1, None),
+    assert sorted(sessions) == [("u/2", "red", pack_loop.UNRECORDED_MODEL, 1, None),  # no model recorded
                                 ("u/5", "review", "gemini/gemini-4-neon", 0, 1)]
     assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending",
                                               "u/5": "review"}
@@ -669,10 +722,46 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
-    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert pre_merge_review.review_command("https://github.com/o/r/pull/7") in seen["prompt"]  # the PR as its target
     # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
     assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
+
+
+def test_a_claude_reviews_findings_are_kept_against_the_commit_it_started_on(tmp_path, monkeypatch):
+    """#1451: the session's FINDINGS line, recorded by the loop beside the worktree's commit as it was before the
+    session. A session that didn't end as reviewed, or a worktree with no commit to name, records nothing."""
+    from auditor import review_findings
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+                                  "--allow-empty", "-m", "the PR"]):
+        subprocess.run(["git", "-C", str(wt), *args], check=True)
+    head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    monkeypatch.setattr(pack_loop, "transcript_path", lambda _sid: tmp_path / "none.jsonl")
+    found = [{"file": "a.py", "lines": "3-9", "severity": "MEDIUM", "status": "fixed", "what": "off by one"}]
+    out = tmp_path / "out"
+
+    def review(result, worktree=wt):
+        monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: worktree)
+        monkeypatch.setattr(pack_loop, "run_session", lambda *a, **kw: {"result": result, "session_id": "s1"})
+        r = pack_loop.CiResult(url="https://github.com/o/r/pull/7", pack_id="p", repo="r", state="review")
+        return pack_loop.fix_pr(r, {"branch": "fix/pack-loop-r-p", "checkout": str(tmp_path / "co"), "reviews": 1},
+                                {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
+                                model=pack_loop.MODEL, max_fixes=3, output_dir=out)
+
+    review(f"FINDINGS: {json.dumps(found)}\nRESULT: cant_fix a HIGH it can't fix here")
+    review(f"FINDINGS: {json.dumps(found)}\nRESULT: reviewed 1 findings", worktree=tmp_path / "gone")
+    assert review_findings.history(out, "r", 7) == []
+    r = review(f"FINDINGS: {json.dumps(found)}\nRESULT: reviewed 1 findings; fixed 1")
+    assert r.result_line == "RESULT: reviewed 1 findings; fixed 1"  # the result line is read as before
+    review("RESULT: reviewed 0 findings")  # no FINDINGS line: a review ran, its findings unknown
+    first, second = review_findings.history(out, "r", 7)
+    assert (first["head"], first["findings"], first["source"], first["session"]) == (head, found, "pack-loop", "s1")
+    assert first["reviewer"] == r.agent and first["marked"] is None and second["findings"] is None
+    assert "FINDINGS: [" in pack_loop.REVIEW and "never on the PR" in pack_loop.REVIEW
 
 
 def test_ci_pass_respects_the_budget(tmp_path):
@@ -720,7 +809,7 @@ def test_status_cuts_the_last_run_and_sums_recent_nights(tmp_path, monkeypatch):
     assert s["last"]["ci"] == [{"url": "u2", "state": "red", "action": "fix", "cost_usd": 0.5}]  # only sessions that ran
     opus = {"sessions": 2, "spent": 1.25, "resolved": 1, "prs": 1}  # lines from before tiers ran on Opus
     assert s["last"]["preflight"] == []
-    assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.MODEL: opus},
+    assert s["days"] == [{"date": "2026-12-05", **opus, "preflight_skipped": 0, "by_model": {pack_loop.UNRECORDED_MODEL: opus},
                           "by_billing": {"api": {**opus, "attempts": 3, "limited": 0, "errors": 0, "mean_min": 0.0}}}]
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/pack-loop.json").json()["last"]["stopped"] == "no packs left to try"
@@ -853,19 +942,22 @@ def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
             assert (r.model, r.tier) == (pack_loop.MODEL, "opus") and r.why.startswith("security"), (sev, kw, r)
 
 
-def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
+def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
               (f"pack-r-{i:04x}" for i in range(200))}
-    assert {r.model for r in routes.values()} == {pack_loop.HAIKU}
+    opus = {pid for pid, r in routes.items() if r.comparison == "low-opus-5-6-1"}
+    assert 20 < len(opus) < 60 and {routes[pid].model for pid in opus} == {"claude-opus-5-6"}  # its 20%
+    rest = [r for pid, r in routes.items() if pid not in opus]
+    assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in routes.values()} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
-    assert 70 < sum(r.tier == "compare" for r in routes.values()) < 130
+    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
 
 def test_each_model_signs_as_its_own_agent():
-    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.5"
-    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.5"
+    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.6"
+    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.6"
     assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
 
 
@@ -904,7 +996,7 @@ def test_a_refused_pack_session_is_on_its_line(tmp_path, monkeypatch):
 def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch):
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM", title="Off-by-one in the page count"))
     assert seen["model"] == o.model == pack_loop.SONNET and o.tier == "sonnet"
-    assert '"claude-code:claude-sonnet-5.5"' in seen["prompt"]
+    assert '"claude-code:claude-sonnet-5.6"' in seen["prompt"]
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM"), model="claude-x-1-0")
     assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
 
@@ -960,7 +1052,7 @@ def test_a_ci_fix_runs_on_the_model_that_opened_the_pr(tmp_path):
         return r
 
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
-    assert used == {"u/h": pack_loop.HAIKU, "u/old": pack_loop.MODEL}  # a PR from before tiers: Opus, as it was
+    assert used == {"u/h": pack_loop.HAIKU, "u/old": pack_loop.UNRECORDED_MODEL}  # a PR from before tiers: the Opus it was
 
 
 def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
@@ -1087,7 +1179,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
         return cmd, env, env[agent_tokens.ENV_VAR]
 
     cmd, env, tok = session(pack_loop.SONNET)
-    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
+    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.6", "work")
     assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
@@ -1100,10 +1192,21 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]
-    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.5"
+    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.6"
     agent_tokens.revoke(sha_prefix=agent_tokens.digest(tok))  # a person cut it off: the next session gets a new one
     fresh = session(pack_loop.SONNET)[2]
     assert fresh != tok and agent_tokens.resolve(fresh).scope == "work"
+
+
+def test_a_session_inherits_no_other_agents_suite_line():
+    """The suite file is loaded into the loop's env, agent token lines included: a session keeps only its own."""
+    from auditor import agent_tokens
+
+    lines = {**dict.fromkeys(agent_tokens.SUITE_TOKEN_VARS, "another-agents"),
+             "AUDIT_WORK_CLAUDE_CODE_CLAUDE_7": "unlisted", "AUDIT_ADMIN_CLAUDE_CODE_CLAUDE_OPUS_5_5": "admin"}
+    env = pack_loop.session_env({"PATH": "/bin", "AUDIT_API_PORT": "8765", **lines}, agent_token="its-own")
+    assert not set(lines) & set(env) and env[agent_tokens.ENV_VAR] == "its-own"
+    assert env["PATH"] == "/bin" and env["AUDIT_API_PORT"] == "8765"  # only the token lines go
 
 
 def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypatch):
@@ -1113,7 +1216,7 @@ def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypa
     agent_tokens.path().write_text("tokens: [unclosed")  # can't mint into a file it can't read
     monkeypatch.setattr(pack_loop, "_run_group", lambda *a, **kw: pytest.fail("a session started without a token"))
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")
-    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.5")
+    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.6")
 
 
 def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(tmp_path, monkeypatch):
@@ -1234,6 +1337,26 @@ def test_ci_pass_counts_a_fix_before_running_it_and_survives_a_crash(tmp_path):
     assert sorted(seen) == [("u/1", 1), ("u/2", 1)]  # u/1's crash didn't stop u/2
     assert {r.url: r.error.split(":")[0] for r in res} == {"u/1": "RuntimeError", "u/2": ""}
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["fixes"] == 1
+
+
+def test_a_corrupt_lease_file_keeps_the_paid_results_and_starts_no_session(tmp_path):
+    """The file goes bad while the first PR's session runs: its result stays, and the next PR waits."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    ran = []
+
+    def fixer(r, p, v, **_kw):
+        ran.append(r.url)
+        (out / "pack_loop" / "pr_leases.json").write_text("{not json")
+        r.result_line, r.cost_usd = "RESULT: pushed", 0.5
+        return r
+
+    res = {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10,
+                                               view=lambda _u: red, fixer=fixer)}
+    assert ran == ["u/1"] and set(res) == {"u/1", "u/2"}
+    assert (res["u/1"].result_line, res["u/1"].cost_usd, res["u/1"].error) == ("RESULT: pushed", 0.5, "")
+    assert res["u/2"].error.startswith("lease: ")
 
 
 def test_a_session_runs_at_the_loops_effort_whatever_the_host_set(tmp_path, monkeypatch):
@@ -1493,6 +1616,7 @@ def _job(n: int, name: str, conclusion: str = "FAILURE") -> dict:
 
 def _gh_logs(monkeypatch, logs: dict[int, str]) -> list[int]:
     """gh answering each job's log; a job without one gets what gh gives: the API's error on stdout, exit 1."""
+    session_archive.harness_commit()  # a session's log asks git for it once per process: before the fake, not of it
     asked: list[int] = []
 
     def run(cmd, **_kw):
@@ -1556,6 +1680,34 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]
     assert saved["conflicts"] == kept and not saved["needs_human"]
     assert saved["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
+
+
+def test_one_box_refusal_ends_the_passs_boxed_sessions_and_takes_no_attempt(tmp_path, monkeypatch):
+    """The box refuses on the host's account: the next PR would be refused too. A session that can't run boxed (here
+    the fix loop's) still runs, and one that ran and failed keeps its attempt."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"conflicts": pack_loop.MAX_CONFLICTS - 1}, "u/2": {}, "u/3": {"model": GROK}})
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    tried = []
+
+    def fixer(r, p, v, **_kw):
+        tried.append(r.url)
+        r.action, r.box_refused, r.error = "fix", r.url == "u/1", "BoxRefused: no network" if r.url == "u/1" else "failed"
+        return r
+
+    def one_pass():
+        return {r.url: r for r in pack_loop.ci_pass(
+            out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer,
+            view=lambda _u: {"state": "OPEN", "mergeable": "CONFLICTING"})}
+
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("handed to a person"))
+    res = one_pass()
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert tried == ["u/1", "u/3"] and res["u/2"].action == "left" and "no network" in res["u/2"].error
+    assert [saved[u].get("conflicts") or 0 for u in ("u/1", "u/2", "u/3")] == [pack_loop.MAX_CONFLICTS - 1, 0, 1]
+    assert saved["u/1"]["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
+    one_pass()  # the next pass tries the box again
+    assert tried[2:] == ["u/1", "u/3"]
 
 
 @pytest.mark.parametrize("res, refused", [

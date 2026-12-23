@@ -26,6 +26,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
+from auditor import agent_box
 from auditor import fixer_eval_stats as stats
 from auditor.fixer_eval import (
     ARMS,
@@ -113,9 +114,26 @@ def proxy_key(path: Path | None = None) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+_DOCKER_TIMEOUT_S = 120
+_DOCKER_QUICK_TIMEOUT_S = 30
+
+
+def network() -> None:
+    """The fixers' network, made when missing; exits with the reason when it is one the host has an address on.
+    Every paid run calls it, with ``--up`` or without: a run without it uses the network an earlier one made."""
+    try:
+        agent_box.isolated_network(NET, run=subprocess.run, recreate=(
+            f"once no eval is running, run `docker rm -f {PROXY}`, `docker network rm {NET}` and this again with --up"))
+    except agent_box.BoxRefused as exc:
+        raise SystemExit(str(exc)) from None
+    except (subprocess.SubprocessError, OSError) as exc:  # docker's own reason is in stderr, which str(exc) leaves out
+        why = (getattr(exc, "stderr", "") or str(exc)).strip()
+        raise SystemExit(f"docker network {NET} couldn't be set up: {why}") from None
+
+
 def up(args: argparse.Namespace, models: str) -> None:
-    subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False)
-    subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False)
+    network()
+    subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
     # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
                     f"FIXER_MODEL={models}", "-e", f"FIXER_TOTAL_USD={args.total_usd}", "-e",
@@ -126,8 +144,9 @@ def up(args: argparse.Namespace, models: str) -> None:
                     # so it serves only requests that carry FIXER_PROXY_KEY.
                     "-e", "FIXER_PROXY_BIND=0.0.0.0", "-e", "FIXER_PROXY_KEY", "-v",
                     f"{SRC}:/src:ro", "-v", f"{args.ledger}:/ledger", "-w", "/src", "--entrypoint", "python", IMAGE,
-                    "-m", "auditor.fixer_proxy"], check=True, env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
-    subprocess.run(["docker", "network", "connect", NET, PROXY], check=True)
+                    "-m", "auditor.fixer_proxy"], check=True, timeout=_DOCKER_TIMEOUT_S,
+                   env={**os.environ, "FIXER_PROXY_KEY": proxy_key()})
+    subprocess.run(["docker", "network", "connect", NET, PROXY], check=True, timeout=_DOCKER_QUICK_TIMEOUT_S)
     wait_running(PROXY)
 
 
@@ -138,10 +157,10 @@ def wait_running(name: str, *, settle_s: float = 3.0, poll_s: float = 0.5) -> No
     deadline = time.monotonic() + settle_s
     while True:
         r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True,
-                           check=False)
+                           check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
         if r.returncode != 0 or (r.stdout or "").strip() != "true":
             logs = subprocess.run(["docker", "logs", "--tail", "20", name], capture_output=True, text=True,
-                                  check=False)
+                                  check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
             raise RuntimeError(f"{name} is not running after start: "
                                f"{((logs.stderr or "") + (logs.stdout or "")).strip()[-800:] or (r.stderr or "").strip()}")
         if time.monotonic() >= deadline:
@@ -218,7 +237,7 @@ class ClaudeCodeFixer:
             except (json.JSONDecodeError, IndexError):
                 final = {}
         except subprocess.TimeoutExpired:
-            subprocess.run(["docker", "kill", name], capture_output=True, check=False)
+            subprocess.run(["docker", "kill", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
             exit_reason = "timeout"
         secs = time.monotonic() - t0
         shutil.rmtree(work / "venvs", ignore_errors=True)
@@ -249,7 +268,7 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
                            capture_output=True, timeout=2400, check=False)
     except subprocess.TimeoutExpired:
         # the timeout kills only the docker client: remove the container before its venv mount goes
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
         return {"correct": None, "judge_error": "judge timed out after 2400s"}
     finally:
         shutil.rmtree(venvs, ignore_errors=True)
@@ -262,7 +281,9 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
 
 def image_id() -> str:
     r = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True,
-                       check=False)
+                       check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"docker image inspect {IMAGE} failed: {(r.stderr or '').strip()}")
     return r.stdout.strip()
 
 
@@ -306,6 +327,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.up:
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
+    else:
+        network()
     plan = [(t, f, arm, rep) for t in chosen for f in fixers for arm in args.arms.split(",")
             for rep in range(args.repeats)]
     random.Random(args.seed).shuffle(plan)

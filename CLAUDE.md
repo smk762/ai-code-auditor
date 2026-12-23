@@ -44,8 +44,7 @@ local `.env`.
   variable) needs `scripts/migrate_pack_awareness_stub.py`, after the API serving it is deployed.
 - Every agent hand-off is a UI form plus an API route: the page copies a line that fetches its instructions from
   the route, so a loop can call it without the page (`auditor/work.py`).
-- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer. In the web app
-  that HTML goes in through `<Markdown>` only.
+- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer.
 - A new rule goes in as a check plus an INVARIANTS.md row, not as prose here.
 
 ## Known gaps
@@ -58,16 +57,17 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.
 - The fix loop (`auditor/fix_loop.py`) talks to xAI and Gemini only through fakes in the tests. A provider that
-  changes its tool-call format shows up as sessions ending in an error (three in a row end that provider's night),
-  not as a failing check.
+  changes its tool-call format is reported the night it starts (`auditor/error_signatures.py`: a notice naming the
+  new error signature), not caught by a check before release. A change that fails the way a known failure does
+  still shows only as sessions ending in an error (three in a row end that provider's night).
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
 - Merge on the forge: `dev` lets only the merge route's App, and the admin role through a PR, merge
   (`ai-audit merge-enforcement check`). An agent session carrying the owner's GitHub login can still merge with that
   admin bypass, and the nightly reconciliation counts it as the owner's merge. Only the house rules forbid it.
-- The agent box (`auditor/agent_box.py`, on in `config/agent_box.yaml`) closes that for API-billed Claude
-  sessions: a pack's first session and every CI-fix or review session after it. Plan-billed sessions and the fix loop
-  (Grok, Gemini) still run on the host; a box-opened PR one of them would fix goes to a person instead. In the box a
-  session still holds the API key and its agent App token (an hour, one repo), and the egress proxy allows by host
+- The agent box (`auditor/agent_box.py`, on in `config/agent_box.yaml`) closes that for the pack loop's Claude
+  sessions: a pack's first session and every CI-fix or review session after it (plan billing is refused while it is
+  on). The fix loop (Grok, Gemini) runs on the host, with file tools and no shell; a box-opened PR it would fix goes
+  to a person instead. An interactive session still runs as the owner (#1143). In the box a session still holds the API key and its agent App token (an hour, one repo), and the egress proxy allows by host
   name, so it could push them to its own PR branch.
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. This repo's own launchers are checked, but an interactive agent's env and MCP header come from the

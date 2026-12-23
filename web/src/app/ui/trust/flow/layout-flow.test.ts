@@ -56,6 +56,21 @@ describe("the flow's picture", () => {
   it("draws nothing without links", () => expect(layout([]).ribbons).toEqual([]));
 });
 
+it("does not merge a real model named other into the folded box", () => {
+  const kept = fold(byModel([
+    { tier: "HIGH", agent: "fix-loop:other", packs: 500 },
+    ...Array.from({ length: 10 }, (_, i): Link => ({ tier: i % 2 ? "LOW" : "HIGH", agent: `fix-loop:model-${i}`, packs: 100 - i })),
+  ]), 9);
+  expect(kept.folded.map((x) => x.agent)).not.toContain("other");
+  expect(kept.links.filter((x) => x.agent === "other")).toEqual([l("HIGH", "other", 500)]);
+  expect(kept.links.filter((x) => x.agent === OTHER).reduce((n, x) => n + x.packs, 0)).toBe(kept.folded.reduce((n, x) => n + x.packs, 0));
+
+  const small = fold([...Array.from({ length: 9 }, (_, i) => l("HIGH", `model-${i}`, 100 - i)), l("LOW", "other", 1)], 9);
+  expect(small.folded.map((x) => x.agent)).toContain("other");
+  expect(small.links.some((x) => x.agent === "other")).toBe(false);
+  expect(small.links.filter((x) => x.agent === OTHER).reduce((n, x) => n + x.packs, 0)).toBe(small.folded.reduce((n, x) => n + x.packs, 0));
+});
+
 it("folds the smallest models into one, keeping every pack", () => {
   const many = Array.from({ length: 12 }, (_, i) => l(i % 2 ? "LOW" : "HIGH", `model-${i}`, 100 - i));
   const { links, folded } = fold(many, 9);

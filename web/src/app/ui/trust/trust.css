@@ -33,7 +33,6 @@
 .trust .mid, .trust .change { min-width: 180px; }
 .trust .nowrap { white-space: nowrap; }
 .trust .source { font-size: 11px; overflow-wrap: break-word; }
-.trust .legend i { height: 0; width: 18px; border-radius: 0; border-top: 2px solid; }
 .trust details { margin: 10px 0; }
 .trust summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
 .trust .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px 14px; margin: 10px 0; align-items: start; }
@@ -45,8 +44,79 @@
   background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
 }
 .trust .act { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; }
-.trust dialog { width: min(460px, calc(100vw - 32px)); }
+/* the revoke box only: the "View data" window (dialog.data-modal) keeps its own width */
+.trust dialog.ui-auth { width: min(460px, calc(100vw - 32px)); }
 .trust dialog label { margin: 10px 0; }
 .trust section[id], .trust div[id] { scroll-margin-top: 60px; }
 @media (max-width: 600px) { .trust .standing { grid-template-columns: minmax(0, 1fr); gap: 2px; } .trust .standing dd { margin-bottom: 8px; } }
 .trust h2.part { font-size: 14px; font-weight: 600; margin: 14px 0 0; }
+
+/* gates: one bullet row per gate */
+.trust .bullet-key { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--text-secondary); margin: 10px 0 2px; }
+.trust .bullet-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.trust .bullet-key > span > i { display: inline-block; }
+.trust .bullet-key .k-value { width: 10px; height: 10px; border-radius: 50%; background: var(--text-secondary); }
+.trust .bullet-key .k-band { width: 18px; height: 4px; border-radius: 2px; background: var(--neutral); }
+.trust .bullet-key .k-need { width: 2px; height: 14px; background: var(--text-primary); }
+.trust .bullet-key .k-allowed { width: 18px; height: 12px; border-radius: 3px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.trust .gate-list { margin-top: 6px; }
+.trust .gate { display: grid; grid-template-columns: minmax(0, 5fr) minmax(200px, 4fr) minmax(170px, 2fr); gap: 6px 24px; align-items: start; padding: 12px 0; border-top: 1px solid var(--border); scroll-margin-top: 60px; }
+.trust .gate .what { overflow-wrap: anywhere; }
+.trust .gate .state { display: grid; gap: 6px; justify-items: start; }
+.trust .gate .sample { font-size: 12px; font-variant-numeric: tabular-nums; }
+.trust .gate .sample .meter { width: 56px; margin-right: 4px; }
+.trust .bullet { position: relative; height: 16px; margin-top: 2px; }
+.trust .bullet::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; background: var(--grid); }
+.trust .bullet i { position: absolute; }
+.trust .bullet .allowed { top: 1px; height: 14px; background: var(--surface-2); border-radius: 3px; }
+.trust .bullet .band { top: 6px; height: 4px; min-width: 2px; border-radius: 2px; background: var(--neutral); }
+.trust .bullet .need { top: -2px; width: 2px; height: 20px; margin-left: -1px; background: var(--text-primary); }
+.trust .bullet .value { top: 2px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface-1); }
+.trust .bullet .value.open { background: var(--surface-1); border: 2px solid; }
+.trust .bullet-wrap .ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
+.trust .bullet-wrap .reading { font-size: 12px; font-variant-numeric: tabular-nums; }
+.trust .bullet-wrap .reading b { font-size: 14px; }
+.trust .summary-bar { max-width: 520px; margin: 4px 0 8px; font-size: 12px; }
+.trust .kpi-trend { display: block; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.trust .split { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 4fr); gap: 8px 28px; align-items: start; }
+.trust .split.even { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 14px; }
+.trust .split h3 { margin-top: 0; }
+.trust .chart-foot .view-data { margin-left: 0; }
+@media (max-width: 760px) {
+  .trust .gate { grid-template-columns: minmax(0, 1fr); }
+  .trust .split, .trust .split.even { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* comparisons: the gap between two arms around zero */
+.trust .pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 10px; }
+.trust .gap-mark { max-width: 520px; }
+.trust .gap-mark .plot { position: relative; height: 22px; }
+.trust .gap-mark .plot::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: var(--grid); }
+.trust .gap-mark i { position: absolute; }
+.trust .gap-mark .band { top: 9px; height: 4px; border-radius: 2px; background: var(--neutral); }
+.trust .gap-mark .zero { left: 50%; top: 0; width: 2px; height: 22px; margin-left: -1px; background: var(--text-primary); }
+.trust .gap-mark .detectable { top: 3px; height: 16px; width: 0; margin-left: -1px; border-left: 2px dashed var(--text-secondary); }
+.trust .gap-mark .dot { top: 5px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--series-1); box-shadow: 0 0 0 2px var(--surface-1); }
+.trust .gap-mark .ends { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; font-size: 11px; color: var(--text-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.trust .gap-mark .ends span:last-child { text-align: right; }
+.trust .bullet-key .k-detectable { width: 0; height: 14px; border-left: 2px dashed var(--text-secondary); }
+.trust h3 .infotip { vertical-align: middle; }
+
+/* harness changes: before and after on one scale */
+.trust .dumbbell-wrap { min-width: 200px; max-width: 320px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.trust .dumbbell { position: relative; height: 16px; }
+.trust .dumbbell::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; background: var(--grid); }
+.trust .dumbbell i { position: absolute; }
+.trust .dumbbell .link { top: 6px; height: 4px; background: var(--neutral); }
+.trust .dumbbell .before { top: 2px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--surface-1); border: 2px solid var(--text-secondary); }
+.trust .dumbbell .after { top: 2px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface-1); }
+.trust .detail .dumbbell-wrap { margin: 6px 0 10px; }
+.trust .dumbbell::after { content: ""; position: absolute; top: 3px; border: 5px solid transparent; }
+.trust .dumbbell.down::after { left: -8px; border-right-color: var(--text-secondary); }
+.trust .dumbbell.up::after { right: -8px; border-left-color: var(--text-secondary); }
+.trust .dumbbell-wrap { padding: 0 8px; }
+.trust .bounds.mini { max-width: 150px; height: 10px; margin: 5px 0 3px; }
+.trust .bounds.mini .span { top: 1px; }
+.trust .bounds.mini .rate { height: 10px; }
+.trust .bounds.mini .tolerance { top: -2px; height: 14px; }
+.trust .effect { min-width: 170px; }

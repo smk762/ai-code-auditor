@@ -1,11 +1,14 @@
 "use client";
 import { type MouseEvent, useMemo, useRef, useState } from "react";
 import { AppLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { StackBar } from "@/components/StackBar";
 import { Card, Empty, PageHead, Pick, StaleNote } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
+import { css, neutral, packStatus } from "@/lib/palette";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
 import { BAR, type Bar, BOX, byModel, fold, harnessOf, type Hot, layout, lit, modelOf, OTHER, type Provider, providerOf, TIERS, WIDTH, X } from "./layout-flow";
@@ -24,7 +27,7 @@ const SOON = ["Last month", "All time"];
 /** Each agent and tier's rank, from the same answer as the ranks page. An agent that answer doesn't know has no history:
  *  its rank is the flow's own (`ranks`, the server's decision for it). */
 const standings = (units: Units | undefined, ranks: Data["ranks"]) => new Map<string, Standing>([
-  ...(units ? ranks.map((r) => [unitOf(r.agent, r.tier), { rank: r.rank }] as const) : []),
+  ...ranks.map((r) => [unitOf(r.agent, r.tier), { rank: r.rank }] as const),
   ...(units?.no_history ?? []).map((u) => [unitOf(u.agent, u.tier), { rank: u.rank }] as const),
   ...(units?.units ?? []).map((u) => [u.unit, { rank: u.rank, badges: u.badges }] as const),
 ]);
@@ -124,8 +127,10 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
           </g>
           <g className="ribbons">
             {g.ribbons.map((r) => (
-              <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot ? lit(r.hot, hot) ? " lit" : " dim" : ""}`}
-                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`])} />
+              <g key={r.key} className={hot ? lit(r.hot, hot) ? "lit" : "dim" : undefined}>
+                <path d={r.d} strokeWidth={r.width + 2} className="ring" />
+                <path d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}`} {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`])} />
+              </g>
             ))}
           </g>
           {g.bars.map((b) => {
@@ -154,7 +159,7 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
                 {!!marks.length && (
                   <text x={tx} y={first + 2 * LINE} className="marks">
                     {clip(marks.join("  ·  "), 54).split(/(merge|grant|report|suspended|pinned)/).map((part, i) =>
-                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark ${part}`}>{part}</tspan> : part)}
+                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark m-${part}`}>{part}</tspan> : part)}
                   </text>
                 )}
               </g>
@@ -167,33 +172,58 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
   );
 }
 
-const RESULT = { resolved: "resolved", unverified: "unverified", wontfix: "closed without a fix", returned: "given back", none: "no result yet" } as const;
-const KEYS = Object.keys(RESULT) as (keyof typeof RESULT)[];
-const resultWords = (r: Data["results"][number]) => KEYS.filter((k) => r[k]).map((k) => `${int(r[k])} ${RESULT[k]}`).join(", ") || "nothing";
+// How a claimed pack ended, in the one order the key, the bars, their labels and the hover text all use. An end that is
+// a pack state takes that state's colour (lib/palette.ts), as on every page. A pack given back is to do again, so it
+// takes that blue; it also sits between unverified and wontfix, whose amber and orange are too close to stand side by side.
+const ENDS = [
+  { key: "resolved", label: "resolved", color: packStatus("resolved") }, { key: "unverified", label: "unverified", color: packStatus("unverified") },
+  { key: "returned", label: "given back", color: packStatus("todo") }, { key: "wontfix", label: "closed without a fix", color: packStatus("wontfix") },
+  { key: "none", label: "no result yet", color: neutral() },
+] as const;
+const KEYS = ENDS.map((e) => e.key);
+const resultWords = (r: Data["results"][number]) => ENDS.filter((e) => r[e.key]).map((e) => `${int(r[e.key])} ${e.label}`).join(", ") || "nothing";
+
+type Result = Data["results"][number];
+const ended = (r: Result) => KEYS.reduce((n, k) => n + r[k], 0);
+const RANKS: string[] = ["report", "pr", "merge"];
+const LEVELS: string[] = ["LOW", "MEDIUM", "HIGH"];
+
+/** The table's columns. A tier and a rank sort by their level, and the bar by the share of its packs that resolved. */
+function resultColumns(d: Data, at: Map<string, Standing>, panel: ListPanel): Column<Result>[] {
+  const most = Math.max(1, ...d.results.map(ended));
+  const to = (r: Result) => d.flows.filter((f) => f.agent === r.agent && f.tier === r.tier);
+  const rank = (r: Result) => at.get(unitOf(r.agent, r.tier))?.rank;
+  return [
+    { key: "agent", label: "Agent", render: (r) => <RowLink panel={panel} id={unitOf(r.agent, r.tier)} className="mono nowrap">{r.agent}</RowLink> },
+    { key: "tier", label: "Tier", term: "tier", sort: (r) => LEVELS.indexOf(r.tier) },
+    { key: "rank", label: "Rank", term: "rank", value: rank, sort: (r) => { const i = RANKS.indexOf(rank(r) ?? ""); return i < 0 ? null : i; },
+      render: (r) => { const s = at.get(unitOf(r.agent, r.tier)); return <><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</>; } },
+    { key: "packs", label: "Packs", num: true, info: "Packs the agent claimed in the range, in this tier. A pack two agents claimed counts for each.",
+      value: (r) => to(r).reduce((n, f) => n + f.packs, 0), render: (r) => int(to(r).reduce((n, f) => n + f.packs, 0)) },
+    { key: "ended", label: "How they ended", value: resultWords, sort: (r) => (ended(r) ? r.resolved / ended(r) : null),
+      info: "Each claimed pack by its result so far, as one bar: its length is the row's packs against the busiest row's. The counts are in the bar's label and on hover. Given back: claimed, then released without a result, so another agent can take the pack.",
+      render: (r) => {
+        const total = ended(r);
+        return (
+          <div className="packs-ended" title={resultWords(r)}>
+            <div className="room"><div style={{ width: `${(total / most) * 100}%` }}><StackBar parts={ENDS} counts={Object.fromEntries(KEYS.map((k) => [k, r[k]]))} /></div></div>
+            <span className="muted nowrap">{total ? `${int(r.resolved)} of ${int(total)} resolved` : "nothing"}</span>
+          </div>
+        );
+      } },
+    { key: "merger", label: "Who would merge now", term: "who_merges", value: (r) => to(r).map((f) => `${f.packs}: ${mergerWords(f.merger)}${f.merger.startsWith("grant:") ? ` ${f.merger.slice(6)}` : ""}`).join("\n"),
+      sort: (r) => to(r).map((f) => mergerWords(f.merger)).join(", "),
+      render: (r) => to(r).map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(f.merger)}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>) },
+  ];
+}
 
 function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: ListPanel }) {
   return (
-    <div className="table-wrap">
-      <table className="rows" id="flow-rows">
-        <thead><tr><th>Agent</th><th>Tier</th><th>Rank</th><th className="num">Packs</th><th>How they ended</th><th>Who would merge now</th></tr></thead>
-        <tbody>
-          {d.results.map((r) => {
-            const unit = unitOf(r.agent, r.tier), s = at.get(unit);
-            const to = d.flows.filter((f) => f.agent === r.agent && f.tier === r.tier);
-            return (
-              <tr key={unit} {...rowProps(panel, unit)}>
-                <td><RowLink panel={panel} id={unit} className="mono nowrap">{r.agent}</RowLink></td>
-                <td>{r.tier}</td>
-                <td><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</td>
-                <td className="num">{int(to.reduce((n, f) => n + f.packs, 0))}</td>
-                <td>{resultWords(r)}</td>
-                <td>{to.map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(f.merger)}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="legend ends-key">{ENDS.map((p) => <span key={p.key}><i style={{ background: css(p.color) }} />{p.label}</span>)}</div>
+      <DataTable id="flow-rows" tableClass="rows" label="Agents by tier" columns={resultColumns(d, at, panel)} rows={d.results}
+        keyOf={(r) => unitOf(r.agent, r.tier)} row={(r) => rowProps(panel, unitOf(r.agent, r.tier))} />
+    </>
   );
 }
 

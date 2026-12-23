@@ -165,3 +165,74 @@ def test_the_script_finds_scanners_outside_the_units_path():
     script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
     text = script.read_text(encoding="utf-8")
     assert '/.venv/bin' in text and '$HOME/.local/bin' in text
+
+
+def test_run_scanners_cleanup_refuses_paths_outside_output_dir(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-428df7150e: stale output cleanup must join under output_dir with safe_join."""
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    outside = tmp_path / "outside.sarif"
+    outside.write_text("keep")
+    monkeypatch.setattr(sc, "SCANNER_TOOLS", ("../outside",))
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, tmp_path / "out")
+    assert outside.exists()
+
+
+def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypatch):
+    """pack-ai-code-auditor-23d7f5c28a: _kill_group must pass a timeout to proc.wait() after SIGKILL."""
+    import subprocess
+
+    import conductor.scanners as sc
+
+    timeouts: list[float | None] = []
+
+    class _HungProc:
+        pid = 999999
+
+        def wait(self, timeout=None):
+            timeouts.append(timeout)
+            if timeout is None:
+                raise AssertionError("proc.wait() called without a timeout")
+            raise subprocess.TimeoutExpired(["scanner"], timeout)
+
+    monkeypatch.setattr(sc.subprocess, "Popen", lambda *a, **kw: _HungProc())
+    monkeypatch.setattr(sc.os, "killpg", lambda pid, sig: None)
+    res = sc.run_scanners(tmp_path, tmp_path / "out")
+    assert "timed out" in res.error
+    assert len(timeouts) == 3 and all(t is not None and t > 0 for t in timeouts)
+
+
+def test_run_scanners_refuses_symlinked_output_file_outside_output_dir(tmp_path: Path) -> None:
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "exit-codes.txt").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, out_dir)
+    assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_run_scanners_refuses_intra_dir_symlink_without_deleting_target(tmp_path: Path) -> None:
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    keep = out_dir / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    (out_dir / "exit-codes.txt").symlink_to(keep)
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, out_dir)
+    assert keep.read_text(encoding="utf-8") == "keep"

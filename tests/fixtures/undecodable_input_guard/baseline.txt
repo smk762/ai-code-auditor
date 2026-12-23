@@ -8,7 +8,6 @@ auditor/git_ops.py: r = subprocess.run(
 auditor/gpu_lease.py: raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 auditor/guard_hook.py: data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
 auditor/impact_analyzer.py: result = subprocess.run(
-auditor/merge_poll.py: payload = json.loads(resp.read().decode("utf-8"))
 auditor/outcome_causes.py: data = json.loads(target.read_text(encoding="utf-8"))
 auditor/recurrence_labels.py: data = json.loads(target.read_text(encoding="utf-8"))
 auditor/repo_resolver.py: out = subprocess.run(["git", "-C", str(repo_path), "log", "-1", "--format=%H%x1f%cI"],
@@ -33,8 +32,6 @@ auditor/validate_base.py: c = subprocess.run(["git", "-C", str(dest), "commit-tr
 auditor/validate_base.py: w = subprocess.run(["git", "-C", str(dest), "update-ref", "--stdin"], input=stdin, capture_output=True,
 auditor/validate_node.py: return subprocess.run(["node", "--version"], check=False, capture_output=True, text=True, timeout=10).stdout.strip()
 auditor/validate_node.py: subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=entry,
-auditor/validator.py: subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True,
-auditor/validator.py: text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
 conductor/draft_pr.py: r = subprocess.run(
 conductor/draft_pr.py: r = subprocess.run(
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
@@ -64,10 +61,5 @@ UDI003 auditor/stranded.py: r = subprocess.run(["git", "-C", str(path), *args], 
 UDI003 auditor/topology_public.py: r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=15)
 UDI003 auditor/watchdog.py: run = runner or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600, check=False))
 UDI003 conductor/mirrors.py: return subprocess.run(
-UDI003 scripts/build_example_reports.py: return subprocess.run(["git", "-c", "user.name=example", "-c", "user.email=example@example.invalid", *args],
-UDI003 scripts/check_branch_rules.py: return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
-UDI003 scripts/record_demo_tape.py: return subprocess.run(["git", "-C", str(mirror), *args], check=True, capture_output=True, text=True).stdout
 UDI003 wiki/publish.py: r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
 UDI003 auditor/validate_base.py: return subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=timeout,
-UDI003 patterns/extraction_candidate_builder.py: result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-UDI003 patterns/extraction_candidate_builder.py: result = subprocess.run(cmd, capture_output=True, text=True, check=False)

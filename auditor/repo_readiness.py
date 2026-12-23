@@ -73,7 +73,7 @@ import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier
 
-from auditor import doc_refs
+from auditor import check_runs, doc_refs
 from auditor.fsutil import atomic_write_text
 from auditor.repo_tree import DictTree, Mirrors, MirrorTree, Tree, Unreadable
 from auditor.repo_tree import skipped as _skipped
@@ -423,12 +423,26 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
         v = inputs.get(name, _UNKNOWN)
         return None if v is _UNKNOWN else _shell_value(v)
 
-    text = _INPUT_REF_RE.sub(lambda m: known(m.group(1)) if known(m.group(1)) is not None else m.group(0), text)
+    env_vals: dict[str, str] = {}
     for var, val in env.items():
         m = _INPUT_REF_RE.fullmatch(val.strip()) if isinstance(val, str) else None
         if m and (got := known(m.group(1))) is not None and re.fullmatch(r"[A-Za-z_]\w*", str(var)):
-            text = re.sub(rf"\$\{{{var}\}}|\${var}\b", lambda _: got, text)
-    return text
+            env_vals[str(var)] = got
+    parts = [f"(?P<inp>{_INPUT_REF_RE.pattern})"]
+    if env_vals:
+        names = "|".join(re.escape(v) for v in sorted(env_vals, key=len, reverse=True))
+        parts.append(rf"\$\{{(?P<eb>{names})\}}|\$(?P<eu>{names})\b")
+    pattern = re.compile("|".join(parts))
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group("inp") is not None:
+            inner = _INPUT_REF_RE.fullmatch(m.group("inp"))
+            got = known(inner.group(1)) if inner else None
+            return got if got is not None else m.group(0)
+        var = m.group("eb") or m.group("eu")
+        return env_vals[var]
+
+    return pattern.sub(repl, text)
 
 
 _KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")
@@ -850,9 +864,9 @@ _ROLLUP_QUERY = """
 query($owner: String!, $name: String!, $sha: GitObjectID!) {
   repository(owner: $owner, name: $name) {
     object(oid: $sha) { ... on Commit { statusCheckRollup { state
-      contexts(first: 100) { nodes {
+      contexts(first: 100) { pageInfo { hasNextPage } nodes {
         __typename
-        ... on CheckRun { name conclusion status }
+        ... on CheckRun { name conclusion status """ + check_runs.RUN_FIELDS + """ }
         ... on StatusContext { context state }
       } }
     } } }
@@ -860,25 +874,24 @@ query($owner: String!, $name: String!, $sha: GitObjectID!) {
 }
 """
 ROLLUP_QUERY = _ROLLUP_QUERY  # the merge route (auditor/server_merge.py) reads a PR head's rollup with it
-_RED = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"})
 
 
 def rollup_result(obj: Any, sha: str, where: str = "dev") -> Result:
-    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks. *where* names
-    the commit in the detail: dev's tip for readiness, a PR's head for the merge route."""
+    """Green only on a rollup that reads SUCCESS; red on FAILURE or ERROR, naming the failed checks. A
+    cancelled run a later one replaced doesn't count (``check_runs``). *where* names the commit in the detail: dev's
+    tip for readiness, a PR's head for the merge route."""
     short = sha[:12]
     if not isinstance(obj, dict):
         return Result(UNKNOWN, f"GitHub doesn't have {where}'s commit {short}")
     rollup = obj.get("statusCheckRollup")
     if not isinstance(rollup, dict):
         return Result(UNKNOWN, f"no CI ran on {where}'s commit {short}")
-    state = str(rollup.get("state") or "").upper()
+    state = check_runs.rollup_state(rollup)
     if state == "SUCCESS":
         return Result(PASS, f"CI green on {where} ({short})")
     if state in ("FAILURE", "ERROR"):
         nodes = ((rollup.get("contexts") or {}).get("nodes") or [])
-        red = sorted({str(n.get("name") or n.get("context") or "?") for n in nodes if isinstance(n, dict)
-                      and str(n.get("conclusion") or n.get("state") or "").upper() in _RED})
+        red = sorted({check_runs.label(n) or "?" for n in check_runs.current(nodes) if check_runs.is_red(n)})
         return Result(FAIL, f"CI red on {where} ({short}): " + (", ".join(red[:8]) or state.lower()))
     return Result(UNKNOWN, f"CI on {where} ({short}) is {state.lower() or 'not reported'}")
 
@@ -1025,13 +1038,79 @@ def check_test_command(tree: Tree, ctx: Ctx) -> Result:
 
 # ── guards ───────────────────────────────────────────────────────────────────
 
+_PYTHON_EXE_RE = re.compile(r"^(?:.*/)?python(?:3(?:\.\d+)?)?$")
+_SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_SEP = frozenset({"&&", "||", ";", "|", "&"})
+_SHELL_PREFIX = frozenset({"env", "exec", "then", "else", "do", "elif", "!", "time", "command"})
+
+
+def _is_suite_rules_script(arg: str) -> bool:
+    cleaned = arg.strip().strip("\"'")
+    return cleaned == "suite-rules/check.py" or cleaned.endswith("/suite-rules/check.py")
+
+
+def _runs_suite_rules_check(cmd: str) -> bool:
+    """True when shell *cmd* actually invokes ``suite-rules/check.py`` (ignoring comments and echo)."""
+    import shlex
+
+    joined = cmd.replace("\\\n", " ")
+    for raw_line in joined.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        segments: list[list[str]] = [[]]
+        for tok in tokens:
+            if tok in _SHELL_SEP:
+                if segments[-1]:
+                    segments.append([])
+            else:
+                segments[-1].append(tok)
+        for seg in segments:
+            i = 0
+            while i < len(seg) and (_SHELL_ASSIGN_RE.match(seg[i]) or seg[i] in _SHELL_PREFIX):
+                i += 1
+            if i >= len(seg):
+                continue
+            exe = seg[i]
+            rest = seg[i + 1:]
+            if _is_suite_rules_script(exe):
+                return True
+            if exe in {"uv", "poetry", "pdm"} and len(rest) >= 2 and rest[0] == "run":
+                j = 1
+                while j < len(rest) and rest[j].startswith("-"):
+                    j += 1
+                if j < len(rest):
+                    exe, rest = rest[j], rest[j + 1:]
+                    if _is_suite_rules_script(exe):
+                        return True
+            if _PYTHON_EXE_RE.match(exe):
+                j = 0
+                while j < len(rest) and rest[j].startswith("-"):
+                    if rest[j] == "-" or rest[j].startswith(("-c", "-m")):
+                        j = len(rest)
+                        break
+                    if rest[j] in {"-W", "-X"}:
+                        j += 2
+                    else:
+                        j += 1
+                if j < len(rest) and _is_suite_rules_script(rest[j]):
+                    return True
+    return False
+
+
 def check_suite_rules_ci(tree: Tree, ctx: Ctx) -> Result:
     ci = _ci(tree, ctx)
     for u in ci.uses:
         if "suite-rules" in u.split("@")[0]:
             return Result(PASS, f"CI uses {u}")
     for c in ci.commands:
-        if "suite-rules/check.py" in c:
+        if _runs_suite_rules_check(c):
             return Result(PASS, "CI runs suite-rules/check.py")
     if ci.unread:
         return Result(UNKNOWN, "; ".join(ci.unread[:3]))

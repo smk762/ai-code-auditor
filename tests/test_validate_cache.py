@@ -3,6 +3,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from auditor import validate_cache
 
 DAY = 86400
@@ -231,7 +233,7 @@ def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monke
     monkeypatch.setattr(validate_cache.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(
         validate_cache.touch(Path(p))))
     validate_cache._remove(tmp_path, e, idle_before=now - 3600)
-    assert seen == [False]  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
+    assert seen and not any(seen)  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
 
 
 def _node_entry(cache_dir):
@@ -280,3 +282,288 @@ def test_cache_markers_are_read_only_inside_the_entry(tmp_path: Path) -> None:
     (tmp_path / "cache" / "proj-abc" / ".ready").unlink()
     (tmp_path / "cache" / "proj-abc" / ".ready").symlink_to(outside / ".ready")
     assert not validate_cache.is_cache_modules(fake)
+
+
+# ── pip's download cache (#1295) ────────────────────────────────────────────────────────────────────────────
+
+def _download(cache: Path, name: str, *, hours_ago: float, size: int = 1000, now: float) -> Path:
+    f = cache / "http-v2" / name[0] / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"x" * size)
+    t = now - hours_ago * 3600
+    os.utime(f, (t, t))
+    return f
+
+
+def test_the_oldest_downloads_go_until_the_cache_is_under_its_limit(tmp_path: Path) -> None:
+    now = time.time() + 5                                # the files' status times are this test's start
+    old, mid, new = (_download(tmp_path, n, hours_ago=h, now=now) for n, h in (("a", 72), ("b", 48), ("c", 24)))
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=3000, now=now + 2 * 3600) == 0   # under it: untouched
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=1500, now=now + 2 * 3600) == 2000
+    assert not old.exists() and not mid.exists() and new.exists()
+    assert old.parent.is_dir()                           # directories stay: pip may be writing into one
+
+
+def test_a_download_written_this_hour_stays_whatever_the_limit(tmp_path: Path) -> None:
+    now = time.time() + 5
+    fresh = _download(tmp_path, "fresh", hours_ago=0.2, now=now)   # an install that is running wrote it
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now) == 0 and fresh.exists()
+
+
+def test_a_file_dated_in_the_future_or_the_past_is_aged_by_when_it_was_really_written(tmp_path: Path) -> None:
+    """Build code runs with this cache writable. A time it sets can't keep its file past the limit: the status
+    time, which it can't set, is the other bound."""
+    now = time.time() + 5
+    planted = _download(tmp_path, "planted", hours_ago=-10 * 24, now=now)   # mtime ten days ahead
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now) == 0           # written this hour
+    assert validate_cache.trim_downloads(tmp_path, limit_bytes=0, now=now + 2 * 3600) == 1000 and not planted.exists()
+
+
+def test_trimming_follows_no_link_out_of_the_cache(tmp_path: Path) -> None:
+    now = time.time() + 5
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    kept = outside / "keep.bin"
+    kept.write_bytes(b"x" * 5000)
+    os.utime(kept, (now - 90 * DAY, now - 90 * DAY))
+    cache = tmp_path / "cache"
+    _download(cache, "a", hours_ago=72, now=now)
+    (cache / "dirlink").symlink_to(outside, target_is_directory=True)
+    (cache / "filelink").symlink_to(kept)
+    validate_cache.trim_downloads(cache, limit_bytes=0, now=now + 2 * 3600)
+    assert kept.read_bytes() == b"x" * 5000 and not (cache / "filelink").is_symlink()   # the link went, not its target
+    link = tmp_path / "linked-cache"
+    link.symlink_to(outside, target_is_directory=True)
+    assert validate_cache.trim_downloads(link, limit_bytes=0, now=now + 2 * 3600) == 0 and kept.exists()
+
+
+def test_a_directory_swapped_for_a_link_mid_trim_deletes_nothing_outside(tmp_path: Path, monkeypatch) -> None:
+    """Build code runs with this cache writable while the trim, which is not confined, works through its list. A
+    directory it lists and then finds replaced by a link is not entered: the file of the same name beyond the link
+    stays."""
+    now = time.time() + 5
+    outside = tmp_path / "outside"
+    (outside / "v").mkdir(parents=True)
+    kept = outside / "v" / "victim"
+    kept.write_bytes(b"x" * 5000)
+    cache = tmp_path / "cache"
+    first = _download(cache, "a", hours_ago=72, now=now)
+    _download(cache, "victim", hours_ago=48, now=now)      # cache/http-v2/v/victim, listed before the swap
+    real_unlink = os.unlink
+    swapped: list[bool] = []
+
+    def unlink_then_swap(path, **kw) -> None:
+        real_unlink(path, **kw)
+        if not swapped:                                    # after the first file went: http-v2 becomes a link
+            swapped.append(True)
+            (cache / "http-v2").rename(cache / "moved")
+            (cache / "http-v2").symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(validate_cache.os, "unlink", unlink_then_swap)
+    assert validate_cache.trim_downloads(cache, limit_bytes=0, now=now + 2 * 3600) == 1000
+    assert swapped and not first.exists()
+    assert kept.read_bytes() == b"x" * 5000
+
+
+def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_entry(tmp_path: Path, set_limits) -> None:
+    now = time.time() + 5
+    set_limits({"validate.pip_cache_max_gb": 1500 / 1024 ** 3})
+    env = _entry(tmp_path, "env-1", used_days_ago=1, size=1000, now=now)
+    old = _download(tmp_path / validate_cache.PIP_CACHE, "a", hours_ago=72, now=now)
+    new = _download(tmp_path / validate_cache.PIP_CACHE, "b", hours_ago=24, now=now)
+    r = validate_cache.evict(tmp_path, now=now + 2 * 3600, force=True, age_days=30, limit_bytes=10 ** 9)
+    assert r["downloads_freed_bytes"] == 1000 and not old.exists() and new.exists()
+    assert r["removed"] == [] and env.exists() and r["kept_bytes"] == 1000 + len("k")   # the env alone
+    # a node_modules cache has no pip cache: nothing to trim, nothing raised
+    assert validate_cache.evict(tmp_path / "none", now=now, force=True)["removed"] == []
+
+
+def test_a_stamp_and_the_ready_check_follow_no_link(tmp_path: Path) -> None:
+    now = time.time()
+    e = _entry(tmp_path / "cache", "proj-1", used_days_ago=2, now=now)
+    assert validate_cache.is_ready(e)
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    os.utime(outside, (now - DAY, now - DAY))
+    (e / ".ready").unlink()
+    (e / ".ready").symlink_to(outside)
+    assert validate_cache.touch(e) is True
+    assert abs(outside.stat().st_mtime - (now - DAY)) < 1
+    assert not validate_cache.is_ready(e)
+
+
+def test_an_env_a_build_is_on_record_for_is_not_ready(tmp_path: Path) -> None:
+    e = _entry(tmp_path, "proj-1", used_days_ago=1, now=time.time())
+    validate_cache.begin_build(e)
+    assert not validate_cache.is_ready(e)
+    validate_cache.mark_ready(e, "k")
+    assert validate_cache.is_ready(e) and (e / ".ready").read_text() == "k"
+
+
+def test_what_an_env_holds_never_keeps_it_from_eviction(tmp_path: Path) -> None:
+    """A read-only or unreadable directory, something at the name its marker was moved to, or a last use in the
+    future. A link to a directory outside is removed as a link: what it leads to keeps its mode."""
+    now = time.time()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    outside.chmod(0o555)
+    unreadable = _entry(tmp_path, "unreadable", used_days_ago=10, now=now)
+    (unreadable / "a" / "b").mkdir(parents=True)
+    (unreadable / "a" / "b" / "f").write_text("x")
+    (unreadable / "a" / "link").symlink_to(outside)
+    (unreadable / "a" / "b").chmod(0)
+    (unreadable / "a").chmod(0)
+    read_only = _entry(tmp_path, "read-only", used_days_ago=10, now=now)
+    (read_only / "lib").chmod(0o555)
+    read_only.chmod(0o555)
+    taken = _entry(tmp_path, "taken", used_days_ago=10, now=now)
+    (taken / ".ready.evicting" / "x").mkdir(parents=True)
+    future = _entry(tmp_path, "future", used_days_ago=-1000, now=now)
+    validate_cache.begin_build(future)
+    r = validate_cache.evict(tmp_path, now=now + 10 * DAY, force=True, age_days=7, limit_bytes=10 ** 9)
+    assert sorted(r["removed"]) == ["future", "read-only", "taken", "unreadable"]
+    assert not any(e.exists() for e in (read_only, taken, future, unreadable))
+    assert outside.stat().st_mode & 0o777 == 0o555
+    assert not (tmp_path / ".future.building").exists()
+
+
+def test_an_env_gone_since_the_listing_counts_as_removed(tmp_path: Path, monkeypatch) -> None:
+    """A rebuild that fails removes its env while eviction is still measuring. Counted as still there, it would cost
+    the next env in line its place."""
+    import shutil
+
+    now = time.time()
+    gone, kept, last = (_entry(tmp_path, name, used_days_ago=days, now=now)
+                        for name, days in (("gone", 5), ("kept", 4), ("last", 3)))
+    validate_cache.begin_build(gone)
+    size = sum(p.stat().st_size for p in kept.rglob("*") if p.is_file())
+    walk = os.walk
+
+    def walk_then_gone(path, *a, **k):   # how eviction measures an env; the last one listed is measured last
+        if path == last:
+            shutil.rmtree(gone)
+        return walk(path, *a, **k)
+
+    monkeypatch.setattr(validate_cache.os, "walk", walk_then_gone)
+    r = validate_cache.evict(tmp_path, now=now, force=True, age_days=30, limit_bytes=2 * size)
+    assert r["removed"] == ["gone"] and kept.exists() and last.exists()
+    assert not (tmp_path / ".gone.building").exists()
+
+
+def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path) -> None:
+    from auditor import validate_base_cache, validator
+
+    venv = tmp_path / "env"
+    (venv / "lib" / "python3.12" / "site-packages" / "six-1.0.dist-info").mkdir(parents=True)
+    python, cfg = venv / "bin" / "python", venv / "pyvenv.cfg"
+    cfg.write_text("version = 3.12.4\n")
+    assert validator.venv_python_version(python) == "3.12.4" and validate_base_cache.env_identity(python)
+
+    def refused() -> bool:
+        return validator.venv_python_version(python) == "" and validate_base_cache.env_identity(python) == ""
+
+    (tmp_path / "outside").write_text("version = 3.12.4\n")
+    cfg.unlink()
+    cfg.symlink_to(tmp_path / "outside")
+    assert refused()
+    cfg.unlink()
+    cfg.write_text("version = 3.12.4\n" + "#" * 70000)
+    assert refused()
+    cfg.write_bytes(b"version = 3.12.4\n\xff")
+    assert refused()
+    cfg.unlink()
+    cfg.mkdir()
+    before = len(os.listdir("/proc/self/fd"))
+    assert all(refused() for _ in range(20))
+    assert len(os.listdir("/proc/self/fd")) - before < 20   # each refusal closed its descriptor
+    cfg.rmdir()
+    os.mkfifo(cfg)   # last: a read that waits for a writer would hang here
+    assert refused()
+
+
+def test_mark_ready_leaves_no_partial_marker_or_temp_file_on_write_failure(tmp_path: Path, monkeypatch) -> None:
+    """When writing, fsyncing, or wrapping the descriptor fails, neither .ready nor the temp file is left behind."""
+    import pytest
+
+    entry = tmp_path / "proj-1"
+    entry.mkdir()
+    validate_cache.begin_build(entry)
+    real_fdopen = os.fdopen
+
+    class FailingWriter:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def write(self, _text: str) -> int:
+            self._fh.write("part")
+            self._fh.flush()
+            raise OSError("no space left on device")
+
+        def flush(self) -> None:
+            self._fh.flush()
+
+        def fileno(self) -> int:
+            return self._fh.fileno()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._fh.__exit__(*exc)
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", lambda fd, *a, **k: FailingWriter(real_fdopen(fd, *a, **k)))
+    with pytest.raises(OSError, match="no space left on device"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert not validate_cache.is_ready(entry)
+    assert (tmp_path / ".proj-1.building").exists()
+
+    def failing_fdopen(fd, *a, **k):
+        os.close(fd)
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", failing_fdopen)
+    with pytest.raises(OSError, match="fdopen failed"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert (tmp_path / ".proj-1.building").exists()
+
+    monkeypatch.setattr(validate_cache.os, "fdopen", real_fdopen)
+
+    def failing_fsync(_fd: int) -> None:
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(validate_cache.os, "fsync", failing_fsync)
+    with pytest.raises(OSError, match="fsync failed"):
+        validate_cache.mark_ready(entry, "key-123")
+    assert not os.path.lexists(entry / ".ready")
+    assert list(entry.iterdir()) == []
+    assert (tmp_path / ".proj-1.building").exists()
+
+    monkeypatch.undo()
+    outside = tmp_path / "outside"
+    outside.write_text("kept")
+    (entry / ".ready").symlink_to(outside)
+    fsynced: list[int] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(validate_cache.os, "fsync", lambda fd: (fsynced.append(fd), real_fsync(fd)))
+    validate_cache.mark_ready(entry, "key-123")
+    assert fsynced
+    assert outside.read_text() == "kept"
+    assert (entry / ".ready").is_file() and not (entry / ".ready").is_symlink()
+    assert (entry / ".ready").read_text(encoding="utf-8") == "key-123"
+    assert [p.name for p in entry.iterdir()] == [".ready"]
+    assert not (tmp_path / ".proj-1.building").exists()
+    assert validate_cache.is_ready(entry)
+
+
+def test_a_non_utf8_pyvenv_cfg_is_an_oserror(tmp_path: Path) -> None:
+    """A malformed pyvenv.cfg is unreadable config, reported as OSError like a link or an oversized file.
+    UnicodeDecodeError is a ValueError, so it would escape a caller that only catches OSError."""
+    venv = tmp_path / "env"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_bytes(b"version = 3.12.4\n\xff")
+    with pytest.raises(OSError, match="not valid UTF-8"):
+        validate_cache.read_venv_config(venv)

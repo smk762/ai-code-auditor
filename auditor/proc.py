@@ -7,16 +7,22 @@ re-raising ``TimeoutExpired``, so callers keep their existing ``except`` clauses
 the group is killed too, so nothing the child left behind outlives the call."""
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import signal
 import subprocess
+import sys
 from typing import Any
 
 from auditor import tripwire
 
-# How long output is still collected after the group was killed. A daemon that left the group
-# (setsid, a double fork) keeps the pipes open, and reading them to EOF would wait on it forever.
-_DRAIN_TIMEOUT_S = 5.0
+logger = logging.getLogger(__name__)
+
+# How long output is still collected after the group was killed, and then how long the child is waited for. A
+# daemon that left the group (setsid, a double fork) keeps the pipes open, and reading them to EOF would wait on it
+# forever; so would reaping a child the kill didn't end (one running as another user).
+DRAIN_TIMEOUT_S = 5.0
 
 
 def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | None = None, check: bool = False,
@@ -29,19 +35,13 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
         text_mode = any(kwargs.get(k) for k in ("text", "universal_newlines", "encoding", "errors"))
         if isinstance(input, str) and not text_mode:
             input = input.encode()  # a binary stdin pipe takes bytes; failing in communicate() is after the spawn
-    with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
+    # No ``with``: Popen's own exit waits on the child with no timeout. ``release`` is that exit, bounded.
+    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    try:
         try:
             out, err = proc.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_group(proc)
-            try:
-                out, err = proc.communicate(timeout=_DRAIN_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                out = err = None  # what was read so far is dropped: the pipes are closed unread
-                for pipe in (proc.stdout, proc.stderr):
-                    if pipe is not None:
-                        pipe.close()
-                proc.wait()
+            out, err = stop(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=tripwire.screen(out),
                                             stderr=tripwire.screen(err)) from None
         except BaseException:
@@ -50,6 +50,8 @@ def run(cmd: list[str], *, input: str | bytes | None = None, timeout: float | No
         # A clean exit can still leave descendants in the group (a test's server, a build backend that
         # detached its output): they would hold ports and temp dirs into the next run.
         kill_group(proc)
+    finally:
+        release(proc)
     # under validate_patch: a decoy or host secret in the output is recorded and blanked (auditor/tripwire.py)
     result = subprocess.CompletedProcess(cmd, proc.returncode, tripwire.screen(out), tripwire.screen(err))
     if check:
@@ -62,6 +64,51 @@ def kill_group(proc: subprocess.Popen) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, ProcessLookupError):
         pass
+
+
+def stop(proc: subprocess.Popen) -> tuple[Any, Any]:
+    """Kill *proc*'s group and give what it wrote, waiting at most ``DRAIN_TIMEOUT_S`` for it: the way to end a
+    child that ran out of time. ``(None, None)`` when something outside the group still holds the pipes: what was
+    read so far is dropped. The caller still calls :func:`release`."""
+    kill_group(proc)
+    try:
+        return proc.communicate(timeout=DRAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None, None
+
+
+def release(proc: subprocess.Popen) -> None:
+    """Close *proc*'s pipes and reap it, as leaving ``with Popen(...)`` does, but waiting at most
+    ``DRAIN_TIMEOUT_S``. A child that is still running then (never killed, or a kill that didn't land) is left
+    behind and logged, never waited for."""
+    for pipe in (proc.stdout, proc.stderr, proc.stdin):
+        if pipe is not None:
+            with contextlib.suppress(OSError):  # stdin's flush to a child that is gone
+                pipe.close()
+    try:
+        proc.wait(timeout=DRAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        logger.warning("child %s is still running %ss after its pipes were closed: left unreaped", proc.pid,
+                       DRAIN_TIMEOUT_S)
+
+
+_PR_SET_PDEATHSIG = 1  # prctl(2)
+
+
+def end_with_parent(parent_pid: int) -> None:
+    """Called from the main thread of a child in its own process group: have the kernel interrupt it (SIGINT) when *parent_pid*, the
+    process that started it, ends in any way, a SIGKILL included. The parent's thread that started it must live as
+    long as the wait on it does: the kernel watches that thread. Linux only; elsewhere this does nothing."""
+    if sys.platform != "linux":
+        return
+    import ctypes
+
+    # a parent started in the background (``nohup ... &``) hands down an ignored SIGINT
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    if ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGINT, 0, 0, 0) != 0:
+        logger.warning("not tied to process %s: %s", parent_pid, os.strerror(ctypes.get_errno()))
+    if os.getppid() != parent_pid:  # it ended before the call above
+        raise KeyboardInterrupt(f"process {parent_pid}, which started this one, has ended")
 
 
 # What a child running code under audit may see of the host env. Everything else (API keys, the

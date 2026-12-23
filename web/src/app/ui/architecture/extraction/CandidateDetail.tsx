@@ -1,7 +1,8 @@
 "use client";
 import { type FormEvent, useId, useState } from "react";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
-import { Badge, StaleNote, Waiting } from "@/components/ui";
+import { Meter } from "@/components/marks";
+import { Badge, InfoTip, StaleNote, Waiting } from "@/components/ui";
 import { get, type Json, send, useApi } from "@/lib/api";
 import { int, plural, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
@@ -15,6 +16,13 @@ type Given = { status: "approved" | "dismissed"; units: string[]; target_repo: s
 export const riskNote = (c: Pick<Candidate, "copy_risk" | "score">) => (c.copy_risk
   ? `${int(c.copy_risk.copies)} non-test ${c.copy_risk.copies === 1 ? "copy" : "copies"} · churn ${c.copy_risk.churn.toFixed(2)} · ${plural(c.copy_risk.agent_prs, "agent PR")} touched them in 90 days · similarity ${c.score?.toFixed(2) ?? "—"}`
   : "similarity score; copy risk comes with the next ecosystem run");
+
+/** The three served parts of a copy risk, in words. How they are weighed into the score is the server's. */
+export const riskParts = (r: NonNullable<Candidate["copy_risk"]>) =>
+  `${int(r.copies)} ${r.copies === 1 ? "copy" : "copies"} · churn ${r.churn.toFixed(2)} · ${plural(r.agent_prs, "agent PR")}`;
+
+/** A small count as one square each, so three copies look like three. Past a dozen it is the number alone. */
+const Pips = ({ n }: { n: number }) => (n > 0 && n <= 12 ? <span className="arch-pips" aria-hidden="true">{Array.from({ length: n }, (_, i) => <i key={i} />)}</span> : null);
 
 const STATE = { left: "still there", gone: "gone", unknown: "could not be read" };
 
@@ -73,7 +81,7 @@ export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged
           <dl className="facts">
             {d.target_repo && <><dt>Shared code goes in</dt><dd className="mono">{d.target_module || d.target_repo}</dd></>}
             {d.note && <><dt>Note</dt><dd>{d.note}</dd></>}
-            {c.pack && <><dt>Work</dt><dd><PackLink pack={c.pack} />{c.left !== null && <> · <b>{int(c.left)}</b> of {int(c.copies)} copies left</>}</dd></>}
+            {c.pack && <><dt>Work</dt><dd><PackLink pack={c.pack} />{c.left !== null && <> · <Meter value={c.copies - c.left} of={c.copies} tone={c.left ? undefined : "ok"} label={`${int(c.copies - c.left)} of ${int(c.copies)} copies replaced`} /> <b>{int(c.left)}</b> of {int(c.copies)} copies left</>}</dd></>}
           </dl>
           <div className="row">
             {d.status === "approved" ? (
@@ -102,8 +110,25 @@ export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged
       <section className="card">
         <h2>Why it was proposed</h2>
         <dl className="facts">
-          <dt>{c.copy_risk ? "Copy risk" : "Similarity"}</dt>
-          <dd><b>{(c.copy_risk?.score ?? c.score)?.toFixed(2) ?? "—"}</b> <span className="muted">{riskNote(c)}</span></dd>
+          {c.copy_risk ? (
+            <>
+              <dt>Copy risk<InfoTip term="copy_risk" /></dt>
+              <dd><span className="arch-risk"><b>{c.copy_risk.score.toFixed(2)}</b><Meter value={c.copy_risk.score} of={1} label={`Copy risk ${c.copy_risk.score.toFixed(2)} of 1`} /></span></dd>
+              <dt>Copies outside tests<InfoTip label="About copies outside tests">Copies in code an agent would find and imitate. Copies in tests, scripts and demos are not counted.</InfoTip></dt>
+              <dd><Pips n={c.copy_risk.copies} />{int(c.copy_risk.copies)}</dd>
+              <dt>Churn<InfoTip label="About churn">How much the files holding the copies changed lately, as the ecosystem run scored it. Code that changes often is edited, and copied, more.</InfoTip></dt>
+              <dd>{c.copy_risk.churn.toFixed(2)}</dd>
+              <dt>Agent PRs<InfoTip label="About agent PRs">Agent pull requests that changed a file holding a copy lately: agents are working right there.</InfoTip></dt>
+              <dd><Pips n={c.copy_risk.agent_prs} />{int(c.copy_risk.agent_prs)}</dd>
+              <dt>Similarity<InfoTip label="About similarity">How alike the copies are, as the run scored them. They are similar, not identical: read them all before approving.</InfoTip></dt>
+              <dd>{c.score?.toFixed(2) ?? "—"}</dd>
+            </>
+          ) : (
+            <>
+              <dt>Similarity</dt>
+              <dd><b>{c.score?.toFixed(2) ?? "—"}</b> <span className="muted">{riskNote(c)}</span></dd>
+            </>
+          )}
           <dt>Repos</dt><dd>{c.repos.map((r, i) => <span key={r}>{i > 0 && ", "}<RepoLink name={r} /></span>)}</dd>
           {c.rationale.length > 0 && <><dt>Seen</dt><dd><ul className="notes">{c.rationale.map((t) => <li key={t}>{t}</li>)}</ul></dd></>}
           {c.risks.length > 0 && <><dt>Risks</dt><dd><ul className="notes">{c.risks.map((t) => <li key={t}>{t}</li>)}</ul></dd></>}

@@ -1,6 +1,8 @@
 """ai-audit revalidate: finding a merged fix's patch and base, and which packs it re-checks."""
 from __future__ import annotations
 
+import json
+import locale
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -102,6 +104,72 @@ def test_run_picks_waived_and_unverified_packs_and_reports_each(tmp_path) -> Non
     assert body["pack_id"] == "pack-a" and body["revalidate"] and body["base_ref"] == base
     assert (out / rv.REPORT_NAME).exists()
     assert rv.run(out, post=post, git_dirs={"r": repo / ".git"}, dry_run=True)["counts"] == {"unchanged": 1, "no_pr": 1}
+
+
+def _tree(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {str(p.relative_to(root)): (p.stat().st_mtime_ns, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+
+
+def test_run_with_ids_rechecks_only_those_and_names_the_ones_it_cannot(tmp_path) -> None:
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    _pack(out, "pack-b", "resolved", "waiver")
+    _pack(out, "pack-c", "resolved", "repro")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [{**pr, "pack_ids": ["pack-a", "pack-b", "pack-c"]}]}))
+    sent = []
+
+    def post(body):
+        sent.append(body["pack_id"])
+        return {"passed": True, "tool": "pytest", "pack": {"updated": True, "evidence": "repro"}}
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}}
+    rep = rv.run(out, ids=["pack-b", "pack-c", "pack-typo"], **kw)
+    assert sent == ["pack-b"] and rep["not_candidates"] == ["pack-c", "pack-typo"]
+    assert rv.run(out, repo="other", ids=["pack-a"], **kw)["not_candidates"] == ["pack-a"] and sent == ["pack-b"]
+    assert rv.run(out, **kw)["not_candidates"] == [] and sorted(sent[1:]) == ["pack-a", "pack-b"]
+
+
+def test_the_command_passes_its_packs_and_says_which_it_did_not_recheck(tmp_path, monkeypatch, capsys) -> None:
+    import cli
+
+    got = {}
+    monkeypatch.setattr(rv, "run", lambda out, **kw: got.update(kw) or {
+        "candidates": 0, "counts": {}, "outcomes": [], "not_candidates": ["pack-x"]})
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate", "--pack", "pack-x", "--pack", "pack-y"]))
+    assert got["ids"] == ["pack-x", "pack-y"] and "pack-x" in capsys.readouterr().out
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate"]))
+    assert got["ids"] is None  # no --pack: every candidate, as before
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_dry_run_writes_nothing_and_fetches_nothing(tmp_path, monkeypatch, cached) -> None:
+    """It used to fetch into the cache repository, and with --refresh-prs replace the saved PR list."""
+    from auditor import trust_metrics as tm, validate_base
+
+    origin, pr, base = _repo(tmp_path)
+    mirror = tmp_path / "mirrors" / "r"
+    mirror.parent.mkdir()
+    _git(tmp_path, "clone", "-q", str(origin), str(mirror))
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [pr]}))
+    monkeypatch.setattr(rv, "mirror_paths", lambda p=None: {"r": mirror})
+    asked = []
+    monkeypatch.setattr(tm, "suite_repos", lambda p=None: {"r"})
+    monkeypatch.setattr(tm, "fetch_agent_prs", lambda *a, **k: asked.append(a) or [])
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("AI_AUDIT_VALIDATE_GIT_DIR", raising=False)
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH_TTL_S", "0")
+    if cached:
+        assert validate_base.resolve_base(mirror, output_dir=out).source == "fetched"
+    before = _tree(tmp_path)
+
+    rep = rv.run(out, dry_run=True, refresh_prs=True)
+    assert _tree(tmp_path) == before and asked == []
+    [o] = rep["outcomes"]  # found from the saved PR list and the git objects already here
+    assert (o["result"], o["base"], o["files"]) == ("unchanged", base, ["app/calc.py", "tests/test_calc.py"])
 
 
 def test_a_pr_without_pack_ids_matches_by_file_when_it_merged_after_the_work_began(tmp_path) -> None:
@@ -268,3 +336,186 @@ def test_api_poster_caps_the_validate_patch_response(monkeypatch) -> None:
     with pytest.raises(ValueError, match="exceeded"):
         validate_client.api_poster("http://api.test", timeout_s=1, busy_wait_s=0)({})
     assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_fix_patch_rejects_rebased_chain_whose_code_differs_despite_an_empty_commit(tmp_path) -> None:
+    """pack-ai-code-auditor-0e6c638866: one empty commit must not drop patch-id comparison on the other commits."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a * b\n"}, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+
+def test_a_hung_patch_id_is_unidentifiable_and_does_not_abort(tmp_path, monkeypatch) -> None:
+    """A git patch-id that exceeds its timeout must mark that commit unidentifiable, not abort the pass.
+
+    Nightly revalidate reaches ``_patch_id`` from ``revalidate_one`` while matching a rebase merge.
+    ``subprocess.run(..., timeout=120)`` raises ``TimeoutExpired``; that used to propagate out of the
+    pass. The empty string is the same sentinel as an empty or binary diff, so message fallback still runs.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+
+    real = subprocess.run
+    hung: list[list[str]] = []
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and "patch-id" in cmd:
+            hung.append(list(cmd))
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 120))
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rv.subprocess, "run", run)
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver")
+    o = rv.revalidate_one(c, [("named", pr)], repo / ".git",
+                          lambda body: {"passed": True, "tool": "pytest", "pack": {}}, dry_run=True)
+    assert hung and o.result == "unchanged" and o.files == ["app/calc.py"]
+
+
+def test_fix_patch_distinguishes_binary_commits_even_with_the_same_message(tmp_path) -> None:
+    """pack-ai-code-auditor-46169d5753: binary-only commits produce distinct content patch-ids."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    (repo / "assets").mkdir()
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\x03")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-qb", "pr")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xff")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-q", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xee")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset")
+    d2 = _git(repo, "rev-parse", "HEAD")
+
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+    # Identical binary replay still matches even if its commit message changed
+    _git(repo, "reset", "--hard", "-q", base)
+    e1_base = base
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "assets/logo.bin").write_bytes(b"\x00\x01\x02\xff")
+    _git(repo, "add", "assets/logo.bin")
+    _git(repo, "commit", "-qm", "update asset [rebased]")
+    e2 = _git(repo, "rev-parse", "HEAD")
+    got_base, patch, files = rv.fix_patch(repo / ".git", {**pr, "merge_sha": e2}, "app/calc.py")
+    assert got_base == e1_base and files == ["app/calc.py"] and "+    return a + b" in patch
+
+
+def test_fix_patch_refuses_to_match_on_mode_change_or_git_diff_failure(tmp_path, monkeypatch) -> None:
+    """pack-ai-code-auditor-46169d5753: unidentifiable diffs (mode change, git failure) return None and never match."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n", "app/other.py": "X = 1\n"}, "init")
+
+    _git(repo, "checkout", "-qb", "pr")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "app/calc.py").chmod(0o755)
+    _git(repo, "add", "app/calc.py")
+    _git(repo, "commit", "-qm", "chmod")
+    c2 = _git(repo, "rev-parse", "HEAD")
+
+    _git(repo, "checkout", "-fq", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    (repo / "app/other.py").chmod(0o755)
+    _git(repo, "add", "app/other.py")
+    _git(repo, "commit", "-qm", "chmod")
+    d2 = _git(repo, "rev-parse", "HEAD")
+
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+    # Also verify a diff-tree failure returns None and refuses to match by commit message
+    _git(repo, "checkout", "-qb", "pr2", "pr~2")
+    p1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    p2 = _commit(repo, {"app/other.py": "X = 2\n"}, "other")
+    _git(repo, "checkout", "-qb", "dev2", "pr~2")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    q2 = _commit(repo, {"app/other.py": "X = 999\n"}, "other")
+
+    real_git = rv._git
+
+    def failing_diff_tree(git_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args and args[0] == "diff-tree" and "-p" in args:
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: bad object")
+        return real_git(git_dir, *args)
+
+    monkeypatch.setattr(rv, "_git", failing_diff_tree)
+    pr2 = {"merge_sha": q2, "commit_shas": [p1, p2], "number": 8, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr2, "app/calc.py") == ("", "", [])
+
+
+def _commit_bytes(repo: Path, name: str, body: bytes, msg: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-qm", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_non_ascii_diff_keeps_a_real_patch_id(tmp_path) -> None:
+    """pack-ai-code-auditor-74a24d2b67: non-ASCII diffs must not be decoded with the C/ASCII locale codec.
+
+    Nightly revalidate reaches patch-id from ``revalidate_one`` while matching a rebase merge.
+    ``diff-tree`` and ``patch-id`` ran with ``text=True`` and no encoding, so Python used the process
+    locale. Under the C locale that is ASCII: a patch with non-ASCII bytes (or any byte the locale
+    codec rejects) raised ``UnicodeDecodeError``, or was swallowed as ``""`` — the empty-commit
+    sentinel — so two different commits with the same message looked identical.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    left = "def add(a, b):\n    return a + b  # café\n".encode() + b"\xff\n"
+    right = "def add(a, b):\n    return a * b  # café\n".encode() + b"\xfe\n"
+
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit_bytes(repo, "app/calc.py", left, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit_bytes(repo, "app/calc.py", right, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+
+    saved = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, "C")
+        c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver")
+        o = rv.revalidate_one(c, [("named", pr)], repo / ".git",
+                              lambda body: {"passed": True, "tool": "pytest", "pack": {}}, dry_run=True)
+        # Different non-ASCII bodies, same message: a collapsed "" id would match via the message
+        # fallback and dry-run as unchanged. Undecodable input must not do that, nor abort the pass.
+        assert o.result == "no_patch"
+    finally:
+        locale.setlocale(locale.LC_ALL, saved)

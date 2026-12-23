@@ -1,7 +1,4 @@
 .agents-page .table-wrap th { vertical-align: bottom; }
-.agents-page .usage td:first-child { min-width: 180px; overflow-wrap: anywhere; }
-.agents-page tr.machine td { color: var(--text-muted); border-bottom-style: dashed; }
-.agents-page tr.machine td:first-child { padding-left: 22px; }
 .agents-page .nowrap { white-space: nowrap; }
 .agents-page .form { display: grid; gap: 8px; margin-bottom: 10px; }
 .agents-page .form label { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; color: var(--text-secondary); }
@@ -15,5 +12,26 @@
 .agents-page .new-token { border-color: var(--warn); margin-bottom: 12px; }
 .agents-page .flash { margin: 0 0 8px; font-size: 13px; }
 .agents-page .flash:empty { margin: 0; }
-dialog.ui-auth.confirm { width: min(560px, calc(100vw - 32px)); }
-dialog.ui-auth.confirm code { display: block; font-size: 11px; padding: 8px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
+dialog.agents-confirm { width: min(560px, calc(100vw - 32px)); }
+dialog.agents-confirm code { display: block; font-size: 11px; padding: 8px; background: var(--surface-2); border-radius: 6px; overflow-wrap: anywhere; }
+/* activity: one panel per agent, stepped bars on one scale */
+.agents-page .steps-key { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 0 12px; padding: 0; font-size: 12px; color: var(--text-secondary); }
+.agents-page .steps-key li { display: inline-flex; align-items: center; }
+.agents-page .steps-key li + li::before { content: "→"; margin: 0 6px 0 2px; color: var(--text-muted); }
+.agents-page .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 18px 28px; }
+.agents-page .agent h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.agents-page .steps-bars { display: grid; gap: 2px; }
+.agents-page .step { display: grid; grid-template-columns: 112px minmax(0, 1fr) 44px; gap: 8px; align-items: center; font-size: 12px; }
+.agents-page .step .name { color: var(--text-secondary); white-space: nowrap; }
+.agents-page .step .bar { height: 14px; display: flex; }
+.agents-page .step .bar i { border-radius: 0 4px 4px 0; min-width: 2px; }
+.agents-page .step .n { text-align: right; font-variant-numeric: tabular-nums; }
+.agents-page .aside { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+.agents-page .machines { margin-top: 6px; font-size: 12px; }
+.agents-page .machines summary { cursor: pointer; color: var(--link); width: fit-content; }
+.agents-page .machines table { font-size: 12px; }
+.agents-page .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 10px; font-size: 13px; }
+.agents-page .writes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px 28px; margin-bottom: 14px; }
+.agents-page .writes h3, .agents-page h3.refused { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+/* The write requests sit in their own wrapper, which the grid-after-grid gap does not reach. */
+.agents-page .grid + .agents-writes { margin-top: 12px; }

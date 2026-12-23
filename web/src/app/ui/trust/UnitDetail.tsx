@@ -1,14 +1,35 @@
 "use client";
 import { ExtLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
+import { Bars } from "@/components/marks";
 import { StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
+import { neutral } from "@/lib/palette";
 import { pct1, prName, sha } from "./fmt";
-import { Bar, BoundsBar, Code, Codes, Expires, On, PrLink, RankBadges, Table, Tag } from "./parts";
+import { Bar, BoundsBar, Code, Codes, Expires, On, PrLink, RankBadges, Tag } from "./parts";
 
 type Ranks = Json<"/audit/trust/ranks.json">;
 type Unit = Ranks["units"][number];
 const KIND: Record<string, string> = { revert: "reverted", harm_label: "fix-forward labelled harmful" };
+
+const prOf = (x: Unit["recent"][number]) => (x.url ? prName(x.url) : `${x.repo}#${x.pr ?? "?"}`);
+const RECENT: Column<Unit["recent"][number]>[] = [
+  { key: "at", label: "When", render: (x) => <On iso={x.at} /> },
+  { key: "pr", label: "PR", value: prOf, render: (x) => <ExtLink href={x.url}>{prOf(x)}</ExtLink> },
+  { key: "outcome", label: "Outcome", render: (x) => x.outcome },
+  { key: "who", label: "Who", render: (x) => x.who },
+  { key: "codes", label: "Why not", value: (x) => x.codes.map((k) => `${k.code}: ${k.text}`).join("\n"), render: (x) => (x.codes.length ? <Codes codes={x.codes} /> : "—") },
+];
+const COST: Column<Unit["cost"]["rows"][number]>[] = [
+  { key: "action_type", label: "Work", render: (x) => <>{x.action_type}{x.is_estimate && <>{" "}<Tag title="interactive work is priced at the mean pack-loop session of the same model and tier: an order of magnitude, not a bill">estimated</Tag></>}</> },
+  { key: "model", label: "Model", render: (x) => <Code>{x.model ?? "—"}</Code> },
+  { key: "n", label: "n", num: true, render: (x) => int(x.n) },
+  { key: "resolved", label: "Resolved", num: true, render: (x) => int(x.resolved) },
+  { key: "usd_per_success", label: "$ per success", num: true, value: (x) => (x.is_estimate ? x.estimate_per_success : x.usd_per_success),
+    render: (x) => (!x.is_estimate ? money(x.usd_per_success) : x.estimate_per_success == null ? "—" : `~${money(x.estimate_per_success)}`) },
+  { key: "tokens_per_success", label: "Tokens per success", num: true, render: (x) => (x.tokens_per_success == null ? "—" : int(x.tokens_per_success)) },
+];
 
 /** "claude-code:opus/LOW" → its agent and tier. The tier is what follows the last slash. */
 export function splitUnit(unit: string) {
@@ -59,7 +80,8 @@ function LastHarm({ of: h }: { of: Unit["last_harm"] }) {
   );
 }
 
-const counts = (of: Record<string, number>) => Object.entries(of).map(([k, n]) => `${k} ${int(n)}`).join(" · ");
+const ranked = (of: Record<string, number>) => Object.entries(of).sort((a, b) => b[1] - a[1])
+  .map(([k, n]) => ({ key: k, label: k, value: n, token: neutral(), amount: int(n) }));
 
 export function UnitDetail({ unit }: { unit: string }) {
   const { agent, tier } = splitUnit(unit);
@@ -80,23 +102,22 @@ export function UnitDetail({ unit }: { unit: string }) {
       <ul>{c.unlocks.lines.map((l) => <li key={l}>{l}</li>)}</ul>
       <h3>Recent merges and refusals</h3>
       {!c.recent.length ? <p className="muted">No merge-route answer or merge outside the route for this unit yet.</p> : (
-        <Table heads={["When", "PR", "Outcome", "Who", "Why not"]} rows={c.recent} empty="" cells={(x) => [
-          <On key="" iso={x.at} />, <ExtLink key="" href={x.url}>{x.url ? prName(x.url) : `${x.repo}#${x.pr ?? "?"}`}</ExtLink>,
-          x.outcome, x.who, x.codes.length ? <Codes key="" codes={x.codes} /> : "—"]} />
+        <DataTable label="Merges and refusals" columns={RECENT} rows={c.recent} empty="" />
       )}
       <h3>Cost <Tag>{c.cost.note}</Tag></h3>
       {!c.cost.rows.length ? <p className="muted">{data.cost.missing || "No priced work for this agent in this tier in the cost window."}</p> : (
-        <Table heads={["Work", "Model", { num: "n" }, { num: "Resolved" }, { num: "$ per success" }, { num: "Tokens per success" }]} rows={c.cost.rows} empty=""
-          cells={(x) => [
-            <>{x.action_type}{x.is_estimate && <>{" "}<Tag title="interactive work is priced at the mean pack-loop session of the same model and tier: an order of magnitude, not a bill">estimated</Tag></>}</>,
-            <Code key="">{x.model ?? "—"}</Code>, int(x.n), int(x.resolved),
-            !x.is_estimate ? money(x.usd_per_success) : x.estimate_per_success == null ? "—" : `~${money(x.estimate_per_success)}`,
-            x.tokens_per_success == null ? "—" : int(x.tokens_per_success)]} />
+        <DataTable label="Cost per success" columns={COST} rows={c.cost.rows} empty="" />
       )}
       <h3>Before records (doesn&apos;t count)</h3>
       <p>{c.prior ? <><Tag>prior: never added in</Tag> {c.prior.text}</> : <span className="muted">none</span>}</p>
       {!!Object.keys(c.by_repo).length && (
-        <p className="hint">Shown, never gated on: repos {counts(c.by_repo)}{!!Object.keys(c.by_class).length && `; classes ${counts(c.by_class)}`}.</p>
+        <>
+          <h3>Where the work was (shown, never gated on)</h3>
+          <div className="split even" id="unit-where">
+            <div><div className="muted">By repo</div><Bars rows={ranked(c.by_repo)} /></div>
+            {!!Object.keys(c.by_class).length && <div><div className="muted">By finding class</div><Bars rows={ranked(c.by_class)} /></div>}
+          </div>
+        </>
       )}
     </div>
   );

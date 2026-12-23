@@ -1,11 +1,12 @@
 "use client";
 import { type FormEvent, useState } from "react";
 import { CopyLine } from "@/components/Handoff";
+import { type Column, DataTable } from "@/components/DataTable";
 import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { ago, plural } from "@/lib/format";
 import { agentLine, personLine, sha } from "../../fmt";
-import { Code, Codes, Expires, List, On, Source, Table } from "../../parts";
+import { Code, Codes, Expires, List, On, Source } from "../../parts";
 import { useSection } from "../../sections";
 import { CommonInputs, LineForm, RevokeDialog, Said, useGrantForm, useWrite, type Write } from "../grants";
 
@@ -20,6 +21,13 @@ const LIMITS = { max_days: 30, min_reason: 20 };
 
 const Levels = ({ of, value, onChange }: { of: readonly Level[]; value: Level; onChange: (l: Level) => void }) =>
   <select name="level" value={value} onChange={(e) => onChange(e.target.value as Level)}>{of.map((l) => <option key={l}>{l}</option>)}</select>;
+
+const conditionColumns: Column<Policy["tag_route"]["conditions"][number]>[] = [
+  { key: "code", label: "Refusal code", term: "refusal_code", render: (r) => <Code>{r.code}</Code> },
+  { key: "levels", label: "Level", value: (r) => r.levels.join(", "), render: (r) => <List of={r.levels} /> },
+  { key: "rule", label: "Must hold" },
+  { key: "source", label: "Source", render: (r) => <Source>{r.source}</Source> },
+];
 
 function GrantForm({ levels, limits, write, reload }: { levels: readonly Level[]; limits: typeof LIMITS; write: Write; reload: () => void }) {
   const f = useGrantForm({ repo: "", level: levels[0] ?? "nightly", days: "7", reason: "", by: "" });
@@ -72,6 +80,22 @@ function WhyNot({ of: x }: { of: Answer }) {
   );
 }
 
+/** A level's place among `order`, lowest first: what a level column sorts by. */
+const place = (order: readonly string[], level: string) => order.indexOf(level);
+const whyText = (x: Answer) => [
+  ...(x.would_tag ? [] : [...x.codes.map((k) => `${k.code}: ${k.text}`), ...x.reasons]),
+  ...Object.entries(x.not_checked).map(([k, why]) => `Not checked, ${k}: ${why}`), x.harm?.note ?? "",
+].filter(Boolean).join("\n");
+
+const answerColumns = (order: readonly string[], granted: readonly string[]): Column<Answer>[] => [
+  { key: "level", label: "Level", term: "tag_level", sort: (x) => place(order, x.level),
+    value: (x) => (granted.includes(x.level) ? x.level : `${x.level} not granted`),
+    render: (x) => <><Code>{x.level}</Code>{!granted.includes(x.level) && <span className="muted"> not granted</span>}</> },
+  { key: "would_tag", label: "Would tag", term: "route_would", value: (x) => (x.would_tag ? `${x.tag} on ${sha(x.sha)}` : "no"), sort: (x) => x.would_tag,
+    render: (x) => (x.would_tag ? <><Code>{x.tag}</Code> on <Code>{sha(x.sha)}</Code></> : <span className="muted">no</span>) },
+  { key: "why", label: "Or why not", value: whyText, render: (x) => <WhyNot of={x} /> },
+];
+
 /** Asked only when a repo has a grant. It reads GitHub, so it comes seconds after the rest. */
 function NextTag({ asked }: { asked: boolean }) {
   const { data, error } = useApi("/audit/trust/tagging.json", undefined, { skip: !asked });
@@ -83,10 +107,7 @@ function NextTag({ asked }: { asked: boolean }) {
       {data.repos.map((r) => (
         <div key={r.repo}>
           <h3>{r.repo}</h3>
-          <Table heads={["Level", "Would tag", "Or why not"]} rows={r.levels} keyOf={(x) => x.level} empty="no level" cells={(x) => [
-            <><Code>{x.level}</Code>{!r.granted.includes(x.level) && <span className="muted"> not granted</span>}</>,
-            x.would_tag ? <><Code>{x.tag}</Code> on <Code>{sha(x.sha)}</Code></> : <span className="muted">no</span>,
-            <WhyNot key="" of={x} />]} />
+          <DataTable label={`${r.repo} levels`} columns={answerColumns(r.levels.map((x) => x.level), r.granted)} rows={r.levels} keyOf={(x) => x.level} empty="no level" />
         </div>
       ))}
       <p className="hint">Read {ago(data.generated_at)}{data.cached && " (kept a few minutes)"}. Only the act checks: <List of={Object.keys(data.not_checked)} />.</p>
@@ -106,23 +127,36 @@ function Nightly({ of: n }: { of: State["nightly"] }) {
   );
 }
 
+const tagColumns: Column<State["recent"][number]>[] = [
+  { key: "at", label: "When", render: (r) => <On iso={r.at} /> },
+  { key: "repo", label: "Repo" },
+  { key: "tag", label: "Tag", value: (r) => `${r.tag} ${r.level}`, render: (r) => <><Code>{r.tag}</Code> <span className="muted">{r.level}</span></> },
+  { key: "sha", label: "Commit", render: (r) => <Code>{sha(r.sha)}</Code> },
+  { key: "caller", label: "Asked by", value: (r) => [r.caller, r.grant].filter(Boolean).join(" "),
+    render: (r) => <>{r.caller || "—"}{r.grant && <div className="muted mono">{r.grant}</div>}</> },
+];
+
 function LastTags({ of: t, error }: { of: State; error: string }) {
   return (
     <Card title="Last tags the server made">
       <StaleNote error={error} />
-      <Table id="tag-recent" heads={["When", "Repo", "Tag", "Commit", "Asked by"]} rows={t.recent} keyOf={(r) => `${r.repo}/${r.tag}`} empty="The server hasn't made a tag yet."
-        cells={(r) => [<On key="" iso={r.at} />, r.repo, <><Code>{r.tag}</Code> <span className="muted">{r.level}</span></>, <Code key="">{sha(r.sha)}</Code>,
-          <>{r.caller || "—"}{r.grant && <div className="muted mono">{r.grant}</div>}</>]} />
+      <DataTable id="tag-recent" label="Tags made" columns={tagColumns} rows={t.recent} keyOf={(r) => `${r.repo}/${r.tag}`} empty="The server hasn't made a tag yet." />
       <p id="tag-nightly"><Nightly of={t.nightly} /></p>
     </Card>
   );
 }
 
+const levelColumns = (order: readonly string[]): Column<State["levels"][number]>[] => [
+  { key: "level", label: "Level", term: "tag_level", value: (l) => [l.level, ...l.includes].join(" "), sort: (l) => place(order, l.level),
+    render: (l) => <><Code>{l.level}</Code>{!!l.includes.length && <div className="muted">includes <List of={l.includes} /></div>}</> },
+  { key: "tags", label: "Tags" },
+  { key: "requires", label: "Requires, at the moment of the tag", value: (l) => l.requires.map((k) => `${k.code}: ${k.text}`).join("\n"), render: (l) => <Codes codes={l.requires} /> },
+];
+
 function LevelsCard({ of: t }: { of: State }) {
   return (
     <Card title="Levels and what each requires" hint={<>A grant for a level includes the levels below it. The same answer without the page: <Code>ai-audit trust status</Code>; per level, <Code>GET /audit/autonomy/tag/decide?repo=&amp;level=</Code>.</>}>
-      <Table id="tag-levels" heads={["Level", "Tags", "Requires, at the moment of the tag"]} rows={t.levels} keyOf={(l) => l.level} empty="none"
-        cells={(l) => [<><Code>{l.level}</Code>{!!l.includes.length && <div className="muted">includes <List of={l.includes} /></div>}</>, l.tags, <Codes key="" codes={l.requires} />]} />
+      <DataTable id="tag-levels" label="Tag levels" columns={levelColumns(t.levels.map((l) => l.level))} rows={t.levels} keyOf={(l) => l.level} />
       <h3>Every level also needs</h3>
       <Codes codes={t.every_level} />
     </Card>
@@ -148,11 +182,24 @@ export function TagGrantsPage() {
   );
   const made = s ? <><LastTags of={s} error={state.error} /><LevelsCard of={s} /></> : <Card title="Last tags the server made"><Waiting error={state.error} /></Card>;
   const limits = decided.data ?? LIMITS;
+  const decide = (id: string) => decided.data?.grants.find((g) => g.id === id)?.decide;
   const would = (id: string) => {
-    const d = decided.data?.grants.find((g) => g.id === id)?.decide;
+    const d = decide(id);
     if (d) return <>{d.would_tag ? "tag" : <span className="muted">not tag</span>}<div className="muted">{d.text}</div>{decided.error && <div className="err">Could not ask again: {decided.error}</div>}</>;
     return <span className={decided.error ? "err" : "muted"}>{decided.error ? `Could not ask: ${decided.error}` : "asking GitHub…"}</span>;
   };
+  const levels = p?.tag_grants.levels ?? [];
+  const grantColumns: Column<Policy["tag_grants"]["live"][number]>[] = [
+    { key: "repo", label: "Repo", value: (r) => `${r.repo} ${r.id}`, render: (r) => <><Code>{r.repo}</Code><div className="muted mono">{r.id}</div></> },
+    { key: "level", label: "Up to", term: "tag_level", sort: (r) => place(levels, r.level), render: (r) => <Code>{r.level}</Code> },
+    { key: "reason", label: "Reason", render: (r) => <div className="long">{r.reason}</div> },
+    { key: "by", label: "By" },
+    { key: "expires", label: "Expires", render: (r) => <span className="nowrap"><Expires iso={r.expires} /></span> },
+    { key: "would", label: "The route would", term: "route_would", value: (r) => { const d = decide(r.id); return d ? `${d.would_tag ? "tag" : "not tag"} ${d.text}` : null; },
+      render: (r) => <div className="long">{would(r.id)}</div> },
+    { key: "revoke", label: "", sort: false, value: () => null,
+      render: (r) => <button type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button> },
+  ];
   return (
     <div className="trust" id="tag-grants-head">
       <PageHead title="Tagging" sub="Nothing on this page tags a repo. A person grants a level here; the tag route tags when it is asked and every condition holds then. It never merges." />
@@ -161,12 +208,9 @@ export function TagGrantsPage() {
           tagging state doesn't remount it and ask the tag route (which reads GitHub) a second time. */}
       <div className="grid">
         {p && t && (
-          <Card title="Live grants" hint={<>{p.tag_grants.rule} <Source>{p.tag_grants.source}</Source></>}>
+          <Card title="Live grants" term="tag_grant" hint={<>{p.tag_grants.rule} <Source>{p.tag_grants.source}</Source></>}>
             <StaleNote error={policy.error} />
-            <Table id="tag-grants" heads={["Repo", "Up to", "Reason", "By", "Expires", "The route would", ""]} rows={p.tag_grants.live} keyOf={(r) => r.id} empty="no live tag grant" cells={(r) => [
-              <><Code>{r.repo}</Code><div className="muted mono">{r.id}</div></>, <Code key="">{r.level}</Code>, <div key="" className="long">{r.reason}</div>, r.by,
-              <span key="" className="nowrap"><Expires iso={r.expires} /></span>, <div key="" className="long">{would(r.id)}</div>,
-              <button key="" type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button>]} />
+            <DataTable id="tag-grants" label="Tag grants" columns={grantColumns} rows={p.tag_grants.live} keyOf={(r) => r.id} empty="no live tag grant" />
             <p className="hint">&quot;The route would&quot; is the tag route&apos;s answer now for the repo at its level, read from GitHub and the server&apos;s records (nothing is tagged): <Code>{t.decide}</Code>. Every level: <a href="#tag-levels">below</a>.</p>
           </Card>
         )}
@@ -181,8 +225,7 @@ export function TagGrantsPage() {
               {t.rule} <Code>{t.route}</Code>; ahead of time <Code>{t.decide}</Code>. An rc waits {plural(t.rc_age_nights, "night")} after its nightly; next
               versions <List of={Object.entries(t.next_version).map(([r, v]) => `${r}: ${v}`)} />. <Source>{t.source}</Source>
             </>}>
-              <Table id="tag-conditions" heads={["Refusal code", "Level", "Must hold", "Source"]} rows={t.conditions} keyOf={(r) => r.code} empty="none"
-                cells={(r) => [<Code key="">{r.code}</Code>, <List key="" of={r.levels} />, r.rule, <Source key="">{r.source}</Source>]} />
+              <DataTable id="tag-conditions" label="Tag conditions" columns={conditionColumns} rows={t.conditions} keyOf={(r) => r.code} />
             </Card>
           </>
         )}

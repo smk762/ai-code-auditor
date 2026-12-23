@@ -347,3 +347,36 @@ def test_github_slugs_need_a_github_host_and_skip_bad_entries(tmp_path: Path, mo
     assert ui_repos._github_slugs() == {"a": "o/a", "b": "o/b"}
     cfg.write_text("- a list, not a mapping\n")
     assert ui_repos._github_slugs() == {}
+
+
+def test_repos_data_refuses_symlinked_wiki_dir_outside_output_dir(tmp_path: Path, memdb, monkeypatch) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "INDEX.json").write_text("{}", encoding="utf-8")
+    out_dir = tmp_path / "reports"
+    (out_dir / "wiki").mkdir(parents=True)
+    (out_dir / "wiki" / "argus-cortex").symlink_to(outside)
+
+    class _Cfg:
+        repos = [RepoConfig("argus-cortex", "", enabled=True)]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    data = ui_repos.repos_data(out_dir)
+    cards = {c["name"]: c for c in data["repos"]}
+    assert cards["argus-cortex"]["wiki"] is False
+
+
+def test_repos_data_does_not_probe_wiki_outside_wiki_dir(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-b24a9bd659: repo.name must be validated before checking wiki/<repo>/INDEX.json."""
+    from auditor import config, ui_repos
+
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "INDEX.json").write_text("{}")
+    (tmp_path / "wiki").mkdir()
+
+    class _Cfg:
+        repos = [config.RepoConfig(name="../outside", path="")]
+
+    monkeypatch.setattr(config, "load_ecosystem_config", lambda: _Cfg())
+    data = ui_repos.repos_data(tmp_path)
+    assert data["repos"][0]["wiki"] is False

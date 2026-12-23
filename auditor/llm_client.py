@@ -27,7 +27,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 
@@ -45,6 +45,9 @@ from auditor.llm_cache import ReviewCache, legacy_review_key, review_key
 from auditor.providers import BY_ID, billed_tokens, free_tier, provider_of
 from auditor.retry import breaker_for, with_retries
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
+
+if TYPE_CHECKING:
+    from auditor.review_arms import Reviewer
 
 logger = logging.getLogger(__name__)
 
@@ -157,16 +160,35 @@ def finding_line(value: Any, unit: CodeUnit) -> int:
 
 
 def _quoted_line(quote: str, lines: list[str]) -> int | None:
-    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside."""
+    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside.
+
+    A quote may be abridged ("a ... b") or join several lines ("a; b"). Its opening part then places it only when
+    every other part follows in the code, in order: an opening alone can sit on a line the quote isn't about."""
     wanted = " ".join(next((q for q in quote.splitlines() if q.strip()), "").strip().strip("`").split())
-    for part in (wanted, wanted.split("...")[0], wanted.split("; ")[0]):  # abridged, or several lines joined
-        part = part.strip()
-        if len(part) < _MIN_QUOTE:
+    code = [" ".join(line.split()) for line in lines]
+    for sep in ("", "...", "; "):
+        head, _, tail = wanted.partition(sep) if sep else (wanted, "", "")
+        head = head.strip()
+        if len(head) < _MIN_QUOTE:
             continue
-        at = [i for i, line in enumerate(lines) if part in " ".join(line.split())]
-        if at:
-            return at[0] if len(at) == 1 else None
+        at = [i for i, line in enumerate(code) if head in line]
+        if len(at) > 1:
+            return None
+        if at and _follows(re.split(r"\.\.\.|; ", tail), " ".join([code[at[0]].split(head, 1)[1], *code[at[0] + 1:]])):
+            return at[0]
     return None
+
+
+def _follows(parts: list[str], text: str) -> bool:
+    """Whether each of *parts* is in *text*, each one after the last. The punctuation or backtick a quote closes a
+    part with isn't the code's."""
+    pos = 0
+    for part in (p.strip().rstrip("`;,. ") for p in parts):
+        found = text.find(part, pos)
+        if found < 0:
+            return False
+        pos = found + len(part)
+    return True
 
 
 def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -> list[dict[str, Any]]:
@@ -219,6 +241,18 @@ class BatchQueue:
             self.pending_files.add(self.files[key])
 
 
+def claude_params(model: str, effort: str, prompt: str | list[dict[str, Any]], *, where: str = "") -> dict[str, Any]:
+    """The Messages request for one review by *model*, its prompt screened (:meth:`LLMClient.request_params`)."""
+    params: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 8192,
+        "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=where)}],
+    }
+    if effort:
+        params["output_config"] = {"effort": effort}
+    return params
+
+
 class LLMClient:
     def __init__(
         self,
@@ -264,6 +298,9 @@ class LLMClient:
         # can't turn into full-price synchronous calls).
         self.cache_only = os.getenv("AI_AUDIT_LLM_CACHE_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
         self.cache_misses = 0
+        # The models whose cached reviews this client may read (auditor/review_arms.py): several after a batch review
+        # by a mix. Empty: its own model's only.
+        self.reviewers: tuple[Reviewer, ...] = ()
         # Files with a unit this client returned no model review for (a cache-only miss, or no
         # usable response). A scan's silence about these proves nothing (pack GC, trust metrics).
         self.unreviewed_files: set[str] = set()
@@ -457,14 +494,7 @@ class LLMClient:
     def request_params(self, prompt: str | list[dict[str, Any]]) -> dict[str, Any]:
         """The Messages request for one review: the same params sent now or in a batch. The prompt is screened
         for committed credentials (``auditor/secret_screen.py``; ScreenUnavailable when the detector can't run)."""
-        params: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": 8192,
-            "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=self._note)}],
-        }
-        if self.effort:
-            params["output_config"] = {"effort": self.effort}
-        return params
+        return claude_params(self.model, self.effort, prompt, where=self._note)
 
     def _lane(self) -> str:
         return self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
@@ -621,13 +651,23 @@ class LLMClient:
     def analyze_code(self, unit: CodeUnit, repo_path: str = "") -> list[Finding]:
         key = self.cache_key(unit) if self.cache else ""
         if self.cache:
-            cached = self.cache.get(key, *self.legacy_cache_keys(unit))
+            found_by: dict[str, Any] = {"model": self.model, "effort": self.effort}
+            if self.reviewers:
+                from auditor.review_arms import find
+
+                hit = find(self.cache, unit, self.reviewers, self.instructions)
+                cached = hit.response if hit else None
+                if hit:
+                    found_by = {"model": hit.reviewer.model, "effort": hit.reviewer.effort, "key": hit.key,
+                                **(self.cache.deal(hit.key) or {})}
+            else:
+                cached = self.cache.get(key, *self.legacy_cache_keys(unit))
             if cached is not None:
                 parsed = _parse_findings_json(cached, unit)
                 if parsed is not None:
                     self.cache_hits += 1
                     dropped_findings.model_reply(unit, cached, _extract_json_array(cached))
-                    return parsed
+                    return _stamp(parsed, found_by)
         q = self.batch_queue
         if q is not None and key and self.provider == "anthropic":
             # A background audit: the miss waits for a batch (the review lands in the cache when it is
@@ -657,7 +697,7 @@ class LLMClient:
             if q is not None:
                 q.failed_files.add(unit.file_path)
         dropped_findings.model_reply(unit, response or "", _extract_json_array(response) if response else None)
-        return self.findings_from_response(response, unit)
+        return _stamp(self.findings_from_response(response, unit), {"model": self.model, "effort": self.effort})
 
     def findings_from_response(self, response: str, unit: CodeUnit) -> list[Finding]:
         """Parse model output into findings; heuristics only when there is no usable output."""
@@ -812,6 +852,14 @@ def _extract_json_array(raw: str) -> Any:
             arrays.append(value)
         pos = text.find("[", pos + 1)
     return next((a for a in arrays if not a), arrays[0] if arrays else None)
+
+
+def _stamp(findings: list[Finding], found_by: dict[str, Any]) -> list[Finding]:
+    """Name the review each model finding came from. A heuristic's finding has no model."""
+    for f in findings:
+        if f.source == "llm":
+            f.found_by = dict(found_by)
+    return findings
 
 
 def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:

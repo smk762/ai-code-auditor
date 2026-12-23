@@ -2,7 +2,10 @@
 import { X } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { Badge, Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { type Column, DataTable } from "@/components/DataTable";
+import { Badge, Empty, FoldCard, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
+import { define, type Term } from "@/lib/glossary";
 import { useApi } from "@/lib/api";
 import { int, plural } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
@@ -14,9 +17,9 @@ import { degrees, type Edge, type Kind, type MapData, type MapNode, matches } fr
 import "./topology.css";
 
 const FILTERS = { node: "", q: "", hide: "" };
-const KINDS: { kind: Kind; label: string }[] = [
-  { kind: "flow", label: "documented flow" }, { kind: "imports", label: "code imports" },
-  { kind: "uses", label: "service use" }, { kind: "violation", label: "policy violation" },
+const KINDS: { kind: Kind; label: string; term: Term }[] = [
+  { kind: "flow", label: "documented flow", term: "documented_flow" }, { kind: "imports", label: "code imports", term: "code_import" },
+  { kind: "uses", label: "service use", term: "service_use" }, { kind: "violation", label: "policy violation", term: "policy_link" },
 ];
 type Ref = { path: string; line: number };
 const evidence = (e: Edge): Ref[] => ("evidence" in e ? e.evidence : []);
@@ -75,6 +78,12 @@ export function TopologyPage() {
                     <svg viewBox="0 0 22 8" className={kind} aria-hidden="true"><line x1={1} y1={4} x2={21} y2={4} /></svg>{label}
                   </button>
                 ))}
+                <InfoTip label="About the kinds of link">
+                  <span className="topo-kinds-tip">
+                    {KINDS.map(({ kind, label, term }) => <span key={kind}><b>{label[0]?.toUpperCase()}{label.slice(1)}.</b> {define(term)}</span>)}
+                    A switch hides its kind on the map and in the list of connections.
+                  </span>
+                </InfoTip>
                 {lit && <span className="muted" role="status">{lit.size === 1 ? "1 match" : `${int(lit.size)} matches`}</span>}
               </div>
               <EcosystemMap data={data} edges={edges} lit={lit} selected={node?.id ?? null} onSelect={open} />
@@ -203,43 +212,61 @@ function Details({ data, node: n, open }: { data: MapData; node: MapNode; open: 
   );
 }
 
+const nodeColumns = (data: MapData, links: Map<string, number>, open: (id: string) => void): Column<MapNode>[] => [
+  { key: "name", label: "Name", value: (n) => (n.kind === "repo" ? n.id : n.label), render: (n) => <button type="button" className="link" onClick={() => open(n.id)}>{n.kind === "repo" ? n.id : n.label}</button> },
+  { key: "what", label: "What it is", className: "what", info: "For a repo, what its code shows it to be (UI, API, CLI, library and so on) and its role in the suite.",
+    value: (n) => (n.kind === "repo" ? [...n.badges, n.role].filter(Boolean).join(" ") : "External service"),
+    render: (n) => (n.kind === "repo" ? <>{n.badges.map((b) => <span key={b}><Badge>{b}</Badge> </span>)}{n.role}</> : "External service") },
+  { key: "stage", label: "Stage or kind", term: "pipeline_stage", value: (n) => (n.kind === "repo" ? data.groups[n.group] ?? n.group : n.category) },
+  { key: "links", label: "Links", num: true, info: "Every connection drawn to or from it, of any kind, whatever is switched off above the map.", value: (n) => links.get(n.id) ?? 0, render: (n) => int(links.get(n.id)) },
+  { key: "violations", label: "Violations", num: true, term: "violation", value: (n) => (n.kind === "repo" && n.violations ? n.violations : null),
+    render: (n) => (n.kind === "repo" && n.violations ? <span className="status critical">{int(n.violations)}</span> : "—") },
+];
+
+// Neither list has a filter box: the search above the map already narrows both.
 function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[]; selected?: string | undefined; open: (id: string) => void }) {
   const links = useMemo(() => degrees(data.edges), [data]);
   if (!nodes.length) return <Empty>No repo or service matches.</Empty>;
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Name</th><th>What it is</th><th>Stage or kind</th><th className="num">Links</th><th className="num">Violations</th></tr></thead>
-      <tbody>
-        {nodes.map((n) => (
-          <tr key={n.id} data-open={n.id === selected || undefined}>
-            <td><button type="button" className="link" onClick={() => open(n.id)}>{n.kind === "repo" ? n.id : n.label}</button></td>
-            <td className="what">{n.kind === "repo" ? <>{n.badges.map((b) => <span key={b}><Badge>{b}</Badge> </span>)}{n.role}</> : "External service"}</td>
-            <td>{n.kind === "repo" ? data.groups[n.group] ?? n.group : n.category}</td>
-            <td className="num">{int(links.get(n.id))}</td>
-            <td className="num">{n.kind === "repo" && n.violations ? <span className="status critical">{int(n.violations)}</span> : "—"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
-  );
+  return <DataTable label="Repos and services" filter={false} columns={nodeColumns(data, links, open)} rows={nodes} keyOf={(n) => n.id} row={(n) => ({ "data-open": n.id === selected || undefined })} />;
 }
+
+type Row = { edge: Edge; from: string; to: string };
+// "Kind" holds what the list's own Kind column shows (the link in words); which of the four kinds it is has its own column.
+const CONNECTION: Column<Row>[] = [
+  { key: "from", label: "From" },
+  { key: "to", label: "To" },
+  { key: "kind", label: "Kind", info: "What the link is: a documented flow, an import, the use of a service, or a broken rule.", value: (r) => r.edge.label },
+  { key: "type", label: "Link type", value: (r) => KINDS.find((k) => k.kind === r.edge.kind)?.label ?? r.edge.kind },
+  { key: "pack", label: "Pack", info: "The pack filed for a broken rule.", value: (r) => (r.edge.kind === "violation" ? r.edge.pack : null) },
+  { key: "files", label: "Files", num: true, info: "How many files the link was found in. The map draws a link found in more files thicker.", value: (r) => (evidence(r.edge).length ? r.edge.weight : null) },
+  { key: "example", label: "Example", value: (r) => { const at = evidence(r.edge)[0]; return at ? `${at.path}:${at.line}` : ""; } },
+];
+
+const rowKey = (r: Row) => `${r.edge.kind}:${r.edge.source}:${r.edge.target}:${r.edge.label}`;
+/** The list on the page: the download's columns less the two the Kind cell already says, with names that open. */
+const connectionList = (data: MapData, open: (id: string) => void): Column<Row>[] => {
+  const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
+  const of = (key: string) => CONNECTION.find((c) => c.key === key) as Column<Row>;
+  return [
+    { ...of("from"), render: (r) => name(r.edge.source) },
+    { ...of("to"), render: (r) => name(r.edge.target) },
+    { ...of("kind"), render: ({ edge: e }) => <>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</> },
+    of("files"),
+    { ...of("example"), className: "mono", info: "One place in the code the link was read from.", render: (r) => <Refs data={data} repo={r.edge.source} refs={evidence(r.edge).slice(0, 1)} /> },
+  ];
+};
 
 function Connections({ data, edges, open }: { data: MapData; edges: Edge[]; open: (id: string) => void }) {
   if (!edges.length) return <Empty>No connections to show.</Empty>;
-  const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
+  const rows = edges.map((edge) => ({ edge, from: nameOf(data, edge.source), to: nameOf(data, edge.target) }));
   return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>From</th><th>To</th><th>Kind</th><th className="num">Files</th><th>Example</th></tr></thead>
-      <tbody>
-        {edges.map((e) => (
-          <tr key={`${e.kind}:${e.source}:${e.target}:${e.label}`}>
-            <td>{name(e.source)}</td><td>{name(e.target)}</td>
-            <td>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</td>
-            <td className="num">{evidence(e).length ? int(e.weight) : "—"}</td>
-            <td className="mono"><Refs data={data} repo={e.source} refs={evidence(e).slice(0, 1)} /></td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
+    <>
+      <DataTable label="Connections" filter={false} columns={connectionList(data, open)} rows={rows} keyOf={rowKey} />
+      <div className="chart-foot">
+        <div />
+        <ViewData id="connections" title="Connections" label="Download these connections" columns={CONNECTION}
+          rows={rows} keyOf={rowKey} note="The kinds switched on, and the searched names if there is a search" />
+      </div>
+    </>
   );
 }

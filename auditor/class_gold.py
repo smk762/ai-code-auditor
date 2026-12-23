@@ -17,6 +17,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -30,6 +31,9 @@ from argus_cortex.fs import safe_name
 
 from auditor.finding_class import eval_dir
 from auditor.fsutil import atomic_write_text
+from auditor.textio import read_text_lenient
+
+logger = logging.getLogger(__name__)
 
 _SAVE = threading.Lock()
 
@@ -110,11 +114,24 @@ def load_labels(directory: Path | None = None) -> dict[str, dict[str, Any]]:
     p = labels_path(directory)
     if not p.exists():
         return {}
-    out = {}
-    for line in p.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    out: dict[str, dict[str, Any]] = {}
+    # One torn or hand-mangled line must not hide the others. A file with no readable row still raises, so a
+    # wholly corrupt labels file is not mistaken for an empty set (the overview says it could not be read).
+    failed: Exception | None = None
+    for n, line in enumerate(read_text_lenient(p).splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
             r = json.loads(line)
             out[r["id"]] = r
+        except json.JSONDecodeError as exc:
+            failed = exc
+            logger.warning("%s:%d: skipping unparseable label line", p, n)
+        except KeyError as exc:
+            failed = exc
+            logger.warning("%s:%d: skipping label line without an id", p, n)
+    if not out and failed is not None:
+        raise failed
     return out
 
 

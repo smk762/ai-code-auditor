@@ -291,7 +291,7 @@ def gain_of(change: dict[str, Any], last: dict[str, Any] | None, spend: dict[str
         gain = -effect if change.get("better") == "down" else effect
     if (last and last.get("verdict") not in (None, "insufficient") and spend.get("usd") is not None
             # a gain within the observation's margin is chance, so it has no price
-            and gain is not None and gain > (last.get("margin") or 0)):
+            and gain is not None and gain > 0 and gain > (last.get("margin") or 0)):
         per_unit = round(spend["usd"] / gain, 4)
     return {"observed_effect": effect, "gain": gain, "usd_per_unit": per_unit}
 
@@ -403,7 +403,12 @@ def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dic
     if gate is None or not gate.get("rate") or gate.get("threshold") in (None, 0, 0.0, 1, 1.0):
         return None
     sides = [(r.get("value"), r.get("n")) for r in (before, after)]
-    if any(not isinstance(v, int | float) or not 0 <= v <= 1 or not n for v, n in sides):
+    # n must be a positive number. `not n` lets a negative sample through (total 0, or a negative
+    # spread under the square root) and a non-numeric one (TypeError in sum). bool is an int, so it
+    # has to be rejected on its own or True is counted as a sample of 1.
+    if any(not isinstance(v, int | float) or not 0 <= v <= 1
+           or not isinstance(n, int | float) or isinstance(n, bool) or not n > 0
+           for v, n in sides):
         return None
     total = sum(n for _, n in sides)
     p = sum(v * n for v, n in sides) / total
@@ -441,7 +446,17 @@ def redefined(change: dict[str, Any]) -> str:
 def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any] | None = None,
             source: str = "manual", now: datetime | None = None, final: bool = False) -> dict[str, Any]:
     """Record the metric's value now: *after*, else the gate's reading for the change's window
-    (:func:`after_reading`; one not ready yet is recorded as ``insufficient``)."""
+    (:func:`after_reading`; one not ready yet is recorded as ``insufficient``).
+
+    A gate metric never takes *after* from a caller: ``source`` is a free-form label, and gate readings
+    always come from :func:`after_reading`.
+    """
+    return _observe(output_dir, change_id, after=after, source=source, now=now, final=final)
+
+
+def _observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any] | None = None,
+             source: str = "manual", now: datetime | None = None, final: bool = False,
+             events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     out = _out(output_dir)
     change = next((c for c in load(out) if c["id"] == change_id), None)
     if change is None:
@@ -449,13 +464,14 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     if why := redefined(change):
         raise HarnessChangeError(why)  # a verdict is permanent, and this one would compare two different quantities
     now = now or datetime.now(UTC)
-    if after is not None and not change["metric"].startswith(MANUAL) and source != "nightly":
-        # a gate metric's value is the gate's reading (the nightly passes it on): never one a caller types in
-        raise HarnessChangeError(f"{change['metric']} is a gate metric: it is read from the gate, not given a value")
-    if after is None:
-        if change["metric"].startswith(MANUAL):
+    if change["metric"].startswith(MANUAL):
+        if after is None:
             raise HarnessChangeError("a manual metric is observed with --value, --n and --min-n")
-        after, _ready = after_reading(out, change, now=now)
+    else:
+        if after is not None:
+            # a gate metric's value is the gate's reading: never one a caller types in, whatever source or flag it names
+            raise HarnessChangeError(f"{change['metric']} is a gate metric: it is read from the gate, not given a value")
+        after, _ready = after_reading(out, change, now=now, events=events)
         if after is None:
             raise HarnessChangeError(f"gate {change['metric']!r} is not in trust_eval.json")
     reading = {k: after.get(k) for k in ("value", "n", "min_n", "status", "since", "measured_at") if k in after}
@@ -593,7 +609,7 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
                 if not ready and not past:
                     counts["accruing"] += 1
                     continue
-                observe(out, c["id"], after=reading, source="nightly", now=now, final=True)
+                _observe(out, c["id"], source="nightly", now=now, final=True, events=events)
             counts["observed"] += 1
         except HarnessChangeError as exc:  # a gate that's gone: say so, try again next time
             logger.warning("harness change %s: %s", c["id"], exc)

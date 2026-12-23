@@ -316,7 +316,6 @@ def test_node_test_runner_failures_are_keyed_by_name_not_timing(tmp_path: Path) 
 
 def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
     # pack-ai-code-auditor-388f77417d
-    import inspect
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "package.json").write_text("{}")
     (tmp_path / "web" / "a.js").write_text("1\n")
@@ -326,4 +325,9 @@ def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
     outside.write_text("1\n")
     (tmp_path / "web" / "escape.js").symlink_to(outside)
     assert validate_node.node_root(tmp_path, "web/escape.js") == (tmp_path / "web").resolve()
-    assert "tree / rel_path" not in inspect.getsource(validate_node.node_root)
+    # A link to a directory inside the tree is followed: the project is the real parent's, not the
+    # link's lexical parent. ``tree / rel_path`` would stop on the link and miss web/package.json.
+    (tmp_path / "web" / "src").mkdir()
+    (tmp_path / "web" / "src" / "a.js").write_text("1\n")
+    (tmp_path / "alias").symlink_to(tmp_path / "web" / "src")
+    assert validate_node.node_root(tmp_path, "alias/a.js") == (tmp_path / "web").resolve()

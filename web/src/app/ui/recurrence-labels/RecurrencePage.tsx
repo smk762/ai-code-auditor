@@ -1,6 +1,6 @@
 "use client";
 import type { ReactNode } from "react";
-import { Badge } from "@/components/ui";
+import { Badge, InfoTip } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -25,7 +25,7 @@ const REPORT: Record<Round, string> = {
 
 const HOW: Record<Round, ReactNode> = {
   "": <>
-    <p>First is a finding that was resolved. Second is a later finding in the same repo, close in meaning, that today&apos;s same-file matcher doesn&apos;t link.</p>
+    <p>First is a finding that was resolved. Second is a later finding in the same repo, close in meaning, that today&apos;s same-file matcher<InfoTip term="same_file_matcher" /> doesn&apos;t link.</p>
     <dl>
       <dt>Same issue</dt><dd>The resolved defect is back, perhaps in moved or split code, or reworded.</dd>
       <dt>Same area, different defect</dt><dd>The same code or pattern, but another bug.</dd>
@@ -34,7 +34,7 @@ const HOW: Record<Round, ReactNode> = {
     <p>These labels measure what the matcher misses (#334). They never move a pack.</p>
   </>,
   recheck: <>
-    <p>A blind recheck (#336). The first finding was resolved; the second was reported after that.</p>
+    <p>A blind recheck<InfoTip term="blind_recheck" /> (#336). The first finding was resolved; the second was reported after that.</p>
     <dl>
       <dt>Same issue</dt><dd>The same defect is present again. It may have moved, been split or merged, or be worded differently, but <i>fixing one would have fixed the other</i>; you&apos;d link them in a tracker as &ldquo;this came back&rdquo;.</dd>
       <dt>Same area, distinct defect</dt><dd>The same code area, component or pattern, but both could be true at once and each needs its own fix. A shared bug class (two different missing timeouts, two different unvalidated inputs) goes here.</dd>
@@ -43,7 +43,7 @@ const HOW: Record<Round, ReactNode> = {
     <p>Some pairs are disputed and some aren&apos;t; the page doesn&apos;t say which. Your round-1 labels are kept as they were.</p>
   </>,
   matched: <>
-    <p>Is the second finding the first one&apos;s defect again? The first was resolved; the second was reported later in the same repo.</p>
+    <p>Is the second finding the first one&apos;s defect again?<InfoTip term="matcher_check" /> The first was resolved; the second was reported later in the same repo.</p>
     <dl>
       <dt>Same issue</dt><dd>The same defect is present again, perhaps moved, split, merged or reworded, but <i>fixing one would have fixed the other</i>.</dd>
       <dt>Same area, distinct defect</dt><dd>The same code area, component or pattern, but both could be true at once and each needs its own fix; a shared bug class goes here.</dd>
@@ -75,7 +75,7 @@ function Pairs({ round }: { round: Round }) {
       empty="No candidate pairs: no resolved pack has a close later pack the matcher misses."
       save={async (pair_id, label) => { await send("post", "/audit/recurrence-labels", undefined, { pair_id, label, round }); }}
       sub={(t) => <>{blind ? <>{int(t.counted)} of {int(t.total)} labelled.</>
-        : <>{int(t.counted)} labelled of {int(need)} needed, {int(t.total)} pairs in all (from {int(data?.sampled)} sampled resolved packs, built {ago(data?.generated_at)}).</>}
+        : <>{int(t.counted)} labelled of {int(need)} needed<InfoTip term="minimum_sample" />, {int(t.total)} pairs in all (from {int(data?.sampled)} sampled resolved packs, built {ago(data?.generated_at)}).</>}
         {" "}The report is <code>{REPORT[round]}</code>.</>}
       how={<>{HOW[round]}<p>Labels are saved outside git, in the eval dir.</p></>}
       choices={numbered((data?.choices ?? []).map((c) => ({ id: c.id, text: c.label })))}

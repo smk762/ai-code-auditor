@@ -120,6 +120,27 @@ def test_a_session_counts_from_its_end_not_its_start(tmp_path: Path, merging: No
     assert [r["returned"] for r in trust_flow.build(tmp_path, cfg=cfg())["results"]] == [1]
 
 
+def test_a_later_result_sorts_after_its_claim_whatever_the_timestamp_form(client: TestClient, tmp_path: Path,
+                                                                          merging: None) -> None:
+    """A result known later must follow its claim even when the stored stamps differ only in form.
+
+    An offset, a ``Z`` suffix and fractional seconds string-sort apart from the instant they name, so the raw
+    ``at`` would put this result before the claim and drop it (``GET /audit/trust/flow.json``)."""
+    claim_utc = (NOW - timedelta(hours=3)).replace(microsecond=0)
+    result_utc = claim_utc + timedelta(minutes=30)
+    # +01:00 makes the earlier claim's clock read later than the Z-form result that follows it
+    claim_at = (claim_utc + timedelta(hours=1)).isoformat(timespec="seconds").replace("+00:00", "+01:00")
+    result_at = result_utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    assert result_at < claim_at
+    store(tmp_path, [
+        {**rec(1, "claim", "p1"), "at": claim_at},
+        {**rec(2, "validate", "p1", outcome="resolved"), "at": result_at},
+    ])
+    none = dict.fromkeys(trust_flow.RESULTS, 0)
+    assert client.get("/audit/trust/flow.json").json()["results"] == [
+        {"agent": CC, "tier": "LOW", **none, "resolved": 1}]
+
+
 def test_a_pack_another_packs_run_resolved_takes_its_own_status(tmp_path: Path, merging: None) -> None:
     """One validate_patch run over several packs is recorded on the first alone."""
     def entry(pack: str, status: str, at: datetime) -> dict[str, Any]:
@@ -216,3 +237,16 @@ def test_the_maturing_period_falls_back_to_the_policys_not_the_built_in_one(clie
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {}}))
     monkeypatch.setattr(au, "load_config", lambda *a, **k: au.Config(mature_days=14))
     assert client.get("/audit/trust/earned.json").json()["mature_days"] == 14
+
+
+def test_shared_token_claim_does_not_hide_settled_status_from_named_claimant(tmp_path: Path, merging: None) -> None:
+    """pack-ai-code-auditor-09d5cf8474: a later shared-token claim must not overwrite the named claimant's fallback."""
+    store(tmp_path, [
+        rec(1, "claim", "p1", agent=CC),
+        rec(2, "claim", "p1", agent="token"),
+    ], [{"id": "p1", "severity": "LOW", "repo": "a", "status": "resolved", "kind": "nightly",
+         "status_updated_at": (NOW - timedelta(days=1)).isoformat(timespec="seconds")}])
+    doc = trust_flow.build(tmp_path, cfg=cfg())
+    none = dict.fromkeys(trust_flow.RESULTS, 0)
+    assert doc["results"] == [{"agent": CC, "tier": "LOW", **none, "resolved": 1}]
+    assert doc["shared_token_packs"] == 1

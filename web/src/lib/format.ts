@@ -1,6 +1,8 @@
 // Formatting shared by every page.
 
 export const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] as const;
+/** How severe, as a number a table can sort by: info 1 up to critical 5, any case. One it doesn't know has none. */
+export const severityLevel = (s: string | null | undefined) => { const i = (SEVERITIES as readonly string[]).indexOf(String(s).toUpperCase()); return i < 0 ? null : SEVERITIES.length - i; };
 
 export const int = (x: number | null | undefined) => (x || 0).toLocaleString();
 export const plural = (n: number | null | undefined, word: string) => `${int(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -43,3 +45,15 @@ export function duration(ms: number | null | undefined): string {
 
 export const when = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+/** A share as a percent: 0.256 → "26%"; `digits` keeps decimals. Nothing is a dash, never 0%. */
+export const pct = (x: number | null | undefined, digits = 0) => (x == null || !Number.isFinite(x) ? "—" : `${(x * 100).toFixed(digits)}%`);
+
+/** A count short enough for an axis: 950, 1.2K, 12.9K, 129K, 4.2M. One decimal while the number before the letter is
+ *  under 100, whatever the letter: by the count's size alone, 1.5M would read "2M". */
+export function compact(x: number | null | undefined): string {
+  if (x == null || !Number.isFinite(x)) return "—";
+  const size = Math.abs(x);
+  const shown = size / 1000 ** Math.min(4, Math.floor(Math.log10(Math.max(size, 1)) / 3)); // 4: Intl stops at T
+  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: shown < 100 ? 1 : 0 }).format(x);
+}

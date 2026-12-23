@@ -16,6 +16,7 @@ the warmed envs under ``<out>/venvs/<repo>``, which the runner copies into each 
 """
 import argparse
 import json
+import logging
 import os
 import re
 import secrets
@@ -32,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fixer_eval_run import CHECK, GIT_ENV, HARD, IMAGE
 
 from auditor.textio import LENIENT_TEXT
+
+logger = logging.getLogger(__name__)
 
 SRC = Path(sys.path[0])
 PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
@@ -66,7 +69,7 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess | None:
 _RM_TIMEOUT_S = 60.0
 
 
-def _remove_container(name: str, timeout: float = _RM_TIMEOUT_S) -> None:
+def _remove_container(name: str, timeout: float = _RM_TIMEOUT_S) -> bool:
     """``docker rm -f`` *name*, bounded. The wait has a timeout, and so does the wait after the kill: a
     grandchild holding the pipe (or a client in uninterruptible sleep) must not hang the caller."""
     # Not a context manager: ``Popen.__exit__`` waits with no timeout, which is the hang this avoids.
@@ -74,6 +77,10 @@ def _remove_container(name: str, timeout: float = _RM_TIMEOUT_S) -> None:
                             stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         proc.wait(timeout=timeout)
+        if proc.returncode == 0:
+            return True
+        logger.warning("docker rm -f %s failed with code %s", name, proc.returncode)
+        return False
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)  # the client and whatever it started in its group
@@ -86,7 +93,12 @@ def _remove_container(name: str, timeout: float = _RM_TIMEOUT_S) -> None:
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            return
+            logger.warning("docker rm -f %s timed out after SIGKILL", name)
+            return False
+        if proc.returncode == 0:
+            return True
+        logger.warning("docker rm -f %s timed out and was killed", name)
+        return False
 
 
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")

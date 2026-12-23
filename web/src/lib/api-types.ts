@@ -144,7 +144,8 @@ export interface paths {
         /**
          * Get Alerts
          * @description Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
-         *     and the next step (``auditor/alerts.py``). Read-only, no auth.
+         *     and the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only
+         *     to a person's credential.
          */
         get: operations["get_alerts_audit_alerts_json_get"];
         put?: never;
@@ -501,6 +502,31 @@ export interface paths {
          *     Read-only and display only: cost never moves a rank.
          */
         get: operations["get_cost_efficiency_json_audit_cost_efficiency_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/cost/prs.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Prs Json
+         * @description What each PR cost (#1612): tokens, billed dollars and, never added to them, an estimate at list prices, from the
+         *     interactive and loop sessions that worked on it, with what no PR accounts for by reason
+         *     (``auditor/pr_usage.py``). ``prs`` holds the *limit* costliest of ``prs_total``, all in the enabled repos of the
+         *     ecosystem config; every other repo's are one nameless line, ``outside``, and the totals count both.
+         *     Serves the last 30 days and today as the nightly step wrote them (``generated_at``). Another window is the CLI's:
+         *     ``ai-audit pr-usage --since … --until …``. Read-only and display only: no cap, gate or rank reads it.
+         */
+        get: operations["get_cost_prs_json_audit_cost_prs_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1136,6 +1162,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/reviewed/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reviewed Handoff
+         * @description The instruction for recording a review of one PR: what a page copies, and what an agent fetches.
+         *
+         *     Read-only, no auth. The POST it describes takes the reviewing agent's own token.
+         */
+        get: operations["get_reviewed_handoff_audit_prs_reviewed_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/reviews.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Review Records
+         * @description Who reviewed or corrected a PR, newest first: the reviewing agent, the level, the commit it read, the commit
+         *     holding its fixes, and the agent that opened the PR. Counts only, never a finding's words. Read-only, no auth,
+         *     no forge call. Information only: nothing decides by it.
+         */
+        get: operations["get_review_records_audit_prs_reviews_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/recurrence-labels": {
         parameters: {
             query?: never;
@@ -1561,6 +1631,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/finders.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Finders Json
+         * @description What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units
+         *     reviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of
+         *     models better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored.
+         */
+        get: operations["get_trust_finders_json_audit_trust_finders_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/trust/flow.json": {
         parameters: {
             query?: never;
@@ -1614,9 +1706,11 @@ export interface paths {
         };
         /**
          * Get Harm Candidates Json
-         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
-         *     commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.
-         *     ``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
+         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person
+         *     needs to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and
+         *     diff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The
+         *     subject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and
+         *     labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
          */
         get: operations["get_harm_candidates_json_audit_trust_harm_candidates_json_get"];
         put?: never;
@@ -1992,6 +2086,28 @@ export interface paths {
          * @description Spend per provider and model, this budget month, last and in the range, from ``/audit/usage.json``.
          */
         get: operations["get_usage_models_audit_usage_models_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/windows.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Windows
+         * @description Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the
+         *     recent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,
+         *     or why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything.
+         */
+        get: operations["get_usage_windows_audit_usage_windows_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2706,6 +2822,7 @@ export interface components {
                 [key: string]: number;
             };
             forced_not_counted: components["schemas"]["NotCounted"];
+            handed_over?: components["schemas"]["HandedOver"] | null;
             /** Held */
             held: {
                 [key: string]: number;
@@ -2796,7 +2913,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "alert";
+            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "merges_unproven" | "alert";
             /**
              * Level
              * @enum {string}
@@ -3528,6 +3645,11 @@ export interface components {
             efficiency: components["schemas"]["Efficiency"][];
             /** Efficiency By Agent */
             efficiency_by_agent: components["schemas"]["AgentEfficiency"][];
+            /**
+             * Efficiency By Size
+             * @default []
+             */
+            efficiency_by_size: components["schemas"]["SizeEfficiency"][];
             estimates: components["schemas"]["Estimates"];
             /** Generated At */
             generated_at: string;
@@ -3538,6 +3660,16 @@ export interface components {
             method: components["schemas"]["CostMethod"];
             /** Since */
             since: string;
+            /**
+             * Size Bands
+             * @default []
+             */
+            size_bands: string[];
+            /**
+             * Size By Tier
+             * @default []
+             */
+            size_by_tier: components["schemas"]["SizeTier"][];
             /** Unmapped */
             unmapped: {
                 [key: string]: number;
@@ -3601,6 +3733,17 @@ export interface components {
             page: string;
             /** Window Days */
             window_days: number | null;
+        };
+        /** CountedShare */
+        CountedShare: {
+            /** Interval */
+            interval: number[] | null;
+            /** K */
+            k: number;
+            /** N */
+            n: number;
+            /** Share */
+            share: number | null;
         };
         /** Counts */
         Counts: {
@@ -3848,6 +3991,14 @@ export interface components {
             /** Unit */
             unit: string;
         };
+        /** DecisionSpeed */
+        DecisionSpeed: {
+            /** Days */
+            days: number;
+            decided_in_time: components["schemas"]["CountedShare"];
+            /** Median Days */
+            median_days: number | null;
+        };
         /** DecisionWithdrawn */
         DecisionWithdrawn: {
             /** Decision */
@@ -3872,6 +4023,30 @@ export interface components {
             /** Tiers */
             tiers: components["schemas"]["TierRule"][];
             unit: components["schemas"]["TextItem"];
+        };
+        /** DelegatedUnits */
+        DelegatedUnits: {
+            /** Handed Over */
+            handed_over: number;
+            /** Taken Confirmed */
+            taken_confirmed: number;
+            /** Taken New Packs */
+            taken_new_packs: number;
+            /** Taken On */
+            taken_on: number;
+            /** Taken Reviewed */
+            taken_reviewed: number;
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** DollarsPer */
+        DollarsPer: {
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** Usd */
+            usd: number | null;
         };
         /** DraftPr */
         DraftPr: {
@@ -4137,6 +4312,11 @@ export interface components {
             reason: string;
             /** Repro */
             repro: string[];
+            /**
+             * Tests From
+             * @enum {string}
+             */
+            tests_from: "named" | "matched" | "whole_run" | "not_recorded" | "";
             /** Tool */
             tool: string;
             /** Waiver */
@@ -4194,6 +4374,15 @@ export interface components {
             /** Facet */
             facet: string;
         };
+        /** FactorBalance */
+        FactorBalance: {
+            /** Difference */
+            difference: number;
+            /** Group */
+            group: string;
+            /** Off */
+            off: boolean;
+        };
         /** Feedback */
         Feedback: {
             /** Agent */
@@ -4226,6 +4415,180 @@ export interface components {
              * @enum {string}
              */
             status: "insufficient" | "measured";
+        };
+        /** FinderArm */
+        FinderArm: {
+            /** Balance */
+            balance: {
+                [key: string]: components["schemas"]["FactorBalance"];
+            };
+            cost: components["schemas"]["FinderCost"];
+            delegated: components["schemas"]["DelegatedUnits"];
+            findings: components["schemas"]["FinderFindings"];
+            /** Judged By */
+            judged_by: {
+                [key: string]: number;
+            };
+            /** Model */
+            model: string;
+            others: components["schemas"]["JudgedPacks"];
+            own: components["schemas"]["JudgedPacks"];
+            packs: components["schemas"]["FinderPacks"];
+            /** Share Pct */
+            share_pct: number;
+            speed: components["schemas"]["DecisionSpeed"];
+            units: components["schemas"]["FinderUnits"];
+        };
+        /** FinderCost */
+        FinderCost: {
+            per_confirmed: components["schemas"]["DollarsPer"];
+            per_finding: components["schemas"]["DollarsPer"];
+            /** Per Unit */
+            per_unit: number | null;
+            /** Usd */
+            usd: number | null;
+        };
+        /** FinderFindings */
+        FinderFindings: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            per_100_units: components["schemas"]["PerHundred"];
+            /** Total */
+            total: number;
+        };
+        /** FinderMeasure */
+        FinderMeasure: {
+            /** A */
+            a: number | null;
+            /** B */
+            b: number | null;
+            /** Covers */
+            covers: number | null;
+            /** Detectable */
+            detectable: number | null;
+            /** Gap */
+            gap: number | null;
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** N A */
+            n_a: number;
+            /** N B */
+            n_b: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "better" | "worse" | "not_enough_data";
+            /** Why */
+            why: string;
+        };
+        /** FinderPacks */
+        FinderPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Confirmed Medium Up */
+            confirmed_medium_up: number;
+            confirmed_per_100_units: components["schemas"]["PerHundred"];
+            confirmed_share: components["schemas"]["CountedShare"];
+            decided_share: components["schemas"]["CountedShare"];
+            /** False Positive */
+            false_positive: number;
+            /** Fixed */
+            fixed: number;
+            /** New */
+            new: number;
+            /** No Verdict */
+            no_verdict: number;
+            /** Undecided */
+            undecided: number;
+            /** Wrong */
+            wrong: number;
+            wrong_share: components["schemas"]["CountedShare"];
+        };
+        /** FinderPair */
+        FinderPair: {
+            /** A */
+            a: string;
+            /** Adjusted For */
+            adjusted_for: string[];
+            /** B */
+            b: string;
+            /** Measures */
+            measures: {
+                [key: string]: components["schemas"]["FinderMeasure"];
+            };
+            nights: components["schemas"]["SharedNights"];
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "better" | "worse" | "not_enough_data";
+        };
+        /** FinderSpend */
+        FinderSpend: {
+            /** Closed Repos */
+            closed_repos: number;
+            /** Not Matched */
+            not_matched: number;
+            /** Own */
+            own: number;
+            /** Reviewed Again */
+            reviewed_again: number;
+            /** Taken On */
+            taken_on: number;
+        };
+        /** FinderUnits */
+        FinderUnits: {
+            /** Asked Again */
+            asked_again: number;
+            /** Closed Left Out */
+            closed_left_out: number;
+            /** Dealt */
+            dealt: number;
+            /** Deferred Ever */
+            deferred_ever: number;
+            /** Nights */
+            nights: number;
+            /** Nights Deferred */
+            nights_deferred: number;
+            /** Not Reviewed */
+            not_reviewed: {
+                [key: string]: number;
+            };
+            /** Reviewed */
+            reviewed: number;
+            reviewed_share: components["schemas"]["CountedShare"];
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** Finders */
+        Finders: {
+            /** Arms */
+            arms: components["schemas"]["FinderArm"][];
+            /** From */
+            from: string | null;
+            /** Generated At */
+            generated_at: string;
+            hunt: components["schemas"]["HuntTurns"];
+            /** Limits */
+            limits: string[];
+            /** Measures */
+            measures: {
+                [key: string]: string;
+            };
+            /** Missing */
+            missing: string[];
+            /** Mix */
+            mix: string;
+            /** Pairs */
+            pairs: components["schemas"]["FinderPair"][];
+            spend: components["schemas"]["FinderSpend"];
+            /** To */
+            to: string;
         };
         /** FindingDetail */
         FindingDetail: {
@@ -4862,6 +5225,23 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HandedOver */
+        HandedOver: {
+            /** Packs */
+            packs: number;
+            /** Reasons */
+            reasons: {
+                [key: string]: number;
+            };
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** To */
+            to: {
+                [key: string]: number;
+            };
+        };
         /** HandoffMany */
         HandoffMany: {
             /** Ids */
@@ -4906,6 +5286,7 @@ export interface components {
             attribution: string | null;
             /** By */
             by: string | null;
+            context?: components["schemas"]["HarmContext"] | null;
             /** Counts */
             counts: boolean;
             /** Diff */
@@ -4932,6 +5313,51 @@ export interface components {
             subject: string | null;
             /** Tier */
             tier: string | null;
+        };
+        /**
+         * HarmContext
+         * @description ``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
+         *     can't be read.
+         */
+        HarmContext: {
+            /** Later Files */
+            later_files: number;
+            /** Later Packs */
+            later_packs: components["schemas"]["HarmLaterPack"][];
+            /** Message */
+            message: string;
+            /** Named */
+            named: string;
+            /** Packs */
+            packs: components["schemas"]["HarmPack"][];
+            /** Pr Diff */
+            pr_diff: string;
+            /** Pr Files */
+            pr_files: number;
+            /** Pr Title */
+            pr_title: string;
+            /** Shared Files */
+            shared_files: string[];
+        };
+        /** HarmLaterPack */
+        HarmLaterPack: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+        };
+        /** HarmPack */
+        HarmPack: {
+            /** Came Back */
+            came_back: string;
+            /** Id */
+            id: string;
+            /** Later */
+            later: string;
+            /** Later In Commit */
+            later_in_commit: boolean;
+            /** Title */
+            title: string;
         };
         /** HarmQueue */
         HarmQueue: {
@@ -5085,6 +5511,15 @@ export interface components {
             /** Top Lane */
             top_lane: string;
         };
+        /** HuntTurns */
+        HuntTurns: {
+            /** Tasks */
+            tasks: {
+                [key: string]: number;
+            };
+            /** Text */
+            text: string;
+        };
         /** IdentityRule */
         IdentityRule: {
             /** How */
@@ -5192,6 +5627,15 @@ export interface components {
             scopes: ("read" | "work" | "admin")[];
             /** Tools */
             tools: string[];
+        };
+        /** JudgedPacks */
+        JudgedPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Fixed */
+            fixed: number;
+            /** Wrong */
+            wrong: number;
         };
         /** Jump */
         Jump: {
@@ -6246,6 +6690,16 @@ export interface components {
              */
             tier: "LOW" | "MEDIUM" | "HIGH";
         };
+        /** NoProjection */
+        NoProjection: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "no_reading" | "not_reported" | "reset_since_reading" | "stale" | "no_reset_time" | "too_few_readings" | "span_too_short" | "spent";
+            /** Text */
+            text: string;
+        };
         /** NotCounted */
         NotCounted: {
             /** Packs */
@@ -6674,6 +7128,15 @@ export interface components {
             /** Patterns */
             patterns: components["schemas"]["Pattern"][] | null;
         };
+        /** PerHundred */
+        PerHundred: {
+            /** Interval */
+            interval: number[] | null;
+            /** N */
+            n: number;
+            /** Rate */
+            rate: number | null;
+        };
         /** Persistence */
         Persistence: {
             /** Findings */
@@ -6732,6 +7195,49 @@ export interface components {
             unblocks: string[];
             /** Url */
             url: string;
+        };
+        /**
+         * PlanWindow
+         * @description A figure that was never read, or that a reset has made meaningless, is null, never 0.
+         */
+        PlanWindow: {
+            /** Group */
+            group: string;
+            /** Left Pct */
+            left_pct: number | null;
+            no_projection: components["schemas"]["NoProjection"] | null;
+            projection: components["schemas"]["WindowProjection"] | null;
+            /** Provider */
+            provider: string;
+            reading: components["schemas"]["WindowReading"] | null;
+            recent: components["schemas"]["WindowRecent"] | null;
+            /** Resets At */
+            resets_at: string | null;
+            /** Resets In Hours */
+            resets_in_hours: number | null;
+            so_far: components["schemas"]["WindowSoFar"] | null;
+            /** Stale */
+            stale: boolean;
+            /** Summary */
+            summary: string;
+            /** Used Pct */
+            used_pct: number | null;
+            /** Verdict */
+            verdict: ("spare" | "on_track" | "running_out" | "spent") | null;
+            /** Window */
+            window: string;
+            /** Window Hours */
+            window_hours: number | null;
+            /** Window Left Pct */
+            window_left_pct: number | null;
+        };
+        /** PlanWindows */
+        PlanWindows: {
+            /** Generated At */
+            generated_at: string;
+            rules: components["schemas"]["WindowRules"];
+            /** Windows */
+            windows: components["schemas"]["PlanWindow"][];
         };
         /** PolicyMerge */
         PolicyMerge: {
@@ -6874,6 +7380,15 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** PrFactsProblem */
+        PrFactsProblem: {
+            /** Count */
+            count: number;
+            /** Problem */
+            problem: string;
+            /** Repo */
+            repo: string | null;
+        };
         /** PrFix */
         PrFix: {
             /** Agent */
@@ -6956,6 +7471,47 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** PrMatched */
+        PrMatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrMean */
+        PrMean: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /**
+         * PrOutside
+         * @description The PRs of every repo the auditor doesn't cover, in one line and never named.
+         */
+        PrOutside: {
+            /** Est Usd */
+            est_usd: number;
+            /** Label */
+            label: string;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrReport */
         PrReport: {
             counts: components["schemas"]["PrStateCounts"];
@@ -6987,6 +7543,46 @@ export interface components {
             /** Stale Days */
             stale_days: number;
         };
+        /**
+         * PrSpend
+         * @description ``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them.
+         */
+        PrSpend: {
+            /** Est Usd */
+            est_usd: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendSessions */
+        PrSpendSessions: {
+            /** Est Usd */
+            est_usd: number;
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrSpendState */
+        PrSpendState: {
+            /** Est Usd */
+            est_usd: number;
+            /** Prs */
+            prs: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
         /** PrStateCounts */
         PrStateCounts: {
             /** Blocked */
@@ -7005,6 +7601,136 @@ export interface components {
             ready: number;
             /** Waiting */
             waiting: number;
+        };
+        /** PrTokens */
+        PrTokens: {
+            /** Cache Read */
+            cache_read: number;
+            /** Cache Write */
+            cache_write: number;
+            /** Input */
+            input: number;
+            /** Output */
+            output: number;
+        };
+        /** PrUnmatched */
+        PrUnmatched: {
+            /** Est Usd */
+            est_usd: number;
+            /** Reasons */
+            reasons: components["schemas"]["PrUnmatchedReason"][];
+            /** Sessions */
+            sessions: number;
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+        };
+        /** PrUnmatchedReason */
+        PrUnmatchedReason: {
+            /** Est Usd */
+            est_usd: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "no_pr" | "only_linked" | "made_elsewhere" | "not_logged" | "server_job";
+            /** Sessions */
+            sessions: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "interactive" | "loop" | "other";
+            tokens: components["schemas"]["PrTokens"];
+            /** Usd */
+            usd: number;
+            /** Why */
+            why: string;
+        };
+        /** PrUsage */
+        PrUsage: {
+            /** Base */
+            base: string | null;
+            /** Created At */
+            created_at: string | null;
+            /** Est Usd */
+            est_usd: number;
+            /** Merged At */
+            merged_at: string | null;
+            /** Sessions */
+            sessions: number;
+            /** Shared Est Usd */
+            shared_est_usd: number;
+            /** Shared Sessions */
+            shared_sessions: number;
+            /** Shared Usd */
+            shared_usd: number;
+            /** Sources */
+            sources: {
+                [key: string]: components["schemas"]["PrSpend"];
+            };
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "merged" | "open" | "closed" | "unknown";
+            tokens: components["schemas"]["PrTokens"];
+            /** Url */
+            url: string;
+            /** Usd */
+            usd: number;
+        };
+        /** PrUsageRecords */
+        PrUsageRecords: {
+            /** Credits Refused */
+            credits_refused: number;
+            /** Facts At */
+            facts_at: string | null;
+            /** Facts Problems */
+            facts_problems: components["schemas"]["PrFactsProblem"][];
+            /** In Both Records */
+            in_both_records: number;
+            /**
+             * Interactive
+             * @enum {string}
+             */
+            interactive: "read" | "missing" | "unreadable";
+            /** Interactive From */
+            interactive_from: string | null;
+            /**
+             * Ledger
+             * @enum {string}
+             */
+            ledger: "read" | "unreadable";
+            /** Unpriced Models */
+            unpriced_models: string[];
+        };
+        /** PrUsageReport */
+        PrUsageReport: {
+            /** By State */
+            by_state: components["schemas"]["PrSpendState"][];
+            /** Generated At */
+            generated_at: string;
+            matched: components["schemas"]["PrMatched"];
+            /** Merged In Window */
+            merged_in_window: number;
+            /** Merged Without Usage */
+            merged_without_usage: number;
+            outside: components["schemas"]["PrOutside"];
+            per_merged_pr: components["schemas"]["PrMean"] | null;
+            /** Prs */
+            prs: components["schemas"]["PrUsage"][];
+            /** Prs Total */
+            prs_total: number;
+            records: components["schemas"]["PrUsageRecords"];
+            /** Rule */
+            rule: string;
+            /** Since */
+            since: string;
+            total: components["schemas"]["PrSpendSessions"];
+            unmatched: components["schemas"]["PrUnmatched"];
+            /** Until */
+            until: string;
         };
         /** Precision */
         Precision: {
@@ -7978,6 +8704,47 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** ReviewRecord */
+        ReviewRecord: {
+            /** At */
+            at: string;
+            /** Author */
+            author: string;
+            /** Findings */
+            findings: number | null;
+            /** Fix Head */
+            fix_head: string;
+            /** Fixed */
+            fixed: number | null;
+            /** Head */
+            head: string;
+            /** Level */
+            level: string;
+            /** Marked */
+            marked: boolean | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "corrected" | "marked" | "reviewed";
+            /** Pr */
+            pr: number;
+            /** Repo */
+            repo: string;
+            /** Reviewer */
+            reviewer: string;
+            /** Same Agent */
+            same_agent: boolean;
+            /** Source */
+            source: string;
+        };
+        /** ReviewRecords */
+        ReviewRecords: {
+            /** Records */
+            records: components["schemas"]["ReviewRecord"][];
+            /** Total */
+            total: number;
+        };
         /**
          * Row
          * @description One queued item without its evidence: what ``?index=1`` lists. ``label`` is "" until someone gives one.
@@ -8495,6 +9262,15 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** SharedNights */
+        SharedNights: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /** Shared */
+            shared: number;
+        };
         /**
          * Sighting
          * @description ``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone.
@@ -8590,6 +9366,79 @@ export interface components {
             repo: string | null;
             /** Statuses */
             statuses: string[];
+        };
+        /**
+         * SizeEfficiency
+         * @description Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band.
+         */
+        SizeEfficiency: {
+            /** Action Type */
+            action_type: string;
+            /** Correct Verdict */
+            correct_verdict: number;
+            /** Estimate Per Success */
+            estimate_per_success: number | null;
+            /** Estimated */
+            estimated: number;
+            /** Mean Usd */
+            mean_usd: number | null;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Nothing */
+            nothing: number;
+            /** Priced */
+            priced: number;
+            /** Priced Share */
+            priced_share: number | null;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Share */
+            resolved_share: number | null;
+            /** Size Band */
+            size_band: string;
+            /** Success Interval */
+            success_interval: (number | null)[] | null;
+            /** Success Share */
+            success_share: number | null;
+            /** Tier */
+            tier: string | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Tokens Per Success */
+            tokens_per_success: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** SizeTier */
+        SizeTier: {
+            /** Action Type */
+            action_type: string;
+            /** Bands */
+            bands: {
+                [key: string]: number;
+            };
+            /** Median Added */
+            median_added: number | null;
+            /** N */
+            n: number;
+            /** P90 Added */
+            p90_added: number | null;
+            /** Sized */
+            sized: number;
+            /** Tier */
+            tier: string | null;
+            /** With Pr */
+            with_pr: number;
         };
         /** Skipped */
         Skipped: {
@@ -10141,6 +10990,125 @@ export interface components {
             /** Query */
             query: string;
         };
+        /**
+         * WindowCheck
+         * @description The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against.
+         */
+        WindowCheck: {
+            /** Agrees */
+            agrees: boolean;
+            /** Projected Used Pct */
+            projected_used_pct: number;
+            /** Runs Out At */
+            runs_out_at: string | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "spare" | "on_track" | "running_out";
+        };
+        /**
+         * WindowProjection
+         * @description The recent rate carried from the last reading to the reset.
+         */
+        WindowProjection: {
+            at_so_far_rate: components["schemas"]["WindowCheck"] | null;
+            /**
+             * Basis
+             * @constant
+             */
+            basis: "recent";
+            /** Hours To Reset */
+            hours_to_reset: number;
+            /** Projected Used Pct */
+            projected_used_pct: number;
+            /** Runs Out At */
+            runs_out_at: string | null;
+            /** Runs Out Hours Before Reset */
+            runs_out_hours_before_reset: number | null;
+            /** Spare Pct */
+            spare_pct: number;
+            /** Use All Pct Per Hour */
+            use_all_pct_per_hour: number;
+        };
+        /** WindowReading */
+        WindowReading: {
+            /** Age Minutes */
+            age_minutes: number;
+            /** Note */
+            note: string;
+            /** Read At */
+            read_at: string;
+            /** Resets At */
+            resets_at: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "collector" | "person";
+            /** Used Pct */
+            used_pct: number | null;
+        };
+        /**
+         * WindowRecent
+         * @description The rate between the first and last reading of the period, and what it was worked out from. ``pct_per_hour``
+         *     is null, with ``reason``, below ``min_readings`` readings or ``min_span_hours`` between them.
+         */
+        WindowRecent: {
+            /** Min Readings */
+            min_readings: number;
+            /** Min Span Hours */
+            min_span_hours: number;
+            /** Pct Per Hour */
+            pct_per_hour: number | null;
+            /** Period Hours */
+            period_hours: number;
+            /** Readings */
+            readings: number;
+            /** Reason */
+            reason: string | null;
+            /** Since */
+            since: string;
+            /** Span Hours */
+            span_hours: number;
+            /** Until */
+            until: string;
+            /** Used From Pct */
+            used_from_pct: number;
+            /** Used To Pct */
+            used_to_pct: number;
+        };
+        /** WindowRules */
+        WindowRules: {
+            /** Min Readings */
+            min_readings: number;
+            /** Min Span Hours */
+            min_span_hours: number;
+            /** Min Span Share */
+            min_span_share: number;
+            /** Recent Hours */
+            recent_hours: number;
+            /** Spare Below Pct */
+            spare_below_pct: number;
+            /** Stale After Minutes */
+            stale_after_minutes: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * WindowSoFar
+         * @description Used % per hour since the window began (its reset time minus its length), up to the reading.
+         */
+        WindowSoFar: {
+            /** Elapsed Hours */
+            elapsed_hours: number;
+            /** Pct Per Hour */
+            pct_per_hour: number | null;
+            /** Reason */
+            reason: string | null;
+            /** Started At */
+            started_at: string;
+        };
         /** WorkHistory */
         WorkHistory: {
             /** Backlog */
@@ -11439,6 +12407,37 @@ export interface operations {
             };
         };
     };
+    get_cost_prs_json_audit_cost_prs_json_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrUsageReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_cycles_json_audit_cycles_json_get: {
         parameters: {
             query?: {
@@ -12436,6 +13435,74 @@ export interface operations {
             };
         };
     };
+    get_reviewed_handoff_audit_prs_reviewed_handoff_get: {
+        parameters: {
+            query: {
+                repo: string;
+                pr: number;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenedHandoff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_review_records_audit_prs_reviews_json_get: {
+        parameters: {
+            query?: {
+                /** @description omit: every repo */
+                repo?: string;
+                /** @description 0: every PR */
+                pr?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewRecords"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_recurrence_label_audit_recurrence_labels_post: {
         parameters: {
             query?: never;
@@ -12984,6 +14051,26 @@ export interface operations {
             };
         };
     };
+    get_trust_finders_json_audit_trust_finders_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Finders"];
+                };
+            };
+        };
+    };
     get_trust_flow_json_audit_trust_flow_json_get: {
         parameters: {
             query?: {
@@ -13509,6 +14596,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_usage_windows_audit_usage_windows_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanWindows"];
                 };
             };
         };

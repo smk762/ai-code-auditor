@@ -376,8 +376,9 @@ def fs_paths(root: Path, cmd: list[str]) -> tuple[list[str], list[str]]:
 def install_wrap(cmd: list[str], *, rw: list[Path], ro: list[Path] = ()) -> tuple[list[str], str]:
     """*cmd* (a dependency install: it needs the package index) wrapped to keep the network but confine files:
     readable the system directories, the install prefix of ``cmd[0]`` and *ro*; writable ``/dev``, *rw* and,
-    under a tripwire, the run's decoy HOME and TMPDIR. Never the system temp dir, where trees are exported: without
-    a tripwire the caller passes a private HOME/TMPDIR in *rw* and points the env at it. Not the tree under test, not HOME, not the auditor's checkout: a package's build code (an
+    under a tripwire, the active one's decoy HOME and TMPDIR (for an env's build, its own: ``Tripwire.at``). Never the
+    system temp dir, where trees are exported: without a tripwire the caller passes a private HOME/TMPDIR in *rw* and
+    points the env at it. Not the tree under test, not HOME, not the auditor's checkout: a package's build code (an
     sdist's ``setup.py``, which pip runs) can then neither read the repo's code nor the host's files to send out.
 
     Returns ``(cmd, "")`` to run, or ``([], why)`` when Landlock is unavailable here, so nothing is installed.
@@ -556,9 +557,10 @@ def setup_failed(returncode: int, output: str) -> str:
         return ""
     line = next((ln for ln in (output or "").splitlines() if ln.startswith(SENTINEL)), "")
     why = line[len(SENTINEL):].strip() if line else ""
-    if why:
-        logger.warning("the sandbox failed to start: %s", why[:500])
-    return without_host_dirs(why)
+    clean = without_host_dirs(why)
+    if clean:
+        logger.warning("the sandbox failed to start: %s", clean[:500])
+    return clean
 
 
 if __name__ == "__main__":

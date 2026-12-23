@@ -13,8 +13,10 @@ const STATUS: Record<string, { at: number; tone: string; label?: string }> = {
 export const statusLabel = (s: string) => STATUS[s]?.label ?? words(s).toLowerCase();
 export const statusTone = (s: string) => STATUS[s]?.tone ?? "";
 
+/** Where a status stands from what went wrong to what went well. */
+export const troubleRank = (s: string) => STATUS[s]?.at ?? 9;
 /** What went wrong first, then by repo. */
-export const byTrouble = (a: Mission, b: Mission) => (STATUS[a.status]?.at ?? 9) - (STATUS[b.status]?.at ?? 9) || a.repo.localeCompare(b.repo);
+export const byTrouble = (a: Mission, b: Mission) => troubleRank(a.status) - troubleRank(b.status) || a.repo.localeCompare(b.repo);
 
 /** "3 completed · 1 failed" from the counts, the worst last as the API lists them; zeroes left out. */
 export const countParts = (counts: Record<string, number>) =>
@@ -28,4 +30,13 @@ export function topFindings(s: Pick<Session, "top_findings" | "missions">): Top[
   if (s.top_findings.length) return s.top_findings;
   return s.missions.flatMap((m) => m.findings.map((f) => ({ title: f.title, severity: f.severity, repo: m.repo })))
     .sort((a, b) => rank(a.severity) - rank(b.severity)).slice(0, 8);
+}
+
+/** The counts by the four ways a mission ends, with the older spelling of "escalated" counted under the newer. A
+ *  mission under any other word (one whose file has no result reads UNKNOWN) is counted as OTHER, so the parts
+ *  always add up to the missions. */
+export function missionCounts(counts: Record<string, number>): Record<string, number> {
+  const known = { COMPLETED: counts.COMPLETED ?? 0, PARTIAL: counts.PARTIAL ?? 0, ESCALATE: (counts.ESCALATE ?? 0) + (counts.ESCALATED ?? 0), FAILED: counts.FAILED ?? 0 };
+  const other = Object.entries(counts).reduce((a, [s, n]) => a + (s in known || s === "ESCALATED" ? 0 : n || 0), 0);
+  return { ...known, OTHER: other };
 }

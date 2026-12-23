@@ -39,11 +39,14 @@ _SETTLED = {"resolved": "resolved", "unverified": "unverified", "wontfix": "wont
 
 
 def _when(r: Any) -> str:
-    """When record *r*'s result was known: a session is recorded at its start, before the claim it makes."""
-    if r.action_type != "session" or not r.duration_ms:
-        return str(r.at)
-    end = datetime.fromisoformat(r.at) + timedelta(milliseconds=r.duration_ms)
-    return end.astimezone(UTC).isoformat(timespec="seconds")
+    """When record *r*'s result was known: a session is recorded at its start, before the claim it makes.
+
+    Every stamp is parsed, shifted to UTC and formatted to the second, so an offset, a ``Z`` or fractional seconds
+    cannot put a later result before the claim it follows."""
+    at = datetime.fromisoformat(r.at)
+    if r.action_type == "session" and r.duration_ms:
+        at += timedelta(milliseconds=r.duration_ms)
+    return at.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def claimed(records: Iterable[Any], statuses: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
@@ -64,10 +67,10 @@ def claimed(records: Iterable[Any], statuses: Mapping[str, str] | None = None) -
         if r.action_type == "claim":
             if not r.success:
                 continue
-            holder[r.pack_id] = key
             if agent == autonomy.UNKNOWN_AGENT:
                 shared.add(r.pack_id)
                 continue
+            holder[r.pack_id] = key
             rows.setdefault(key, {"agent": agent, "pack": r.pack_id, "repo": r.repo or "", "tier": r.tier or "HIGH",
                                   "finding_class": r.finding_class or "", "path": r.path or "", "result": "none"})
         elif key in rows:

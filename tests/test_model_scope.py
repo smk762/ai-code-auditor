@@ -12,7 +12,6 @@ import pytest
 
 import auditor.config as config_mod
 import conductor.llm as cl
-from auditor import outside_models as om
 from auditor.config import (
     EmbedderProviderConfig,
     ModelProviderConfig,
@@ -20,6 +19,7 @@ from auditor.config import (
 )
 from auditor.contracts import CodeUnit
 from auditor.llm_client import LLMClient
+from auditor.public_scope import PublicScope
 from conductor import workers
 from conductor.missions import WorkerTask
 from semantic.embedding_index import EmbeddingIndex
@@ -226,7 +226,7 @@ def test_a_worker_names_its_repo_so_an_outside_model_is_refused_there(repos, mon
 # ── the outside-model judge (auditor/outside_models.py) and the remote embedder ───────────────────────
 
 def test_the_outside_judge_refuses_a_public_repo_that_did_not_opt_in(repos) -> None:
-    scope = om.PublicScope(visibility=lambda r: "public", denylist=["gandalf-box"], repos=[OPEN, CLOSED])
+    scope = PublicScope(visibility=lambda r: "public", denylist=["gandalf-box"], repos=[OPEN, CLOSED])
     assert scope.refusal(OPEN, "a plain finding") is None
     assert scope.refusal(CLOSED, "a plain finding") == "repo not opted in"
     assert scope.refusal("argus-unknown", "a plain finding") == "repo not opted in"

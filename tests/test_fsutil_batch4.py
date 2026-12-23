@@ -60,9 +60,10 @@ def test_creating_a_file_fsyncs_the_parent_directory(tmp_path: Path, monkeypatch
     assert events == ["fsync-file"]
 
 
-def test_a_directory_fsync_that_failed_is_retried_on_the_next_append(tmp_path: Path, monkeypatch) -> None:
-    """The creating call can fsync the bytes and then fail before the directory fsync. The file exists, so a
-    later append that skipped the directory would return while a power loss could still drop every row."""
+def _failing_dir_fsync(monkeypatch, fail_first: int = 10**9) -> dict[str, int]:
+    """Make cortex's ``fsync_dir`` raise as 0.23 does on a sick disk, for its first *fail_first* calls."""
+    import errno
+
     import argus_cortex.fs as cortex_fs
 
     calls = {"n": 0}
@@ -70,21 +71,68 @@ def test_a_directory_fsync_that_failed_is_retried_on_the_next_append(tmp_path: P
 
     def flaky(directory):
         calls["n"] += 1
-        if calls["n"] == 1:
-            raise OSError("disk")
+        if calls["n"] <= fail_first:
+            raise OSError(errno.EIO, "Input/output error")
         real(directory)
 
     monkeypatch.setattr(cortex_fs, "fsync_dir", flaky)
+    return calls
+
+
+def test_a_directory_fsync_that_failed_is_retried_on_the_next_append(tmp_path: Path, monkeypatch, caplog) -> None:
+    """The creating call can fsync the bytes and then fail the directory fsync. The row is in the file, so the
+    call returns (a raise would read as "not appended" and a retry would write it twice, #1473) with a warning,
+    and a later append makes the name durable instead of skipping the directory because the file exists."""
+    calls = _failing_dir_fsync(monkeypatch, fail_first=1)
     log = tmp_path / "h.jsonl"
-    try:
+    with caplog.at_level("WARNING", logger="auditor.fsutil"):
         fsutil.append_line(log, '{"a": 1}')
-    except OSError:
-        pass
-    else:
-        raise AssertionError("a directory fsync failure must surface")
+    assert log.read_text() == '{"a": 1}\n'
+    assert any("could not be fsynced" in r.getMessage() for r in caplog.records)
     fsutil.append_line(log, '{"b": 2}')
     assert calls["n"] == 2
     assert log.read_text() == '{"a": 1}\n{"b": 2}\n'
+    fsutil.append_line(log, '{"c": 3}')
+    assert calls["n"] == 2  # the directory is synced now
+
+
+def test_a_replace_whose_directory_fsync_fails_is_not_reported_as_unwritten(tmp_path: Path, monkeypatch, caplog) -> None:
+    """The rename has happened, so readers already see the new text: raising would tell the caller nothing was
+    written (#1473). A failure before the rename still raises and leaves the old file."""
+    target = tmp_path / "report.json"
+    target.write_text("old")
+    calls = _failing_dir_fsync(monkeypatch)
+    with caplog.at_level("WARNING", logger="auditor.fsutil"):
+        fsutil.atomic_write_text(target, "new")
+    assert target.read_text() == "new"
+    assert calls["n"] == 1
+    assert any("could not be fsynced" in r.getMessage() for r in caplog.records)
+    assert [p.name for p in tmp_path.iterdir()] == ["report.json"]
+
+    def no_replace(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", no_replace)
+    try:
+        fsutil.atomic_write_text(target, "newer")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a failed replace must raise")
+    assert target.read_text() == "new"
+
+
+def test_a_saved_merge_state_whose_directory_fsync_fails_is_saved(tmp_path: Path, monkeypatch) -> None:
+    """``update_state`` must not raise for a change that is on disk: its caller would treat a recorded merge
+    as not recorded (#1473)."""
+    from auditor import merge_state
+
+    path = tmp_path / "merge_poll.json"
+    merge_state.save_state(path, {"repos": {}, "pending": {}, "audited": {}})
+    calls = _failing_dir_fsync(monkeypatch)
+    assert merge_state.update_state(path, lambda st: st["pending"].setdefault("a", {"sha": "1"})) == {"sha": "1"}
+    assert calls["n"] == 1
+    assert merge_state.load_state(path, strict=True)["pending"] == {"a": {"sha": "1"}}
 
 
 def test_a_new_file_gets_the_mode_a_plain_open_gives_it(tmp_path: Path) -> None:

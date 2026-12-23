@@ -40,20 +40,25 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
   -d '{"repo":"<repo>","pr":<pr>}'
 ```
 
-**Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
-touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
-`Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer
-that didn't write it: a subagent with a fresh context (the Agent tool) that runs `/code-review high --fix <pr>` in a
-worktree of the PR's branch, naming the PR so the review covers its diff against `dev`. Brief it with the PR and these rules, not with your view of the change, and see it through from the session
-that opened the PR. The pack loop's CI pass does this for its own PRs. Before fixing, re-check each finding's severity
-against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
-Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Commit the fixes and push them to the PR's own
-branch. Never open a second PR for them: GitHub then treats the two as a stack, which the ordinary merge calls refuse.
-Where a worktree that isn't yours to use has that branch checked out, review in a detached one
+**Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it touches
+a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no `Pack:`
+trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer that didn't write
+it: a subagent with a fresh context (the Agent tool) that runs
+`/code-review high --fix --max-findings 20 <pr url> --include-nits` through the Skill tool (typed by a person, the
+skill would keep the cap for their later runs) in a worktree of the PR's branch, naming the PR so the review covers
+its diff against `dev`. Brief it with the PR and these rules, not with your view of the change, and see it through
+from the session that opened the PR. The pack loop's CI pass does this for its own PRs. Before fixing, re-check each
+finding's severity against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were
+really MEDIUM+. Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. A nit counts as LOW: undo
+any edit `--fix` made for one. Nits never hold back the marker and need no issue each: one follow-up issue per PR is
+enough. Commit the fixes and push them to the PR's own branch. Never open a second PR for them: GitHub then treats
+the two as a stack, which the ordinary merge calls refuse. Where a worktree that isn't yours to use has that branch
+checked out, review in a detached one
 (`git fetch origin && git worktree add --detach ../<repo>-review origin/<branch>`), push with
-`git push origin HEAD:<branch>`, and remove it when done. Don't cut a new local branch there: it has no PR, so the stop
-hook would ask you to open one. If the push is refused because the branch moved, fetch, merge `origin/<branch>`, read
-what came in, and push again; never force it. The session that opened the PR pulls the fixes before it commits again.
+`git push origin HEAD:<branch>`, and remove it when done. Don't cut a new local branch there: it has no PR, so the
+stop hook would ask you to open one. If the push is refused because the branch moved, fetch, merge `origin/<branch>`,
+read what came in, and push again; never force it. The session that opened the PR pulls the fixes before it commits
+again.
 Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record the marker
 on that new head: those commits have not been reviewed. Leave them for a second reviewer (a fresh context, not the
 session that wrote the fixes) and record the marker only on the head that second pass examined. The `pre-merge review`
@@ -65,6 +70,19 @@ gh pr comment <pr> --body "<!-- pre-merge-review head=$(git rev-parse HEAD) leve
 Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
 ```
 
+If the review lists 20 findings (its cap) or says it left some out, end the comment's last line with
+`; dropped by the review's cap: <n>.`, where <n> is the number it gives, else the word unknown. Put no backticks in
+the comment: the shell would run them.
+
+Last, marker or not, record who reviewed, with your own agent token (add `"fix_head"` if you pushed fixes). If it
+fails, carry on: the marker decides. Never use the shared API token for it.
+
+```bash
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/reviewed" \
+  -H "Content-Type: application/json" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -d '{"repo":"<repo>","pr":<pr>,"head":"<the commit you read>","level":"high"}'
+```
+
 A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
 `validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
 
@@ -72,6 +90,9 @@ A session never ends with uncommitted changes that `dev` does not already contai
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
 where you stopped and why. A Claude Code Stop hook (`auditor.stranded`) holds the first stop of a session
 that would leave work like that, and `ai-audit stranded` sweeps every checkout daily for what got through.
+In any editor that runs it, the hook lets the next stop through after a hold, and limits its holds per session. If
+you have decided to leave something, say so in one line and stop: that is a complete answer, and nothing here asks
+you to commit it after that. Delete scratch files you made (a saved diff, a log) rather than leave or commit them.
 
 **Stale or obsolete.** Do not commit it and do not open a PR when the edit is an older copy of a file
 `dev` has already replaced, on a branch `dev` already contains (HEAD is an ancestor of `origin/dev`).
@@ -148,6 +169,10 @@ say so in its body.
 (`gh run view <run> --log-failed` prints nothing for many runs).
 
 - A failure that looks unrelated or intermittent: rerun it once (`gh run rerun <run> --failed`).
+- A failure from outside your PR: the same check fails on `dev`, or on open PRs that share nothing with yours, or a
+  dependency's new release broke it. Don't fix it here and don't add `needs-human`. Add `blocked-by-dev` and comment
+  which check fails and why. Once `dev` passes that check, the server takes the label off and `dev` gets merged into
+  your branch. If nobody is fixing `dev` yet, open that fix as its own PR.
 - A real failure: fix it on the same branch and push. Up to 3 attempts.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
   a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.
@@ -188,9 +213,9 @@ red CI you can't fix: add `needs-human` and `fix-attempts-exhausted` (via REST) 
 
 Only a person's decision starts a release, and only through a PR from `dev` into `main`.
 
-1. Review the release diff with `/code-review high` or higher, with `--fix`.
+1. Review the release PR with §2's command: `/code-review high` or higher, with the same flags.
 2. Land each fix through a branch into `dev`. That updates the release PR.
-3. Open one issue for each finding left unfixed, and link them from the release PR.
+3. Open one issue for each finding left unfixed (one for all the nits), and link them from the release PR.
 4. Merge once CI is green and every finding is fixed or has an issue.
 5. The release tag (`vX.Y.Z`) comes from the server's tag route under a person's `release` tag grant, not by hand
    (§6).
@@ -249,6 +274,7 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |
 | `test-missing` | Tests pass, but nothing proves the fix: write a test that fails on dev and passes with it |
 | `test-env-error` | `validate_patch` couldn't run the tests (deps, services, no project) |

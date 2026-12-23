@@ -12,7 +12,8 @@ wrap the call in :func:`recording_warnings` and the list it yields holds ``{"too
 which the nightly run (``static_warnings``) and the merge refresh carry into their records for a person to triage.
 
 Semgrep runs its ruleset less the rules and paths ``config/semgrep_exclude.yaml`` lists, each with its reason
-(:func:`semgrep_excludes`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`, and :data:`BANDIT_LEFT_OUT` says why
+(:func:`semgrep_excludes`), and a rule that file scopes by path is not reported in the files its globs name
+(:func:`semgrep_rule_paths`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`, and :data:`BANDIT_LEFT_OUT` says why
 each mapped test it leaves out isn't run. :func:`dropped_rules` is both lists, which pack GC and the pack loop's
 pre-flight read.
 """
@@ -21,13 +22,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from fnmatch import fnmatchcase
 from pathlib import Path
+
+from argus_cortex.fs import PathRefused, safe_name
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
@@ -116,6 +121,10 @@ def tool_path(name: str) -> str | None:
     """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
     PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
     without a word until the watchdog's canary (#364) said so."""
+    try:
+        name = safe_name(name, label="tool name")
+    except PathRefused:
+        return None
     found = shutil.which(name)
     if found:
         return found
@@ -128,7 +137,7 @@ def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
 
     findings: list[Finding] = []
     findings.extend(_run_bandit(repo_name, ["-r", repo_path], root=repo_path))
-    findings.extend(_run_semgrep(repo_name, [repo_path]))
+    findings.extend(_run_semgrep(repo_name, [repo_path], root=repo_path))
     findings.extend(suite_rules.scan(repo_name, repo_path))  # the argus-ci catalogue, as CI runs it (#55)
     findings.extend(workaround.scan(repo_name, repo_path))  # comments admitting a workaround (#60)
     findings.extend(_run_secrets(repo_name, repo_path))  # committed credentials (#759)
@@ -178,11 +187,34 @@ def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) 
     return [f for f in findings if not excluded(rel(str(f.file_path or "")), exclude)]
 
 
+def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
+    """Whether a semgrep *path* is a file this named scan was asked to read.
+
+    Absolute and root-relative spellings of one file match. A blank path, or a relative path when there is
+    no *root* to place it against absolute targets, is kept: more findings, never fewer."""
+    if not path:
+        return True
+    wanted = {os.path.normpath(p) for p in file_paths}
+    norm = os.path.normpath(path)
+    if norm in wanted:
+        return True
+    if not root:
+        return not os.path.isabs(path)
+    base = os.path.abspath(root)
+
+    def placed(p: str) -> str:
+        p = os.path.normpath(p)
+        return p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+
+    return placed(path) in {placed(p) for p in file_paths}
+
+
 def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None,
                                exclude: tuple[str, ...] = ()) -> list[Finding]:
     """Run static analysis on specific files (for diff-targeted auditing). With *root*, the suite
     rules run too (they key hits by path relative to the repo root), and files the repo's *exclude*
-    globs name are not scanned."""
+    globs name are not scanned. A semgrep hit on a file that was not requested is not a finding of
+    this scan."""
     if root and exclude:
         from auditor.repo_paths import excluded
 
@@ -191,7 +223,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         return []
     findings: list[Finding] = []
     findings.extend(_run_bandit(repo_name, list(file_paths), root=root))
-    findings.extend(_run_semgrep(repo_name, list(file_paths)))
+    findings.extend(_run_semgrep(repo_name, list(file_paths), root=root))
     if root:
         from auditor import suite_rules
 
@@ -201,13 +233,13 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         findings.extend(suite_rules.scan(repo_name, root, rel))
         findings.extend(workaround.scan(repo_name, root, rel))
         findings.extend(_run_secrets(repo_name, root, rel))
-    return findings
+    return [f for f in findings if f.source != "semgrep" or _semgrep_named(str(f.file_path or ""), file_paths, root)]
 
 
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
 # Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
 # bandit's defaults.
-DEFAULT_BANDIT_TESTS = "B105,B106,B108,B113,B602"
+DEFAULT_BANDIT_TESTS = "B106,B108,B113,B602"
 # Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
 # closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
 # goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with
@@ -219,7 +251,10 @@ BANDIT_LEFT_OUT: dict[str, str] = {
     "B608": ("0 of 88 packs was a real injection path (64 wontfix, 2 hardening-only fixes, 22 open; 2026-12-08): it "
              "flags any SQL-looking f-string, HTML included; semgrep's formatted-sql-query still flags formatted SQL"),
     "B107": ("0 of 15 packs was real (13 wontfix, 2 open, 0 resolved; 2026-12-16, #653): every hit is an empty "
-             "`token: str = \"\"` default meaning no token; B105 and B106 still flag hard-coded passwords"),
+             "`token: str = \"\"` default meaning no token; B106 still flags a hard-coded password argument"),
+    "B105": ("0 of 44 packs was a hard-coded password (21 wontfix, 19 open, 1 waiver, 3 obsolete; 2026-12-22, #653): "
+             "the hits are env var, header and file names, messages and regexes; B106 still flags a hard-coded "
+             "password argument and the committed-credential scan flags real keys"),
 }
 _BANDIT_SKIP_DIRS = "*/node_modules/*,*/.venv/*,*/venv/*,*/.git/*"
 
@@ -330,6 +365,46 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     return [r for r in rules if r], [p for p in paths if p]
 
 
+def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Each path-scoped semgrep rule id with the globs it is not reported in: ``rule_paths`` in
+    ``config/semgrep_exclude.yaml``, each entry with its reason. Semgrep has no per-rule path exclude, so the rule
+    still runs and :func:`_run_semgrep` drops its findings there. A glob is matched against the repo-relative posix
+    path and ``*`` crosses ``/`` (``*.test.*``, ``tests/*``). ``AI_AUDIT_SEMGREP_EXCLUDE_RULES=none`` (run every
+    rule) lifts the scopes too. A missing or unreadable file scopes nothing: more findings, never fewer."""
+    import yaml
+
+    if os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",").lower() == "none":
+        return {}
+    try:
+        data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}  # semgrep_excludes logs the unreadable file
+    scopes: dict[str, tuple[str, ...]] = {}
+    for entry in data.get("rule_paths") or []:
+        rule, globs = str(_dict(entry).get("id") or "").strip(), _dict(entry).get("globs")
+        kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
+        if rule and kept:
+            scopes[rule] = kept
+    return scopes
+
+
+def _path_scoped(rule: str, path: str, root: str | None, scopes: dict[str, tuple[str, ...]]) -> bool:
+    """Whether *rule* is scoped out of *path* (:func:`semgrep_rule_paths`). Only the path inside the repo counts:
+    with *root*, an absolute *path* is read relative to it. A path that can't be placed inside the repo (absolute
+    with no root, or above it) is never scoped out."""
+    globs = scopes.get(rule)
+    if not globs or not path:
+        return False
+    if os.path.isabs(path):
+        if not root:
+            return False
+        path = os.path.relpath(path, os.path.abspath(root))
+    rel = posixpath.normpath(path.replace("\\", "/"))
+    if rel.startswith(("../", "/")) or rel in ("..", "."):
+        return False
+    return any(fnmatchcase(rel, g) for g in globs)
+
+
 def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
     """Each excluded semgrep rule id (:func:`semgrep_excludes`) with the one-line reason its entry in
     ``config/semgrep_exclude.yaml`` gives, or a note that the env override excluded it."""
@@ -395,7 +470,7 @@ def semgrep_config() -> str:
     return config
 
 
-def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
+def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = None) -> list[Finding]:
     exe = tool_path("semgrep")
     if exe is None:
         return _failed("semgrep", repo_name, "not installed")
@@ -426,6 +501,7 @@ def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
                     str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
         _warn_files("semgrep", [_semgrep_problem(e) for e in errors
                                 if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
+    scopes = semgrep_rule_paths()
     return _unique_ids([
         Finding(
             id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{_dict(issue.get('start')).get('line')}",
@@ -442,6 +518,7 @@ def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
         )
         for issue in payload.get("results") or []
         if isinstance(issue, dict)
+        and not _path_scoped(str(issue.get("check_id") or ""), str(issue.get("path") or ""), root, scopes)
     ])
 
 

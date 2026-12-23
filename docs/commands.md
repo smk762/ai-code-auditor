@@ -16,9 +16,13 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/google_collectors.py): read them now, or show them |
 | `ai-audit provider-usage sync` | Read each configured source that is due; exits 1 when one fails |
 | `ai-audit provider-usage show` | The bill, balance left, live usage and quotas last read |
+| `ai-audit provider-usage reading` | Record what a provider's own page says of a plan window, taken now: its used share and reset time (auditor/usage_windows.py) |
+| `ai-audit provider-usage windows` | Each plan window's burn rate against its time to reset: spare, or running out before it |
+| `ai-audit session-usage` | Interactive Claude Code sessions' tokens, kept before their transcripts are deleted (auditor/session_usage.py) |
+| `ai-audit session-usage collect` | Read every transcript on this host into the store; exits 1 when one can't be read |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
-| `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
+| `ai-audit hunt-weekly` | Weekly bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
 | `ai-audit ask` | Ask ecosystem copilot a question |
 | `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
 | `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |
@@ -75,12 +79,19 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit agents usage` | Per agent token (and the shared token): API calls, claims, validate_patch runs, packs resolved/unverified/wontfix, PRs and pack-loop spend, this budget month and the last 7 days |
 | `ai-audit actions` | The action record (#546): each agent action with model, tier, outcome, tokens and backed cost, joined from the action log, pack-loop logs and spend ledger |
 | `ai-audit cost-efficiency` | Cost per successful outcome by action type, model and tier, waste by cause, cheaper-model cells (#546); cost never moves a rank |
+| `ai-audit pr-usage` | Tokens, billed dollars and a list-price estimate per merged PR, from interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py) |
+| `ai-audit pr-sizes` | Size the PRs the cost report's sessions worked on (own hand-written added lines, generated files and stack parents left out) into pr_sizes.json; read-only on GitHub |
 | `ai-audit compare` | Hash-split comparisons of agents within a tier (config/comparisons.yaml, #546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank |
 | `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
 | `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |
 | `ai-audit compare sample` | A fixed sample of a comparison's open packs per arm, priced from the run logs; spends nothing (run it with the pack-loop line it prints) |
 | `ai-audit compare draw` | Draw a comparison's fixed sample from the packs the loop would pick, balanced over repos, each arm from the same packs (auditor/comparison_sample.py) |
 | `ai-audit compare run` | Work what is left of a comparison's fixed sample, each pack once, within tonight's budgets; stops and says why (sample done, budgets, a failing provider) |
+| `ai-audit mix` | The models that share a job's work (config/models.yaml): what each job runs, and which model a unit falls to |
+| `ai-audit mix show` | Each job's model or mix, its effort and where that is set; each mix's shares |
+| `ai-audit mix assign` | Which model of a mix each unit of a file falls to, and why; calls no model |
+| `ai-audit mix report` | Per model of a mix: units, findings, what became of them and cost, with intervals; per pair better, worse or not enough data. Calls no model |
+| `ai-audit mix paired` | Price the paired sample: the same units reviewed by every model of a mix. Only a dry run exists; calls no model |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
@@ -88,8 +99,10 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit pack-loop` | Work the most severe resolvable packs, one headless Claude Code session each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free |
 | `ai-audit pr-scanner` | One pass of the cleanup crew's PR bots (auditor/pr_scanner.py): a conflict, CI-fix or review session, as its author, for each blocked agent PR, under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing |
 | `ai-audit merge-bot` | One pass of merge_bot (auditor/merge_bot.py): ask the server to merge each green pack-loop PR it says its agent may merge (no LLM) |
+| `ai-audit error-signatures` | A night's session errors per provider, by signature (auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM |
 | `ai-audit issues-audit` | One run of issues_audit_bot (auditor/issues_audit.py): say which open issues of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run prices it, free |
-| `ai-audit agent-box` | The agent box pack-loop sessions run in (auditor/agent_box.py): setup builds the images, network and egress proxy; check also proves what a box can reach and mints the agent App's token for a repo (no LLM) |
+| `ai-audit agent-box` | The agent box pack-loop sessions run in (auditor/agent_box.py): setup builds the images, network and egress proxy; check also proves what a box can reach and mints the agent App's token for a repo; probe starts a real box and tries from inside what it must refuse (auditor/agent_box_probe.py, the watchdog's nightly box check) (no LLM) |
+| `ai-audit agent-user` | The OS user interactive agents run as (auditor/agent_user.py): check, run as that user, tries what it must not be able to do to the owner's account (no LLM) |
 | `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM) |
 | `ai-audit timers` | The host's ai-audit timers and jobs: state, recent runs from the journal and a line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly) |
 | `ai-audit standing-agent` | Recurring agent jobs (config/standing_agents.yaml): list where each stands, print one run's prompt, or record a run, quiet ones too (no LLM) |

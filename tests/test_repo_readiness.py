@@ -881,3 +881,64 @@ def test_summarize_counts_readiness_levels() -> None:
         pytest.fail("summarize keyed the histogram on the repo name")
     assert got["by_level"] == {"ready": 2, "unknown": 1}
     assert got["repos"] == 3 and got["unknown"] == ["c"]
+
+
+def test_reusable_workflow_env_pass_does_not_reexpand_substituted_inputs() -> None:
+    """pack-ai-code-auditor-1c9a31cd53: env var substitution must not re-scan text already substituted from inputs."""
+    files = {
+        ".github/workflows/ci.yml": (
+            "on: push\n"
+            "jobs:\n"
+            "  call:\n"
+            "    uses: ./.github/workflows/_reusable.yml\n"
+            "    with:\n"
+            "      msg: '$TARGET'\n"
+            "      target: 'pytest'\n"
+        ),
+        ".github/workflows/_reusable.yml": (
+            "on:\n"
+            "  workflow_call:\n"
+            "    inputs:\n"
+            "      msg: {type: string}\n"
+            "      target: {type: string}\n"
+            "jobs:\n"
+            "  j:\n"
+            "    steps:\n"
+            "      - env:\n"
+            "          TARGET: ${{ inputs.target }}\n"
+            "        run: echo '${{ inputs.msg }}'\n"
+        ),
+    }
+    ci = rr.read_ci(DictTree(files), ctx())
+    assert "echo '$TARGET'" in ci.commands
+    assert "echo 'pytest'" not in ci.commands
+
+
+def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
+    comment_only = {
+        ".github/workflows/ci.yml": (
+            "on: [push]\njobs:\n  j:\n    steps:\n"
+            "      - run: |\n"
+            "          # python3 .argus-ci/suite-rules/check.py check --root .\n"
+            "          echo 'suite-rules/check.py'\n"
+            "          python3 -c'pass' .argus-ci/suite-rules/check.py\n"
+            "          python3 - .argus-ci/suite-rules/check.py\n"
+        ),
+    }
+    assert rr.check_suite_rules_ci(DictTree(comment_only), ctx()).status == rr.FAIL
+
+    real_exec = {
+        ".github/workflows/ci.yml": (
+            "on: [push]\njobs:\n  j:\n    steps:\n"
+            "      - run: python3 .argus-ci/suite-rules/check.py check --root .\n"
+        ),
+    }
+    assert rr.check_suite_rules_ci(DictTree(real_exec), ctx()).status == rr.PASS
+
+    inline_if = {
+        ".github/workflows/ci.yml": (
+            "on: [push]\njobs:\n  j:\n    steps:\n"
+            "      - run: if [ -f .argus-ci/suite-rules/check.py ]; then python3 .argus-ci/suite-rules/check.py; fi\n"
+        ),
+    }
+    assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS

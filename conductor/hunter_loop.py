@@ -17,7 +17,10 @@ result keeps the ``WorkerResult`` schema and packs, the classifier and autonomy 
 Budget: :class:`LoopBudget` caps the tool turns and the bytes of tool output. The last allowed turn's calls
 still run; once the byte cap is reached, later calls are answered "not run: budget spent". Then the model gets one more turn with ``tool_choice: none`` to
 give its final JSON; the result is ``PARTIAL`` with the findings it reports, never ``FAILED``. A ledger
-cap (``BudgetExceeded``) or an API error is ``FAILED`` with the reason, as for a single-shot worker.
+cap (``BudgetExceeded``) after a turn has run is the same ``PARTIAL``: ``trace['budget_hit']`` is ``cost`` and
+the last assistant content is kept, so findings already gathered are not dropped. A wrap-up turn that fails
+after a budget was spent is ``PARTIAL`` from that content too. A cap or API error before any turn, or an API
+error before a budget is hit, is ``FAILED`` with the reason, as for a single-shot worker.
 
 Transcript: ``WorkerResult.trace`` holds every tool call (turn, tool, args, result bytes, cut, error), every
 turn's usage and cost, and the counters (turns, tool calls, tool bytes, budget hit).
@@ -33,9 +36,12 @@ from typing import Any
 
 import yaml
 
+from auditor import model_outage, model_scope
+from auditor.providers import is_outside
 from auditor.spend_ledger import BudgetExceeded
+from conductor.chat_messages import ChatMessages
 from conductor.hunter_tools import TOOLS, RepoReader, ToolError
-from conductor.llm import anthropic_client, tool_turn
+from conductor.llm import TurnTimedOut, anthropic_client, tool_turn
 from conductor.missions import WorkerResult, WorkerTask, parse_worker_json, system_for
 
 logger = logging.getLogger(__name__)
@@ -127,7 +133,8 @@ def run_tool_loop(
     lane: str = LANE,
     note: str = "",
 ) -> WorkerResult:
-    """Run *task* as a tool-use loop on *model*; returns its WorkerResult with ``trace`` set."""
+    """Run *task* as a tool-use loop on *model*; returns its WorkerResult with ``trace`` set. ``trace["out"]`` says why
+    the model is out (``auditor/model_outage.py``) when that kept it from answering at all, else it is empty or absent."""
     budget = budget or load_budget()
     note = note or f"{task.mission}:{task.id}"
     trace: dict[str, Any] = {"model": model.split("/", 1)[-1], "effort": effort or "", "calls": [], "turns": [],
@@ -144,16 +151,24 @@ def run_tool_loop(
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=f"repo unreadable: {exc}",
                                  escalate_reason=str(exc)))
     trace["sha"] = reader.sha
-    client = client or anthropic_client()
+    try:  # the loop sends the repo's code: a model from outside sees it only where the repo opted in
+        model_scope.check(task.repo, model)
+        client = client or (ChatMessages(model) if is_outside(model) else anthropic_client())
+    except (model_scope.OutsideModelRefused, ValueError) as exc:
+        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
     system = system_for(task.mission) + LOOP_GUIDE.format(max_turns=budget.max_turns,
                                                           max_kb=budget.max_tool_bytes // 1000)
     messages: list[dict[str, Any]] = [{"role": "user", "content": (
         f"Task id: {task.id}\nTitle: {task.title}\nIntensity: {task.intensity}\n\n{task.prompt}")}]
 
     def turn(choice: dict[str, Any] | None = None) -> Any:
-        resp, cost = tool_turn(client, model=model, system=system, messages=messages, tools=TOOLS,
-                               max_tokens=budget.max_tokens, effort=effort, tool_choice=choice, lane=lane,
-                               note=note)
+        try:
+            resp, cost = tool_turn(client, model=model, system=system, messages=messages, tools=TOOLS,
+                                   max_tokens=budget.max_tokens, effort=effort, tool_choice=choice, lane=lane,
+                                   note=note)
+        except TurnTimedOut as exc:
+            trace["cost_usd"] += exc.usd  # charged, so the hunt's own figure has it too
+            raise
         trace["cost_usd"] += cost
         trace["turns"].append({"turn": len(trace["turns"]) + 1, "stop_reason": _get(resp, "stop_reason"),
                                **_usage(resp), "cost_usd": round(cost, 6)})
@@ -177,9 +192,11 @@ def run_tool_loop(
             result.escalate_reason = result.escalate_reason or f"tool-loop budget hit: {trace['budget_hit']}"
         return done(result)
 
+    last: Any = None
     try:
         while True:
             resp = turn()
+            last = resp
             trace["turns_used"] += 1
             content = list(_get(resp, "content") or [])
             stop = _get(resp, "stop_reason")
@@ -228,7 +245,19 @@ def run_tool_loop(
                 return finish(turn({"type": "none"}), partial=True)
             messages.append({"role": "user", "content": results})
     except BudgetExceeded as exc:
-        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        # The cost cap stops the next turn before it is sent. Finish from the last assistant content, the
+        # same PARTIAL path as a turn or tool-byte cap: FAILED here drops every finding already gathered.
+        trace["budget_hit"] = "cost"
+        if last is None:
+            trace["out"] = model_outage.out(exc)
+            return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        return finish(last, partial=True)
     except Exception as exc:  # an API or tool failure is this task's FAILED result
         logger.exception("tool loop %s failed", task.id)
-        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        # The wrap-up turn itself failed after a budget was already spent: keep what the loop gathered.
+        if trace["budget_hit"] and last is not None:
+            return finish(last, partial=True)
+        if last is None:  # nothing was answered, so another model may take the task (conductor/weekly_hunt.py)
+            trace["out"] = model_outage.out(exc)
+        why = model_outage.key_refused(exc) or str(exc)
+        return done(WorkerResult(task_id=task.id, status="FAILED", summary=why, escalate_reason=why))

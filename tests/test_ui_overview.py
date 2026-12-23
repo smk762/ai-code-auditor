@@ -55,6 +55,13 @@ def test_everything_wrong_is_listed_worst_first(out: Path, monkeypatch) -> None:
     assert texts["prs_p0"] == "1 pull request or issue is P0: other work waits on it"
 
 
+def test_a_last_run_the_cap_stopped_is_listed_as_timed_out(out: Path, monkeypatch) -> None:
+    d = {**QUIET, "last_run": {**QUIET["last_run"], "status": "timed_out"}}
+    monkeypatch.setattr(ui, "summary_data", lambda _: d)
+    (said,) = ui_overview.overview_data(out)["attention"]
+    assert (said["kind"], said["level"], said["text"]) == ("run", "critical", "The last run (repo-audit) timed out")
+
+
 def test_a_source_that_cannot_be_read_is_an_error_not_all_clear(out: Path) -> None:
     (out / "pr_intel.json").write_text("{half", encoding="utf-8")
     _write(out, "timers.json", ["not", "an", "object"])
@@ -130,6 +137,26 @@ def test_a_partial_merge_check_from_a_stale_reconciliation_says_how_old_it_is(ou
                                               "repos": {"argus-echo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}})
     [item] = ui_overview.overview_data(out)["attention"]
     assert item["kind"] == "merges_unread" and "reconciliation of 2026-01-01" in item["text"]
+
+
+def test_an_unproven_merge_is_listed_with_the_setting_that_settles_it(out: Path) -> None:
+    rep = {"at": datetime.now(UTC).isoformat(), "unproven": [{"repo": "demo", "pr": 7}, {"repo": "demo", "pr": 9}]}
+    _write(out, "merge_reconciliation.json", rep)
+    [item] = ui_overview.overview_data(out)["attention"]
+    assert (item["kind"], item["level"]) == ("merges_unproven", "warn")
+    assert "2 merges" in item["text"] and "demo#7, demo#9" in item["text"] and "AI_AUDIT_MERGE_IDENTITY" in item["text"]
+    _write(out, "merge_reconciliation.json", {**rep, "unproven": []})
+    assert ui_overview.overview_data(out)["attention"] == []
+
+
+def test_an_unproven_merge_from_a_stale_reconciliation_says_how_old_it_is(out: Path) -> None:
+    rep = {"at": datetime.now(UTC).isoformat(), "unproven": [{"repo": "demo", "pr": 7}]}
+    said = []
+    for at in (rep["at"], "2026-01-01T00:00:00+00:00", ""):
+        _write(out, "merge_reconciliation.json", {**rep, "at": at})
+        [item] = ui_overview.overview_data(out)["attention"]
+        said.append(item["text"].partition("reconciliation of ")[2].partition(",")[0])
+    assert said == ["", "2026-01-01", "an unknown time"]
 
 
 def test_an_unreadable_merge_check_is_an_error_not_all_clear(out: Path) -> None:

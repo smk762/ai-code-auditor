@@ -496,11 +496,20 @@ def test_ensure_schema_without_permission_to_create_vector_reports_unavailable()
     assert conn.savepoints == 1 and not any("CREATE TABLE" in s for s in conn.sql)
 
 
-def test_the_documented_similar_query_carries_the_repo_wildcard_the_code_runs() -> None:
-    """docs/finding-embeddings.md shows the `similar` SQL; its repo predicate must be the one the code runs."""
+def test_the_documented_similar_query_carries_the_repo_wildcard() -> None:
+    """docs/finding-embeddings.md (doc-only check): sample `similar` SQL carries the :any_repo wildcard predicate."""
     doc = (Path(__file__).resolve().parents[1] / "docs" / "finding-embeddings.md").read_text(encoding="utf-8")
     blocks = [b for b in doc.split("```sql")[1:] if "WITH q AS" in b]
     assert len(blocks) == 1
     shown = blocks[0].split("```", 1)[0]
     assert "(:any_repo OR f.repo = :repo)" in shown
     assert "f.repo = :repo AND" not in shown
+
+
+def test_finding_embeddings_and_locked_install_have_no_workaround_markers() -> None:
+    """pack-ai-code-auditor-ee5eab03a4, -5f14d0f27e, -c57e878dba: no stale workaround comments remain."""
+    from auditor import workaround
+
+    root = Path(__file__).resolve().parents[1]
+    targets = ["auditor/finding_embeddings.py", "scripts/install_locked.sh", "tests/test_image_tools.py"]
+    assert workaround.scan("ai-code-auditor", root, targets) == []

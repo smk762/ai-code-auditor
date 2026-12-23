@@ -79,15 +79,9 @@ from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.llm_client import PROMPTS, LLMClient, _parse_findings_json
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
+from auditor.spend_ledger import PRICES
 
 ROOT = Path(__file__).resolve().parents[1]
-
-# $ per 1M tokens (input, output) — Anthropic first-party rates.
-PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-opus-5-5": (4.00, 20.00),
-}
 
 
 @dataclass(frozen=True)
@@ -103,6 +97,10 @@ ARMS = [
     Arm("sonnet-low", "claude-sonnet-5-5", "low"),
     Arm("sonnet-medium", "claude-sonnet-5-5", "medium"),
     Arm("opus-medium", "claude-opus-5-5", "medium"),
+    Arm("opus-5-6-medium", "claude-opus-5-6", "medium"),  # the nightly review's candidate model, same prompt
+    # both Opus models at high effort, to price what a deeper review buys on the retention set
+    Arm("opus-high", "claude-opus-5-5", "high"),
+    Arm("opus-5-6-high", "claude-opus-5-6", "high"),
     # the same model on two scan prompts, for the prompt promotion gate (#224)
     Arm("haiku-v2", "claude-haiku-5-5", "low", "v2"),
     Arm("haiku-v3", "claude-haiku-5-5", "low", "v3"),
@@ -781,16 +779,21 @@ def _format_labelled_finding(f: object) -> str:
 
 
 def judge_prompt(audit_prompt: str, labelled: list[dict], *, mirror: bool = False) -> str:
+    from auditor import untrusted
+
+    findings_text = (
+        "\n".join(_format_labelled_finding(f) for f in labelled)
+        if labelled else "(no reviewer reported any finding)"
+    )
     lines = [
         MIRROR_INSTRUCTIONS if mirror else JUDGE_INSTRUCTIONS,
+        "",
+        untrusted.NOTE,
         "\n=== CONTEXT AND CODE THE REVIEWERS SAW ===\n",
-        audit_prompt,
+        untrusted.block(audit_prompt),
         "\n=== FINDINGS (anonymised, shuffled) ===\n",
+        untrusted.block(findings_text),
     ]
-    if not labelled:
-        lines.append("(no reviewer reported any finding)")
-    for f in labelled:
-        lines.append(_format_labelled_finding(f))
     return "\n".join(lines)
 
 

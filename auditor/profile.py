@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from argus_cortex.fs import safe_join
 
 from auditor.fsutil import host_path
 
@@ -74,8 +75,8 @@ _STATE_FILES = {
 # Variables a profile run must not inherit from the suite's .env: they default to a path under the output dir
 # (now the profile's), or name a suite run or checkout.
 _CLEARED = ("AI_AUDIT_VALIDATE_GIT_DIR", "AI_AUDIT_VALIDATE_VENV_DIR", "AI_AUDIT_VALIDATE_NODE_DIR",
-            "AI_AUDIT_MERGE_POLL_STATE", "AI_AUDIT_SUITE_RULES_DIR", "AI_AUDIT_RUN_ID", "AI_AUDIT_RESUME_RUN_ID",
-            "AI_AUDIT_DOCS_CHECKOUT", "RAG_CHAT_URL")
+            "AI_AUDIT_MERGE_POLL_STATE", "AI_AUDIT_SUITE_RULES_DIR", "AI_AUDIT_RUN_ID", "AI_AUDIT_API_PID",
+            "AI_AUDIT_RESUME_RUN_ID", "AI_AUDIT_DOCS_CHECKOUT", "RAG_CHAT_URL")
 
 
 class ProfileError(ValueError):
@@ -354,7 +355,7 @@ def config_path(filename: str, default: str | Path | None = None) -> Path:
     p = active()
     if p is None:
         return shared
-    own = p.dir / filename
+    own = safe_join(p.dir, filename, label="profile config")
     if filename in REPO_SET_FILES or own.exists():
         return own
     return shared

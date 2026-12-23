@@ -1,6 +1,8 @@
 """Spend: the usage sections (``auditor/usage_dashboard.py``), the forecast (``auditor/spend_forecast.py``), cost
-efficiency (``auditor/cost_efficiency.py``) and pack savings (``auditor/pack_savings.py``)."""
+efficiency (``auditor/cost_efficiency.py``), usage per PR (``auditor/pr_usage.py``) and pack savings (``auditor/pack_savings.py``)."""
 from __future__ import annotations
+
+from typing import Literal
 
 from auditor.api_models import Shape
 
@@ -257,6 +259,108 @@ class GoogleUsage(Shape):
     quotas: list[AgentQuota]
 
 
+# ── plan windows: burn rate against the reset (auditor/usage_windows.py) ─────
+
+class WindowReading(Shape):
+    used_pct: float | None  # as read; null when the provider didn't say
+    resets_at: str | None
+    read_at: str
+    age_minutes: float
+    source: Literal["collector", "person"]
+    note: str
+
+
+class WindowSoFar(Shape):
+    """Used % per hour since the window began (its reset time minus its length), up to the reading."""
+
+    pct_per_hour: float | None
+    started_at: str
+    elapsed_hours: float
+    reason: str | None
+
+
+class WindowRecent(Shape):
+    """The rate between the first and last reading of the period, and what it was worked out from. ``pct_per_hour``
+    is null, with ``reason``, below ``min_readings`` readings or ``min_span_hours`` between them."""
+
+    pct_per_hour: float | None
+    readings: int
+    span_hours: float
+    since: str
+    until: str
+    used_from_pct: float
+    used_to_pct: float
+    period_hours: float
+    min_readings: int
+    min_span_hours: float
+    reason: str | None
+
+
+class WindowCheck(Shape):
+    """The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against."""
+
+    projected_used_pct: float
+    runs_out_at: str | None
+    verdict: Literal["spare", "on_track", "running_out"]
+    agrees: bool  # it gives the same verdict as the recent rate
+
+
+class WindowProjection(Shape):
+    """The recent rate carried from the last reading to the reset."""
+
+    basis: Literal["recent"]
+    hours_to_reset: float  # from the reading
+    projected_used_pct: float  # over 100: it runs out first
+    spare_pct: float
+    use_all_pct_per_hour: float  # the rate that would use all of it by the reset
+    runs_out_at: str | None
+    runs_out_hours_before_reset: float | None
+    at_so_far_rate: WindowCheck | None  # null when that rate is unknown
+
+
+class NoProjection(Shape):
+    code: Literal["no_reading", "not_reported", "reset_since_reading", "stale", "no_reset_time", "too_few_readings",
+                  "span_too_short", "spent"]
+    text: str
+
+
+class PlanWindow(Shape):
+    """A figure that was never read, or that a reset has made meaningless, is null, never 0."""
+
+    provider: str
+    group: str
+    window: str
+    window_hours: float | None
+    used_pct: float | None
+    left_pct: float | None
+    resets_at: str | None
+    resets_in_hours: float | None
+    window_left_pct: float | None  # the share of the window's length still to come
+    stale: bool
+    reading: WindowReading | None
+    so_far: WindowSoFar | None
+    recent: WindowRecent | None
+    projection: WindowProjection | None
+    no_projection: NoProjection | None
+    verdict: Literal["spare", "on_track", "running_out", "spent"] | None
+    summary: str
+
+
+class WindowRules(Shape):
+    min_readings: int
+    min_span_share: float
+    min_span_hours: float
+    recent_hours: float
+    spare_below_pct: float
+    stale_after_minutes: dict[str, float]
+
+
+class PlanWindows(Shape):
+    generated_at: str
+    rules: WindowRules
+    windows: list[PlanWindow]
+
+
 # ── the forecast ─────────────────────────────────────────────────────────────
 
 class ForecastStage(Shape):
@@ -344,6 +448,23 @@ class Efficiency(Shape):
 
 class AgentEfficiency(Efficiency):
     agent: str | None
+
+
+class SizeEfficiency(Efficiency):
+    """Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band."""
+
+    size_band: str
+
+
+class SizeTier(Shape):
+    action_type: str
+    tier: str | None
+    n: int
+    with_pr: int
+    sized: int
+    bands: dict[str, int]
+    median_added: float | None
+    p90_added: int | None
 
 
 class WasteCause(Shape):
@@ -508,6 +629,10 @@ class CostReport(Shape):
     buckets: list[str]
     efficiency: list[Efficiency]
     efficiency_by_agent: list[AgentEfficiency]
+    # a report stored before the size bands has none of these until its next refresh
+    size_bands: list[str] = []
+    efficiency_by_size: list[SizeEfficiency] = []
+    size_by_tier: list[SizeTier] = []
     waste: Waste
     cheaper_model: list[CheaperModel]
     lanes_without_outcome: list[LaneWithoutOutcome]
@@ -517,6 +642,108 @@ class CostReport(Shape):
     method: CostMethod
     ledger_readable: bool
     unmapped: dict[str, int]
+
+
+# ── usage per PR (auditor/pr_usage.py) ───────────────────────────────────────
+
+class PrTokens(Shape):
+    input: int
+    output: int
+    cache_write: int
+    cache_read: int
+
+
+class PrSpend(Shape):
+    """``usd`` was billed; ``est_usd`` is an estimate at list prices and no bill. Never add them."""
+    tokens: PrTokens
+    usd: float
+    est_usd: float
+
+
+class PrSpendSessions(PrSpend):
+    sessions: int
+
+
+class PrMatched(PrSpendSessions):
+    shared_sessions: int
+
+
+class PrSpendState(PrSpend):
+    state: Literal["merged", "open", "closed", "unknown"]
+    prs: int
+    shared_usd: float
+    shared_est_usd: float
+
+
+class PrMean(PrSpend):
+    prs: int
+
+
+class PrUnmatchedReason(PrSpend):
+    reason: Literal["no_pr", "only_linked", "made_elsewhere", "not_logged", "server_job"]
+    source: Literal["interactive", "loop", "other"]
+    why: str
+    sessions: int | None
+
+
+class PrUnmatched(PrSpendSessions):
+    reasons: list[PrUnmatchedReason]
+
+
+class PrUsage(PrSpend):
+    url: str
+    state: Literal["merged", "open", "closed", "unknown"]
+    base: str | None
+    created_at: str | None
+    merged_at: str | None
+    shared_usd: float
+    shared_est_usd: float
+    sessions: int
+    shared_sessions: int
+    sources: dict[Literal["interactive", "loop"], PrSpend]
+
+
+class PrOutside(PrSpend):
+    """The PRs of every repo the auditor doesn't cover, in one line and never named."""
+    label: str
+    prs: int
+    shared_usd: float
+    shared_est_usd: float
+
+
+class PrFactsProblem(Shape):
+    repo: str | None  # None: repos the auditor doesn't cover
+    problem: str
+    count: int
+
+
+class PrUsageRecords(Shape):
+    interactive: Literal["read", "missing", "unreadable"]
+    ledger: Literal["read", "unreadable"]
+    interactive_from: str | None
+    in_both_records: int
+    credits_refused: int
+    unpriced_models: list[str]
+    facts_at: str | None
+    facts_problems: list[PrFactsProblem]
+
+
+class PrUsageReport(Shape):
+    generated_at: str
+    since: str
+    until: str
+    rule: str
+    records: PrUsageRecords
+    total: PrSpendSessions
+    matched: PrMatched
+    by_state: list[PrSpendState]
+    per_merged_pr: PrMean | None
+    unmatched: PrUnmatched
+    merged_in_window: int
+    merged_without_usage: int
+    outside: PrOutside
+    prs_total: int
+    prs: list[PrUsage]
 
 
 # ── pack savings ─────────────────────────────────────────────────────────────

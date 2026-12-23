@@ -51,6 +51,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+# stdlib only, as this module: the scan child runs with no packages (-S)
+from auditor.change_kinds import is_test_file, named_like_a_test
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -68,8 +70,6 @@ class Unreadable(Exception):
 
 
 def in_scope(path: str) -> bool:
-    from auditor.change_kinds import is_test_file  # stdlib only: the scan child runs with no packages (-S)
-
     p = PurePosixPath(path)
     return (p.suffix == ".py" and p.name != "conftest.py" and not is_test_file(path)
             and not _SKIP_DIRS.intersection(p.parts[:-1]))
@@ -582,6 +582,90 @@ def scan_tree(root: Path) -> dict[str, Any]:
             except OSError:
                 skipped.append(rel)
     return _with_skipped(scan_sources(sources), skipped)
+
+
+_TEST_LIBS = frozenset({"pytest", "unittest", "hypothesis", "doctest"})
+
+
+def _may_hold_tests(text: str) -> bool:
+    """Whether a test runner could collect anything from *text*, or a test file is likely to load it as a helper:
+    a function or class at any depth, an import or a module or class attribute whose name starts with ``test``
+    (assigned, set on another object, or captured by a ``case``), a test library, a star import, or names made through
+    ``globals()``. Not the name of an ``except ... as``: it is unbound again when its handler ends. Text that doesn't
+    parse may hold anything."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    todo: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while todo:
+        n, local = todo.pop()
+        names: list[str] = []
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [n.name]
+        elif isinstance(n, ast.Name):
+            # what a function assigns or imports for itself (``tests = 3``) is nothing a runner sees
+            names = ["test"] if n.id == "globals" else [n.id] if isinstance(n.ctx, ast.Store) and not local else []
+        elif isinstance(n, ast.Attribute):
+            # ``Helpers.test_x = ...`` at module or class level makes an attribute a test file can load
+            names = [n.attr] if isinstance(n.ctx, ast.Store) and not local else []
+        elif isinstance(n, (ast.MatchAs, ast.MatchStar)):
+            names = [n.name] if n.name and not local else []  # ``case test_x:`` binds the name like an assignment
+        elif isinstance(n, ast.MatchMapping):
+            names = [n.rest] if n.rest and not local else []
+        elif isinstance(n, ast.Global):
+            names = n.names
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            mods = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""]
+            if any(m.split(".")[0] in _TEST_LIBS for m in mods) or any(a.name == "*" for a in n.names):
+                return True
+            names = [] if local else [a.asname or a.name for a in n.names]
+        if any(name.lower().startswith("test") for name in names):
+            return True
+        inside = local or isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        todo += [(c, inside) for c in ast.iter_child_nodes(n)]
+    return False
+
+
+def sources_named_as_tests(root: Path) -> frozenset[str]:
+    """The files of *root* that only their name (``test_*.py``, ``*_test.py``) makes a test: outside a tests
+    directory, holding nothing a runner could collect (:func:`_may_hold_tests`), **and** imported by a module that
+    is itself no test. Both must hold: a manual check script holds no test function but nothing imports it, and a
+    helper of the tests beside it is imported only by them. In doubt (unreadable, unparsable, an import that
+    resolves to two files) the name stands.
+
+    Read it from the *base* tree, never the patched one: then nothing in a patch, neither a test function added
+    to a source file nor an import of a test helper, changes what its own files count as."""
+    texts: dict[str, str] = {}
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
+        for f in files:
+            p = Path(d) / f
+            if p.suffix != ".py" or p.is_symlink():
+                continue
+            try:
+                if (data := _read_regular(p)) is not None:
+                    texts[p.relative_to(root).as_posix()] = data.decode("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+    maybe = {p for p, text in texts.items() if named_like_a_test(p) and not _may_hold_tests(text)}
+    if not maybe:
+        return frozenset()
+    stems = {PurePosixPath(p).stem for p in maybe}
+    mods = Modules(set(texts))
+    used: set[str] = set()
+    for path, text in texts.items():
+        if not in_scope(path) or not any(s in text for s in stems):
+            continue
+        try:
+            refs = parse(text).refs
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        for ref in refs:
+            used.update(t for t in mods.targets(ref, path) if t in maybe)
+    return frozenset(used)
 
 
 def _with_skipped(r: dict[str, Any], skipped: list[str]) -> dict[str, Any]:

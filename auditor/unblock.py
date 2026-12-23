@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import pr_fixes, pr_labels, untrusted, work
+from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pre_merge_review, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -103,7 +104,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
             continue
         if not _PR_URL.match(str(url)) or url in done:
             continue
-        model = str(p.get("model") or "") or pack_loop.MODEL
+        model = str(p.get("model") or "") or pack_loop.UNRECORDED_MODEL
         # one the scanner took on (pr_scanner.adopt) keeps the author and source it was registered with
         got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url),
                     "author": str(p.get("author") or "") or session_agent(model), "model": model,
@@ -132,7 +133,7 @@ _VIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     labels(first: 50) { nodes { name } }
     commits(last: 100) { nodes { commit { messageHeadline messageBody
       statusCheckRollup { contexts(first: 100) { nodes { __typename
-        ... on CheckRun { name status conclusion }
+        ... on CheckRun { name status conclusion """ + check_runs.RUN_FIELDS + """ }
         ... on StatusContext { context state } } } } } } }
   } }
 }"""
@@ -180,10 +181,12 @@ def state_of(view: Mapping[str, Any]) -> str:
         return st
     if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in view.get("labels") or []):
         return "needs_human"  # a touches-* hold alone holds the merge, not the crew (#1456)
+    if pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in view.get("labels") or []}:
+        return dev_blocked.STATE
     if view.get("isDraft"):
         return "draft"
     if st == "red" and pack_loop.review_only(dict(view)):
-        return "pending" if any(pack_loop._pending(c) for c in view.get("statusCheckRollup") or []) else "review"
+        return "pending" if any(check_runs.pending(c) for c in view.get("statusCheckRollup") or []) else "review"
     return st
 
 
@@ -337,7 +340,8 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
               states: Sequence[str] = STATES, with_head: bool = False) -> list[dict[str, Any]]:
     """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
     should take it and why, and its live lease (or None); with *with_head*, its head commit too. A green PR the merge
-    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`)."""
+    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one dev has the
+    fix for."""
     from auditor import dev_moved
 
     out = Path(output_dir)
@@ -349,8 +353,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     for url, p in prs.items():
         st = shown.get(url) or {}
         state = st.get("state")
-        if state == "green" and dev_moved.blocks(out, url, str(st.get("head") or "")):
-            state = "conflict"  # the merge route refused it until dev is merged in (auditor/dev_moved.py)
+        state = dev_moved.shown(out, url, str(st.get("head") or ""), str(state or ""))
         if state not in states or not _authored(p, st):
             continue
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": state,
@@ -394,21 +397,35 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     fix = ("Red CI: read the failed checks (`gh pr checks " + url + "`, then "
            "`gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL, "
            "never a whole log uncapped). If the failure is unrelated or intermittent, rerun it once "
-           "(`gh run rerun <run> --failed`) and stop. If it is real, fix it on the branch.")
+           "(`gh run rerun <run> --failed`) and stop. If its cause is outside the PR (the same check fails on dev or on "
+           "PRs that share nothing with this one, or a dependency's new release broke it), change nothing: add "
+           f"{pr_labels.BLOCKED_BY_DEV} through REST (`gh api repos/<owner>/<repo>/issues/{number}/labels "
+           f"-f 'labels[]={pr_labels.BLOCKED_BY_DEV}'`) with a comment naming the check and the cause, and release "
+           "(house rules §3). If it is real, fix it on the branch.")
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
     review = ("Review: review the PR's diff against dev as its reviewer, not its author: don't take its description's "
-              "word for what it does (in Claude Code, the code-review skill does this: `/code-review high --fix " + url +
-              "`; elsewhere read `gh pr diff " + url + "` file by file for bugs, missed cases and broken house rules). "
+              "word for what it does (in Claude Code, run the code-review skill through the Skill tool: `" +
+              pre_merge_review.review_command(url) + "`; elsewhere read `gh pr diff " + url + "` file by file for "
+              "bugs, missed cases and broken house rules). "
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
-              "leave LOWs to the nightly scan. The marker, below, covers only a head you did not write.")
+              "leave LOWs to the nightly scan. " + pre_merge_review.NIT_RULE + " The marker, below, covers only a head "
+              "you did not write.")
+    # a placeholder number stays a bare slot, as it is in the claim path; a real one is a JSON number
+    reviewed = shlex.quote(json.dumps({"repo": repo, "pr": number, "head": "<the commit you read>", "level": "high"})
+                           .replace('"<number>"', "<number>"))
     marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
               f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->\n"
               "<one line: the findings, which you left and why>\"`, with the marker alone on the first line (the check "
-              "ignores it otherwise) and no exploit detail in the second (the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
+              "ignores it otherwise) and no exploit detail in the second (the PR may be public). "
+              + pre_merge_review.CAP_RULE + " "
+              "If you pushed fix commits, do not record the marker on that new head: a "
               "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
               "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
-              "list, pass over it.")
+              "list, pass over it. Last, marker or not, record who reviewed: "
+              f"`curl -s -X POST {base}/audit/prs/reviewed {auth} -H 'Content-Type: application/json' -d {reviewed}` (add "
+              "\"fix_head\" if you pushed fixes). If that fails, carry on: the marker decides. Never use the shared API "
+              "token for it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
     # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale.
@@ -434,7 +451,8 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.{after_push}",
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
-        "If you couldn't move it, add both "
+        f"If you labelled it {pr_labels.BLOCKED_BY_DEV}, only release: a needs-human label would keep it from coming back. "
+        "If you couldn't move it for any other reason, add both "
         f"{NEEDS_HUMAN} and {pr_labels.FIX_ATTEMPTS_EXHAUSTED} through REST "
         f"(`gh api repos/<owner>/<repo>/issues/{number}/labels -f 'labels[]={NEEDS_HUMAN}' "
         f"-f 'labels[]={pr_labels.FIX_ATTEMPTS_EXHAUSTED}'`, so sensitive PRs stop getting sessions too; house rules §3) "

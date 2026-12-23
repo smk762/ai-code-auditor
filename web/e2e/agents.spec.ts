@@ -36,7 +36,7 @@ test("a new token is shown once: never stored, logged or put in the address, and
   await expect(line(page)).toHaveAttribute("autocomplete", "off");
   await expect(page.getByRole("region", { name: "New token" })).toContainText("/etc/example/suite.env on anvil");
   expect(await kept(page)).not.toContain(NEW);
-  await page.getByRole("region", { name: "New token" }).getByRole("button", { name: "Close" }).click();
+  await page.getByRole("region", { name: "New token" }).getByRole("button", { name: "Close", exact: true }).click();
   await expect(line(page)).toHaveCount(0);
   expect(await page.content()).not.toContain(NEW);
   expect(await kept(page)).not.toContain(NEW);
@@ -169,19 +169,64 @@ test("filters go to the server, and dead tokens show when asked", async ({ page 
   await expect(page).toHaveURL(/scope=read/);
 });
 
-test("activity switches between the month and 7 days, and its spend is on By agent", async ({ page }) => {
+test("activity is one panel of stepped bars per agent, switching between the month and 7 days, with no spend", async ({ page }) => {
   await page.goto("/ui/agents");
-  const usage = page.locator("table.usage tbody tr");
-  await expect(usage.first()).toContainText("360");
-  await expect(page.locator("table.usage thead")).not.toContainText("Spend");
-  await expect(usage.first()).not.toContainText("$");
+  const opus = page.getByRole("region", { name: "claude-code:claude-opus-5.5" });
+  await expect(opus.getByRole("img")).toHaveAccessibleName(/Claims 81, Validations 99, Passed 72, Resolved 63, PRs opened 54, PRs merged \(trailer\) 45, PRs merged \(verified\) 36$/);
+  await expect(opus).toContainText("9 unverified · 9 won't fix · 18 validations failed");
+  await expect(opus).toContainText("360 API calls, 18 refused");
+  await expect(page.locator("main")).not.toContainText("Spend");
+  await expect(page.locator("main table:visible")).toHaveCount(0); // the grid is behind "View data"
+  // every panel is drawn on one scale: the largest step of any agent fills its row
+  const width = (name: string, step: string) => page.getByRole("region", { name }).locator(".step").filter({ hasText: step }).locator(".bar i").evaluate((el) => (el as HTMLElement).style.width);
+  expect(await width("claude-code:claude-opus-5.5", "Validations")).toBe("100%");
+  expect(parseFloat(await width("claude-code:claude-sonnet-5.5", "Validations"))).toBeCloseTo(33.33, 1);
   await page.getByRole("button", { name: "Last 7 days" }).click();
   await expect(page).toHaveURL(/window=7d/);
-  await expect(usage.first()).toContainText("120");
-  await expect(usage.filter({ hasText: "on anvil" }).first()).toContainText("—"); // PRs aren't split by machine
-  await usage.first().getByRole("link").click();
+  await expect(opus).toContainText("120 API calls");
+  await opus.getByText("By machine (2)").click();
+  await expect(opus.getByRole("row").filter({ hasText: "on anvil" })).toContainText("80");
+  await opus.getByRole("link", { name: "claude-code:claude-opus-5.5" }).click();
   await expect(page).toHaveURL(/\/ui\/agents\/tokens\?agent=claude-code%3Aclaude-opus-5.5$/);
 });
+
+test("the activity grid is behind View data, machines under their agents, and each step says where its number comes from", async ({ page }) => {
+  await page.goto("/ui/agents");
+  await page.getByRole("button", { name: "About prs merged (verified)" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: /Only these count toward trust.*Counted from: the same PRs, credited to the agent whose token validated the merged diff/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page).toHaveURL(/\?data=activity$/);
+  const window = page.getByRole("dialog", { name: "Activity per agent and machine" });
+  await expect(window.locator("tbody tr")).toHaveCount(7); // 4 callers and 3 machines
+  await expect(window.locator("thead")).not.toContainText("Spend");
+  const anvil = window.getByRole("row").filter({ hasText: "on anvil" }).first();
+  await expect(anvil).toContainText("240");
+  await expect(anvil).toContainText("—"); // PRs aren't split by machine: unknown, never 0
+  await expect(window.getByRole("button", { name: "CSV" })).toBeEnabled();
+});
+
+test("the token page offers no download, and draws the write requests by route, caller and origin", async ({ page }) => {
+  await page.goto("/ui/agents/tokens");
+  await expect(list(page)).toHaveCount(4);
+  await expect(page.getByRole("button", { name: /View data|CSV|JSON/ })).toHaveCount(0);
+  const writes = page.locator("main section.card").filter({ has: page.getByRole("heading", { name: "Write requests", exact: true }) });
+  await expect(writes).toContainText("POST /audit/validate-patch");
+  await expect(writes).toContainText("118 · 37%");
+  await expect(writes).toContainText("loopback");
+  await page.getByRole("button", { name: "About scope" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: /^What a token may do/ })).toBeVisible();
+});
+
+for (const path of ["/ui/agents", "/ui/agents/tokens"]) {
+  test(`${path} fits a phone`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(path);
+    await expect(page.locator("main .card").first()).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
 
 test("usage says so when none is stored yet", async ({ page, api }) => {
   api.answer("/audit/agents/usage.json", { status: 404, json: { detail: "No stored agent usage yet" } });

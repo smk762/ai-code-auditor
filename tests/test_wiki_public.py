@@ -662,3 +662,76 @@ def test_github_visibility_caps_the_response(monkeypatch) -> None:
     monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
     assert public.github_visibility("some-repo") is None
     assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_write_bundle_refuses_repo_or_slug_outside_staging(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-8b000f7180: export/_write_bundle must validate repo names with safe_name/safe_join."""
+    for repo in ("argus-a", "argus-b"):
+        d = tmp_path / "wiki" / repo
+        d.mkdir(parents=True)
+        (d / "overview.md").write_text("# Overview\n\nClean text.\n")
+        (d / "INDEX.json").write_text(json.dumps({
+            "repo": repo, "source_sha": "abc123", "branch": "dev", "built_at": "2026-12-01T00:00:00Z",
+            "pages": [{"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}],
+        }))
+
+    class _Cfg:
+        repos = [RepoConfig("argus-a", "/x"), RepoConfig("argus-a/../argus-b", "/x")]
+
+    from argus_cortex.fs import PathRefused
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    (tmp_path / "deny.txt").write_text("forbidden-host\n", encoding="utf-8")
+    vis = {"argus-a": "public", "argus-a/../argus-b": "public"}
+    with pytest.raises(PathRefused):
+        public.export(tmp_path, denylist_path=tmp_path / "deny.txt", visibility=vis.get)
+
+
+def test_publish_discards_dirty_checkout_when_remote_branch_does_not_exist(wiki: Path, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-08ce9a9a99: uncommitted manifest.json on a no-remote-branch checkout must not
+    make publish skip the commit and push an older HEAD lacking the bundle."""
+    import subprocess
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    remote, co = _bare(tmp_path), tmp_path / "co"
+    first = pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=False, denylist_path=deny,
+                        visibility=VIS.get)
+    assert first["changed"] and not first["pushed"]
+
+    # Export a second distinct bundle and simulate an interrupted run that left only its manifest uncommitted.
+    (wiki / "wiki" / "argus-good" / "overview.md").write_text("# Updated good\n\nNew content.\n")
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    new_manifest = (wiki / "wiki_public" / "manifest.json").read_text(encoding="utf-8")
+    assert json.loads(new_manifest)["bundle_sha256"] != first["bundle_sha256"]
+    (co / "manifest.json").write_text(new_manifest, encoding="utf-8")
+
+    res = pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=True, denylist_path=deny,
+                      visibility=VIS.get)
+    assert res["changed"] and res["pushed"]
+    pushed_manifest = json.loads(subprocess.run(
+        ["git", "-C", remote, "show", "main:manifest.json"], check=True, capture_output=True, text=True
+    ).stdout)
+    assert pushed_manifest["bundle_sha256"] == res["bundle_sha256"]
+
+
+def test_export_refuses_nested_repo_name_with_slash(wiki: Path, monkeypatch) -> None:
+    from argus_cortex.fs import PathRefused
+
+    nested_dir = wiki / "wiki" / "argus-good" / "nested"
+    nested_dir.mkdir(parents=True)
+    (nested_dir / "overview.md").write_text("# Nested\n\nFine.\n", encoding="utf-8")
+    (nested_dir / "INDEX.json").write_text(json.dumps({
+        "repo": "argus-good/nested", "source_sha": "abc123", "branch": "dev", "built_at": "t",
+        "pages": [{"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}],
+    }), encoding="utf-8")
+
+    class _Cfg:
+        repos = [RepoConfig("argus-good", "/x"), RepoConfig("argus-good/nested", "/x")]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    vis = {"argus-good": "public", "argus-good/nested": "public"}
+    with pytest.raises(PathRefused):
+        public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)

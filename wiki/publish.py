@@ -206,6 +206,9 @@ def _publish_staged(bundle: Path, *, repo: str, checkout: str | Path | None, pus
     _git(co, "checkout", "-q", "-B", BRANCH, *([f"origin/{BRANCH}"] if has_remote_branch else []))
     if has_remote_branch:
         _git(co, "reset", "-q", "--hard", f"origin/{BRANCH}")
+    elif _git(co, "rev-parse", "--verify", "-q", "HEAD", check=False):
+        _git(co, "reset", "-q", "--hard", "HEAD")
+    _git(co, "clean", "-fdx")
 
     try:
         current = json.loads((co / "manifest.json").read_text(encoding="utf-8")).get("bundle_sha256")
@@ -215,11 +218,11 @@ def _publish_staged(bundle: Path, *, repo: str, checkout: str | Path | None, pus
                               "repos": sorted(manifest["repos"]), "changed": current != manifest["bundle_sha256"],
                               "pushed": False}
     if result["changed"]:
+        _refuse_escaped_entries(bundle)
         for child in co.iterdir():  # replace the content wholesale (removed repos/pages disappear)
             if child.name == ".git":
                 continue
             shutil.rmtree(child) if child.is_dir() else child.unlink()
-        _refuse_escaped_entries(bundle)
         for f in bundle.rglob("*"):
             if f.is_symlink() or not f.is_file():
                 continue

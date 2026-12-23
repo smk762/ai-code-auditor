@@ -31,8 +31,9 @@ def check_pr_base(base: str, head: str) -> str | None:
     return None
 
 
-def _git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
+def _git(repo: str, *args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, encoding="utf-8", errors="replace",
+                          check=False, timeout=timeout)
 
 
 def _resolves(repo: str, ref: str) -> bool:

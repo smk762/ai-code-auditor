@@ -1,612 +1,795 @@
 {
- "generated_at": "2026-11-20T03:12:00+00:00",
- "window_days": 30,
- "since": "2026-10-21T00:00:00+00:00",
- "until": "2026-11-20T00:00:00+00:00",
- "definitions": {
-  "session": "Its pack ended resolved with evidence, or closed with a verdict that still stands.",
-  "ci_fix": "The pull request's checks went green on its push.",
-  "interactive": "A unit of work whose pack resolved, or whose verdict still stands."
- },
- "buckets": [
-  "resolved",
-  "correct_verdict",
-  "nothing"
- ],
- "efficiency": [
-  {
-   "action_type": "session",
-   "model": "claude-opus-5-5",
-   "tier": "high",
-   "n": 42,
-   "resolved": 30,
-   "correct_verdict": 8,
-   "nothing": 4,
-   "success_share": 0.9048,
-   "success_interval": [
-    0.82,
-    0.96
-   ],
-   "resolved_share": 0.7143,
-   "priced": 42,
-   "priced_share": 1.0,
-   "usd": 48.3,
-   "mean_usd": 1.15,
-   "usd_per_success": 1.2711,
-   "usd_per_success_interval": [
-    1.1979,
-    1.4024
-   ],
-   "tokens_in": 27770400.0,
-   "tokens_out": 3085600.0,
-   "tokens_per_success": 812000,
-   "usd_estimate": null,
-   "estimated": 0,
-   "estimate_per_success": null
+  "generated_at": "2026-11-20T03:12:00+00:00",
+  "window_days": 30,
+  "since": "2026-10-21T00:00:00+00:00",
+  "until": "2026-11-20T00:00:00+00:00",
+  "definitions": {
+    "session": "Its pack ended resolved with evidence, or closed with a verdict that still stands.",
+    "ci_fix": "The pull request's checks went green on its push.",
+    "interactive": "A unit of work whose pack resolved, or whose verdict still stands."
   },
-  {
-   "action_type": "session",
-   "model": "claude-sonnet-5-5",
-   "tier": "medium",
-   "n": 61,
-   "resolved": 44,
-   "correct_verdict": 9,
-   "nothing": 8,
-   "success_share": 0.8689,
-   "success_interval": [
-    0.79,
-    0.93
-   ],
-   "resolved_share": 0.7213,
-   "priced": 55,
-   "priced_share": 0.9016,
-   "usd": 31.35,
-   "mean_usd": 0.57,
-   "usd_per_success": 0.5915,
-   "usd_per_success_interval": [
-    0.5526,
-    0.6505
-   ],
-   "tokens_in": 30528000.0,
-   "tokens_out": 3392000.0,
-   "tokens_per_success": 640000,
-   "usd_estimate": 3.42,
-   "estimated": 6,
-   "estimate_per_success": 0.0645
-  },
-  {
-   "action_type": "session",
-   "model": "claude-haiku-5-5",
-   "tier": "low",
-   "n": 20,
-   "resolved": 9,
-   "correct_verdict": 4,
-   "nothing": 7,
-   "success_share": 0.65,
-   "success_interval": [
-    0.46,
-    0.81
-   ],
-   "resolved_share": 0.45,
-   "priced": 20,
-   "priced_share": 1.0,
-   "usd": 3.4,
-   "mean_usd": 0.17,
-   "usd_per_success": 0.2615,
-   "usd_per_success_interval": [
-    0.2099,
-    0.3696
-   ],
-   "tokens_in": 4797000.0,
-   "tokens_out": 533000.0,
-   "tokens_per_success": 410000,
-   "usd_estimate": null,
-   "estimated": 0,
-   "estimate_per_success": null
-  },
-  {
-   "action_type": "session",
-   "model": "gemini-4-neon",
-   "tier": "medium",
-   "n": 3,
-   "resolved": 0,
-   "correct_verdict": 0,
-   "nothing": 3,
-   "success_share": 0.0,
-   "success_interval": [
-    0,
-    0.47
-   ],
-   "resolved_share": 0.0,
-   "priced": 3,
-   "priced_share": 1.0,
-   "usd": 0.96,
-   "mean_usd": 0.32,
-   "usd_per_success": null,
-   "usd_per_success_interval": null,
-   "tokens_in": null,
-   "tokens_out": null,
-   "tokens_per_success": null,
-   "usd_estimate": null,
-   "estimated": 0,
-   "estimate_per_success": null
-  },
-  {
-   "action_type": "ci_fix",
-   "model": "claude-sonnet-5-5",
-   "tier": null,
-   "n": 8,
-   "resolved": 6,
-   "correct_verdict": 0,
-   "nothing": 2,
-   "success_share": 0.75,
-   "success_interval": [
-    0.46,
-    0.91
-   ],
-   "resolved_share": 0.75,
-   "priced": 8,
-   "priced_share": 1.0,
-   "usd": 2.64,
-   "mean_usd": 0.33,
-   "usd_per_success": 0.44,
-   "usd_per_success_interval": [
-    0.3626,
-    0.7174
-   ],
-   "tokens_in": 1620000.0,
-   "tokens_out": 180000.0,
-   "tokens_per_success": 300000,
-   "usd_estimate": null,
-   "estimated": 0,
-   "estimate_per_success": null
-  },
-  {
-   "action_type": "interactive",
-   "model": "claude-opus-5-5",
-   "tier": "high",
-   "n": 25,
-   "resolved": 19,
-   "correct_verdict": 5,
-   "nothing": 1,
-   "success_share": 0.96,
-   "success_interval": [
-    0.84,
-    0.99
-   ],
-   "resolved_share": 0.76,
-   "priced": 0,
-   "priced_share": 0.0,
-   "usd": null,
-   "mean_usd": null,
-   "usd_per_success": null,
-   "usd_per_success_interval": null,
-   "tokens_in": null,
-   "tokens_out": null,
-   "tokens_per_success": null,
-   "usd_estimate": 29.6,
-   "estimated": 25,
-   "estimate_per_success": 1.2333
-  },
-  {
-   "action_type": "interactive",
-   "model": "grok-4.7",
-   "tier": null,
-   "n": 6,
-   "resolved": 4,
-   "correct_verdict": 1,
-   "nothing": 1,
-   "success_share": 0.8333,
-   "success_interval": [
-    0.5,
-    0.96
-   ],
-   "resolved_share": 0.6667,
-   "priced": 0,
-   "priced_share": 0.0,
-   "usd": null,
-   "mean_usd": null,
-   "usd_per_success": null,
-   "usd_per_success_interval": null,
-   "tokens_in": null,
-   "tokens_out": null,
-   "tokens_per_success": null,
-   "usd_estimate": null,
-   "estimated": 0,
-   "estimate_per_success": null
-  }
- ],
- "efficiency_by_agent": [],
- "waste": {
-  "by_cause": [
-   {
-    "cause": "validate_patch failed: tests red",
-    "sessions": 9,
-    "units": 1,
-    "usd": 7.83,
-    "priced": 9,
-    "usd_estimate": 1.1,
-    "estimated": 1
-   },
-   {
-    "cause": "session error: turn limit",
-    "sessions": 6,
-    "units": 0,
-    "usd": 5.02,
-    "priced": 6,
-    "usd_estimate": null,
-    "estimated": 0
-   },
-   {
-    "cause": "blocked: needs a decision",
-    "sessions": 5,
-    "units": 2,
-    "usd": 2.41,
-    "priced": 5,
-    "usd_estimate": null,
-    "estimated": 0
-   }
+  "buckets": [
+    "resolved",
+    "correct_verdict",
+    "nothing"
   ],
-  "session_usd": 86.65,
-  "wasted_usd": 15.26,
-  "wasted_share": 0.1761,
-  "sessions": 134,
-  "wasted_sessions": 22,
-  "repeat_offenders": [
-   {
-    "rule": "semgrep:open-without-close",
-    "repo": "forge",
-    "sessions": 4,
-    "units": 1,
-    "wontfix": 4,
-    "resolved": 0,
-    "nothing": 1,
-    "usd": 2.2,
-    "usd_estimate": 0.9,
-    "packs": 5,
-    "packs_wontfix": 4,
-    "excluded_now": false
-   },
-   {
-    "rule": "bandit:B108",
-    "repo": null,
-    "sessions": 2,
-    "units": 0,
-    "wontfix": 2,
-    "resolved": 0,
-    "nothing": 0,
-    "usd": 0.71,
-    "usd_estimate": null,
-    "packs": 2,
-    "packs_wontfix": 2,
-    "excluded_now": true
-   }
+  "efficiency": [
+    {
+      "action_type": "session",
+      "model": "claude-opus-5-5",
+      "tier": "high",
+      "n": 42,
+      "resolved": 30,
+      "correct_verdict": 8,
+      "nothing": 4,
+      "success_share": 0.9048,
+      "success_interval": [
+        0.82,
+        0.96
+      ],
+      "resolved_share": 0.7143,
+      "priced": 42,
+      "priced_share": 1.0,
+      "usd": 48.3,
+      "mean_usd": 1.15,
+      "usd_per_success": 1.2711,
+      "usd_per_success_interval": [
+        1.1979,
+        1.4024
+      ],
+      "tokens_in": 27770400.0,
+      "tokens_out": 3085600.0,
+      "tokens_per_success": 812000,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "session",
+      "model": "claude-sonnet-5-5",
+      "tier": "medium",
+      "n": 61,
+      "resolved": 44,
+      "correct_verdict": 9,
+      "nothing": 8,
+      "success_share": 0.8689,
+      "success_interval": [
+        0.79,
+        0.93
+      ],
+      "resolved_share": 0.7213,
+      "priced": 55,
+      "priced_share": 0.9016,
+      "usd": 31.35,
+      "mean_usd": 0.57,
+      "usd_per_success": 0.5915,
+      "usd_per_success_interval": [
+        0.5526,
+        0.6505
+      ],
+      "tokens_in": 30528000.0,
+      "tokens_out": 3392000.0,
+      "tokens_per_success": 640000,
+      "usd_estimate": 3.42,
+      "estimated": 6,
+      "estimate_per_success": 0.0645
+    },
+    {
+      "action_type": "session",
+      "model": "claude-haiku-5-5",
+      "tier": "low",
+      "n": 20,
+      "resolved": 9,
+      "correct_verdict": 4,
+      "nothing": 7,
+      "success_share": 0.65,
+      "success_interval": [
+        0.46,
+        0.81
+      ],
+      "resolved_share": 0.45,
+      "priced": 20,
+      "priced_share": 1.0,
+      "usd": 3.4,
+      "mean_usd": 0.17,
+      "usd_per_success": 0.2615,
+      "usd_per_success_interval": [
+        0.2099,
+        0.3696
+      ],
+      "tokens_in": 4797000.0,
+      "tokens_out": 533000.0,
+      "tokens_per_success": 410000,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "session",
+      "model": "claude-sonnet-5-5",
+      "tier": "low",
+      "n": 22,
+      "resolved": 15,
+      "correct_verdict": 3,
+      "nothing": 4,
+      "success_share": 0.8182,
+      "success_interval": [
+        0.64,
+        0.93
+      ],
+      "resolved_share": 0.6818,
+      "priced": 22,
+      "priced_share": 1.0,
+      "usd": 11.5236,
+      "mean_usd": 0.5238,
+      "usd_per_success": 0.6402,
+      "usd_per_success_interval": [
+        0.5632,
+        0.8184
+      ],
+      "tokens_in": 11000000.0,
+      "tokens_out": 1220000.0,
+      "tokens_per_success": 678889,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "session",
+      "model": "claude-opus-5-5",
+      "tier": "medium",
+      "n": 40,
+      "resolved": 27,
+      "correct_verdict": 7,
+      "nothing": 6,
+      "success_share": 0.85,
+      "success_interval": [
+        0.73,
+        0.93
+      ],
+      "resolved_share": 0.675,
+      "priced": 40,
+      "priced_share": 1.0,
+      "usd": 44.5536,
+      "mean_usd": 1.1138,
+      "usd_per_success": 1.3104,
+      "usd_per_success_interval": [
+        1.1977,
+        1.5258
+      ],
+      "tokens_in": 26400000.0,
+      "tokens_out": 2930000.0,
+      "tokens_per_success": 862647,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "session",
+      "model": "claude-sonnet-5-5",
+      "tier": "high",
+      "n": 30,
+      "resolved": 12,
+      "correct_verdict": 5,
+      "nothing": 13,
+      "success_share": 0.5667,
+      "success_interval": [
+        0.41,
+        0.71
+      ],
+      "resolved_share": 0.4,
+      "priced": 30,
+      "priced_share": 1.0,
+      "usd": 17.34,
+      "mean_usd": 0.578,
+      "usd_per_success": 1.02,
+      "usd_per_success_interval": [
+        0.8141,
+        1.4098
+      ],
+      "tokens_in": 15000000.0,
+      "tokens_out": 1670000.0,
+      "tokens_per_success": 980588,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "session",
+      "model": "gemini-4-neon",
+      "tier": "medium",
+      "n": 3,
+      "resolved": 0,
+      "correct_verdict": 0,
+      "nothing": 3,
+      "success_share": 0.0,
+      "success_interval": [
+        0,
+        0.47
+      ],
+      "resolved_share": 0.0,
+      "priced": 3,
+      "priced_share": 1.0,
+      "usd": 0.96,
+      "mean_usd": 0.32,
+      "usd_per_success": null,
+      "usd_per_success_interval": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "tokens_per_success": null,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "ci_fix",
+      "model": "claude-sonnet-5-5",
+      "tier": null,
+      "n": 8,
+      "resolved": 6,
+      "correct_verdict": 0,
+      "nothing": 2,
+      "success_share": 0.75,
+      "success_interval": [
+        0.46,
+        0.91
+      ],
+      "resolved_share": 0.75,
+      "priced": 8,
+      "priced_share": 1.0,
+      "usd": 2.64,
+      "mean_usd": 0.33,
+      "usd_per_success": 0.44,
+      "usd_per_success_interval": [
+        0.3626,
+        0.7174
+      ],
+      "tokens_in": 1620000.0,
+      "tokens_out": 180000.0,
+      "tokens_per_success": 300000,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    },
+    {
+      "action_type": "interactive",
+      "model": "claude-opus-5-5",
+      "tier": "high",
+      "n": 25,
+      "resolved": 19,
+      "correct_verdict": 5,
+      "nothing": 1,
+      "success_share": 0.96,
+      "success_interval": [
+        0.84,
+        0.99
+      ],
+      "resolved_share": 0.76,
+      "priced": 0,
+      "priced_share": 0.0,
+      "usd": null,
+      "mean_usd": null,
+      "usd_per_success": null,
+      "usd_per_success_interval": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "tokens_per_success": null,
+      "usd_estimate": 29.6,
+      "estimated": 25,
+      "estimate_per_success": 1.2333
+    },
+    {
+      "action_type": "interactive",
+      "model": "grok-4.7",
+      "tier": null,
+      "n": 6,
+      "resolved": 4,
+      "correct_verdict": 1,
+      "nothing": 1,
+      "success_share": 0.8333,
+      "success_interval": [
+        0.5,
+        0.96
+      ],
+      "resolved_share": 0.6667,
+      "priced": 0,
+      "priced_share": 0.0,
+      "usd": null,
+      "mean_usd": null,
+      "usd_per_success": null,
+      "usd_per_success_interval": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "tokens_per_success": null,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null
+    }
   ],
-  "rule_outcomes": [
-   {
-    "rule": "semgrep:open-without-close",
-    "closed": 14,
-    "wontfix": 12,
-    "resolved": 2,
-    "open": 6,
-    "wontfix_share": 0.8571,
-    "wontfix_interval": [
-     0.65,
-     0.95
-    ]
-   },
-   {
-    "rule": "ruff:S311",
-    "closed": 8,
-    "wontfix": 3,
-    "resolved": 5,
-    "open": 1,
-    "wontfix_share": 0.375,
-    "wontfix_interval": [
-     0.17,
-     0.64
-    ]
-   }
-  ],
-  "preflight_skips": [
-   {
-    "reason": "the cited code has changed since the finding",
-    "skipped": 7
-   },
-   {
-    "reason": "another pull request already touches the file",
-    "skipped": 2
-   }
-  ]
- },
- "cheaper_model": [
-  {
-   "action_type": "session",
-   "tier": "low",
-   "cheaper": "claude-haiku-5-5",
-   "dearer": "claude-sonnet-5-5",
-   "design": "randomised (split by pack id)",
-   "cheaper_side": {
-    "n": 20,
-    "successes": 13,
-    "success_share": 0.65,
-    "resolved": 9,
-    "resolved_share": 0.45,
-    "priced": 20,
-    "usd_per_success": 0.2615,
-    "usd_per_success_interval": null
-   },
-   "dearer_side": {
-    "n": 22,
-    "successes": 18,
-    "success_share": 0.8182,
-    "resolved": 15,
-    "resolved_share": 0.6818,
-    "priced": 22,
-    "usd_per_success": 0.6402,
-    "usd_per_success_interval": null
-   },
-   "n_needed": 214,
-   "success_diff_interval": [
-    -0.38,
-    0.04
-   ],
-   "resolved_diff_interval": [
-    -0.38,
-    0.04
-   ],
-   "verdict_success": "insufficient data: the interval spans the margin",
-   "verdict_resolved": "insufficient data: the interval spans the margin",
-   "verdict": "insufficient data: the interval spans the margin",
-   "price_ratio": 3.0
-  },
-  {
-   "action_type": "session",
-   "tier": "medium",
-   "cheaper": "claude-sonnet-5-5",
-   "dearer": "claude-opus-5-5",
-   "design": "observational",
-   "cheaper_side": {
-    "n": 61,
-    "successes": 53,
-    "success_share": 0.8689,
-    "resolved": 44,
-    "resolved_share": 0.7213,
-    "priced": 55,
-    "usd_per_success": 0.5915,
-    "usd_per_success_interval": null
-   },
-   "dearer_side": {
-    "n": 40,
-    "successes": 34,
-    "success_share": 0.85,
-    "resolved": 27,
-    "resolved_share": 0.675,
-    "priced": 40,
-    "usd_per_success": 1.3104,
-    "usd_per_success_interval": null
-   },
-   "n_needed": 180,
-   "success_diff_interval": [
-    -0.05,
-    0.13
-   ],
-   "resolved_diff_interval": [
-    -0.05,
-    0.13
-   ],
-   "verdict_success": "cheaper model holds",
-   "verdict_resolved": "cheaper model holds",
-   "verdict": "cheaper model holds",
-   "price_ratio": 1.67
-  },
-  {
-   "action_type": "session",
-   "tier": "high",
-   "cheaper": "claude-sonnet-5-5",
-   "dearer": "claude-opus-5-5",
-   "design": "observational",
-   "cheaper_side": {
-    "n": 30,
-    "successes": 17,
-    "success_share": 0.5667,
-    "resolved": 12,
-    "resolved_share": 0.4,
-    "priced": 30,
-    "usd_per_success": 1.02,
-    "usd_per_success_interval": null
-   },
-   "dearer_side": {
-    "n": 42,
-    "successes": 38,
-    "success_share": 0.9048,
-    "resolved": 30,
-    "resolved_share": 0.7143,
-    "priced": 42,
-    "usd_per_success": 1.2711,
-    "usd_per_success_interval": null
-   },
-   "n_needed": 150,
-   "success_diff_interval": [
-    -0.49,
-    -0.18
-   ],
-   "resolved_diff_interval": [
-    -0.49,
-    -0.18
-   ],
-   "verdict_success": "cheaper model loses",
-   "verdict_resolved": "cheaper model loses",
-   "verdict": "cheaper model loses",
-   "price_ratio": 1.67
-  }
- ],
- "lanes_without_outcome": [
-  {
-   "action_type": "scan",
-   "lanes": [
-    "audit",
-    "audit_batch"
-   ],
-   "calls": 412,
-   "usd": 38.2,
-   "by_model": {
-    "claude-opus-5-5": 31.15,
-    "claude-haiku-5-5": 7.05
-   },
-   "measure": "none yet",
-   "could_serve": "The share of each scan's findings that were later confirmed."
-  },
-  {
-   "action_type": "wiki",
-   "lanes": [
-    "wiki"
-   ],
-   "calls": 4,
-   "usd": 3.3,
-   "by_model": {
-    "claude-sonnet-5-5": 3.3
-   },
-   "measure": "none yet",
-   "could_serve": "The wiki's own broken-reference count."
-  }
- ],
- "unpriced_models": [
-  {
-   "model": "grok-4.7",
-   "agents": [
-    "grok"
-   ],
-   "items": 6,
-   "kinds": [
-    "interactive"
-   ]
-  }
- ],
- "estimates": {
-  "by_agent_week": [
-   {
-    "agent": "claude-opus",
-    "week": "2026-W47",
-    "usd": 12.4,
-    "plan_sessions": 0,
-    "plan_estimate_usd": 0,
-    "units": 9,
-    "units_estimated": 8,
-    "interactive_estimate_usd": 10.12,
-    "interactive_low": 7.4,
-    "interactive_high": 13.05,
-    "interactive_interval_partial": true
-   },
-   {
-    "agent": "claude-sonnet",
-    "week": "2026-W47",
-    "usd": 8.15,
-    "plan_sessions": 6,
-    "plan_estimate_usd": 3.42,
-    "units": 0,
-    "units_estimated": 0,
-    "interactive_estimate_usd": 0,
-    "interactive_low": 0,
-    "interactive_high": 0,
-    "interactive_interval_partial": false
-   },
-   {
-    "agent": "grok",
-    "week": "2026-W47",
-    "usd": 0,
-    "plan_sessions": 0,
-    "plan_estimate_usd": 0,
-    "units": 6,
-    "units_estimated": 0,
-    "interactive_estimate_usd": 0,
-    "interactive_low": 0,
-    "interactive_high": 0,
-    "interactive_interval_partial": false
-   },
-   {
-    "agent": "idle",
-    "week": "2026-W47",
-    "usd": 0,
-    "plan_sessions": 0,
-    "plan_estimate_usd": 0,
-    "units": 0,
-    "units_estimated": 0,
-    "interactive_estimate_usd": 0,
-    "interactive_low": 0,
-    "interactive_high": 0,
-    "interactive_interval_partial": false
-   },
-   {
-    "agent": "claude-opus",
-    "week": "2026-W46",
-    "usd": 35.9,
-    "plan_sessions": 0,
-    "plan_estimate_usd": 0,
-    "units": 16,
-    "units_estimated": 16,
-    "interactive_estimate_usd": 19.48,
-    "interactive_low": 15.2,
-    "interactive_high": 24.11,
-    "interactive_interval_partial": false
-   }
-  ],
-  "comparables": [
-   {
-    "model": "claude-opus-5-5",
-    "tier": "high",
-    "bucket": "resolved",
-    "n": 30,
-    "mean_usd": 1.18,
-    "interval": [
-     0.97,
-     1.39
+  "efficiency_by_agent": [],
+  "waste": {
+    "by_cause": [
+      {
+        "cause": "validate_patch failed: tests red",
+        "sessions": 9,
+        "units": 1,
+        "usd": 7.83,
+        "priced": 9,
+        "usd_estimate": 1.1,
+        "estimated": 1
+      },
+      {
+        "cause": "session error: turn limit",
+        "sessions": 6,
+        "units": 0,
+        "usd": 5.02,
+        "priced": 6,
+        "usd_estimate": null,
+        "estimated": 0
+      },
+      {
+        "cause": "blocked: needs a decision",
+        "sessions": 5,
+        "units": 2,
+        "usd": 2.41,
+        "priced": 5,
+        "usd_estimate": null,
+        "estimated": 0
+      }
     ],
-    "usable": true
-   },
-   {
-    "model": "claude-haiku-5-5",
-    "tier": "low",
-    "bucket": "nothing",
-    "n": 4,
-    "mean_usd": 0.12,
-    "interval": null,
-    "usable": false
-   }
+    "session_usd": 86.65,
+    "wasted_usd": 15.26,
+    "wasted_share": 0.1761,
+    "sessions": 134,
+    "wasted_sessions": 22,
+    "repeat_offenders": [
+      {
+        "rule": "semgrep:open-without-close",
+        "repo": "forge",
+        "sessions": 4,
+        "units": 1,
+        "wontfix": 4,
+        "resolved": 0,
+        "nothing": 1,
+        "usd": 2.2,
+        "usd_estimate": 0.9,
+        "packs": 5,
+        "packs_wontfix": 4,
+        "excluded_now": false
+      },
+      {
+        "rule": "bandit:B108",
+        "repo": null,
+        "sessions": 2,
+        "units": 0,
+        "wontfix": 2,
+        "resolved": 0,
+        "nothing": 0,
+        "usd": 0.71,
+        "usd_estimate": null,
+        "packs": 2,
+        "packs_wontfix": 2,
+        "excluded_now": true
+      }
+    ],
+    "rule_outcomes": [
+      {
+        "rule": "semgrep:open-without-close",
+        "closed": 14,
+        "wontfix": 12,
+        "resolved": 2,
+        "open": 6,
+        "wontfix_share": 0.8571,
+        "wontfix_interval": [
+          0.65,
+          0.95
+        ]
+      },
+      {
+        "rule": "ruff:S311",
+        "closed": 8,
+        "wontfix": 3,
+        "resolved": 5,
+        "open": 1,
+        "wontfix_share": 0.375,
+        "wontfix_interval": [
+          0.17,
+          0.64
+        ]
+      }
+    ],
+    "preflight_skips": [
+      {
+        "reason": "the cited code has changed since the finding",
+        "skipped": 7
+      },
+      {
+        "reason": "another pull request already touches the file",
+        "skipped": 2
+      }
+    ]
+  },
+  "cheaper_model": [
+    {
+      "action_type": "session",
+      "tier": "low",
+      "cheaper": "claude-haiku-5-5",
+      "dearer": "claude-sonnet-5-5",
+      "design": "randomised (split by pack id)",
+      "cheaper_side": {
+        "n": 20,
+        "successes": 13,
+        "success_share": 0.65,
+        "resolved": 9,
+        "resolved_share": 0.45,
+        "priced": 20,
+        "usd_per_success": 0.2615,
+        "usd_per_success_interval": null
+      },
+      "dearer_side": {
+        "n": 22,
+        "successes": 18,
+        "success_share": 0.8182,
+        "resolved": 15,
+        "resolved_share": 0.6818,
+        "priced": 22,
+        "usd_per_success": 0.6402,
+        "usd_per_success_interval": null
+      },
+      "n_needed": 214,
+      "success_diff_interval": [
+        -0.38,
+        0.04
+      ],
+      "resolved_diff_interval": [
+        -0.38,
+        0.04
+      ],
+      "verdict_success": "insufficient data: the interval spans the margin",
+      "verdict_resolved": "insufficient data: the interval spans the margin",
+      "verdict": "insufficient data: the interval spans the margin",
+      "price_ratio": 3.0
+    },
+    {
+      "action_type": "session",
+      "tier": "medium",
+      "cheaper": "claude-sonnet-5-5",
+      "dearer": "claude-opus-5-5",
+      "design": "observational",
+      "cheaper_side": {
+        "n": 61,
+        "successes": 53,
+        "success_share": 0.8689,
+        "resolved": 44,
+        "resolved_share": 0.7213,
+        "priced": 55,
+        "usd_per_success": 0.5915,
+        "usd_per_success_interval": null
+      },
+      "dearer_side": {
+        "n": 40,
+        "successes": 34,
+        "success_share": 0.85,
+        "resolved": 27,
+        "resolved_share": 0.675,
+        "priced": 40,
+        "usd_per_success": 1.3104,
+        "usd_per_success_interval": null
+      },
+      "n_needed": 180,
+      "success_diff_interval": [
+        -0.05,
+        0.13
+      ],
+      "resolved_diff_interval": [
+        -0.05,
+        0.13
+      ],
+      "verdict_success": "cheaper model holds",
+      "verdict_resolved": "cheaper model holds",
+      "verdict": "cheaper model holds",
+      "price_ratio": 1.67
+    },
+    {
+      "action_type": "session",
+      "tier": "high",
+      "cheaper": "claude-sonnet-5-5",
+      "dearer": "claude-opus-5-5",
+      "design": "observational",
+      "cheaper_side": {
+        "n": 30,
+        "successes": 17,
+        "success_share": 0.5667,
+        "resolved": 12,
+        "resolved_share": 0.4,
+        "priced": 30,
+        "usd_per_success": 1.02,
+        "usd_per_success_interval": null
+      },
+      "dearer_side": {
+        "n": 42,
+        "successes": 38,
+        "success_share": 0.9048,
+        "resolved": 30,
+        "resolved_share": 0.7143,
+        "priced": 42,
+        "usd_per_success": 1.2711,
+        "usd_per_success_interval": null
+      },
+      "n_needed": 150,
+      "success_diff_interval": [
+        -0.49,
+        -0.18
+      ],
+      "resolved_diff_interval": [
+        -0.49,
+        -0.18
+      ],
+      "verdict_success": "cheaper model loses",
+      "verdict_resolved": "cheaper model loses",
+      "verdict": "cheaper model loses",
+      "price_ratio": 1.67
+    }
   ],
-  "min_n": 5,
-  "units": 31,
-  "units_estimated": 24
- },
- "cost_basis": {
-  "corrected_sessions": 2,
-  "ledger_usd": 1.4,
-  "run_log_usd": 2.0,
-  "ledger_low_by": 0.3,
-  "sessions": [
-   {
-    "session_id": "11112222-aaaa",
-    "pack_id": "forge-0a1b2c3d4e",
-    "at": "2026-11-12T02:10:00+00:00",
-    "ledger_usd": 0.8,
-    "run_log_usd": 1.15
-   },
-   {
-    "session_id": "33334444-bbbb",
-    "pack_id": null,
-    "at": "2026-11-13T02:40:00+00:00",
-    "ledger_usd": 0.6,
-    "run_log_usd": 0.85
-   }
+  "lanes_without_outcome": [
+    {
+      "action_type": "scan",
+      "lanes": [
+        "audit",
+        "audit_batch"
+      ],
+      "calls": 412,
+      "usd": 38.2,
+      "by_model": {
+        "claude-opus-5-5": 31.15,
+        "claude-haiku-5-5": 7.05
+      },
+      "measure": "none yet",
+      "could_serve": "The share of each scan's findings that were later confirmed."
+    },
+    {
+      "action_type": "wiki",
+      "lanes": [
+        "wiki"
+      ],
+      "calls": 4,
+      "usd": 3.3,
+      "by_model": {
+        "claude-sonnet-5-5": 3.3
+      },
+      "measure": "none yet",
+      "could_serve": "The wiki's own broken-reference count."
+    }
   ],
-  "rule": "A session is costed from the ledger, or from its run log where the ledger holds less."
- },
- "method": {
-  "intervals": "Shares carry a 90% Wilson interval.",
-  "verdict": "Holds: the whole interval of (cheaper - dearer) success share is above -10 points. Loses: it is all below 0.",
-  "estimate": "An unpriced unit is given the mean cost of backed sessions of the same model, tier and outcome.",
-  "estimate_weakness": "interactive work may be longer than a pack-loop session."
- },
- "ledger_readable": true,
- "unmapped": {}
+  "unpriced_models": [
+    {
+      "model": "grok-4.7",
+      "agents": [
+        "grok"
+      ],
+      "items": 6,
+      "kinds": [
+        "interactive"
+      ]
+    }
+  ],
+  "estimates": {
+    "by_agent_week": [
+      {
+        "agent": "claude-opus",
+        "week": "2026-W47",
+        "usd": 12.4,
+        "plan_sessions": 0,
+        "plan_estimate_usd": 0,
+        "units": 9,
+        "units_estimated": 8,
+        "interactive_estimate_usd": 10.12,
+        "interactive_low": 7.4,
+        "interactive_high": 13.05,
+        "interactive_interval_partial": true
+      },
+      {
+        "agent": "claude-sonnet",
+        "week": "2026-W47",
+        "usd": 8.15,
+        "plan_sessions": 6,
+        "plan_estimate_usd": 3.42,
+        "units": 0,
+        "units_estimated": 0,
+        "interactive_estimate_usd": 0,
+        "interactive_low": 0,
+        "interactive_high": 0,
+        "interactive_interval_partial": false
+      },
+      {
+        "agent": "grok",
+        "week": "2026-W47",
+        "usd": 0,
+        "plan_sessions": 0,
+        "plan_estimate_usd": 0,
+        "units": 6,
+        "units_estimated": 0,
+        "interactive_estimate_usd": 0,
+        "interactive_low": 0,
+        "interactive_high": 0,
+        "interactive_interval_partial": false
+      },
+      {
+        "agent": "idle",
+        "week": "2026-W47",
+        "usd": 0,
+        "plan_sessions": 0,
+        "plan_estimate_usd": 0,
+        "units": 0,
+        "units_estimated": 0,
+        "interactive_estimate_usd": 0,
+        "interactive_low": 0,
+        "interactive_high": 0,
+        "interactive_interval_partial": false
+      },
+      {
+        "agent": "claude-opus",
+        "week": "2026-W46",
+        "usd": 35.9,
+        "plan_sessions": 0,
+        "plan_estimate_usd": 0,
+        "units": 16,
+        "units_estimated": 16,
+        "interactive_estimate_usd": 19.48,
+        "interactive_low": 15.2,
+        "interactive_high": 24.11,
+        "interactive_interval_partial": false
+      }
+    ],
+    "comparables": [
+      {
+        "model": "claude-opus-5-5",
+        "tier": "high",
+        "bucket": "resolved",
+        "n": 30,
+        "mean_usd": 1.18,
+        "interval": [
+          0.97,
+          1.39
+        ],
+        "usable": true
+      },
+      {
+        "model": "claude-haiku-5-5",
+        "tier": "low",
+        "bucket": "nothing",
+        "n": 4,
+        "mean_usd": 0.12,
+        "interval": null,
+        "usable": false
+      }
+    ],
+    "min_n": 5,
+    "units": 31,
+    "units_estimated": 24
+  },
+  "cost_basis": {
+    "corrected_sessions": 2,
+    "ledger_usd": 1.4,
+    "run_log_usd": 2.0,
+    "ledger_low_by": 0.3,
+    "sessions": [
+      {
+        "session_id": "11112222-aaaa",
+        "pack_id": "forge-0a1b2c3d4e",
+        "at": "2026-11-12T02:10:00+00:00",
+        "ledger_usd": 0.8,
+        "run_log_usd": 1.15
+      },
+      {
+        "session_id": "33334444-bbbb",
+        "pack_id": null,
+        "at": "2026-11-13T02:40:00+00:00",
+        "ledger_usd": 0.6,
+        "run_log_usd": 0.85
+      }
+    ],
+    "rule": "A session is costed from the ledger, or from its run log where the ledger holds less."
+  },
+  "method": {
+    "intervals": "Shares carry a 90% Wilson interval.",
+    "verdict": "Holds: the whole interval of (cheaper - dearer) success share is above -10 points. Loses: it is all below 0.",
+    "estimate": "An unpriced unit is given the mean cost of backed sessions of the same model, tier and outcome.",
+    "estimate_weakness": "interactive work may be longer than a pack-loop session."
+  },
+  "ledger_readable": true,
+  "unmapped": {},
+  "size_bands": [
+    "<20",
+    "20-49",
+    "50-99",
+    "100-249",
+    "250-499",
+    "500-999",
+    "1000+"
+  ],
+  "efficiency_by_size": [
+    {
+      "action_type": "session",
+      "model": "claude-opus-5-5",
+      "tier": null,
+      "n": 35,
+      "resolved": 30,
+      "correct_verdict": 8,
+      "nothing": 4,
+      "success_share": 0.8,
+      "success_interval": [
+        0.82,
+        0.96
+      ],
+      "resolved_share": 0.7143,
+      "priced": 42,
+      "priced_share": 1.0,
+      "usd": 48.3,
+      "mean_usd": 0.51,
+      "usd_per_success": 0.64,
+      "usd_per_success_interval": [
+        1.1979,
+        1.4024
+      ],
+      "tokens_in": 27770400.0,
+      "tokens_out": 3085600.0,
+      "tokens_per_success": 812000,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null,
+      "size_band": "<20"
+    },
+    {
+      "action_type": "session",
+      "model": "claude-opus-5-5",
+      "tier": null,
+      "n": 5,
+      "resolved": 30,
+      "correct_verdict": 8,
+      "nothing": 4,
+      "success_share": 0.6,
+      "success_interval": [
+        0.82,
+        0.96
+      ],
+      "resolved_share": 0.7143,
+      "priced": 42,
+      "priced_share": 1.0,
+      "usd": 48.3,
+      "mean_usd": 0.69,
+      "usd_per_success": 1.15,
+      "usd_per_success_interval": [
+        1.1979,
+        1.4024
+      ],
+      "tokens_in": 27770400.0,
+      "tokens_out": 3085600.0,
+      "tokens_per_success": 812000,
+      "usd_estimate": null,
+      "estimated": 0,
+      "estimate_per_success": null,
+      "size_band": "100-249"
+    }
+  ],
+  "size_by_tier": [
+    {
+      "action_type": "session",
+      "tier": "LOW",
+      "n": 120,
+      "with_pr": 100,
+      "sized": 96,
+      "bands": {
+        "<20": 40,
+        "20-49": 35,
+        "50-99": 15,
+        "100-249": 6,
+        "250-499": 0,
+        "500-999": 0,
+        "1000+": 0
+      },
+      "median_added": 26,
+      "p90_added": 77
+    }
+  ]
 }

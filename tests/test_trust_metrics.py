@@ -6,6 +6,7 @@ import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -452,6 +453,7 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
+    _one_scan(memdb)
 
     r1 = tm.refresh(tmp_path, mirrors_path=mirrors)
     r2 = tm.refresh(tmp_path, mirrors_path=mirrors)
@@ -617,6 +619,56 @@ def test_gc_precision_counts_only_gcs_own_closures() -> None:
     assert g["not_gc"] == {"closed": 3, "reopened": 2}
 
 
+def _one_scan(memdb) -> None:
+    now = datetime.now(UTC) - timedelta(hours=1)  # before anything the test resolves
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+
+
+@pytest.mark.parametrize("trace", ["pack", "history"])
+@pytest.mark.parametrize("last", [None, "{half a rep", '{"inputs": {"scans": 0}}'])
+def test_a_refresh_without_scans_writes_nothing_on_an_install_that_has_scanned(
+        tmp_path: Path, memdb, monkeypatch, trace: str, last: str | None) -> None:
+    """With no last report (moved aside, lost or unreadable) nothing compared the count, and a findings DB that read
+    empty became the new report. What earlier scans left behind says that it isn't a new install."""
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors, report, history = (tmp_path / n for n in ("mirrors.yaml", tm.REPORT_NAME, tm.HISTORY_NAME))
+    mirrors.write_text("mirrors: []\n")
+    if trace == "pack":
+        emit_packs_from_findings([Finding(id="llm:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/a.py",
+                                          line=1, title="Bug", description="d", evidence="e", recommendation="r",
+                                          source="llm")], output_dir=tmp_path, kind="nightly", run_id="run-1")
+    else:
+        history.write_text(json.dumps({"at": at(0), "scan_persistence": 0.9}) + "\n")
+    if last is not None:
+        report.write_text(last)
+    rows = history.read_bytes() if history.exists() else None
+    with pytest.raises(tm.LostInputs, match="returned no scans, and .* not a new install"):
+        tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert (report.read_text() if report.exists() else None) == last
+    assert (history.read_bytes() if history.exists() else None) == rows
+    _one_scan(memdb)
+    tm.refresh(tmp_path, mirrors_path=mirrors)  # works by itself once the DB is read again
+    assert tm.load_report(tmp_path)["inputs"]["scans"] == 1
+
+
+def test_a_new_install_gets_its_report_before_and_after_a_first_scan_that_found_nothing(tmp_path: Path, memdb) -> None:
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=datetime.now(UTC),
+                       metadata_json={"scanned_repos": ["x"]}))
+    for _ in range(2):
+        assert tm.refresh(tmp_path, mirrors_path=mirrors)["inputs"]["scans"] == 0
+    (tmp_path / tm.REPORT_NAME).unlink()  # its history rows measured no scans: still no sign of one
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert len(tm.load_history(tmp_path)) == 4
+
+
 def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     mirrors = tmp_path / "mirrors.yaml"
@@ -631,6 +683,91 @@ def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monk
     assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
     assert not (tmp_path / tm.HISTORY_NAME).exists()
     assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
+
+
+def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
+    """A findings DB that still returns some scans, but under half the last report, is not a measurement.
+
+    Nightly refresh (POST /audit/trust/refresh and ``ai-audit trust recompute``) used to write that build:
+    ``lost_inputs`` refused only a read of zero, so a truncated or wrong DB produced the same false regressions.
+    """
+    last = {"inputs": {"scans": 32}}
+    assert tm.lost_inputs(last, {"inputs": {"scans": 16}}) == []  # exactly half still counts
+    assert tm.lost_inputs(last, {"inputs": {"scans": 31}}) == []
+    assert tm.lost_inputs(last, {"inputs": {"scans": 40}}) == []
+    assert tm.lost_inputs(None, {"inputs": {"scans": 1}}) == []
+    [dropped] = tm.lost_inputs(last, {"inputs": {"scans": 15}})
+    assert "15" in dropped and "32" in dropped and "under half" in dropped
+    assert tm.lost_inputs(last, {"inputs": {"scans": 0}}) == [
+        "the findings DB returned no scans (the last report read 32)"]
+    [one_of_three] = tm.lost_inputs({"inputs": {"scans": 3}}, {"inputs": {"scans": 1}})
+    assert "1" in one_of_three and "3" in one_of_three
+    assert tm.lost_inputs({"inputs": {"scans": 2}}, {"inputs": {"scans": 1}}) == []
+
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    now = datetime.now(UTC)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+    good = {"generated_at": at(0), "inputs": {"scans": 32}, "marker": "last good"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(good))
+    # one stored scan against the last report's 32: a partial read, not the zero the old guard caught
+    with pytest.raises(tm.LostInputs, match=r"1 scan, down from 32") as raised:
+        tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert "under half" in str(raised.value)
+    assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    quiet = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)
+    assert "refused" in quiet["error"] and "1 scan, down from 32" in quiet["error"]
+
+
+def test_a_refused_scan_drop_names_the_way_out_and_the_way_out_works(tmp_path: Path, memdb, monkeypatch) -> None:
+    """A real drop is refused at every refresh, so the refusal says what a person does, and that step is followed
+    here: the whole refresh works, the history keeps every row, and the next refresh compares with the new count."""
+    from auditor import server_tag
+
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    now = datetime.now(UTC)
+    with memdb() as s:
+        s.add(AuditRun(run_id="repo-1", pipeline="repo-audit", status="success", started_at=now,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="repo-1", repo="x", file_path="/m/x/a.py", line=1,
+                            finding_type="bug", severity="HIGH", title="t", source="llm", created_at=now))
+    report, history = tmp_path / tm.REPORT_NAME, tmp_path / tm.HISTORY_NAME
+    report.write_text(json.dumps({"generated_at": at(0), "inputs": {"scans": 33}}))
+    history.write_text(json.dumps({"at": at(0)}) + "\n")
+    rows = history.read_bytes()
+    error = tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
+    assert "at least 17 scans" in error and "a person has confirmed" in error
+    assert error.endswith("run the command again")  # the caller's copy isn't cut short of the step
+    assert "If its trust_metrics step fails, move the file back. If only another step fails, don't" in error
+    report.rename(tmp_path / "trust.json.aside")
+    assert history.read_bytes() == rows
+    assert server_tag.harm_events("x", tmp_path, None, lambda sha: "") is None  # no report: a tag is refused
+    tm.refresh(tmp_path, mirrors_path=mirrors)
+    assert json.loads(report.read_text())["inputs"]["scans"] == 1
+    assert history.read_bytes().startswith(rows) and len(history.read_text().splitlines()) == 2
+    tm.refresh(tmp_path, mirrors_path=mirrors)  # no longer refused
+
+
+def test_the_way_out_is_offered_only_for_a_drop_a_person_could_confirm(monkeypatch) -> None:
+    last = {"inputs": {"scans": 32}, "pack_commits": {"commits": 5}}
+    mirrors_read = {"pack_commits": {"commits": 5}}
+    assert "a person has confirmed" in tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
+    # no scans at all, or the mirrors' history lost too: not a measurement, and with no last report nothing would check
+    for lost in ({"inputs": {"scans": 0}} | mirrors_read, {"inputs": {"scans": 15}}):
+        way = tm.scan_drop_way_out(last, lost)
+        assert "at least 16 scans" in way and "person" not in way
+    monkeypatch.setattr("auditor.profile.active", lambda: SimpleNamespace(name="p", dir=Path("/a b/p")))
+    way = tm.scan_drop_way_out(last, {"inputs": {"scans": 15}} | mirrors_read)
+    assert "`ai-audit --profile '/a b/p' trust recompute`" in way  # else it recomputes the suite's reports
+    assert tm.scan_drop_way_out(last, {"inputs": {"scans": 32}}) == ""  # only the mirrors were lost
 
 
 def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
@@ -837,6 +974,49 @@ def test_a_dropped_connection_is_retried_then_raised() -> None:
     tries.clear()
     with pytest.raises(OSError):
         tm._search_page(lambda *_a: (_ for _ in ()).throw(OSError("down")), "q", None, sleep=lambda _s: None)
+
+
+def test_unit_metric_keeps_the_latest_event_by_time_not_input_order() -> None:
+    """pack-ai-code-auditor-f4e864306a: last_event overwrote in list order, so a stale resolution could
+    mark a pack proven, or unproven, against its newest event. That list feeds ``unproven`` and the
+    prior pack count."""
+    proven = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+    waiver = "validate_patch passed (repo=a, tool=pytest, evidence=waiver)"
+
+    def view(pid: str, history: list[dict]) -> tm.PackView:
+        return tm.PackView(id=pid, kind="finding", repo="a", path="x.py", line=1, title=pid, status="resolved",
+                           detected_at=None, run_id="r", severity="LOW", finding_class="ssrf", history=history)
+
+    def resolutions(note_new: str, note_old: str) -> list[dict]:
+        # History is not time order: the older resolution is last, as a store may also emit.
+        return [{"status": "resolved", "note": note_new, "at": "2026-12-01T00:00:00+00:00"},
+                {"status": "open", "note": "reopened", "at": "2026-11-15T00:00:00+00:00"},
+                {"status": "resolved", "note": note_old, "at": "2026-11-01T00:00:00+00:00"}]
+
+    newest_proven = view("p-proven", resolutions(proven, waiver))
+    newest_waiver = view("p-waiver", resolutions(waiver, proven))
+    packs = [newest_proven, newest_waiver]
+    # Producer order (history) and a newest-first store order. Both leave the stale event last.
+    from_history = tm.resolution_events(packs)
+    by_pack: dict[str, list[dict]] = {}
+    for e in from_history:
+        by_pack.setdefault(e["pack_id"], []).append(e)
+    store_order = [e for evs in by_pack.values()
+                   for e in sorted(evs, key=lambda e: str(e.get("at") or ""), reverse=True)]
+    row = {"url": "u", "repo": "a", "number": 1, "merged_at": "2026-11-02T00:00:00+00:00", "observed": True,
+           "agent": "cursor", "attribution": "verified", "verified_packs": ["p-proven", "p-waiver"]}
+    for events in (from_history, store_order):
+        got = tm.unit_metric(packs, events, {}, [row])["cursor/LOW"]["prs"][0]
+        assert got["unproven"] == ["p-waiver"], events
+
+    def prior_packs(one: tm.PackView, events: list[dict]) -> int:
+        prior_row = {"url": "u2", "repo": "a", "number": 2, "merged_at": "2026-11-03T00:00:00+00:00",
+                     "observed": True, "attribution": "before_record", "pack_ids": [one.id],
+                     "claimed_agents": ["cursor"]}
+        return tm.unit_metric([one], events, {}, [prior_row])["cursor/LOW"]["prior"]["packs"]
+
+    assert prior_packs(newest_proven, [e for e in store_order if e["pack_id"] == "p-proven"]) == 1
+    assert prior_packs(newest_waiver, [e for e in store_order if e["pack_id"] == "p-waiver"]) == 0
 
 
 def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:

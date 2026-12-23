@@ -48,6 +48,13 @@ def test_an_added_line_starting_with_plus_plus_is_not_a_file_header():
     assert pilot.added_lines(stray) == {"a.py": {1, 4}}
 
 
+def test_quoted_diff_paths_keep_their_added_lines():
+    # git C-quotes names with non-ASCII bytes (core.quotePath). The header is
+    # +++ "b/caf\303\251.py", which used to miss the "+++ b/" prefix and drop every hunk.
+    diff = '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -0,0 +1,1 @@\n+kept\n'
+    assert pilot.added_lines(diff) == {"café.py": {1}}
+
+
 def test_pack_paths_are_made_repo_relative():
     assert pilot.rel_path("/home/x/mirrors/ai-code-auditor/auditor/a.py", "/home/x/mirrors/ai-code-auditor") == "auditor/a.py"
     assert pilot.rel_path("/tmp/export-1/ai-code-auditor/auditor/a.py") == "auditor/a.py"
@@ -476,4 +483,48 @@ def test_score_assigns_each_finding_to_at_most_one_oracle_entry(tmp_path, capsys
     assert summary["recall"] <= 1.0
     assert summary["resolved_oracle"] == 4
     assert summary["caught_resolved"] == 3
+
+
+def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
+    """pack-ai-code-auditor-1847877074: _sh() must pass a timeout to subprocess.run."""
+    import subprocess
+
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc\n", stderr="")
+
+    monkeypatch.setattr(pilot.subprocess, "run", fake_run)
+    assert pilot._sh("git", "rev-parse", "HEAD") == "abc\n"
+    assert seen and all(t is not None and t > 0 for t in seen)
+
+
+def test_added_lines_strips_trailing_tab_for_paths_with_spaces(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-61dcea63d5: git appends a trailing TAB to ---/+++ headers for paths with spaces."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    (repo / "base.py").write_text("base\n")
+    _git(repo, "add", "base.py")
+    _git(repo, "commit", "-q", "-m", "base")
+
+    spaced = repo / "dir" / "my file.py"
+    spaced.parent.mkdir()
+    spaced.write_text("line1\nline2\n")
+    _git(repo, "add", "dir/my file.py")
+    _git(repo, "commit", "-q", "-m", "add spaced path")
+
+    diff = pilot._sh("git", "-C", str(repo), "diff", "-U0", "--no-renames", "HEAD^", "HEAD")
+    added = pilot.added_lines(diff)
+    assert added == {"dir/my file.py": {1, 2}}
+
+    pr = {"mergedAt": "2026-12-01T00:00:00Z"}
+    pack = {"id": "p1", "file": "dir/my file.py", "line": 2,
+            "detected_at": "2026-12-01T01:00:00+00:00", "status": "open", "source": "llm"}
+    assert pilot.oracle_for(pr, added, [pack], 48) == [pack]
+
+    quoted_with_tab = '--- "a/caf\\303\\251 file.py"\t\n+++ "b/caf\\303\\251 file.py"\t\n@@ -0,0 +1,1 @@\n+kept\n'
+    assert pilot.added_lines(quoted_with_tab) == {"café file.py": {1}}
+
 

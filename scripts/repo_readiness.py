@@ -19,7 +19,7 @@ Deterministic checks: README age vs code churn, docs present, opsec hits in publ
 the code defines but no doc mentions, `__all__` and docstring coverage, oversize or vendored files
 inside the scanned tree, agent/planning files at the root.
 LLM check (default Sonnet 5.5, effort high, full source): README claims that are stale, wrong or
-missing. --model / --effort swap the reviewer; add new models' prices to auditor/spend_ledger.py.
+missing. --model / --effort swap the reviewer; add new models' prices to config/models.yaml.
 The 2026-11-13 run over 22 repos cost $10.47 (~3M input tokens).
 Spend is recorded on ledger lane "wiki" with note prefix "baseline:".
 
@@ -124,8 +124,8 @@ Deterministic pre-checks already found (you may confirm, refine or ignore them):
 {source}"""
 
 
-def sh(args: list[str], cwd: Path | None = None, check: bool = True) -> str:
-    r = subprocess.run(args, cwd=cwd, capture_output=True, **LENIENT_TEXT)
+def sh(args: list[str], cwd: Path | None = None, check: bool = True, timeout: float = 120) -> str:
+    r = subprocess.run(args, cwd=cwd, capture_output=True, timeout=timeout, **LENIENT_TEXT)
     if check and r.returncode:
         raise RuntimeError(f"{' '.join(args)}: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
@@ -144,7 +144,9 @@ def snapshot(repo, dest: Path) -> dict:
         shutil.rmtree(out)
     out.mkdir(parents=True)
     # Export the resolved sha, not the ref: a fetch in between would move origin/<branch>.
-    data = subprocess.run(["git", "archive", "--format=tar", sha], cwd=src, capture_output=True, check=True).stdout
+    data = subprocess.run(
+        ["git", "archive", "--format=tar", sha], cwd=src, capture_output=True, check=True, timeout=120
+    ).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         extract_tar(tf, out)
     return {"path": out, "sha": sha, "ref": ref, "git": src}

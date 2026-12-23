@@ -78,7 +78,8 @@ def test_refresh_snapshots_once_a_day_and_never_rewrites_the_log(tmp_path: Path)
 
 def test_the_trust_refresh_writes_the_work_trend_and_a_failure_there_never_stops_it(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(tm, "build", lambda out, **kw: (kw["packs_out"].extend([pv("a")]),
-                                                          {"generated_at": NOW.isoformat(), "headline": {}})[1])
+                                                        {"generated_at": NOW.isoformat(), "headline": {},
+                                                         "inputs": {"scans": 1}})[1])
     tm.refresh(tmp_path)
     assert json.loads((tmp_path / work.TREND_NAME).read_text())["repos"]["r"]["backlog"][0]["todo"] == 1
 
