@@ -128,8 +128,8 @@ export function KitPage() {
             <span><i style={{ background: css(packStatus("in_flight")) }} />In flight<InfoTip term="in_flight" /></span>
           </div>
         </Card>
-        <Card title="A table with its downloads" hint="DataTable on the page, and the same columns behind a link.">
-          <DataTable columns={REPO} rows={REPOS} keyOf={(r) => r.repo} label="Repos" />
+        <Card title="A table with its downloads" hint="DataTable on the page: a heading sorts, the box filters. The same columns are behind a link.">
+          <DataTable columns={REPO} rows={REPOS} keyOf={(r) => r.repo} label="Repos" filter />
           <div className="chart-foot"><div /><ViewData id="table" title="Repos" columns={REPO} rows={REPOS} keyOf={(r) => r.repo} label="Open as a window, with CSV and JSON" /></div>
         </Card>
       </Grid>

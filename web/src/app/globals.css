@@ -220,13 +220,11 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-nu
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
 td.num, th.num { text-align: right; }
-/* a heading that sorts: the heading's own words as a button, with an arrow once the table is sorted by it */
+/* a heading that sorts: the heading's own words as a button, the arrow beside it is drawn by Th */
 th button.sort { all: unset; cursor: pointer; border-radius: 3px; }
 th button.sort:hover { color: var(--text-primary); text-decoration: underline; }
 th button.sort:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { color: var(--text-primary); }
-th[aria-sort="ascending"] button.sort::after { content: " ↑"; }
-th[aria-sort="descending"] button.sort::after { content: " ↓"; }
 .table-tools { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
 .table-tools input { width: min(260px, 100%); }
 .sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; text-transform: capitalize; }

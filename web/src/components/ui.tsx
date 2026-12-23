@@ -106,6 +106,8 @@ export function Th({ children, num, term, info, className = "", sort }: TipProps
     <th scope="col" className={`${num ? "num" : ""} ${className}`.trim() || undefined}
       aria-sort={sort ? (sort.dir === "asc" ? "ascending" : sort.dir === "desc" ? "descending" : "none") : undefined}>
       {sort ? <button type="button" className="sort" onClick={sort.turn}>{children}</button> : children}
+      {/* beside the button, not in it: the arrow is no part of the heading's name, and aria-sort already says it */}
+      {sort?.dir && <span aria-hidden="true">{sort.dir === "asc" ? " ↑" : " ↓"}</span>}
       <Tip term={term} info={info} of={children} />
     </th>
   );
