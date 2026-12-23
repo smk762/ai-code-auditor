@@ -801,7 +801,8 @@ def _release_ci(o: Outcome, hub: TagHub, slug: str, head: str) -> None:
 
     try:
         ci = repo_readiness.rollup_result(hub.rollup(slug, head), head)
-    except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
+    except Exception as exc:
+        logger.exception("CI on the release head %s couldn't be read", head[:12])
         o.refuse("ci_not_green", f"CI on the release head {head[:12]} couldn't be read: {type(exc).__name__}: {exc}")
         return
     o.facts["ci"] = ci.detail
