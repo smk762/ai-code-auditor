@@ -380,6 +380,42 @@ def test_a_candidate_the_proposer_cut_short_is_never_dropped_as_test_only(tmp_pa
     assert [d["title"] for d in dropped] == ["Extract _major (10 repos)"]
 
 
+def test_merged_units_total_counts_shared_files_once(tmp_path: Path) -> None:
+    from auditor.contracts import CodeUnit
+    from patterns.pattern_proposer import propose_extraction_candidates
+
+    def cluster(symbol: str, paths: list[tuple[str, str]]) -> dict:
+        units = [CodeUnit(id=f"{r}:{p}:{symbol}", repo=r, file_path=f"/home/smk/mirrors/{r}/{p}", symbol=symbol,
+                          kind="function", language="python", start_line=1, end_line=3) for r, p in paths]
+        return {"symbol": symbol, "domain": "shared-logic", "repos": sorted({r for r, _ in paths}), "units": units,
+                "signals": {"ast_similarity_score": 0.9, "embedding_similarity_score": 0.9,
+                            "signature_compatibility_score": 0.9, "similarity_score": 1.0}}
+
+    proposed = propose_extraction_candidates(
+        [cluster("Coverage", list(WIRE)), cluster("_check_bbox", list(WIRE))], None, [], {})
+    [merged] = ex.group_candidates(proposed, tmp_path)
+    assert len(merged["source_units"]) == 2
+    assert merged["units_total"] == 2
+
+    test_files = [("argus-cortex", "tests/test_schema_compat.py"), ("argus-iris", "tests/test_schema_compat.py")]
+    test_cands = propose_extraction_candidates(
+        [cluster("_minor", test_files), cluster("_helper", test_files)], None, [], {})
+    decisions = {"ext-g": {"status": "approved",
+                           "all_units": [u for c in test_cands for u in ex.units_of(c)]}}
+    [merged_tests] = ex.group_candidates(test_cands, tmp_path, decisions)
+    assert merged_tests["units_total"] == 2
+    assert ex.only_tests(merged_tests)
+
+    ten_tests = [(f"argus-r{i}", "tests/test_schema_compat.py") for i in range(10)]
+    cut_files = [*ten_tests, ("argus-cortex", "src/argus_cortex/schema.py")]
+    cut_cands = propose_extraction_candidates(
+        [cluster("_cut_a", cut_files), cluster("_cut_b", cut_files)], None, [], {})
+    [merged_cut] = ex.group_candidates(cut_cands, tmp_path)
+    assert len(merged_cut["source_units"]) == 10
+    assert merged_cut["units_total"] == 11
+    assert not ex.only_tests(merged_cut)
+
+
 def test_an_import_brief_keeps_the_module_the_approver_named() -> None:
     copies = [{"repo": "argus-puppet", "path": "src/argus_puppet/models.py", "symbol": "Coverage", "state": "left"}]
     decision = {"title": "Extract Coverage", "symbol": "Coverage", "target_repo": "argus-cortex",
