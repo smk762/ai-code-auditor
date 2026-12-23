@@ -14,7 +14,8 @@ its diff don't say whether the PR broke something, so each item also carries:
 Nothing here decides anything: no label, rank or count reads this module, which is why it is not merge policy while
 ``harm_labels`` is. Every git read is of the repo's mirror, read-only. The commit message, both diffs, the file
 paths and the titles are the scanned repo's text (or a model's text about it): untrusted data, and the long ones go
-out inside :func:`auditor.untrusted.block`.
+out inside :func:`auditor.untrusted.block`. The harm council sends them to models, and each is cut to a length, so
+credentials are replaced before the cut: in the message as one text, in a diff by :mod:`auditor.diff_screen`.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from auditor import untrusted
+from auditor import diff_screen, secret_screen, untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,11 @@ def split_files(diff: str) -> list[tuple[str, str]]:
         elif out:
             out[-1][1].append(line)
     return [(path, "\n".join(lines)) for path, lines in out]
+
+
+def _files(repo: Path, diff: str) -> list[tuple[str, str]]:
+    """:func:`split_files` of *diff*, screened first."""
+    return split_files(diff_screen.screen_diff(diff, lambda blob: _git(repo, "cat-file", "blob", blob) or None))
 
 
 def _kind(path: str) -> int:
@@ -128,10 +134,10 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     message, later, pr = "", [], []
     if path and _SHA_RE.fullmatch(sha):
-        message = _git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()
-        later = split_files(_git(path, *_SHOW, "--format=", "--patch", sha, "--"))
+        message = secret_screen.screen_text(_git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()).text
+        later = _files(path, _git(path, *_SHOW, "--format=", "--patch", sha, "--"))
     if path and listed.get("merge_sha"):
-        pr = split_files(merged_diff(path, str(listed["merge_sha"])) or "")
+        pr = _files(path, merged_diff(path, str(listed["merge_sha"])) or "")
     shared = {f for f, _ in pr} & {f for f, _ in later}
 
     # every ``Pack:`` line, not only the last paragraph's (``trailers.parse``): a reader wants the ones a later

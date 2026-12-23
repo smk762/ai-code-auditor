@@ -1192,6 +1192,28 @@ def test_a_reviews_findings_are_kept_against_the_commit_it_read(tree: Path, tmp_
     assert review_findings.compare(first, second)[0]["again"] == second["findings"]  # same file, no lines given
 
 
+def test_a_diff_beside_a_credential_shows_none_of_it(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                      monkeypatch) -> None:
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    conf = tree / "conf.py"
+    conf.write_text(f'K = """{key}"""\nAFTER = 1\n\n\ndef f():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return 1')
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "key")
+    _git(tree, "push", "-q", "origin", "HEAD:dev")
+    conf.write_text(conf.read_text().replace("AFTER = 1", "AFTER = 2").replace("return 1", "return 2\n"))
+    _git(tree, "commit", "-qam", "beside it")
+    for name, value in (("COUNT", "1"), ("KEY_0", "color.ui"), ("VALUE_0", "always")):  # a host's own git config
+        monkeypatch.setenv(f"GIT_CONFIG_{name}", value)
+    provider = Provider([_call("read_diff", path="conf.py")], [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    sent = "".join(b["body"] for b in provider.bodies)
+    assert "fakeKEY" not in sent
+    out = next(m["content"] for m in json.loads(provider.bodies[1]["body"])["messages"] if m["role"] == "tool")
+    assert "-AFTER = 1\n+AFTER = 2" in out and "@@ def f():" in out
+    assert "-    return 1\n\\ No newline at end of file\n+    return 2" in out
+
+
 def test_a_review_names_the_commit_it_read_not_a_later_push(tree: Path, tmp_path: Path, keys,
                                                             outside_models_allowed) -> None:
     head = _pr(tree)

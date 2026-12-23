@@ -116,3 +116,20 @@ def test_what_cant_be_read_is_left_empty(case, tmp_path: Path) -> None:
     got = harm_context.context(cand, tmp_path / "nothing", mirrors=mirrors)  # no PR cache, no trust report
     assert (got["pr_title"], got["packs"], got["pr_diff"], got["shared_files"]) == ("", [], empty, [])
     assert got["later_files"] == 4
+
+
+def test_a_credential_the_diffs_or_the_message_hold_part_of_is_never_shown(case) -> None:
+    """Each is cut to a length before the council reads it, and a hunk starts where git starts it."""
+    _, out, mirrors = case
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    repo = mirrors["demo"]
+    _commit(repo, {"conf.py": f'K = """{key}"""\nA = 1\n'}, "key")
+    pr = _commit(repo, {"conf.py": f'K = """{key}"""\nA = 2\n'}, "server: local cors (#7)")
+    filler = "word " * ((harm_context.MESSAGE_LIMIT - 300) // 5)
+    later = _commit(repo, {"conf.py": f'K = """{key}"""\nA = 3\n'}, f"fix: #7\n\n{filler}\n{key}")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [
+        {"url": URL, "slug": "o/demo", "number": 7, "title": "t", "merge_sha": pr}]}))
+    got = harm_context.context({"pr": URL, "repo": "demo", "number": 7, "sha": later}, out, mirrors=mirrors)
+    assert "+A = 2" in got["pr_diff"] and "+A = 3" in got["diff"] and got["shared_files"] == ["conf.py"]
+    assert "fakeKEY" not in json.dumps(got) and "<secret:private-key>" in got["message"]

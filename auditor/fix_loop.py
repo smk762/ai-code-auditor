@@ -66,7 +66,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
+from auditor import (action_log, agent_tokens, diff_screen, http_open, model_scope, pack_feedback, review_findings, secret_screen,
                      session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
@@ -1317,16 +1317,24 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
 
 # ── the pre-merge review ─────────────────────────────────────────────────────
 
-class _Diff:
+class ReviewDiff:
     """What the PR changes, a file at a time, and how far the model has read each."""
 
     def __init__(self, worktree: Path):
         self.root = worktree
         self.base = _git(worktree, "merge-base", "origin/dev", "HEAD").strip()
         self.head = _git(worktree, "rev-parse", "HEAD").strip()
-        names = _git(worktree, "diff", "--name-only", "--no-renames", "-z", self.base, self.head)
+        # --ignore-submodules=none: a .gitmodules in the PR (``ignore = all``) would leave a submodule's change out
+        names = _git(worktree, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", self.base,
+                     self.head)
         self.files = [f for f in names.split("\0") if f]
         self.left = {f: 1 for f in self.files}  # file → the first line of its diff not shown yet
+
+    def _blob(self, blob: str) -> str | None:
+        try:
+            return _git(self.root, "cat-file", "blob", blob)
+        except subprocess.CalledProcessError:  # a submodule's commit, which this repo doesn't hold
+            return None
 
     def read(self, path: str, start: Any = None) -> str:
         if path not in self.files:
@@ -1336,8 +1344,14 @@ class _Diff:
         first = start or 1
         # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
         # differ", which the model would have read to the end
-        lines = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
-                     self.head, "--", f":(literal){path}").splitlines()
+        # --no-color: with color.ui=always on the host, screen_diff would know no line
+        # exclude: a file that became a directory, or the reverse, would bring the diffs of the files under it, which
+        # are read under their own paths. Only what is under it: naming the path itself would leave a submodule out
+        under = re.sub(r"([*?\[\]\\])", r"\\\1", path)
+        diff = _git(self.root, "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                    "--submodule=short", "--ignore-submodules=none", self.base, self.head, "--", f":(literal){path}",
+                    f":(exclude,glob){under}/**")
+        lines = diff_screen.screen_diff(diff, self._blob).splitlines()
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):
@@ -1397,7 +1411,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         # edits a killed session left are in no diff the model is shown, and would be pushed as reviewed
         _git(worktree, "reset", "-q", "--hard", "HEAD")
         _git(worktree, "clean", "-q", "-fd")
-        diff = _Diff(worktree)
+        diff = ReviewDiff(worktree)
         wt = Worktree(worktree, harness_paths=harness_paths)
     except (model_scope.OutsideModelRefused, subprocess.SubprocessError, OSError, ValueError,
             agent_tokens.TokenRefused) as exc:
