@@ -632,7 +632,10 @@ class Outcome:
     @property
     def decided(self) -> bool:
         """The session reached a verdict (resolved, a PR, wrong, blocked), as opposed to failing to finish."""
-        return self.hit or (not self.is_error and not self.error and self.result_line.startswith("RESULT:"))
+        # a boxed session that gave its verdict and opened no PR (wrong, blocked) has its box kept, and where it
+        # was kept is noted in ``error``: that note is not a failure to finish
+        failed = self.is_error or error_signatures.without_box_note(self.error)
+        return self.hit or (not failed and self.result_line.startswith("RESULT:"))
 
 
 @dataclass
