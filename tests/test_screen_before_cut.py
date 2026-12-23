@@ -72,6 +72,24 @@ def test_the_code_an_issue_names(repo: Path) -> None:
     assert "where body100 appears: \nconf.py:104:\n" in shown + "\n"
 
 
+def test_the_texts_an_issue_prompt_cuts(repo: Path) -> None:
+    from auditor import issues_audit
+
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "odd.txt").write_bytes(b"a\rb\nneedle here\r\n")
+    (repo / "blob.bin").write_bytes(b"\0 needle_two\n")
+    for args in (["add", "-A"], ["commit", "-qm", "x"], ["update-ref", "refs/remotes/origin/dev", "HEAD"]):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True)
+    dev = issues_audit.Dev(repo)
+    long = f"{KEY}\n" + "word " * (issues_audit.MAX_COMMENTS // 5 - 300)  # the cut falls inside the key
+    issue = {"number": 1, "title": "t", "body": "b", "created_at": "2026-12-01T00:00:00Z", "labels": []}
+    said = [{"body": long, "author_association": "OWNER"}]
+    prompt = issues_audit.build(issue, said, [], dev).prompt
+    assert "fakeKEY" not in prompt and "word word" in prompt
+    code = dev.code([], ["needle", "needle_two"])
+    assert "odd.txt:2:needle here\n" in code and "blob.bin: a binary file" in code  # git's own line number
+
+
 @pytest.mark.parametrize("line", [4, 100, 203])
 def test_a_packs_snippet_holds_no_part_of_a_key(repo: Path, line: int) -> None:
     shown = read_code_snippet(repo, "conf.py", line)
@@ -132,9 +150,18 @@ def test_a_tokens_end_is_where_trying_every_cut_finds_it() -> None:
     assert found > 1000
 
 
-@pytest.mark.parametrize("tail", [".a" * 20_000 + ".", ".a" + "/a" * 20_000, "." + "a=" * 20_000, ".eyJhIjoxfQ" * 4000 + "/a"])
+def test_a_token_nested_too_deep_to_read_is_hidden_and_stops_nothing(repo: Path) -> None:
+    from conductor.missions import scanner_excerpts
+
+    (repo / "deep.py").write_text("x = 1\n" * 300 + _b64('{"a":' + "[" * 100_000) + ".e30.c2ln\n")
+    assert "x = 1" in scanner_excerpts(repo, [SimpleNamespace(source="semgrep", type="", file_path="deep.py", line=5)])
+    assert secret_screen.find((repo / "deep.py").read_text(), cache=False)[0].kind == "jwt"
+
+
+@pytest.mark.parametrize("tail", [".a" * 20_000 + ".", ".a" + "/a" * 20_000, "." + "a=" * 20_000, ".eyJhIjoxfQ" * 4000 + "/a",
+                                  ".eyJhIjoxfQ" * 450 + ".a" + ".abcd" * 1000])
 def test_a_long_token_is_screened_in_linear_time(tail: str) -> None:
     head = _b64('{"a":1}')
     start = time.perf_counter()
     assert secret_screen.screen_text(f"{head}.{head}{tail}", cache=False).hits[0].kind == "jwt"
-    assert time.perf_counter() - start < 5  # 36 KB took over a minute
+    assert time.perf_counter() - start < 5  # the last, 10 KB, took 18 s when every cut was tried

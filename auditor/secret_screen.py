@@ -53,7 +53,8 @@ here (:data:`PROSE_KEYS`, :data:`CODE_KEYS`):
 - *Code* (a pack's ``code_snippet`` and ``evidence``: excerpts agents copy and run) goes through :func:`report`: the
   hit is logged and flagged on the pack (``governance.secret_report``: field, kind, line), and the text is left byte
   for byte. Replacing a value there would break the code that quotes it, and most such hits are test data or false
-  matches (a base64 image, a URL running into the next line).
+  matches (a base64 image, a URL running into the next line). One exception: a private key a snippet would hold only
+  part of is replaced when the snippet is cut (:func:`hide_cut_keys`), with no report, since nothing could find it later.
 
 The writers: ``llm_client._parse_findings_json`` (model findings), ``persistence.store_findings`` (the DB's titles),
 ``agent_pack.write_pack`` (a pack's narrative and status note redacted, its location reported; its brief built after),
@@ -222,7 +223,10 @@ def available() -> bool:
 def _jwt_valid(token: str) -> bool:
     from detect_secrets.plugins.jwt import JwtTokenDetector
 
-    return bool(JwtTokenDetector.is_formally_valid(token))
+    try:
+        return bool(JwtTokenDetector.is_formally_valid(token))
+    except RecursionError:  # JSON nested too deep to read: hidden, rather than one file stopping whatever screens it
+        return True
 
 
 _JWT_TRIES = 64  # cuts tried inside one part of a token: a real one needs a few
