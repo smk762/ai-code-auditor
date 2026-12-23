@@ -245,7 +245,7 @@ def test_a_task_our_own_budget_stopped_waits_for_its_own_model(monkeypatch: pyte
     last = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
     assert not any("again" in d for d in last["deals"])  # it waits no more
     turns = [sum(d["first"] == m for w in (first, week, after, last) for d in w["deals"] if "again" not in d) for m in MIX]
-    assert sum(turns) == 23 and max(turns) - min(turns) <= 1, turns  # a turn that waited counts once
+    assert sum(turns) == 24 - len(held) and max(turns) - min(turns) <= 1, turns  # a turn that waited counts once
 
 
 def test_a_taker_over_our_budget_passes_the_task_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
