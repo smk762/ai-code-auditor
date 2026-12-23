@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from auditor import merge_trust
+from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def on_patch(repo: str, checks: Mapping[str, str], tree: Path, index: Path) -> d
 
         def git(*args: str) -> str:
             return subprocess.run(["git", "-c", "user.name=ai-audit", "-c", "user.email=ai-audit@localhost", *args],
-                                  cwd=tree, capture_output=True, encoding="utf-8", timeout=120, check=True,
+                                  cwd=tree, capture_output=True, **LENIENT_TEXT, timeout=120, check=True,
                                   env={**os.environ, "GIT_INDEX_FILE": str(index)}).stdout.strip()
 
         # A commit on top of the base, not the bare tree: ``doc_refs`` asks the history what was deleted, and
