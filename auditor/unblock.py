@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pre_merge_review, untrusted, work
+from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pre_merge_review, untrusted, waiting_pr, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -181,7 +181,10 @@ def state_of(view: Mapping[str, Any]) -> str:
         return st
     if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in view.get("labels") or []):
         return "needs_human"  # a touches-* hold alone holds the merge, not the crew (#1456)
-    if pr_labels.BLOCKED_BY_DEV in {str((lb or {}).get("name") or "").lower() for lb in view.get("labels") or []}:
+    names = {str((lb or {}).get("name") or "").lower() for lb in view.get("labels") or []}
+    if pr_labels.WAITING_FOR_PR in names:
+        return waiting_pr.STATE
+    if pr_labels.BLOCKED_BY_DEV in names:
         return dev_blocked.STATE
     if view.get("isDraft"):
         return "draft"
@@ -401,7 +404,8 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
            "PRs that share nothing with this one, or a dependency's new release broke it), change nothing: add "
            f"{pr_labels.BLOCKED_BY_DEV} through REST (`gh api repos/<owner>/<repo>/issues/{number}/labels "
            f"-f 'labels[]={pr_labels.BLOCKED_BY_DEV}'`) with a comment naming the check and the cause, and release "
-           "(house rules §3). If it is real, fix it on the branch.")
+           f"(house rules §3). If an open PR already has the fix, name it instead: write `Waiting for #<that PR>` in this PR's "
+           f"description, then add {pr_labels.WAITING_FOR_PR} the same way. If it is real, fix it on the branch.")
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
     review = ("Review: review the PR's diff against dev as its reviewer, not its author: don't take its description's "
@@ -451,7 +455,7 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.{after_push}",
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
-        f"If you labelled it {pr_labels.BLOCKED_BY_DEV}, only release: a needs-human label would keep it from coming back. "
+        f"If you labelled it {pr_labels.WAITING_FOR_PR} or {pr_labels.BLOCKED_BY_DEV}, only release: a needs-human label would keep it from coming back. "
         "If you couldn't move it for any other reason, add both "
         f"{NEEDS_HUMAN} and {pr_labels.FIX_ATTEMPTS_EXHAUSTED} through REST "
         f"(`gh api repos/<owner>/<repo>/issues/{number}/labels -f 'labels[]={NEEDS_HUMAN}' "

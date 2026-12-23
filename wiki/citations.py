@@ -15,6 +15,7 @@ from typing import Any
 
 from argus_cortex import fs
 
+from auditor import secret_screen
 from wiki.sources import content_hash, read_text
 
 CITE = re.compile(r"\[([\w./@+-]+?\.\w+):L(\d+)(?:-L?(\d+))?\]")
@@ -53,14 +54,17 @@ def _confined(root: Path, path: str) -> Path | None:
 
 
 class _Files:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, screened: bool = False):
         self.root = root
+        self.screened = screened  # for lines that go to a model: each file screened whole, before any are picked
         self._cache: dict[str, list[str] | None] = {}
 
     def lines(self, path: str) -> list[str] | None:
         if path not in self._cache:
             f = _confined(self.root, path)
             text = read_text(f) if f is not None else None
+            if text is not None and self.screened:
+                text = secret_screen.screen_text(text, cache=False).text  # same line count
             self._cache[path] = text.splitlines() if text is not None else None
         return self._cache[path]
 
@@ -233,7 +237,7 @@ def cited_code(md: str, root: Path, pad: int = 3, cap_chars: int = 120_000) -> s
     for m in CITE.finditer(md):
         a = int(m.group(2))
         ranges.setdefault(m.group(1), []).append((a, int(m.group(3) or a)))
-    files, parts, size = _Files(root), [], 0
+    files, parts, size = _Files(root, screened=True), [], 0
     for path, rs in sorted(ranges.items()):
         lines = files.lines(path)
         if lines is None:

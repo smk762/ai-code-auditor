@@ -71,6 +71,8 @@ BUSY = frozenset({"CHANGELOG.md", "INVARIANTS.md", "README.md", "CLAUDE.md", "AG
 
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|ya?ml|md|sh|tsx?|json|toml|sql|service|timer))\b")
 _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
+# ``git grep -n -z``: rev:path NUL line NUL text, or its line about a file it takes for binary
+_HIT = re.compile(r"[0-9a-f]{40,64}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file [0-9a-f]{40,64}:(.+) matches\n")
 _BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\]", re.MULTILINE)
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
@@ -225,6 +227,7 @@ class Dev:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._texts: dict[str, str] = {}
         # -z, decoded as UTF-8: without -z, core.quotePath wraps a non-ASCII, quoted or backslash path in
         # C-style quotes, so a mention of the real path never matches and a move of one is read as gone.
         listed = self._git("ls-tree", "-r", "-z", "--name-only", REF, encoding="utf-8")
@@ -239,6 +242,14 @@ class Dev:
         if done.returncode not in ok:
             raise RuntimeError(f"git {args[0]}: {str(done.stderr).strip()[:200]}")
         return str(done.stdout)
+
+    def _raw(self, *args: str, ok: tuple[int, ...] = (0,)) -> str:
+        """:meth:`_git` with every byte's place kept: text mode turns a lone \\r into a new line, and git's line
+        numbers don't count one."""
+        done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, timeout=120)
+        if done.returncode not in ok:
+            raise RuntimeError(f"git {args[0]}: {done.stderr.decode('utf-8', 'replace').strip()[:200]}")
+        return str(done.stdout.decode("utf-8", "replace"))
 
     def named(self, text: str, since: datetime | None = None) -> tuple[list[str], list[str]]:
         """The files *text* names: those on dev, and those that were on dev once and are gone (that went after *since*,
@@ -297,10 +308,23 @@ class Dev:
         """How dev spells *name*, and where: ``Class.method`` is written so only where it is called, if there."""
         tail = name.rpartition(".")[2]
         for spelled in dict.fromkeys((name, f"def {tail}", tail) if tail != name and len(tail) > 2 else (name,)):
-            hits = self._git("grep", "-nF", "--max-count=2", "-e", spelled, REF, "--", ":!*.json", ":!*.lock", ok=(0, 1))
-            if hits:
-                return spelled, [line.removeprefix(REF + ":")[:200] for line in hits.splitlines()[:5]]
+            hits = self._raw("grep", "-nF", "-z", "--max-count=2", "-e", spelled, self.tip, "--", ":!*.json", ":!*.lock",
+                             ok=(0, 1))
+            if rows := list(_HIT.finditer(hits))[:5]:
+                return spelled, [f"{m[3]}: a binary file" if m[3] else
+                                 f"{m[1]}:{m[2]}:{self._line(m[1], int(m[2]))}"[:200] for m in rows]
         return name, []
+
+    def _text(self, path: str) -> str:
+        """A file on dev, screened whole: what is picked from it can be part of a credential that starts elsewhere.
+        At the tip :meth:`_places` reads too, so its line numbers fit though dev moves during a run."""
+        if path not in self._texts:
+            self._texts[path] = secret_screen.screen_text(self._raw("show", f"{self.tip}:{path}"), cache=False).text
+        return self._texts[path]
+
+    def _line(self, path: str, number: int) -> str:
+        rows = self._text(path).split("\n")
+        return rows[number - 1].rstrip("\r") if number <= len(rows) else ""
 
     def code(self, paths: list[str], names: list[str]) -> str:
         """What the issue names, as it is on dev: each file around the *names* it holds (its start when it holds none),
@@ -312,7 +336,7 @@ class Dev:
             if room <= 0:
                 parts.append(f"(not shown: {path})")
                 continue
-            text = _around(self._git("show", f"{REF}:{path}"), names)[:min(MAX_FILE, room)]
+            text = _around(self._text(path), names)[:min(MAX_FILE, room)]
             room -= len(text)
             parts.append(f"== {path}\n{text}")
         for name, (spelled, rows) in places.items():
@@ -388,12 +412,15 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
     case.prs = dict(list(case.prs.items())[:MAX_PRS])
     case.paths, case.gone = dev.named(text, opened)
     case.commits = dev.commits(opened, [p for p in case.paths if p not in BUSY] + case.gone, case.number)
-    pr_text = "\n\n".join(f"{ref} {p['title']} (merged {p['merged_at'][:10]})\n{str(p.get('body') or '')[:MAX_PR]}"
+    # what is cut to a length is screened first: the cut can take the part that tells a credential
+    issue_text, said = (secret_screen.screen_text(t).text for t in (str(issue.get("body") or ""), said))
+    pr_text = "\n\n".join(f"{ref} {p['title']} (merged {p['merged_at'][:10]})\n"
+                          f"{secret_screen.screen_text(str(p.get('body') or '')).text[:MAX_PR]}"
                           for ref, p in case.prs.items())
     commits = "\n".join(f"{sha} {subject}" for sha, subject in case.commits.items())
     part = " (cut: not all of it fits)" if case.cut else ""
     sections = (
-        (f"Issue #{case.number}, opened {opened.date()}{part}", f"{issue.get('title')}\n\n{str(issue.get('body') or '')[:MAX_ISSUE]}"),
+        (f"Issue #{case.number}, opened {opened.date()}{part}", f"{issue.get('title')}\n\n{issue_text[:MAX_ISSUE]}"),
         ("Comments by this repo's people, oldest first", said[-MAX_COMMENTS:]),
         ("Merged PRs that mention it", pr_text),
         ("Commits on dev since it was opened, to the files it names or mentioning it", commits),

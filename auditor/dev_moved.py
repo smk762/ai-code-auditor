@@ -17,7 +17,7 @@ head, and the cleanup crew takes it in two steps:
    The merge is asked for as usual once the run is recorded.
 
 A red PR parked as ``blocked-by-dev`` takes the same two steps once dev has the fix (:mod:`auditor.dev_blocked`, code
-:data:`DEV_FIXED`).
+:data:`DEV_FIXED`), and one parked as ``waiting-for-pr`` once the PR it waits for has merged (:mod:`auditor.waiting_pr`).
 
 ``pack_loop/dev_moved.json``, ``{url: {head, code, at, tries, error}}``. Nothing here merges, validates or decides:
 the merge route and validate_patch do.
@@ -40,7 +40,7 @@ PROBLEM = ("dev changed the lines next to this PR's changes after they were vali
            "merge it. Merge origin/dev into the branch even if it merges cleanly, commit, and push: if that changed "
            "none of the PR's own lines, the merge bot validates the new diff and asks for the merge. If it needed a "
            "conflict fix, validate the new diff yourself with validate_patch.")
-FIXED_PROBLEM = ("its CI is red for a reason outside the PR, and dev has passed the same checks since. Merge origin/dev "
+FIXED_PROBLEM = ("its CI is red for a reason outside the PR, and dev has the fix since. Merge origin/dev "
                  "into the branch even if it merges cleanly, commit, and push. Change nothing else: CI runs again on "
                  "the new head. If it needed a conflict fix, validate the new diff yourself with validate_patch.")
 
