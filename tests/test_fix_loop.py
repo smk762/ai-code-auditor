@@ -1195,6 +1195,53 @@ def test_a_diff_context_line_is_screened_when_either_side_is(tree: Path, tmp_pat
     assert sent.count(" TOP = 1") == 2 and "fakeKEY" not in sent
 
 
+def test_a_file_swapped_with_a_directory_shows_only_its_own_diff(tree: Path, tmp_path: Path, keys,
+                                                                 outside_models_allowed) -> None:
+    rows = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(8)]
+    key = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *rows, "-----END " + "RSA PRIVATE KEY-----"])
+    (tree / "a").write_text("plain = 1\n")
+    (tree / "b").mkdir()
+    (tree / "b" / "k.pem").write_text(key + "\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "before")
+    _git(tree, "push", "-q", "origin", "HEAD:dev")
+    (tree / "a").unlink()
+    (tree / "a").mkdir()
+    (tree / "b" / "k.pem").rename(tree / "a" / "k.pem")
+    (tree / "b").rmdir()
+    (tree / "b").write_text("plain = 2\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "swap")
+    paths = ("a", "b", "a/k.pem", "b/k.pem")
+    provider = Provider(*[[_call("read_diff", path=p, start=n) for n in range(1, 24)] for p in paths],
+                        [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    sent = "".join(b["body"] for b in provider.bodies)
+    assert "-plain = 1" in sent and "+plain = 2" in sent and "fakeKEY" not in sent
+    assert all(f"diff of {p}, lines 1-" in sent for p in paths)
+
+
+def test_a_context_line_each_side_hides_differently_is_not_shown(tree: Path, tmp_path: Path, keys,
+                                                                 outside_models_allowed, monkeypatch) -> None:
+    from auditor import secret_screen
+
+    def screen(text: str, **_kw) -> secret_screen.Screened:
+        value = "alpha" if text.startswith("ONE") else "beta"
+        return secret_screen.Screened(text.replace(value, "<secret:x>"), ())
+
+    (tree / "c.txt").write_text("ONE\nalpha beta\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "before")
+    _git(tree, "push", "-q", "origin", "HEAD:dev")
+    (tree / "c.txt").write_text("TWO\nalpha beta\n")
+    _git(tree, "commit", "-qam", "edit")
+    monkeypatch.setattr(secret_screen, "screen_text", screen)
+    provider = Provider([_call("read_diff", path="c.txt")], [_call("cant_fix", reason="stop")])
+    _review(tree, tmp_path, provider)
+    out = next(m["content"] for m in json.loads(provider.bodies[1]["body"])["messages"] if m["role"] == "tool")
+    assert "-ONE\n+TWO\n <secret:line>" in out
+
+
 def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
                                                                 outside_models_allowed) -> None:
     _pr(tree)

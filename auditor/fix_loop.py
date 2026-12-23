@@ -1227,8 +1227,9 @@ class _Diff:
                 line = mark + new[n - 1] if new else line
                 n, n_left = n + 1, n_left - 1
             elif mark != "\\":  # context (not "\\ No newline…"): replaced when either side's screen did
-                was, now = old[o - 1], new[n - 1]
-                line = " " + (now if now != line[1:] else was)
+                was, now, raw = old[o - 1], new[n - 1], line[1:]
+                line = " " + (was if now == raw else now if was in (raw, now)
+                              else secret_screen.PLACEHOLDER.format(kind="line"))  # each side hid another part
                 o, n, o_left, n_left = o + 1, n + 1, o_left - 1, n_left - 1
             out.append(line)
         return "\n".join(out)
@@ -1242,8 +1243,10 @@ class _Diff:
         # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
         # differ", which the model would have read to the end
         # --no-color: with color.ui=always on the host, no hunk header would match in _screened
+        # exclude: a file that became a directory, or the reverse, would bring the diffs of the files under it, which
+        # are read under their own paths
         diff = _git(self.root, "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                    self.base, self.head, "--", f":(literal){path}")
+                    self.base, self.head, "--", f":(literal){path}", f":(exclude,literal){path}/")
         lines = self._screened(path, diff).splitlines()
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
