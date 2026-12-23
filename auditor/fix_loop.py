@@ -66,7 +66,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, diff_screen, http_open, model_scope, pack_feedback, review_findings, secret_screen,
+from auditor import (action_log, agent_tokens, secret_diff, http_open, model_scope, pack_feedback, review_findings, secret_screen,
                      session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
@@ -1328,6 +1328,7 @@ class ReviewDiff:
         names = _git(worktree, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", self.base,
                      self.head)
         self.files = [f for f in names.split("\0") if f]
+        self._lines: dict[str, list[str]] = {}  # file → its screened diff: it is read a page at a time
         self.left = {f: 1 for f in self.files}  # file → the first line of its diff not shown yet
 
     def _blob(self, blob: str) -> str | None:
@@ -1336,12 +1337,7 @@ class ReviewDiff:
         except subprocess.CalledProcessError:  # a submodule's commit, which this repo doesn't hold
             return None
 
-    def read(self, path: str, start: Any = None) -> str:
-        if path not in self.files:
-            raise ToolError(f"{path} isn't changed by this PR")
-        if start is not None and (not isinstance(start, int) or isinstance(start, bool) or start < 1):
-            raise ToolError("start must be a line number from 1")
-        first = start or 1
+    def _diff(self, path: str) -> list[str]:
         # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
         # differ", which the model would have read to the end
         # --no-color: with color.ui=always on the host, screen_diff would know no line
@@ -1351,7 +1347,15 @@ class ReviewDiff:
         diff = _git(self.root, "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
                     "--submodule=short", "--ignore-submodules=none", self.base, self.head, "--", f":(literal){path}",
                     f":(exclude,glob){under}/**")
-        lines = diff_screen.screen_diff(diff, self._blob).splitlines()
+        return secret_diff.screen_diff(diff, self._blob).splitlines()
+
+    def read(self, path: str, start: Any = None) -> str:
+        if path not in self.files:
+            raise ToolError(f"{path} isn't changed by this PR")
+        if start is not None and (not isinstance(start, int) or isinstance(start, bool) or start < 1):
+            raise ToolError("start must be a line number from 1")
+        first = start or 1
+        lines = self._lines[path] if path in self._lines else self._lines.setdefault(path, self._diff(path))
         if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
             raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
         if first > len(lines):

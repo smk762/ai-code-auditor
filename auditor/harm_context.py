@@ -15,7 +15,7 @@ Nothing here decides anything: no label, rank or count reads this module, which 
 ``harm_labels`` is. Every git read is of the repo's mirror, read-only. The commit message, both diffs, the file
 paths and the titles are the scanned repo's text (or a model's text about it): untrusted data, and the long ones go
 out inside :func:`auditor.untrusted.block`. The harm council sends them to models, and each is cut to a length, so
-credentials are replaced before the cut: in the message as one text, in a diff by :mod:`auditor.diff_screen`.
+credentials are replaced before the cut: in the title and the message as one text, in a diff by :mod:`auditor.secret_diff`.
 """
 from __future__ import annotations
 
@@ -23,10 +23,11 @@ import json
 import logging
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from auditor import diff_screen, secret_screen, untrusted
+from auditor import secret_diff, secret_screen, untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -54,18 +55,13 @@ def _git(path: Path, *args: str) -> str:
 def split_files(diff: str) -> list[tuple[str, str]]:
     """``[(path, that file's part of the diff)]`` in the diff's own order. Text before the first file is dropped."""
     out: list[tuple[str, list[str]]] = []
-    for line in diff.splitlines():
+    for line in diff.removesuffix("\n").split("\n"):  # as git counts lines: a form feed or a lone \r ends none
         m = _FILE_RE.match(line)
         if m:
             out.append((m.group(1), [line]))
         elif out:
             out[-1][1].append(line)
     return [(path, "\n".join(lines)) for path, lines in out]
-
-
-def _files(repo: Path, diff: str) -> list[tuple[str, str]]:
-    """:func:`split_files` of *diff*, screened first."""
-    return split_files(diff_screen.screen_diff(diff, lambda blob: _git(repo, "cat-file", "blob", blob) or None))
 
 
 def _kind(path: str) -> int:
@@ -76,11 +72,18 @@ def _kind(path: str) -> int:
     return 1 if re.search(r"(^|/)(tests?|e2e|spec)(/|_)|[._]test\.|(^|/)conftest\.py$", low) else 0
 
 
-def ordered(files: list[tuple[str, str]], first: set[str], *, limit: int = DIFF_LIMIT) -> str:
+def ordered(files: list[tuple[str, str]], first: set[str], *, limit: int = DIFF_LIMIT,
+            screen: Callable[[str], str] = str) -> str:
     """The files' diffs as one text, those in *first* ahead of the rest (and code
     before tests before prose in each), cut at *limit* with a line that says how
-    much is left out."""
-    text = "\n".join(part for _, part in sorted(files, key=lambda f: (f[0] not in first, _kind(f[0]))))
+    much is left out. *screen* is applied to each file's diff that is shown at all, whole: the files after the cut
+    may be many, and each is read to be screened."""
+    parts: list[str] = []
+    size = 0
+    for _, part in sorted(files, key=lambda f: (f[0] not in first, _kind(f[0]))):
+        parts.append(screen(part) if size <= limit else part)
+        size += len(parts[-1]) + 1
+    text = "\n".join(parts)
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n… cut at {limit} of {len(text)} characters"
@@ -135,9 +138,13 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     message, later, pr = "", [], []
     if path and _SHA_RE.fullmatch(sha):
         message = secret_screen.screen_text(_git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()).text
-        later = _files(path, _git(path, *_SHOW, "--format=", "--patch", sha, "--"))
+        later = split_files(_git(path, *_SHOW, "--format=", "--patch", sha, "--"))
     if path and listed.get("merge_sha"):
-        pr = _files(path, merged_diff(path, str(listed["merge_sha"])) or "")
+        pr = split_files(merged_diff(path, str(listed["merge_sha"])) or "")
+
+    def screen(diff: str) -> str:
+        return secret_diff.screen_diff(diff, lambda blob: _git(path, "cat-file", "blob", blob) or None) if path else ""
+
     shared = {f for f, _ in pr} & {f for f, _ in later}
 
     # every ``Pack:`` line, not only the last paragraph's (``trailers.parse``): a reader wants the ones a later
@@ -151,13 +158,13 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     if len(message) > MESSAGE_LIMIT:
         message = message[:MESSAGE_LIMIT] + f"\n… cut at {MESSAGE_LIMIT} characters"
     return {
-        "pr_title": str(listed.get("title") or "")[:TITLE_LIMIT],
+        "pr_title": secret_screen.screen_text(str(listed.get("title") or "")).text[:TITLE_LIMIT],
         "named": untrusted.block(named(message, int(candidate.get("number") or 0), str(listed.get("slug") or ""))),
         "message": untrusted.block(message),
         "packs": packs,
         "later_packs": [{"id": pid, "title": _title(out, pid)} for pid in later_ids],
         "shared_files": sorted(shared)[:FILES_LIMIT],
         "pr_files": len(pr), "later_files": len(later),
-        "pr_diff": untrusted.block(ordered(pr, shared)),
-        "diff": untrusted.block(ordered(later, shared)),
+        "pr_diff": untrusted.block(ordered(pr, shared, screen=screen)),
+        "diff": untrusted.block(ordered(later, shared, screen=screen)),
     }

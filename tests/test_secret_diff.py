@@ -1,13 +1,14 @@
-"""A diff is screened by the files it was made from (``auditor/diff_screen.py``), and a review reads all of it."""
+"""A diff is screened by the files it was made from (``auditor/secret_diff.py``), and a review reads all of it."""
 from __future__ import annotations
 
 import itertools
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from auditor import diff_screen, fix_loop, secret_screen
+from auditor import secret_diff, fix_loop, secret_screen
 
 ROWS = [f"EXAMPLEfakeKEYbody{n}" * 3 for n in range(12)]
 KEY = "\n".join(["-----BEGIN " + "RSA PRIVATE KEY-----", *ROWS, "-----END " + "RSA PRIVATE KEY-----"])
@@ -24,7 +25,7 @@ def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
 def _screen(repo: Path, *args: str) -> str:
     def read(blob: str) -> str | None:
         return _git(repo, "cat-file", "blob", blob)
-    return diff_screen.screen_diff(_git(repo, "diff", "--no-color", *args), read)
+    return secret_diff.screen_diff(_git(repo, "diff", "--no-color", *args), read)
 
 
 @pytest.fixture
@@ -80,10 +81,43 @@ def test_a_context_line_and_a_heading_are_hidden_when_either_side_hides_them(rep
     assert "fakeKEY" not in got and " TOP = 1" in got and "+end = " in got
 
 
+def test_a_change_inside_a_credential_is_marked_never_blank(repo: Path) -> None:
+    """A reviewer who saw blank lines would pass a change nobody showed them."""
+    _commit(repo, {"k.pem": KEY + "\n"})
+    _commit(repo, {"k.pem": KEY.replace(ROWS[6], "fakeKEYother" * 4 + "\nadded in the middle") + "\n"})
+    got = _screen(repo, "HEAD~1", "HEAD").split("\n@@ ")[1].splitlines()[1:]
+    assert got == [f" {HIDDEN}"] * 3 + [f"-{HIDDEN}"] + [f"+{HIDDEN}"] * 2 + [f" {HIDDEN}"] * 3
+
+
+def test_a_heading_stays_when_no_credential_is_near(repo: Path) -> None:
+    """Also when the PR itself changes the line git repeats."""
+    body = "def f():\n" + "".join(f"    x{n} = {n}\n" for n in range(20))
+    _commit(repo, {"a.py": body})
+    _commit(repo, {"a.py": body.replace("def f", "def g").replace("x15 = 15", "x15 = 0")})
+    raw = _git(repo, "diff", "HEAD~1", "HEAD")
+    assert raw.count("@@ def f():") == 1 and _screen(repo, "HEAD~1", "HEAD") == raw
+
+
+def test_a_big_file_changed_in_many_places_is_fast_and_a_binary_one_is_never_read(repo: Path) -> None:
+    text = "".join(f"def f{n}():\n" + "    a = 1\n" * 9 + f"    return {n}\n\n\n" for n in range(3000))
+    _commit(repo, {"a.py": text, "b.bin": "\0one"})
+    _commit(repo, {"a.py": text.replace("    return ", "    return 1 + "), "b.bin": "\0two"})
+    reads: list[str] = []
+
+    def read(blob: str) -> str:
+        reads.append(blob)
+        return _git(repo, "cat-file", "blob", blob)
+
+    raw = _git(repo, "diff", "HEAD~1", "HEAD")
+    start = time.perf_counter()
+    assert secret_diff.screen_diff(raw, read) == raw and len(reads) == 2 and "Binary files" in raw
+    assert time.perf_counter() - start < 5  # a scan of the file for each heading took ~10 s
+
+
 def test_a_line_whose_file_cant_be_read_is_hidden(repo: Path) -> None:
     _commit(repo, {"a.py": "x = 1\n"})
     _commit(repo, {"a.py": "x = 2\n"})
-    got = diff_screen.screen_diff(_git(repo, "diff", "HEAD~1", "HEAD"), lambda blob: None)
+    got = secret_diff.screen_diff(_git(repo, "diff", "HEAD~1", "HEAD"), lambda blob: None)
     assert f"-{HIDDEN}\n+{HIDDEN}" in got and "x = " not in got
     assert secret_screen.PLACEHOLDER_RE.fullmatch(HIDDEN)
 
