@@ -818,12 +818,15 @@ def test_sessions_side_by_side_never_pass_the_room(night):
     import threading
 
     night.says["xai"] = NO_CREDIT
-    lock, now, most = threading.Lock(), [0], [0]
+    lock, now, most, together = threading.Lock(), [0], [0], threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
+            if now[0] >= 3:
+                together.set()
+        together.wait(10)  # a busy machine may start the third session late
         threading.Event().wait(0.02)
         o = pack_loop.work_one(pick, **kw)
         with lock:
