@@ -131,10 +131,12 @@ def ingest(output_dir: str | Path, repos: dict[str, set[str] | None] | None = No
         docs = documents_for_repo(output_dir, repo, pages, base)
         considered = None if pages is None else (lambda i, p=frozenset(pages): _page_of(i) in p)
         if not docs:
-            # Requested pages that are gone (deleted or renamed) still have to leave the index.
+            # Requested pages that are gone (deleted, renamed, or the wiki removed so INDEX.json
+            # is gone) still have to leave the index. That is decided from the requested pages and
+            # the recorded ids, not from whether INDEX.json is still there.
             # A whole-repo send that yields nothing is skipped instead: that is more likely a
             # failed build than a wiki that really is empty, and must not wipe the repo.
-            if pages is not None and _index(output_dir, repo) is not None:
+            if pages is not None:
                 from auditor.rag_client import recorded_ids, retire
 
                 scope = f"wiki:{repo}"

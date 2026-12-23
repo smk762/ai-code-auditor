@@ -3,6 +3,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from auditor import validate_cache
 
 DAY = 86400
@@ -477,3 +479,13 @@ def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path
     cfg.rmdir()
     os.mkfifo(cfg)   # last: a read that waits for a writer would hang here
     assert refused()
+
+
+def test_a_non_utf8_pyvenv_cfg_is_an_oserror(tmp_path: Path) -> None:
+    """A malformed pyvenv.cfg is unreadable config, reported as OSError like a link or an oversized file.
+    UnicodeDecodeError is a ValueError, so it would escape a caller that only catches OSError."""
+    venv = tmp_path / "env"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_bytes(b"version = 3.12.4\n\xff")
+    with pytest.raises(OSError, match="not valid UTF-8"):
+        validate_cache.read_venv_config(venv)

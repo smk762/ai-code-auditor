@@ -541,6 +541,53 @@ def test_ephemeral_venv_cache_skips_background_eviction_and_result_cache(
     assert noted == []
 
 
+def test_empty_changed_list_still_compares_extra_deps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty changed list must not skip extra deps that change the installed set.
+
+    python_repro passes changed independently of the tests it runs. A new loose test's
+    imports land in extra; if changed is [] the old early return reported them trusted
+    and reused the shared venv cache.
+    """
+    from auditor import evidence
+
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    base.mkdir()
+    patched.mkdir()
+    (patched / "mod.py").write_text("VAL = 1\n", encoding="utf-8")
+    (patched / "test_mod.py").write_text(
+        "import yaml\nimport mod\ndef test_ok(): assert mod.VAL == 1\n", encoding="utf-8",
+    )
+    # Declared files match; only extra names a package the base tree does not install.
+    assert validator.has_untrusted_deps(
+        patched, patched, [], lambda: base, extra=["pyyaml"], loose_files=["test_mod.py"],
+    ) is True
+    # The same extra on both sides is still trusted: the comparison, not a blanket True.
+    (base / "test_mod.py").write_text(
+        "import yaml\ndef test_ok(): assert True\n", encoding="utf-8",
+    )
+    assert validator.has_untrusted_deps(
+        patched, patched, [], lambda: base, extra=["pyyaml"], loose_files=["test_mod.py"],
+    ) is False
+    (base / "test_mod.py").unlink()
+
+    shared = tmp_path / "shared-cache"
+    shared.mkdir()
+    seen_caches: list[Path] = []
+
+    def fake_ensure(root: Path, cache_dir: Path, extra=None):
+        seen_caches.append(cache_dir.resolve())
+        return Path(sys.executable), ""
+
+    monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
+
+    evidence.python_repro(patched, lambda: base, ["test_mod.py"], cache_dir=shared, changed=[])
+    assert seen_caches and seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists()
+    assert list(shared.iterdir()) == []
+
+
 def test_has_untrusted_deps_fails_closed_on_escaping_changed_paths_and_loose_files(tmp_path: Path) -> None:
     """Escaping or symlinked paths in changed/loose_files must not probe outside tree/base_root."""
     outside = tmp_path / "outside.txt"

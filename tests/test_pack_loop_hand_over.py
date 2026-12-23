@@ -820,14 +820,19 @@ def test_sessions_side_by_side_never_pass_the_room(night):
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    gate = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
+            if now[0] >= 3:
+                gate.set()
         # A short sleep is not enough on a busy runner: the pool is slow to spawn a thread, and a finished session's
         # thread takes the next pack before another starts, so three never overlap. Hold until three are inside (the
-        # loop starts the next while these have not returned).
+        # loop starts the next while these have not returned). The gate wakes the ones already inside once the third
+        # arrives; it stays open, so a later session still waits until three are inside now.
+        gate.wait(timeout=2.0)
         until = time.monotonic() + 2
         while time.monotonic() < until:
             with lock:
