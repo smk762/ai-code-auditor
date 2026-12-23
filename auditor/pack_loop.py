@@ -1787,7 +1787,9 @@ def plain_branch(branch: str) -> str:
 
 
 def ci_state(view: dict[str, Any]) -> str:
-    """green, pending, red, conflict, merged or closed, from ``gh pr view --json state,mergeable,statusCheckRollup``."""
+    """green, pending, red, conflict, merged or closed, from ``gh pr view --json state,mergeable,statusCheckRollup``.
+    A PR that shows no check at all is pending, never green: it shows none for a moment after a push, and nothing
+    has passed on a head no check has run on."""
     state = str(view.get("state") or "").upper()
     if state in ("MERGED", "CLOSED"):
         return state.lower()
@@ -1796,7 +1798,7 @@ def ci_state(view: dict[str, Any]) -> str:
     checks = check_runs.current(view.get("statusCheckRollup"))
     if any(check_runs.is_red(c) for c in checks):
         return "red"
-    if any(check_runs.pending(c) for c in checks):
+    if not checks or any(check_runs.pending(c) for c in checks):
         return "pending"
     return "green"
 
