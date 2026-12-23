@@ -160,6 +160,20 @@ def test_no_token_is_reported_and_a_profile_refuses(tmp_path: Path, monkeypatch)
     assert suspension_issues.sync_quietly(tmp_path).startswith("skipped")
 
 
+@pytest.mark.parametrize("text", ["{cut short", "[1, 2]"])
+def test_the_nightly_step_says_when_the_gates_report_cannot_be_read(tmp_path: Path, monkeypatch, text: str) -> None:
+    """The issues follow the suspension records either way; an unreadable report is named, not passed over."""
+    for var in ("GITHUB_TOKEN", "GH_TOKEN", "AI_AUDIT_GITHUB_TOKEN"):  # no token: the step reaches no forge
+        monkeypatch.delenv(var, raising=False)
+    quiet = suspension_issues.sync_quietly(tmp_path)  # no gate run yet: nothing to say about the report
+    assert "no GitHub token" in quiet and "gates report" not in quiet
+    (tmp_path / "trust_eval.json").write_text(text)
+    assert suspension_issues.sync_quietly(tmp_path) == f"{quiet}, gates report unreadable (trust_eval.json): " \
+                                                       "a new issue names its gates only"
+    (tmp_path / "trust_eval.json").write_text('{"gates": []}')
+    assert suspension_issues.sync_quietly(tmp_path) == quiet
+
+
 def test_the_watchdog_warns_while_a_suspension_holds_and_fails_once_it_is_overdue(tmp_path: Path) -> None:
     assert [c.status for c in watchdog.check_suspensions(output_dir=tmp_path)] == ["ok"]
     at = datetime(2026, 12, 16, 19, 39, tzinfo=UTC)

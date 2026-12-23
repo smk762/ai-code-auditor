@@ -122,7 +122,7 @@ def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, se
     p = _Provider()
     res = _run(tmp_path, p)
     assert res.status == "FAILED" and "budget" in res.summary and p.requests == []
-    assert res.trace["out"] == "exhausted"
+    assert not res.trace.get("out") and "budget" in res.trace["over_limit"]  # ours, so no other model takes the task
 
 
 def test_a_turn_that_times_out_after_it_was_sent_is_charged_as_held(tmp_path: Path, monkeypatch) -> None:

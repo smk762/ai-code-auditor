@@ -4,7 +4,8 @@ routes work imports it.
 
 **Which units.** Units dealt by the mix (the review cache's ``deals``) whose repo every model of the mix may see. The
 deal is random by unit, so the models got comparable work. A model is judged only on units it was dealt *first*. When
-one is offline or out of money, others review its units: those are shown per model as handed over and taken on, and
+one's provider is offline or out of credit, others review its units (until 2026-12-23, also when our own limit on it was
+used up; now those wait): those are shown per model as handed over and taken on, and
 compared with nothing. Left out too: units of repos closed to outside models (counted), packs a model found before the mix or outside the batch review (their ``found_by`` holds no review key of
 these units), and packs an earlier scan already held (a re-report keeps its first finder).
 

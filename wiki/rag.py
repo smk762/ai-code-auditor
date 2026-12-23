@@ -81,7 +81,8 @@ def documents_for_repo(output_dir: str | Path, repo: str, pages: set[str] | None
         if not isinstance(entry, dict):  # one bad entry must not cost the repo its other pages
             continue
         slug = entry.get("slug")
-        if slug not in PAGES or (pages is not None and slug not in pages):
+        # a list or an object there is unhashable: the lookups below would raise and cost the repo every page
+        if not isinstance(slug, str) or slug not in PAGES or (pages is not None and slug not in pages):
             continue
         if not isinstance(entry.get("file"), str):
             continue

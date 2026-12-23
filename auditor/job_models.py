@@ -10,7 +10,7 @@ hasn't opted in to outside models) is dealt again, by a second hash, between the
 to their shares. The deal keeps both models and the reason, so a comparison can leave those items out: the outside
 models never had a chance at them.
 
-A model that is out for the night (``auditor/model_outage.py``) hands the items it can't do to the others
+A model whose provider is out (``auditor/model_outage.py``; never our own limits) hands the items it can't do to the others
 (:func:`delegate`): a third hash, between the models that are not out and may see the item, in proportion to their
 shares. The first deal stands, so the item goes to its own model again the next time.
 

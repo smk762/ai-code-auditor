@@ -1,0 +1,31 @@
+{
+ "prompt": "v1",
+ "seats": 3,
+ "labelled": 1,
+ "waiting": 1,
+ "council": {
+  "n": 1,
+  "agree": 0,
+  "harmful_missed": 0,
+  "false_harm": 0,
+  "split": 0
+ },
+ "members": [
+  {
+   "model": "example-model-a",
+   "n": 1,
+   "agree": 0,
+   "harmful_missed": 0,
+   "false_harm": 0,
+   "split": 0
+  },
+  {
+   "model": "example-model-c",
+   "n": 1,
+   "agree": 1,
+   "harmful_missed": 0,
+   "false_harm": 0,
+   "split": 0
+  }
+ ]
+}

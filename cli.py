@@ -459,6 +459,19 @@ def _build_parser() -> argparse.ArgumentParser:
     hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
     hl.add_argument("--json", action="store_true", help="list: print JSON")
 
+    hco = sub.add_parser(
+        "harm-council",
+        help="Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and "
+             "the agreement is counted (run --dry-run prices it)",
+    )
+    hco.add_argument("action", choices=["run", "seats", "report"],
+                     help="run: ask every empty seat; seats: who sits for each candidate and who is left out; "
+                          "report: each member and the council against the person's first labels")
+    hco.add_argument("--dry-run", action="store_true", help="run: price it and send nothing")
+    hco.add_argument("--id", default="", help="run/seats: only this candidate (<PR url>@<sha>)")
+    hco.add_argument("--limit", type=int, default=0, help="run/seats: at most this many candidates")
+    hco.add_argument("--json", action="store_true", help="Print JSON")
+
     rv = sub.add_parser(
         "revalidate",
         help="Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes",
@@ -477,8 +490,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ae = sub.add_parser(
         "awaiting-evidence",
-        help="Re-validate open PRs labelled needs-evidence for a reason a re-run can clear (test-env-error, "
-             "test-timeout, evidence-stale); marks a proven one ready, hands a failing one to a person",
+        help="The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven "
+             "one, label one it can't prove sweeper-unblock-failed",
     )
     ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
     ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")
@@ -2213,6 +2226,55 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_harm_council(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit harm-council``: the council's side of the harm review (``auditor/harm_council.py``). It prints who
+    sits, what a run costs and how the answers scored, never an answer for a candidate: the person at the terminal
+    may be the one who labels."""
+    from auditor import harm_council
+
+    if args.action == "report":
+        got = harm_council.score(output_dir)
+        if args.json:
+            print(json.dumps(got, indent=2))
+            return
+        print(f"prompt {got['prompt']}, {got['seats']} seats; {got['labelled']} candidates labelled by a person, "
+              f"{got['waiting']} answered by the council and waiting for one")
+        for row in [{"model": "council", **got["council"]}, *got["members"]]:
+            print(f"  {row['model']:<24} agrees {row['agree']}/{row['n']}; harmful missed {row['harmful_missed']}, "
+                  f"false harm {row['false_harm']}" + (f", split {row['split']}" if row["model"] == "council" else ""))
+        return
+    rows = harm_council.plan(output_dir, only=args.id, limit=args.limit)
+    calls = sum(len(r["todo"]) for r in rows)
+    usd = sum(sum(r["usd"].values()) for r in rows)
+    if args.action == "seats" or args.dry_run:
+        if args.json:
+            print(json.dumps([{k: v for k, v in r.items() if k != "prompt"} for r in rows], indent=2))
+            return
+        for r in rows:
+            if r["unread"]:
+                print(f"{r['id']}\n  not asked: {r['unread']} can't be read")
+                continue
+            print(f"{r['id']}\n  seats: {', '.join(r['seats']) or 'none'}; to ask: {', '.join(r['todo'])}; "
+                  f"~{r['input_tokens']} input tokens each")
+            for model, why in r["left_out"].items():
+                print(f"  left out: {model} ({why})")
+        unread = sum(1 for r in rows if r["unread"])
+        print(f"{len(rows) - unread} candidates with an empty seat, {calls} calls, about ${usd:.2f} "
+              f"(lane {harm_council.LANE}; replies priced at {harm_council.OUTPUT_GUESS} tokens)"
+              + (f"; {unread} not asked: a diff can't be read" if unread else ""))
+        return
+    got = harm_council.run(output_dir, only=args.id, limit=args.limit)
+    if args.json:
+        print(json.dumps(got, indent=2))
+        return
+    print(f"{got['answers']} answers for {got['candidates']} candidates, ${got['usd']:.2f}; "
+          f"{got['unreadable']} unreadable, {got['failed']} failed"
+          + (f", {got['unread']} candidates not asked (a diff can't be read)" if got["unread"] else "")
+          + ". They show once a person has labelled the candidate.")
+    if got["stopped"]:
+        raise SystemExit(f"ai-audit harm-council run: stopped: {got['stopped']}")
 
 
 def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
@@ -4347,6 +4409,8 @@ def main() -> None:
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
         _run_harm_label(args, cfg.output_dir)
+    elif args.command == "harm-council":
+        _run_harm_council(args, cfg.output_dir)
     elif args.command == "autonomy" and args.action:
         _run_autonomy_switch(args, cfg.output_dir)
     elif args.command == "autonomy":

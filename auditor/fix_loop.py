@@ -28,6 +28,12 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   ``max_validates`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
   ``unverified``, or a run that couldn't finish, opens a draft that says what it waits for; a fail opens nothing.
 
+- **Tidied by the loop** (:meth:`Worktree.tidy`): with no shell the model can't run a formatter, and a turn spent
+  guessing at whitespace is a turn lost. Before a validation and before a commit the loop itself runs ``ruff check
+  --fix-only`` and ``ruff format`` over the Python files the session changed, each only where the branch's own copy
+  of the file was already clean (for a new file: its directory's other Python files), so a repo that doesn't keep
+  to ruff gets no unrelated diff. ruff reads the repo's own config and the text on stdin, and writes nothing.
+
 It can't run a test locally, so its only test run is ``validate_patch``'s isolated one. :func:`run_ci_fix` is the
 same chat for a red PR (edit, then the loop commits and pushes); a conflict with dev is merged by the loop when
 it merges cleanly, and resolved by the model when it doesn't. :func:`run_review` is the pre-merge review of a PR the
@@ -45,7 +51,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -240,6 +248,43 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int 
 
 _LINES = re.compile(r"lines (\d+)-(\d+) of \d+\n")
 
+TIDY_SUFFIXES = (".py", ".pyi")
+TIDY_MAX_FILES = 40    # a session's changed Python files the loop will tidy; past it, none (not the model's edit)
+TIDY_SIBLINGS = 5      # the other Python files of a new file's directory that say whether the repo keeps to ruff
+TIDY_TIMEOUT_S = 60
+# what ruff is asked for, in this order (a lint fix can leave a line the formatter then sets): the args that say
+# whether a text is clean, and those that print the tidied text
+_TIDY_STEPS = ((("check", "--quiet"), ("check", "--fix-only", "--quiet")),
+               (("format", "--check", "--quiet"), ("format", "--quiet")))
+
+
+def tidy_enabled() -> bool:
+    return os.getenv("AI_AUDIT_FIX_LOOP_TIDY", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _ruff_bin() -> str:
+    """ruff: the one installed beside this interpreter (the pin in pyproject.toml), else the one on PATH."""
+    beside = Path(sys.executable).parent / "ruff"
+    return str(beside) if beside.is_file() else (shutil.which("ruff") or "")
+
+
+def _ruff(root: Path, args: Sequence[str], rel: str, text: bytes) -> tuple[int, bytes] | None:
+    """ruff over *text* on stdin as the file *rel* of *root*, under the repo's own config: its exit code and
+    stdout, or None when it couldn't run. It writes nothing (no cache, no file), and a path the repo's config
+    excludes comes back unchanged and clean."""
+    from auditor.proc import child_env
+
+    ruff = _ruff_bin()
+    if not ruff:
+        return None
+    try:
+        proc = subprocess.run([ruff, *args, "--no-cache", "--force-exclude", "--stdin-filename", rel, "-"],
+                              cwd=root, input=text, capture_output=True, timeout=TIDY_TIMEOUT_S, check=False,
+                              env=child_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.returncode, proc.stdout
+
 
 class Worktree(RepoReader):
     """The model's tools over one git worktree. Reads go through the index's tree (``git write-tree`` after each
@@ -301,7 +346,8 @@ class Worktree(RepoReader):
         # The model saw this repo's credentials as placeholders: a write carrying one back would put the placeholder
         # in place of the value. Edit around those lines instead.
         before = target.read_bytes().decode("utf-8", "replace") if target.is_file() else ""
-        if secret_screen.placeholders(content) > secret_screen.placeholders(before):
+        # by token, not by count: with as many as before, one could still stand where another (or nothing) did
+        if secret_screen.placeholder_tokens(content) - secret_screen.placeholder_tokens(before):
             raise ToolError(f"{rel}: the write holds a <secret:...> placeholder, which stands for a credential you "
                             "weren't shown; leave those lines out of the edit (replace_in_file on the other lines)")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -328,6 +374,63 @@ class Worktree(RepoReader):
         if n != 1:
             raise ToolError(f"old occurs {n} times in {rel}: it must occur exactly once (give more of the text)")
         return self._write(rel, target, text.replace(old, new))
+
+    def _was_clean(self, rel: str, clean: Sequence[str], base: str) -> bool:
+        """Was *rel* clean by *clean* (ruff args) at *base*? For a file added since: its directory's other Python
+        files, as *base* has them (none: not known, so no)."""
+        def text(path: str) -> bytes | None:
+            got = self._git("cat-file", "blob", f"{base}:{path}")
+            return got.stdout if got.returncode == 0 else None
+
+        def ok(path: str, data: bytes) -> bool:
+            return (_ruff(self.root, clean, path, data) or (1, b""))[0] == 0
+
+        if (before := text(rel)) is not None:
+            return ok(rel, before)
+        folder = rel.rpartition("/")[0]
+        listed = self._git("ls-tree", "-z", "--name-only", base, f"{folder}/" if folder else ".")
+        names = [n for n in listed.stdout.decode("utf-8", "replace").split("\0")
+                 if n.endswith(TIDY_SUFFIXES)][:TIDY_SIBLINGS] if listed.returncode == 0 else []
+        texts = [(n, t) for n in names if (t := text(n)) is not None]
+        return bool(texts) and all(ok(n, t) for n, t in texts)
+
+    def tidy(self, base: str = "HEAD", only: Sequence[str] | None = None) -> list[str]:
+        """Lint-fix and format the Python files that differ from *base* (of those, *only* these), as the repo's own
+        ruff config says, each only where *base* was clean (:meth:`_was_clean`): the paths it rewrote. *base* is the
+        branch's commit for a pack's session, and where a PR left dev for a session on that PR, so a file the PR
+        itself left unformatted is set right too. Never raises: a file ruff can't read, a write this session's
+        tools would refuse, or no ruff at all leaves the file as it was."""
+        if not tidy_enabled() or not _ruff_bin():
+            return []
+        try:
+            self.refresh()
+            names = _git(self.root, "diff", "--cached", "--name-only", "--no-renames", "-z", base).split("\0")
+        except (subprocess.SubprocessError, OSError) as exc:
+            logger.info("fix loop: nothing tidied: %s", exc)
+            return []
+        paths = [p for p in names if p.endswith(TIDY_SUFFIXES) and (only is None or p in only)]
+        if len(paths) > TIDY_MAX_FILES:
+            return []
+        done = []
+        for path in paths:
+            try:
+                rel, target = self._target(path)
+                if not target.is_file():  # deleted by the session
+                    continue
+                first = data = target.read_bytes()
+                for clean, fix in _TIDY_STEPS:
+                    got = _ruff(self.root, fix, rel, data)
+                    if (got and got[0] == 0 and got[1].strip() and got[1] != data
+                            and self._was_clean(rel, clean, base)):
+                        data = got[1]
+                if data != first and len(data) <= MAX_WRITE_BYTES:
+                    target.write_bytes(data)
+                    done.append(rel)
+            except (ToolError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                logger.info("fix loop: %s not tidied: %s", path, exc)
+        if done:
+            self.refresh()
+        return done
 
     def patch(self) -> str:
         """Everything the session changed, as the diff ``validate_patch`` applies."""
@@ -576,6 +679,14 @@ def _text(args: dict[str, Any], name: str) -> str:
     if not isinstance(value, str):
         raise ToolError(f"{name} is required, as a string")
     return value
+
+
+def _tidied_note(paths: Sequence[str]) -> str:
+    """Told to the model when the loop rewrote files it will edit again: its view of them is stale."""
+    if not paths:
+        return ""
+    return (f"ruff, run by the loop, reformatted {', '.join(paths[:10])}{' and others' if len(paths) > 10 else ''}: "
+            "read a file again before you edit it.\n")
 
 
 def _file_handlers(wt: Worktree) -> dict[str, Handler]:
@@ -846,6 +957,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         return finish("", error=f"audit API: {type(exc).__name__}: {exc}"[:500])
 
     def validate(a: dict[str, Any]) -> str | End:
+        tidied = wt.tidy()  # before the patch is read: what is validated is what is committed
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
@@ -889,7 +1001,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
             if left <= 0:
                 return End("fail", "the patch did not apply")
             return (f"The patch did not apply to the repository's dev branch, so no test ran. {left} "
-                    f"validation{'s' if left != 1 else ''} left.\n"
+                    f"validation{'s' if left != 1 else ''} left.\n" + _tidied_note(tidied)
                     + untrusted.block(str(res.get("patch_error") or "no reason given")[:600]))
         errs = res.get("errors")
         late = next((str(e) for e in (errs if isinstance(errs, list) else [])
@@ -909,7 +1021,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         seen = {"passed": passed, "patch_applied": res.get("patch_applied"), "patch_error": res.get("patch_error"),
                 "pack_status": status, "why_not_resolved": reason,
                 "failures": [str(x)[:400] for x in (res.get("failure_summary") or [])[:20]]}
-        return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n"
+        return (f"Not resolved yet. {left} validation{'s' if left != 1 else ''} left.\n" + _tidied_note(tidied)
                 + untrusted.block(json.dumps(seen, indent=1, ensure_ascii=False)))
 
     def give_up(a: dict[str, Any]) -> End:
@@ -1128,6 +1240,27 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             agent_tokens.TokenRefused) as exc:
         abort()
         return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
+    pr_base = "HEAD"
+    if not conflicted:
+        # Red CI: first what needs no model. A failed format or import-order check is ruff's to fix, and a model
+        # with no formatter to run spends its turns guessing at it. If ruff changes a file the PR touched, that is
+        # pushed and CI runs again; whatever is still red then gets a session.
+        try:
+            pr_base = _git(worktree, "merge-base", "origin/dev", "HEAD").strip() or "HEAD"
+            if tidied := wt.tidy(pr_base):
+                names = ", ".join(tidied[:10]) + (" and others" if len(tidied) > 10 else "")
+                _git(wt.root, "commit", "-q", "-m", f"fix CI [{trailers.pack_suffix(pack_id)}]\n\n"
+                     f"ruff's lint fixes and formatting, applied by the loop without a model call: {names}.\n\n"
+                     f"Agent: {agent}\n", env=_commit_env())
+                if push:
+                    _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
+                return _result(None, token="", session="",
+                               line=f"RESULT: pushed ruff's fixes and formatting, no model call: {_one_line(names, 200)}")
+        except (subprocess.SubprocessError, OSError) as exc:
+            wt.discard()
+            abort()
+            return _result(None, token="", session="", line="",
+                           error=f"ruff's fixes didn't push: {type(exc).__name__}: {exc}"[:500])
     chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
                 note=f"ci-fix:{pack_id}", post=post)
     said = {"summary": ""}
@@ -1157,6 +1290,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     line, error = "", ""
     if end.outcome == "pushed":
         try:
+            wt.tidy(*(("HEAD", conflicted) if conflicted else (pr_base,)))
             # model prose that read the repo's logs, in a pushed commit message (#759 task 3)
             what = secret_screen.redact(said["summary"] or (
                 "Merge dev." if conflicted else "Fix the failing checks."),
@@ -1308,6 +1442,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         counts = f"{len(got['findings'])} findings: {n['fixed']} fixed, {n['left']} LOW left"
         try:
             if n["fixed"]:
+                wt.tidy(diff.base, wt.changed())
                 what = secret_screen.redact(got["summary"] or "Fix what the review found.",
                                             where=f"fix-loop review commit {branch}")
                 _git(wt.root, "commit", "-q", "-m",

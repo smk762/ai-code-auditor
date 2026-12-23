@@ -15,7 +15,9 @@ rc         an aged nightly-tagged commit          a live grant at rc or above; t
                                                   at or before it; ``X.Y.Z`` is ``tag.next_version`` for the repo
 release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``main``'s tip is the merge commit of a
                                                   merged dev → main PR, merged by a person (not the server's merge
-                                                  identity); its head is an rc-tagged commit of ``X.Y.Z``; no
+                                                  identity); its head is, or contains, an rc-tagged commit of
+                                                  ``X.Y.Z`` (a head past it: green CI on the head); no confirmed
+                                                  harm found since that head, on a PR merged at or before it; no
                                                   ``vX.Y.Z`` tag yet
 =========  =====================================  =================================================================
 
@@ -46,6 +48,9 @@ in the same window and shown in the answer (``facts.harm`` and the text), with w
 - ``rc``: confirmed harm found after the nightly was tagged, on a PR merged at or before it: the nightly holds a
   change found harmful since. (Harm found before the nightly was tagged is in it already: the revert or fix-forward
   is on dev too.)
+- ``release``: the same rule at the release PR's head, which may be past its rc and so hold PRs no rc judged:
+  confirmed harm found after the head was committed, on a PR merged at or before it. A revert or fix-forward dated
+  before the head counts as found after it unless the head holds that commit (a merge keeps its branch's dates).
 
 **The credential** is the merge route's (``github_auth.merge_credential``): the static token, or the GitHub App's
 installation token minted for the one repo, whose ``contents: write`` (``merge_app.PERMISSIONS``) is what creating a
@@ -104,8 +109,8 @@ CONDITIONS: dict[str, str] = {
     "forge_unreadable": "What the level needs can be read from GitHub (branch tips, tags, CI, the release PR).",
     "already_tagged": "The tag doesn't exist yet: one nightly a day, a new rc only on a commit no rc of the version "
                       "tags, one vX.Y.Z.",
-    "ci_not_green": "nightly: the check rollup on dev's tip reads SUCCESS; pending, missing or unreadable is not "
-                    "green.",
+    "ci_not_green": "nightly: the check rollup on dev's tip reads SUCCESS; release: on a release PR's head past its "
+                    "rc, too. Pending, missing or unreadable is not green.",
     "dev_not_restricted": "nightly: updates to dev are restricted on the forge (merge-enforcement reads it "
                           "restricted, not open or unknown).",
     "tags_not_restricted": "nightly, rc, release: creating, moving and deleting nightly-* and v* tags is restricted on "
@@ -127,10 +132,15 @@ CONDITIONS: dict[str, str] = {
     "harm_in_nightly": "rc: no confirmed harm (a revert, or a fix-forward a person labelled harmful) found after that "
                        "nightly was tagged, on a PR merged at or before it. Packs that came back and fix-forwards "
                        "waiting for a label are counted and shown, and don't block.",
+    "harm_in_release": "release: no confirmed harm (a revert, or a fix-forward a person labelled harmful) found after "
+                       "the release PR's head was committed, on a PR merged at or before it: the head may be past its "
+                       "rc, so it can hold PRs no rc judged. Packs that came back and fix-forwards waiting for a label "
+                       "are counted and shown, and don't block.",
     "main_not_release_merge": "release: main's tip is the merge commit of a merged PR from dev into main.",
     "merged_by_server": "release: a person merged that PR (GitHub names who), not the server's merge identity or "
                         "another bot.",
-    "head_not_rc": "release: the merged PR's head is a commit an rc tag of that version points to.",
+    "head_not_rc": "release: the merged PR's head is, or contains, a commit an rc tag of that version points to "
+                  "(dev keeps merging while an rc ages, so the release PR's head is usually past it).",
     "tag_refused": "GitHub accepts the tag (a tag that appeared in between, or a permission or ruleset refusal, is "
                    "refused).",
     "tag_error": "The tag call answers; one that fails is recorded as error (it may or may not have been created).",
@@ -146,15 +156,16 @@ LEVEL_CODES: dict[str, tuple[str, ...]] = {
     "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "tags_not_restricted",
            "no_harm_record", "harm_record_stale", "harm_in_nightly"),
     "release": ("no_next_version", "version_not_next", "already_tagged", "main_not_release_merge",
-                "merged_by_server", "head_not_rc", "tags_not_restricted"),
+                "merged_by_server", "head_not_rc", "ci_not_green", "tags_not_restricted", "no_harm_record",
+                "harm_record_stale", "harm_in_release"),
 }
 
 # What each level tags, in words (the trust page and the nightly step show these beside LEVEL_CODES' conditions).
 LEVEL_TAGS: dict[str, str] = {
     "nightly": "dev's tip, as nightly-YYYY-MM-DD (the UTC date)",
     "rc": "the newest nightly-tagged commit at least tag.rc_age_nights old, as vX.Y.Z-rc.N (N the next unused)",
-    "release": "main's tip, the merge commit of a person-merged dev to main PR whose head is an rc of X.Y.Z, as "
-               "vX.Y.Z",
+    "release": "main's tip, the merge commit of a person-merged dev to main PR whose head is or contains an rc of "
+               "X.Y.Z, as vX.Y.Z",
 }
 
 # What :func:`decide` leaves to the act: the App's mint, and whether GitHub accepts the create.
@@ -171,6 +182,7 @@ class TagHub(Protocol):
     def commit_date(self, slug: str, sha: str) -> str: ...
     def pulls_for_commit(self, slug: str, sha: str) -> list[int]: ...
     def pull(self, slug: str, number: int) -> dict[str, Any]: ...
+    def contains(self, slug: str, head: str, base: str) -> bool: ...
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]: ...
 
 
@@ -235,6 +247,18 @@ class GitHubTagHub(server_merge.GitHubRest):
                 "merge_commit_sha": str(m.get("merge_commit_sha") or ""),
                 "merged_by": str((m.get("merged_by") or {}).get("login") or ""),
                 "merged_by_type": str((m.get("merged_by") or {}).get("type") or "")}
+
+    def contains(self, slug: str, head: str, base: str) -> bool:
+        """Whether *head* has *base* in its history (the compare API: *head* is ahead of *base*, or is it)."""
+        # per_page=1: only the status is read, so no need for GitHub to page out the commits in between.
+        got = self._call("GET", f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+                                "?per_page=1") or {}
+        status = str(got.get("status") or "")
+        if status in ("ahead", "identical"):
+            return True
+        if status in ("behind", "diverged"):
+            return False
+        raise ValueError(f"compare answered no status for {base[:12]}...{head[:12]}")
 
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
         obj = self._call("POST", f"/repos/{slug}/git/tags",
@@ -388,7 +412,8 @@ def _trust_report(output_dir: str | Path | None) -> dict[str, Any] | None:
 def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date: Callable[[str], str],
                 report: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
     """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
-    merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown.
+    merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown;
+    a revert or harmful event also carries ``sha``, the revert or fix-forward commit.
     None when the trust report (or its ``by_unit``), or an existing harm label file, can't be read. *revert_date*
     reads a revert commit's date; *report* is the trust report when the caller read it already."""
     from auditor import autonomy, harm_labels
@@ -423,11 +448,11 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date:
             except Exception as exc:  # noqa: BLE001 — a revert whose date can't be read counts as recent
                 logger.info("tag route: revert %s's date unread (%s): counted as recent", str(sha)[:12], type(exc).__name__)
                 at = ""
-            events.append({**base, "kind": "revert", "why": why or "reverted", "at": at})
+            events.append({**base, "kind": "revert", "why": why or "reverted", "at": at, "sha": str(sha)})
         if why and not pr.get("reverts"):
             for cid, at in fixes.items():
                 if labels.get(cid) == "harmful":
-                    events.append({**base, "kind": "harmful", "why": why, "at": at})
+                    events.append({**base, "kind": "harmful", "why": why, "at": at, "sha": cid.rsplit("@", 1)[-1]})
         for cid in pending:
             events.append({**base, "kind": "unlabelled", "at": fixes.get(cid, ""),
                            "why": f"fix-forward {cid.rsplit('@', 1)[-1][:9]} waits for a person's harm label"})
@@ -455,6 +480,7 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
                        "where": {k: HARM_WHERE[k] for k in SHOWN_HARM}, "note": note}
 
 
+MERGED_AT_SLACK = timedelta(minutes=1)  # GitHub's merged_at runs a second or so past the merge commit's own date
 FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
 # A preview's note is a reason and what the answer stands for instead: longer than a reason, and never cut mid-sentence
 NOTE_MAX = 2 * server_merge.REASON_MAX
@@ -527,9 +553,24 @@ def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: 
 
 # ── the levels ───────────────────────────────────────────────────────────────
 
+def _green_ci(o: Outcome, hub: TagHub, slug: str, sha: str, where: str) -> None:
+    """``ci_not_green`` unless *sha*'s check rollup reads SUCCESS (pending, missing or unreadable is not green).
+    *where* names the commit in the refusal."""
+    from auditor import repo_readiness
+
+    try:
+        ci = repo_readiness.rollup_result(hub.rollup(slug, sha), sha)
+    except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
+        o.refuse("ci_not_green", f"CI on {where} couldn't be read: {type(exc).__name__}: {exc}")
+        return
+    o.facts["ci"] = ci.detail
+    if ci.status != repo_readiness.PASS:
+        o.refuse("ci_not_green", f"CI on {where} is not green: {ci.detail}")
+
+
 def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
              enforce_hub: Any) -> None:
-    from auditor import merge_enforcement, repo_readiness
+    from auditor import merge_enforcement
 
     day = now.astimezone(UTC).date()
     o.tag = f"{NIGHTLY_PREFIX}{day.isoformat()}"
@@ -541,14 +582,7 @@ def _nightly(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pat
         o.refuse("forge_unreadable", f"GitHub: {DEV}'s tip couldn't be read: no commit")
     if tip:
         o.sha = tip
-        try:
-            ci = repo_readiness.rollup_result(hub.rollup(slug, tip), tip)
-        except Exception as exc:  # noqa: BLE001 — CI that can't be read is not green
-            o.refuse("ci_not_green", f"CI on {tip[:12]} couldn't be read: {type(exc).__name__}: {exc}")
-        else:
-            o.facts["ci"] = ci.detail
-            if ci.status != repo_readiness.PASS:
-                o.refuse("ci_not_green", f"CI on {DEV}'s tip {tip[:12]} is not green: {ci.detail}")
+        _green_ci(o, hub, slug, tip, f"{DEV}'s tip {tip[:12]}")
     try:
         row = merge_enforcement.check_repo(o.repo, slug, enforce_hub or merge_enforcement.GitHubReadHub())
     except Exception as exc:  # noqa: BLE001 — unread is not restricted
@@ -666,7 +700,7 @@ def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | N
                                     "holds: " + "; ".join(_describe(e) for e in hits[:3]))
 
 
-def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
+def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime) -> None:
     from auditor import github_auth
 
     rel = _releases(o, hub, slug, cfg)
@@ -707,12 +741,72 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
     rcs = _rc_commits(o, hub, slug, version, parsed)
     if rcs is None:
         return
-    if pr["head_sha"] not in rcs:
-        o.refuse("head_not_rc", f"PR #{pr['number']}'s head {pr['head_sha'][:12] or 'unknown'} is not tagged as an rc "
-                                f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
-                                                    " (it has no rc yet)"))
-    else:
-        o.facts["rc"] = rcs[pr["head_sha"]]
+    head = pr["head_sha"]
+    if head in rcs:
+        o.facts["rc"] = rcs[head]
+        _release_harm(o, hub, slug, cfg, output_dir, now, head)
+        return
+    # dev keeps merging while an rc ages: the head may be past the rc. The newest rc it contains is the one it ships.
+    newest = sorted(rcs.items(), key=lambda kv: _rc_number(kv[1]), reverse=True)
+    for commit, name in newest:
+        has = _read(o, f"whether PR #{pr['number']}'s head contains {name}",
+                    functools.partial(hub.contains, slug, head, commit)) if head else False
+        if has is None:
+            return
+        if has:
+            o.facts["rc"], o.facts["past_rc"] = name, True
+            # it holds commits no nightly read CI on, so the head's own rollup must be green
+            _green_ci(o, hub, slug, head, f"the release head {head[:12]}, past its rc,")
+            _release_harm(o, hub, slug, cfg, output_dir, now, head)
+            return
+    o.refuse("head_not_rc", f"PR #{pr['number']}'s head {head[:12] or 'unknown'} is not, and doesn't contain, an rc "
+                            f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
+                                                " (it has no rc yet)"))
+
+
+def _release_harm(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
+                  head: str) -> None:
+    """``harm_in_release``: the rc level's harm rule at the release PR's head. A head past its rc holds PRs no rc
+    judged, and a revert merged before the head is in it already, so what blocks is confirmed harm found after the
+    head was committed on a PR merged at or before it."""
+    made = _read(o, f"when the release head {head[:12]} was committed", lambda: hub.commit_date(slug, head))
+    if made is None:
+        return
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug, now)
+    if events is None:
+        return
+    at = _when(made)
+    if at is None:
+        o.refuse("forge_unreadable", f"when the release head {head[:12]} was committed couldn't be read")
+        return
+    # as at rc: a merge time that can't be read counts as in the head, an event time as after it. The head is
+    # usually its last PR's merge commit, dated a second or so before that PR's merged_at: the slack keeps that PR in
+    # (one merged just after the head is judged too, which can only refuse)
+    found = []
+    for e in [e for e in events if (_when(e["merged_at"]) or at) <= at + MERGED_AT_SLACK]:
+        after = (_when(e["at"]) or now) > at
+        if e["kind"] in BLOCKING_HARM and e.get("sha"):
+            # a commit's date is when it was made, not when it reached dev (a merge commit keeps its branch's
+            # dates, and a clock may run ahead): a revert or fix-forward is in the release only if the head holds
+            # it, whatever its date or a date that can't be read
+            has = _read(o, f"whether the release head {head[:12]} holds {e['sha'][:12]}",
+                        functools.partial(hub.contains, slug, head, e["sha"]))
+            if has is None:
+                return
+            after = not has
+        if after:
+            found.append(e)
+    _shown(o, found, f"found since the release head {head[:12]} on PRs it holds")
+    hits = [e for e in found if e["kind"] in BLOCKING_HARM]
+    if hits:
+        o.refuse("harm_in_release", f"{len(hits)} confirmed harm event(s) found since the release head "
+                                    f"{head[:12]} on PRs it holds: " + "; ".join(_describe(e) for e in hits[:3]))
+
+
+def _rc_number(name: str) -> int:
+    """The N of ``vX.Y.Z-rc.N`` (0 when it doesn't parse)."""
+    tail = name.rsplit("-rc.", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
 
 
 def _tags_restricted(o: Outcome, slug: str, enforce_hub: Any) -> None:
@@ -737,7 +831,7 @@ def _evaluate(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pa
     elif o.level == "rc":
         _rc(o, hub, slug, cfg, output_dir, now)
     else:
-        _release(o, hub, slug, cfg)
+        _release(o, hub, slug, cfg, output_dir, now)
     _tags_restricted(o, slug, enforce_hub)
 
 

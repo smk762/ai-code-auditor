@@ -56,16 +56,17 @@ class DictTree(Tree):
 
 
 class MirrorTree(Tree):
-    """A mirror's ``origin/dev`` through git objects. Only reads: ``rev-parse``, ``ls-tree``, ``cat-file``."""
+    """A mirror's ``origin/dev`` through git objects, or another commit or tree it holds (*rev*). Only reads:
+    ``rev-parse``, ``ls-tree``, ``cat-file``."""
 
-    def __init__(self, path: Path | None):
+    def __init__(self, path: Path | None, rev: str = "origin/dev^{commit}"):
         if path is None or not (path / ".git").exists():
             raise Unreadable("no mirror for this repo")
         self.path = path
         try:
-            self.sha = decode_lenient(self.git("rev-parse", "--verify", "-q", "origin/dev^{commit}")).strip()
+            self.sha = decode_lenient(self.git("rev-parse", "--verify", "-q", rev)).strip()
         except Unreadable as exc:
-            raise Unreadable("the mirror has no origin/dev") from exc
+            raise Unreadable(f"the mirror has no {rev.partition('^')[0]}") from exc
         listing = self.git("ls-tree", "-r", "-z", "--name-only", self.sha)
         self.files = frozenset(p.decode("utf-8", errors="surrogateescape") for p in listing.split(b"\0") if p)
         self._cache: dict[str, str] = {}

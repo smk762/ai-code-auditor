@@ -228,6 +228,23 @@ def test_exclude_leaves_out_an_earlier_samples_packs(tmp_path: Path, monkeypatch
     assert seen["calls"] == [["p-new"], ["p-new"]]
 
 
+def test_a_replay_with_exclude_is_refused_not_judged_with_the_held_out_packs(tmp_path: Path, monkeypatch) -> None:
+    """A replay takes its cases as recorded, so a held-out set passed with it would be judged all the same."""
+    import pytest
+
+    mod = _script(monkeypatch)
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config", lambda: type("E", (), {"repos": []})())
+    replayed: list[Path] = []
+    monkeypatch.setattr(mod, "replay", lambda sample, mirrors: replayed.append(sample) or ([], []))
+    sample = tmp_path / "sample.json"
+    sample.write_text(json.dumps([{"set": "real", "pack": "p-held-out"}]))
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--replay", str(sample), "--exclude", str(sample)])
+    with pytest.raises(SystemExit, match="--exclude would hold nothing out"):
+        mod.main()
+    assert replayed == []
+
+
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
     # Docstring in secret_screen.py names judge_eval as a caller that screens prompts; no other auditor module may reference it.

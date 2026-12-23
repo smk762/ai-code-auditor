@@ -185,12 +185,19 @@ def _safe_rel(path: str) -> str:
     return text
 
 
-def _join_workdir(workdir: str, rel: str) -> str:
+def _join_workdir(workdir: str, rel: str, *, relative: bool = False) -> str:
+    """*rel* as a repo-rooted path.
+
+    An action's input (the specification) is written either way in real workflows, from the repo root or from the
+    working directory, so one that already starts with the working directory is taken as rooted. A path from a
+    ``run`` step's command is always *relative* to the step's working directory: it is joined whatever it starts
+    with (``app/check.mjs`` under ``app`` is ``app/app/check.mjs``).
+    """
     rel = _safe_rel(rel)
     if not rel:
         return ""
     wd = _safe_rel(workdir) if workdir and workdir != "." else ""
-    if not wd or rel == wd or rel.startswith(wd + "/"):
+    if not wd or (not relative and (rel == wd or rel.startswith(wd + "/"))):
         return rel
     return f"{wd}/{rel}"
 
@@ -362,14 +369,17 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     leak_steps = _as_list(leak.get("steps"))
     leak_defaults = _as_dict(leak.get("defaults"))
     leak_run = _as_dict(leak_defaults.get("run"))
-    leak_wd = _safe_rel(_literal(leak_run.get("working-directory"))) or workdir
+    leak_own_wd = _safe_rel(_literal(leak_run.get("working-directory")))
+    leak_wd = leak_own_wd or workdir
     for step in leak_steps:
         if not isinstance(step, dict):
             continue
         leak_command = _command(str(step.get("run") or ""), "check-leaks")
         if leak_command:
             script = leak_command.split()[1] if len(leak_command.split()) > 1 else ""
-            leak_script = _join_workdir(leak_wd, script)
+            # a run step's path is relative to the job's own working directory; with none set, the
+            # Bombadil job's is a guess, and a path that already names it is taken as rooted
+            leak_script = _join_workdir(leak_wd, script, relative=bool(leak_own_wd))
             first = next((ln.strip() for ln in str(step.get("run") or "").splitlines() if ln.strip()), "")
             leak_step = str(step.get("name") or "").strip() or f"Run {first}"
             break

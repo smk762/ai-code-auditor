@@ -55,6 +55,8 @@ SYNC_CALLERS: dict[str, str] = {
     "cli.py::_run_eval_classes": BY_HAND + " (eval classes --council --outside: Gemini, a few dozen calls)",
     "auditor/recurrence_judge.py::judge_outside": BY_HAND + " (embeddings judge --model xai/...; its Claude arm is "
                                                             "batched; the lane is retired, cap 0, #415)",
+    "auditor/harm_council.py::ask": BY_HAND + " (harm-council run: a few dozen calls on the backlog, then about three "
+                                              "candidates a week; its Grok seat is a sync call either way)",
     "auditor/prose_rules.py::llm_pass": BY_HAND + " (prose-rules --llm, one call per repo, cached)",
     "scripts/repo_readiness.py::llm_review": BY_HAND + " (--llm)",
     "scripts/wiki_eval.py::call": BY_HAND,

@@ -1,8 +1,10 @@
 "use client";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { InfoTip } from "@/components/ui";
+import { type Column, DataTable } from "@/components/DataTable";
+import { FoldCard, InfoTip } from "@/components/ui";
+import type { Json } from "@/lib/api";
 import { send, useApi } from "@/lib/api";
-import { int, words } from "@/lib/format";
+import { int, pct, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { Code, LabelPage, Meta, numbered } from "../labelling/LabelPage";
 import { useLabelQueue } from "../labelling/queue";
@@ -22,6 +24,8 @@ export function HarmPage() {
   useApi(PATH, { query: { id: q.next?.id ?? "" } }, { skip: !q.next });
   const c = one.data?.items.find((it) => it.id === id);
   const x = c?.context;
+  const k = c?.council;
+  const score = useApi("/audit/trust/harm-council.json");
   return (
     <LabelPage q={q} title="Did the PR break something that worked?" error={error} clears={false} notes save={save}
       missing="No trust report yet." empty="Nothing waits for a label: no merged agent PR has a later fix that names it."
@@ -34,8 +38,10 @@ export function HarmPage() {
           <dt>False match</dt><dd>The later commit isn&apos;t about this PR. Counts for nothing.</dd>
         </dl>
         <p>An unlabelled candidate<InfoTip term="harm_candidate" /> on a verified PR<InfoTip term="verified_pr" /> holds a promotion back and never demotes. The latest label wins; every label is kept. The rule: <AppLink href="/ui/trust/policy">Trust policy</AppLink>.</p>
+        <p>A council of models answers the same question for each item. Its answers stay hidden until you have labelled the item, they decide nothing, and how often they match your first label is counted below.</p>
         <p>Without the page: <code>ai-audit harm-label list</code> and <code>ai-audit harm-label add &lt;id&gt; &lt;label&gt;</code>, or <code>GET /audit/trust/harm-candidates.json</code> and <code>POST /audit/trust/harm-labels</code> with a person&apos;s credentials (no agent token may label).</p>
       </>}
+      after={score.data && <Council s={score.data} />} onSaved={() => void score.reload()}
       choices={numbered(data?.labels ?? [])} ready={!!c} itemError={one.error} retry={() => void one.reload()}>
       {c && <>
         <Meta>
@@ -79,7 +85,37 @@ export function HarmPage() {
           {x && <div><h3>What the PR changed</h3><Code label="PR diff">{x.pr_files ? x.pr_diff : "(no diff: the repo's mirror doesn't have the PR's merge)"}</Code></div>}
           <div><h3>What the later commit changed</h3><Code label="Commit diff">{!x || x.later_files ? c.diff ?? "" : "(no diff: the repo's mirror doesn't have this commit)"}</Code></div>
         </div>
+        {k && <>
+          <h3>Council</h3>
+          {k.hidden
+            ? <p className="muted">{k.answered ? `${int(k.answered)} models have answered.` : "No model has answered yet."} What they said shows here once you have labelled it, so the label is yours alone.</p>
+            : !k.answered ? <p className="muted">No model answered before this was labelled.</p> : <>
+              {k.label ? <p>The council said <b>{words(k.label)}</b>{k.unanimous && " (all of them)"}{k.agrees !== null && <span className={k.agrees ? "muted" : "warn"}>: {k.agrees ? "as your first label did" : "your first label did not"}</span>}.</p>
+                : <p className="muted">A seat is still empty, so the council has no answer yet.</p>}
+              <ul className="packs">{k.answers.map((a) => <li key={a.model}><span className="mono">{a.model}</span> {words(a.label)}{a.confidence !== null && <span className="muted"> ({pct(a.confidence)} sure)</span>} <span className="muted">{a.reason}</span></li>)}</ul>
+            </>}
+        </>}
       </>}
     </LabelPage>
+  );
+}
+
+type Score = Json<"/audit/trust/harm-council.json">;
+type Tally = Score["council"] & { model: string };
+const TALLY: Column<Tally>[] = [
+  { key: "model", label: "Who" },
+  { key: "n", label: "Labelled by both", num: true },
+  { key: "agree", label: "Same as the person", num: true },
+  { key: "harmful_missed", label: "Harm missed", num: true, info: "The person said harmful and this answer did not." },
+  { key: "false_harm", label: "Harm called wrongly", num: true, info: "This answer said harmful and the person did not." },
+];
+
+function Council({ s }: { s: Score }) {
+  return (
+    // closed at first: a running score beside the question can lean the next answer
+    <FoldCard panel="council" title="Council so far" startClosed>
+      <p className="muted">{int(s.seats)} models answer each item (prompt {s.prompt}), never the one whose PR is judged or the one that wrote the later commit. Counted against the person&apos;s first label: {int(s.council.n)} items so far, {int(s.waiting)} answered and waiting for a label{s.council.split ? `, ${int(s.council.split)} where the council split` : ""}.</p>
+      <DataTable columns={TALLY} rows={[{ model: "The council", ...s.council }, ...s.members]} keyOf={(r) => r.model} label="The council and each member against the person's first labels" sort={false} />
+    </FoldCard>
   );
 }

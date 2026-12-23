@@ -190,7 +190,9 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
                             self.wfile.write(chunk)
                     if not sent:
                         logger.warning("upstream %s: %s", r.status_code, got[:300])
-            except httpx.ConnectError as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # no connection was made, so no request went out and nothing can be billed. A failure after
+                # that (a read timeout, a reset) leaves a request upstream may still charge: that one stays charged
                 sent = False
                 reply = f"fixer proxy: upstream unreachable: {exc}"
             except (httpx.HTTPError, OSError) as exc:
