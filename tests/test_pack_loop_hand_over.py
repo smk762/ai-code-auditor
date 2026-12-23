@@ -261,10 +261,30 @@ def test_a_repo_that_hasnt_opted_in_is_never_handed_outside(night, monkeypatch):
 def test_a_taker_stays_inside_its_own_budgets_and_with_nobody_left_the_pack_waits(night):
     ids = _dealt(GROK, 14)
     night.says["xai"] = NO_CREDIT
-    # Gemini has $0.45: two $0.10 sessions, then less than a session needs. Claude: $3.15, so two $3-capped ones
-    rep = night.run(_packs(ids), budget_usd=3.15, provider_budgets={"xai": 50, "gemini": 0.45})
+    # Gemini has $0.45. The fake charges $0.10 a session, but an outside one starts only while
+    # OUTSIDE_MIN_SESSION_USD ($0.25) remains, so three fit (left 0.45, 0.35, 0.25) and $0.15 after
+    # the third is under a session — not two, and not the four $0.10 alone would buy. Claude has
+    # $3.15, so two $3-capped ones (each spends $0.10; the third's $3 cap would pass $3.15).
+    gemini_usd, claude_usd, session_usd, cap_usd = 0.45, 3.15, 0.10, 3.0
+    floor = pack_loop.OUTSIDE_MIN_SESSION_USD
+    gemini_fits, left = 0, gemini_usd
+    while left + 1e-9 >= floor:  # admit() refuses an outside session under this floor
+        gemini_fits += 1
+        left = round(left - session_usd, 4)
+    claude_fits, claude_spent = 0, 0.0
+    while claude_spent + cap_usd <= claude_usd + 1e-9:  # a Claude session reserves its whole cap
+        claude_fits += 1
+        claude_spent = round(claude_spent + session_usd, 4)
+    assert floor == 0.25 and session_usd == 0.10
+    assert int(gemini_usd // session_usd) == 4  # dollars alone cover four $0.10 sessions
+    assert gemini_fits == 3 and round(gemini_usd - 2 * session_usd, 2) >= floor
+    assert round(gemini_usd - gemini_fits * session_usd, 2) == 0.15 < floor
+    assert claude_fits == 2 and claude_spent + cap_usd > claude_usd
+    rep = night.run(_packs(ids), budget_usd=claude_usd, provider_budgets={"xai": 50, "gemini": gemini_usd})
     spent = Counter(pack_loop.provider_of(m) for _p, m in night.ran)
-    assert spent == {"xai": 1, "gemini": 3, "anthropic": 2}
+    assert spent == {"xai": 1, "gemini": gemini_fits, "anthropic": claude_fits}
+    gemini_paid = [o.cost_usd for o in rep.outcomes if pack_loop.provider_of(o.model) == "gemini"]
+    assert gemini_paid == [session_usd] * gemini_fits  # the fake's price, which the floor, not the dollars, caps at 3
     assert len(rep.outcomes) == 6 and night.skipped()[(GROK, "no_credit")] == 14 - 5  # all but what the takers had
     # its per-severity cap, and the month's money, bind a taker too
     night.run(per_severity={"anthropic": 1, "xai": 20, "gemini": 2})
