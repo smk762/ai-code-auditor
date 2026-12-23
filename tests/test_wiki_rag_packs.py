@@ -60,6 +60,15 @@ def test_malformed_index_entries_skip_only_that_page(tmp_path: Path) -> None:
     assert ids == ["wiki::svc::overview::introduction", "wiki::svc::overview::setup"]
 
 
+def test_a_slug_that_is_not_a_string_skips_only_that_entry(tmp_path: Path) -> None:
+    _wiki(tmp_path, [{"slug": ["overview"], "file": "overview.md"}, {"slug": {"a": 1}, "file": "overview.md"},
+                     {"slug": "overview", "file": "overview.md"}],
+          {"overview.md": b"# O\n\n## Setup\nx\n"})
+    ids = [d["id"] for d in rag.documents_for_repo(tmp_path, "svc")]
+    assert ids == ["wiki::svc::overview::introduction", "wiki::svc::overview::setup"]
+    assert [d["id"] for d in rag.documents_for_repo(tmp_path, "svc", {"overview"})] == ids
+
+
 def test_index_that_is_not_an_object_yields_nothing(tmp_path: Path) -> None:
     d = _wiki(tmp_path, [], {})
     (d / "INDEX.json").write_text("[1, 2]")

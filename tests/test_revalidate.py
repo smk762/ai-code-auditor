@@ -259,6 +259,29 @@ def test_an_error_is_not_an_attempt(tmp_path) -> None:
     assert rv.run(out, **kw)["skipped_recent"] == 0  # retried on the next run
 
 
+def test_a_pack_that_raises_does_not_lose_the_attempts_already_sent(tmp_path) -> None:
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    _pack(out, "pack-b", "resolved", "waiver")
+    pr["pack_ids"] = ["pack-a", "pack-b"]
+    (out / "trust_prs.json").write_text(__import__("json").dumps({"prs": [pr]}))
+    calls = []
+
+    def post(body):
+        calls.append(body["pack_id"])
+        if len(calls) == 2:
+            raise RuntimeError("the validator's answer could not be read")
+        return {"passed": True, "tool": "lint_only", "pack": {"updated": False, "reason": "no stronger evidence"}}
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}, "retry_days": 7}
+    rep = rv.run(out, **kw)
+    assert rep["counts"] == {"unchanged": 1, "error": 1}
+    assert list(rep["attempts"]) == calls[:1]  # the one that was sent waits retry_days
+    again = rv.run(out, **kw)  # only the pack that failed is sent again
+    assert again["skipped_recent"] == 1 and calls[2:] == calls[1:2]
+
+
 @pytest.mark.parametrize("fail", [TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))])
 def test_no_answer_in_time_is_an_attempt_not_a_nightly_retry(tmp_path, fail) -> None:
     """A client timeout was an error, retried every night while the server ran the same slow suite again."""

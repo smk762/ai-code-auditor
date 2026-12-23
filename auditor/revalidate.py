@@ -471,8 +471,14 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
             except Exception as exc:  # that repo's packs report an error
                 logger.warning("revalidate: no git cache for %s: %s", r, exc, exc_info=True)
                 dirs[r] = None
-    outcomes = [revalidate_one(c, prs_for(c, by_pack, prs), dirs.get(c.repo), post,
-                               timeout_s=timeout_s, dry_run=dry_run) for c in cands]
+    outcomes: list[Outcome] = []
+    for c in cands:
+        try:
+            outcomes.append(revalidate_one(c, prs_for(c, by_pack, prs), dirs.get(c.repo), post,
+                                           timeout_s=timeout_s, dry_run=dry_run))
+        except Exception as exc:  # one pack's failure is its own outcome: the packs already sent keep their attempt
+            logger.warning("revalidate: %s failed: %s", c.pack_id, exc, exc_info=True)
+            outcomes.append(Outcome(c.pack_id, c.repo, "error", f"{type(exc).__name__}: {exc}"[:300]))
     counts: dict[str, int] = {}
     for o in outcomes:
         counts[o.result] = counts.get(o.result, 0) + 1
