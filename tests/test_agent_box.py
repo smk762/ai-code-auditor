@@ -208,8 +208,10 @@ class FakeDocker:
         self.calls: list[list[str]] = []
         self.network, self.proxy, self.sessions = network, proxy, sessions
         self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
+        self.proxy_networks = ["bridge", CFG.network]
+        self.connect_fails = False
 
-    def __call__(self, argv, **_kw):
+    def __call__(self, argv, check=False, **_kw):
         self.calls.append(argv[1:])
         a = argv[1:]
         out, code = "", 0
@@ -229,6 +231,20 @@ class FakeDocker:
             out = self.sessions
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
+            if self.proxy and ".NetworkSettings.Networks" in a[a.index("-f") + 1]:
+                out = " ".join([out, *self.proxy_networks])
+        elif a[0] == "rm":
+            self.proxy = ""
+        elif a[0] == "run":  # the proxy: up, with the digest it was labelled with, on its --network only
+            digest = next(v.split("=", 1)[1] for v in a if v.startswith(f"{agent_box.LABEL}.egress="))
+            self.proxy, self.proxy_networks = f"true false {digest}", [a[a.index("--network") + 1]]
+        elif a[:2] == ["network", "connect"]:
+            if self.connect_fails:
+                code = 1
+            else:
+                self.proxy_networks.append(a[2])
+        if check and code:
+            raise subprocess.CalledProcessError(code, argv, output=out, stderr="docker failed")
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
 
 
@@ -311,6 +327,22 @@ def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_rest
     assert ["rm", "-f", CFG.proxy] in d.calls
     (run,) = [c for c in d.calls if c[0] == "run"]
     assert run[run.index("--tmpfs") + 1] == f"{agent_box.BOX_TMP}:mode=1777"
+
+
+def test_a_proxy_that_never_joined_the_box_network_is_replaced_by_the_next_run(tmp_path):
+    """`docker network connect` failed after the proxy started: it runs with the right digest, on the bridge only."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=NET)
+    d.connect_fails = True
+    with pytest.raises(agent_box.BoxRefused, match="docker failed"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert d.proxy.startswith("true false ") and d.proxy_networks == ["bridge"]
+    d.connect_fails = False
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert d.proxy_networks == ["bridge", CFG.network]
+    d.calls.clear()
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)  # and once it is on the network, it is kept
+    assert not [c for c in d.calls if c[0] in ("run", "rm")]
 
 
 @pytest.mark.parametrize("unattended", [True, False])
