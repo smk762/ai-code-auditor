@@ -72,7 +72,7 @@ BUSY = frozenset({"CHANGELOG.md", "INVARIANTS.md", "README.md", "CLAUDE.md", "AG
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|ya?ml|md|sh|tsx?|json|toml|sql|service|timer))\b")
 _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
 # ``git grep -n -z``: rev:path NUL line NUL text, or its line about a file it takes for binary
-_HIT = re.compile(rf"{re.escape(REF)}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file {re.escape(REF)}:(.+) matches\n")
+_HIT = re.compile(r"[0-9a-f]{40,64}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file [0-9a-f]{40,64}:(.+) matches\n")
 _BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\]", re.MULTILINE)
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
@@ -308,7 +308,7 @@ class Dev:
         """How dev spells *name*, and where: ``Class.method`` is written so only where it is called, if there."""
         tail = name.rpartition(".")[2]
         for spelled in dict.fromkeys((name, f"def {tail}", tail) if tail != name and len(tail) > 2 else (name,)):
-            hits = self._raw("grep", "-nF", "-z", "--max-count=2", "-e", spelled, REF, "--", ":!*.json", ":!*.lock",
+            hits = self._raw("grep", "-nF", "-z", "--max-count=2", "-e", spelled, self.tip, "--", ":!*.json", ":!*.lock",
                              ok=(0, 1))
             if rows := list(_HIT.finditer(hits))[:5]:
                 return spelled, [f"{m[3]}: a binary file" if m[3] else
@@ -316,9 +316,10 @@ class Dev:
         return name, []
 
     def _text(self, path: str) -> str:
-        """A file on dev, screened whole: what is picked from it can be part of a credential that starts elsewhere."""
+        """A file on dev, screened whole: what is picked from it can be part of a credential that starts elsewhere.
+        At the tip :meth:`_places` reads too, so its line numbers fit though dev moves during a run."""
         if path not in self._texts:
-            self._texts[path] = secret_screen.screen_text(self._raw("show", f"{REF}:{path}"), cache=False).text
+            self._texts[path] = secret_screen.screen_text(self._raw("show", f"{self.tip}:{path}"), cache=False).text
         return self._texts[path]
 
     def _line(self, path: str, number: int) -> str:

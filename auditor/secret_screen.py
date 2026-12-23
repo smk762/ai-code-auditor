@@ -53,8 +53,7 @@ here (:data:`PROSE_KEYS`, :data:`CODE_KEYS`):
 - *Code* (a pack's ``code_snippet`` and ``evidence``: excerpts agents copy and run) goes through :func:`report`: the
   hit is logged and flagged on the pack (``governance.secret_report``: field, kind, line), and the text is left byte
   for byte. Replacing a value there would break the code that quotes it, and most such hits are test data or false
-  matches (a base64 image, a URL running into the next line). One exception: a private key a snippet would hold only
-  part of is replaced when the snippet is cut (:func:`hide_cut_keys`), with no report, since nothing could find it later.
+  matches (a base64 image, a URL running into the next line).
 
 The writers: ``llm_client._parse_findings_json`` (model findings), ``persistence.store_findings`` (the DB's titles),
 ``agent_pack.write_pack`` (a pack's narrative and status note redacted, its location reported; its brief built after),
@@ -327,20 +326,6 @@ def _keys(text: str) -> list[tuple[int, int]]:
     """(start, end) of every private key."""
     ends = ((m.start(), _key_end(text, m.start(), m.end())) for m in _KEY_HEAD.finditer(text))
     return [(start, end) for start, end in ends if end is not None]
-
-
-def hide_cut_keys(text: str, first: int, last: int) -> str:
-    """*text* with every private key that lines *first* to *last* (from 1) hold only part of replaced: without its
-    header, a part can't be told from other text once the lines are cut out. Same line count. A key those lines hold
-    whole stays: it is found there."""
-    out, pos = [], 0
-    for start, end in _keys(text):
-        top = text.count("\n", 0, start) + 1
-        bottom = top + text.count("\n", start, end)
-        if start >= pos and top <= last and bottom >= first and not (first <= top and bottom <= last):
-            out += [text[pos:start], PLACEHOLDER.format(kind="private-key"), "\n" * (bottom - top)]
-            pos = end
-    return "".join([*out, text[pos:]])
 
 
 def _spans(text: str) -> list[tuple[int, int, str]]:

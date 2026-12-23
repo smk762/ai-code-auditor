@@ -13,7 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 from auditor import secret_screen
-from auditor.agent_pack import read_code_snippet
 
 HEAD, FOOT = ("-----" + word + " RSA PRIVATE KEY-----" for word in ("BEGIN", "END"))
 KEY = "\n".join([HEAD, *(f"EXAMPLEfakeKEYbody{n:03}" * 3 for n in range(200)), FOOT])
@@ -87,21 +86,11 @@ def test_the_texts_an_issue_prompt_cuts(repo: Path) -> None:
     prompt = issues_audit.build(issue, said, [], dev).prompt
     assert "fakeKEY" not in prompt and "word word" in prompt
     code = dev.code([], ["needle", "needle_two"])
+    (repo / "odd.txt").write_text("moved\n" * 5 + "needle here\n")
+    for args in (["commit", "-qam", "y"], ["update-ref", "refs/remotes/origin/dev", "HEAD"]):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True)
+    assert dev.code([], ["needle", "needle_two"]) == code  # one run reads one commit
     assert "odd.txt:2:needle here\n" in code and "blob.bin: a binary file" in code  # git's own line number
-
-
-@pytest.mark.parametrize("line", [4, 100, 203])
-def test_a_packs_snippet_holds_no_part_of_a_key(repo: Path, line: int) -> None:
-    shown = read_code_snippet(repo, "conf.py", line)
-    assert "fakeKEY" not in shown and f"{line:>5}| " in shown
-
-
-def test_a_packs_snippet_that_holds_a_whole_key_is_quoted_as_it_is(repo: Path) -> None:
-    """The pack reports that key itself, and code agents copy is not rewritten (``secret_screen``, task 3)."""
-    small = f'a = 1\nKEY = """{HEAD}\n{"EXAMPLEfakeKEYbody" * 3}\n{FOOT}"""\nb = 2\n'
-    (repo / "conf.py").write_text(small)
-    shown = read_code_snippet(repo, "conf.py", 3)
-    assert [ln.partition("| ")[2] for ln in shown.splitlines()] == small.splitlines()
 
 
 def _b64(text: str) -> str:
