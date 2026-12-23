@@ -1,7 +1,8 @@
 "use client";
+import { type Column, DataTable } from "@/components/DataTable";
 import { StackBar } from "@/components/StackBar";
-import { Card, Empty, Grid, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
-import { useApi } from "@/lib/api";
+import { Card, Empty, Grid, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { type Json, useApi } from "@/lib/api";
 import { plural, words } from "@/lib/format";
 import { neutral, series, type Token } from "@/lib/palette";
 import "../architecture.css";
@@ -9,6 +10,14 @@ import "../architecture.css";
 // A status keeps its colour whichever statuses a report has; one this list doesn't know is grey.
 const KNOWN = ["pending", "approved", "rejected", "dismissed"];
 const tokenOf = (status: string): Token => (KNOWN.includes(status) ? series(KNOWN.indexOf(status)) : neutral());
+type Pattern = NonNullable<Json<"/audit/architecture/patterns.json">["patterns"]>[number];
+const PATTERN: Column<Pattern>[] = [
+  { key: "name", label: "Pattern", term: "pattern_proposal", render: (p) => <span className="mono">{p.name}</span> },
+  { key: "status", label: "Status", info: "The proposal's status, as the pattern report gives it.", render: (p) => p.status },
+  { key: "domain", label: "Domain", info: "The area the run filed the pattern under.", render: (p) => p.domain },
+  { key: "recommendation", label: "Recommendation", info: "What the run suggests every repo does.", render: (p) => p.recommendation },
+  { key: "risk", label: "Risk", info: "The run's note on the risk of standardising it.", className: "arch-ev", render: (p) => p.risk },
+];
 
 export function PatternsPage() {
   const { data, error } = useApi("/audit/architecture/patterns.json");
@@ -27,22 +36,7 @@ export function PatternsPage() {
           {data && <StaleNote error={error} />}
           {!data ? <Waiting error={error} /> : !rows ? <Empty>No pattern report yet: it is written by the ecosystem run.</Empty>
             : !rows.length ? <Empty>No proposals.</Empty> : (
-              <div className="table-wrap"><table>
-                <thead><tr>
-                  <Th term="pattern_proposal">Pattern</Th>
-                  <Th info="The proposal's status, as the pattern report gives it.">Status</Th>
-                  <Th info="The area the run filed the pattern under.">Domain</Th>
-                  <Th info="What the run suggests every repo does.">Recommendation</Th>
-                  <Th info="The run's note on the risk of standardising it.">Risk</Th>
-                </tr></thead>
-                <tbody>
-                  {rows.map((p, i) => (
-                    <tr key={`${p.name}:${i}`}>
-                      <td className="mono">{p.name}</td><td>{p.status}</td><td>{p.domain}</td><td>{p.recommendation}</td><td className="arch-ev">{p.risk}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <DataTable label="Proposals" columns={PATTERN} rows={rows} />
             )}
         </Card>
       </Grid>

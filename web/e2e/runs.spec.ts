@@ -17,7 +17,7 @@ test("a filter goes in the address and survives a reload", async ({ page, api })
 test("a row opens beside the list, steps with the keys, and Back closes it", async ({ page }) => {
   await page.goto("/ui/runs?status=failed");
   await rows(page).first().getByRole("link").click();
-  const panel = page.getByRole("region", { name: "Run" });
+  const panel = page.getByRole("region", { name: "Run", exact: true });
   await expect(panel).toContainText("1 of 8");
   await expect(page).toHaveURL(/status=failed&open=/);
   await page.keyboard.press("j");
@@ -29,10 +29,29 @@ test("a row opens beside the list, steps with the keys, and Back closes it", asy
   await expect(page).toHaveURL(/\?status=failed$/);
 });
 
+test("the panel steps through the rows as the table has them sorted, and the sort stays when the rows are read again", async ({ page }) => {
+  await page.goto("/ui/runs?status=failed");
+  const started = page.locator("thead th").filter({ has: page.getByRole("button", { name: "Started", exact: true }) });
+  const first = await rows(page).first().getByRole("link").getAttribute("data-row");
+  await started.getByRole("button", { name: "Started", exact: true }).click(); // words: A to Z, so the oldest run first
+  await expect(started).toHaveAttribute("aria-sort", "ascending");
+  await expect(rows(page).last().getByRole("link")).toHaveAttribute("data-row", first ?? "");
+  await rows(page).first().getByRole("link").click();
+  const panel = page.getByRole("region", { name: "Run", exact: true });
+  await expect(panel).toContainText("1 of 8");
+  await page.keyboard.press("j");
+  await expect(panel).toContainText("2 of 8");
+  await expect(rows(page).nth(1)).toHaveAttribute("data-open", "true"); // the row under it on screen, not the next one read
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Status").selectOption(""); // another read: the table leaves the page and comes back
+  await expect(rows(page)).toHaveCount(60);
+  await expect(started).toHaveAttribute("aria-sort", "ascending");
+});
+
 test("keys pressed faster than the page draws each count", async ({ page }) => {
   await page.goto("/ui/runs?status=failed");
   await rows(page).first().getByRole("link").click();
-  const panel = page.getByRole("region", { name: "Run" });
+  const panel = page.getByRole("region", { name: "Run", exact: true });
   await expect(panel).toContainText("1 of 8");
   await page.evaluate(() => {
     for (const key of ["j", "j", "j", "k"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -49,9 +68,9 @@ test("Escape closes the panel and returns the keyboard to its row", async ({ pag
   await page.goto("/ui/runs");
   const link = rows(page).nth(2).getByRole("link");
   await link.click();
-  await expect(page.getByRole("region", { name: "Run" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("region", { name: "Run" })).toBeHidden();
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toBeHidden();
   await expect(link).toBeFocused();
 });
 
@@ -86,7 +105,7 @@ test("the way back keeps the filters last chosen, when two of them show the same
 test("a click anywhere in a row opens it", async ({ page }) => {
   await page.goto("/ui/runs");
   await rows(page).nth(1).locator("td").first().click();
-  await expect(page.getByRole("region", { name: "Run" })).toContainText("2 of 60");
+  await expect(page.getByRole("region", { name: "Run", exact: true })).toContainText("2 of 60");
 });
 
 test("a failed read says so", async ({ page, api }) => {
@@ -128,7 +147,7 @@ test("the list's headings explain their words", async ({ page }) => {
   await page.getByRole("columnheader", { name: /^Pipeline/ }).getByRole("button", { name: "About pipeline" }).click();
   await expect(page.getByRole("tooltip").filter({ hasText: /^The kind of audit a run is/ })).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByRole("columnheader", { name: /^Findings/ }).getByRole("button").focus();
+  await page.getByRole("columnheader", { name: /^Findings/ }).getByRole("button", { name: "About findings" }).focus();
   await expect(page.getByRole("tooltip").filter({ hasText: /^Findings saved in the database under this run/ })).toBeVisible();
 });
 

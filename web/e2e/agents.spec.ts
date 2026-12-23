@@ -36,7 +36,7 @@ test("a new token is shown once: never stored, logged or put in the address, and
   await expect(line(page)).toHaveAttribute("autocomplete", "off");
   await expect(page.getByRole("region", { name: "New token" })).toContainText("/etc/example/suite.env on anvil");
   expect(await kept(page)).not.toContain(NEW);
-  await page.getByRole("region", { name: "New token" }).getByRole("button", { name: "Close" }).click();
+  await page.getByRole("region", { name: "New token" }).getByRole("button", { name: "Close", exact: true }).click();
   await expect(line(page)).toHaveCount(0);
   expect(await page.content()).not.toContain(NEW);
   expect(await kept(page)).not.toContain(NEW);
