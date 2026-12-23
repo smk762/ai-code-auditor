@@ -74,7 +74,18 @@ const COLUMNS: Column<Row>[] = [
 <DataTable columns={COLUMNS} rows={rows} keyOf={(r) => r.repo} empty="no repo spent" />
 ```
 
-A hand-written `<table>` (rows that open, sortable headings) keeps working: use `<Th>` for a heading that needs a tip.
+Every `DataTable` sorts and filters without being asked:
+
+- **A click on a heading sorts by it**: figures largest first, words A to Z, then the other way, then back to the order
+  the rows came in. It sorts by `value`. Give a column `sort: (row) => …` where the order isn't the value's (a rank by
+  what it allows, a bar by its share), and `sort: false` where there is nothing to order (a row's buttons). `start`
+  is the sort a table opens with.
+- **A filter box** appears from eight rows and keeps the rows holding every word typed, in any column's `value`.
+  `filter={false}` where the page has a search of its own, or the table is one page of a longer list.
+- **Rows that open** pass `row={(r) => rowProps(panel, r.id)}` and `tableClass="rows"`.
+
+A table `DataTable` can't draw (two heading rows, a cell across rows) stays hand-written and takes the same behaviour
+from `useTable(columns, rows)`: it gives the rows to draw, each heading's `sort` for `<Th>`, and the filter box.
 
 ### The table behind a link: `ViewData`, with CSV and JSON
 

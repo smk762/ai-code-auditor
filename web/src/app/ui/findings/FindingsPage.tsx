@@ -1,13 +1,14 @@
 "use client";
 import "./findings.css";
 import { AppLink } from "@/components/AppLink";
+import { type Column, DataTable } from "@/components/DataTable";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
 import { SearchBox } from "@/components/SearchBox";
-import { Empty, FoldCard, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { Empty, FoldCard, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
-import { ago, int, plural, SEVERITIES, words } from "@/lib/format";
+import { ago, int, plural, SEVERITIES, severityLevel, words } from "@/lib/format";
 import { useKept } from "@/lib/kept";
 import { findingUrl, packUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -31,6 +32,31 @@ const batches = (matrix: List["pack_matrix"]) => Object.entries(matrix ?? {}).fl
 function oneBatch(pairs: ReturnType<typeof batches>) {
   return pairs.find((x) => x.repo === "ai-code-auditor" && x.severity === "HIGH") ?? pairs[Math.floor(Math.random() * pairs.length)];
 }
+
+type Finding = List["findings"][number];
+type Handing = { state: ReturnType<typeof useHandoff>["state"]; handOff: ReturnType<typeof useHandoff>["handOff"] };
+/** A severity's level, critical highest: what its column sorts by. */
+/** The list's columns. `marked` is whether a finding new in this run says so: not in a list of only the new ones. */
+const findingColumns = (panel: ListPanel, marked: boolean, { state: handoff, handOff }: Handing): Column<Finding>[] => [
+  { key: "severity", label: "Severity", term: "severity", sort: (x) => severityLevel(x.severity), render: (x) => <Severity value={x.severity} /> },
+  { key: "title", label: "Finding", value: (x) => `${x.title} ${x.repo}`,
+    render: (x) => <><RowLink panel={panel} id={String(x.id)}>{x.title}</RowLink>{x.is_new && marked && <span className="new">new</span>}<div className="muted">{x.repo}</div></> },
+  { key: "path", label: "Location", className: "wide path", value: (x) => `${x.path}${x.line ? `:${x.line}` : ""}`,
+    render: (x) => <span className="mono" title={x.file_path}>{x.path}{x.line ? `:${x.line}` : ""}</span> },
+  { key: "type", label: "Type", className: "wide", term: "finding_type", value: (x) => words(x.type) },
+  { key: "source", label: "Source", className: "wide", term: "source" },
+  { key: "pack", label: "Pack", className: "pack", term: "pack", value: (x) => x.pack?.status ?? null, render: (x) => (
+    <>
+      {x.pack ? <a href={packUrl(x.pack.id)} title={`${x.pack.id} (${x.pack.kind})`}><PackStatus value={x.pack.status} /></a> : <span className="muted">none</span>}
+      {x.pack?.status === "open" && (
+        <button type="button" className="secondary" disabled={handoff.busy} aria-label={`Copy an agent instruction for ${x.title}`}
+          onClick={() => void handOff([x.pack?.id ?? ""])}>
+          {handoff.copied && handoff.got?.ids.length === 1 && handoff.got.ids[0] === x.pack.id ? "copied" : "copy"}
+        </button>
+      )}
+    </>
+  ) },
+];
 
 function RunLine({ data }: { data: List }) {
   const { run, previous } = data;
@@ -121,29 +147,9 @@ export function FindingsPage() {
         <HandoffBox state={handoff} close={closeHandoff} />
 
         {!data.findings.length ? <Empty>No findings match these filters.</Empty> : (
-          <div className="table-wrap" aria-busy={answer.loading}>
-            <table className="rows">
-              <thead><tr><Th term="severity">Severity</Th><Th>Finding</Th><Th className="wide">Location</Th><Th className="wide" term="finding_type">Type</Th><Th className="wide" term="source">Source</Th><Th term="pack">Pack</Th></tr></thead>
-              <tbody>
-                {data.findings.map((x) => (
-                  <tr key={x.id} {...rowProps(panel, String(x.id))}>
-                    <td><Severity value={x.severity} /></td>
-                    <td><RowLink panel={panel} id={String(x.id)}>{x.title}</RowLink>{x.is_new && change === "all" && <span className="new">new</span>}<div className="muted">{x.repo}</div></td>
-                    <td className="wide mono path" title={x.file_path}>{x.path}{x.line ? `:${x.line}` : ""}</td>
-                    <td className="wide">{words(x.type)}</td><td className="wide">{x.source}</td>
-                    <td className="pack">
-                      {x.pack ? <a href={packUrl(x.pack.id)} title={`${x.pack.id} (${x.pack.kind})`}><PackStatus value={x.pack.status} /></a> : <span className="muted">none</span>}
-                      {x.pack?.status === "open" && (
-                        <button type="button" className="secondary" disabled={handoff.busy} aria-label={`Copy an agent instruction for ${x.title}`}
-                          onClick={() => void handOff([x.pack?.id ?? ""])}>
-                          {handoff.copied && handoff.got?.ids.length === 1 && handoff.got.ids[0] === x.pack.id ? "copied" : "copy"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div aria-busy={answer.loading}>
+            <DataTable tableClass="rows" label="Findings" filter={false} columns={findingColumns(panel, change === "all", { state: handoff, handOff })} rows={data.findings}
+              keyOf={(x) => String(x.id)} row={(x) => rowProps(panel, String(x.id))} />
           </div>
         )}
         <Pager offset={offset} limit={LIMIT} total={data.filtered_total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />
