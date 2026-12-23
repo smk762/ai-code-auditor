@@ -3,13 +3,13 @@ import { type FormEvent, useRef, useState } from "react";
 import { ExtLink } from "@/components/AppLink";
 import { Pager } from "@/components/Pager";
 import { ChartRows } from "@/components/ChartCard";
-import { DataTable } from "@/components/DataTable";
+import { DataTable, useTable } from "@/components/DataTable";
 import { type Part, StackBar } from "@/components/StackBar";
-import { Card, InfoTip, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Card, InfoTip, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { stackedBars } from "@/lib/charts";
 import { neutral, series, status } from "@/lib/palette";
-import type { Column } from "@/lib/table";
+import { cellText, type Column, valueOf } from "@/lib/table";
 import { agentTokens } from "../agents/agent";
 import "./prs.css";
 import { type Week, weeks } from "./weeks";
@@ -94,6 +94,9 @@ function PerWeek({ prs, partial }: { prs: Pr[]; partial: string }) {
 }
 
 function AgentPrList({ of: prs, offset, go }: { of: Activity["agent_prs"]; offset: number; go: (o: number) => void }) {
+  // The page holds the whole list and shows ten of it: sorted and filtered across all of it, then cut into pages.
+  const { shown, head, tools, none } = useTable(PR, prs?.prs ?? [], { label: "Agent PRs" });
+  const rows = shown.slice(offset, offset + LIMIT);
   if (!prs) return <Card title="Agent PRs"><p className="muted" id="prs">No PR list cached yet: run <Code>ai-audit trust --github</Code>.</p></Card>;
   const a = prs.attribution;
   const partial = prs.merged > prs.prs.length ? `Only the newest ${int(prs.prs.length)} of ${int(prs.merged)} merged PRs are listed, so older weeks are missing or short.` : "";
@@ -110,8 +113,19 @@ function AgentPrList({ of: prs, offset, go }: { of: Activity["agent_prs"]; offse
           {" · "}before the record<InfoTip term="before_record" /></p>
       </div>
       <PerWeek prs={prs.prs} partial={partial} />
-      <DataTable id="prs" columns={PR} rows={prs.prs.slice(offset, offset + LIMIT)} keyOf={(p) => `${p.repo}#${p.number}`} empty="No agent PRs found." />
-      <Pager offset={offset} limit={LIMIT} total={prs.prs.length} go={go} />
+      {tools}
+      <div className="table-wrap" id="prs">
+        <table>
+          <thead><tr>{PR.map((c) => <Th key={c.key} term={c.term} info={c.info} sort={head(c)}>{c.label}</Th>)}</tr></thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={`${p.repo}#${p.number}`}>{PR.map((c) => <td key={c.key} className={c.wide ? "longtext" : undefined}>{c.render ? c.render(p) : cellText(valueOf(c, p))}</td>)}</tr>
+            ))}
+            {!rows.length && <tr><td colSpan={PR.length} className="muted">{none ?? "No agent PRs found."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <Pager offset={offset} limit={LIMIT} total={shown.length} go={go} />
       <div className="chart-foot"><p>{partial}</p><ViewData id="prs" title="Agent PRs" columns={PR} rows={prs.prs} keyOf={(p) => `${p.repo}#${p.number}`} note={partial || "Every merged agent PR the report lists, newest first"} label="View all as data" /></div>
     </Card>
   );
