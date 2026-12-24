@@ -200,7 +200,17 @@ def test_a_free_openrouter_variant_is_refused_outside_model_taste(
     _index(out, [_e("p1", severity="LOW", title=PLAIN, file_path="pkg/m.py")])
     [pick], _ = pack_loop.select(out)
     assert pack_loop.arm_hold_code(free, pick, runtime=False)[0] == "opt_in"
-    assert ":free" in pr_scanner._outside_refusal("r", free)
+    url = "https://github.com/o/r/pull/9"
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        url: {"pack_id": "p1", "repo": "r", "checkout": str(checkout), "branch": "fix/p1", "model": free,
+              "fixes": 0, "state": "", "needs_human": False}}))
+    scan_rep = pr_scanner.scan(out, pr_scanner.Bot("red_ci_bot", "red"), binary="claude", day_usd=10, per_session_usd=3,
+                               view=lambda _u: {"state": "OPEN", "headRefName": "fix/p1",
+                                                "statusCheckRollup": [{"name": "ci", "status": "COMPLETED",
+                                                                       "conclusion": "FAILURE"}]},
+                               now=datetime(2026, 12, 20, 12, tzinfo=UTC))
+    assert ":free" in scan_rep.left[url] and not scan_rep.todo
     with pytest.raises(ValueError, match=":free"):
         pack_loop.run(out, api=Api(), binary="claude", limit=1, budget_usd=1, per_pack_usd=1, model=free)
     with pytest.raises(SystemExit, match=":free"):
