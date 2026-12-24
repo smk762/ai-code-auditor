@@ -155,6 +155,23 @@ def facts(repo: str, pr: int) -> Facts:
 # ── the audit ────────────────────────────────────────────────────────────────
 
 
+def _start(git_dir: Path, base_sha: str, head: str, parent_head: str) -> str:
+    """The commit or tree the PR's own lines are diffed from, or ``""`` when its branch shares no history.
+
+    A stacked PR starts at its parent's head. When it merged dev after that, the start is the parent with that dev
+    merged in, so dev's new lines aren't read as the PR's; the parent's head alone when the two don't merge cleanly."""
+    from auditor.validate_base import _git
+
+    dev = _git("merge-base", base_sha, head, git_dir=git_dir).stdout.strip()
+    if not parent_head or dev == head:  # dev already holds the head: the PR merged, stacked or not
+        return dev
+    start = _git("merge-base", parent_head, head, git_dir=git_dir).stdout.strip()
+    if not start or not dev or _git("merge-base", "--is-ancestor", dev, start, git_dir=git_dir).returncode == 0:
+        return start
+    merged = _git("merge-tree", "--write-tree", start, dev, git_dir=git_dir)
+    return merged.stdout.split("\n", 1)[0].strip() if merged.returncode == 0 else start
+
+
 def audit(output_dir: str | Path, repo: str, pr: int, *, parent_head: str = "", dry_run: bool = False) -> dict[str, Any]:
     """Audit the PR's added lines at its head. ``{head, units, findings}``, or with *dry_run* ``{head, units, cached,
     usd}`` and no model call. RuntimeError when it can't be read as an audit: never a clean result."""
@@ -162,7 +179,7 @@ def audit(output_dir: str | Path, repo: str, pr: int, *, parent_head: str = "", 
     from auditor.diff_auditor import blind_reason, get_diff_between_refs, run_diff_audit
     from auditor.merge_hook import model_unhealthy
     from auditor.repo_resolver import resolve_repo_path
-    from auditor.validate_base import BaseRef, _git, export_tree, fetch_pull, resolve_base
+    from auditor.validate_base import BaseRef, export_tree, fetch_pull, resolve_base
 
     repo_cfg = next((r for r in load_ecosystem_config().repos if r.name == repo), None)
     if repo_cfg is None:
@@ -171,9 +188,11 @@ def audit(output_dir: str | Path, repo: str, pr: int, *, parent_head: str = "", 
     base = resolve_base(mirror, branch=opened_prs.BASE, output_dir=output_dir)
     head = fetch_pull(base, mirror, pr, output_dir)
     assert base.git_dir is not None  # fetch_pull refuses a base without one
-    start = _git("merge-base", parent_head or base.sha, head, git_dir=base.git_dir).stdout.strip()
+    start = _start(base.git_dir, base.sha, head, parent_head)
     if not start:
         raise RuntimeError(f"the PR's branch shares no history with {parent_head[:12] or base.ref}")
+    if start == head:  # an empty diff would read as a clean audit
+        raise RuntimeError(f"the PR's head is already in {base.ref}: it merged before the audit ran")
     diff_text = get_diff_between_refs(base.git_dir, start, head, relative=base.prefix.rstrip("/"))
     if not diff_text.strip():
         return {"head": head, "units": 0, **({"cached": 0, "usd": 0.0} if dry_run else {"findings": []})}

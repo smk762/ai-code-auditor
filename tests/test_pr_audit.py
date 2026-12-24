@@ -170,6 +170,40 @@ def test_only_units_with_an_added_line_are_reviewed_in_the_trials_lane(forge, mo
     assert _git(forge.mirror, "for-each-ref") == before  # the mirror is never written
 
 
+def test_a_pr_that_merged_before_its_audit_is_never_a_clean_one(forge, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diff_auditor.LLMClient, "analyze_code", _never)
+    _git(forge.origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "feature")
+    with pytest.raises(RuntimeError, match="merged before the audit ran"):
+        pr_audit.audit(forge.out, "lantern", 7)
+    with pytest.raises(RuntimeError, match="merged before the audit ran"):  # stacked on another PR
+        pr_audit.audit(forge.out, "lantern", 7, parent_head=_git(forge.origin, "rev-parse", "feature~1"))
+
+
+def test_a_stacked_pr_that_merged_dev_is_audited_for_its_own_lines_only(forge, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: set[str] = set()
+    monkeypatch.setattr(diff_auditor.LLMClient, "analyze_code",
+                        lambda self, unit, repo_path="": seen.add(Path(unit.file_path).name) or [])
+    _git(forge.origin, "checkout", "-q", "feature")
+    (forge.origin / "child.py").write_text("def child():\n    return 3\n")
+    _git(forge.origin, "add", ".")
+    _git(forge.origin, "commit", "-qm", "child")
+    _git(forge.origin, "checkout", "-q", "dev")
+    _dev_moves_into_the_pr(forge.origin)
+    pr_audit.audit(forge.out, "lantern", 7, parent_head=forge.head)
+    assert seen == {"child.py"}
+
+
+def _dev_moves_into_the_pr(origin: Path) -> None:
+    """dev gains a file, and PR 7's branch merges it."""
+    (origin / "other.py").write_text("def other():\n    return 4\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "dev moves")
+    _git(origin, "checkout", "-q", "feature")
+    _git(origin, "merge", "-q", "-m", "merge dev", "dev")
+    _git(origin, "update-ref", "refs/pull/7/head", "HEAD")
+    _git(origin, "checkout", "-q", "dev")
+
+
 def test_a_dry_run_prices_the_pr_and_calls_no_model(forge, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(diff_auditor.LLMClient, "analyze_code", _never)
     monkeypatch.setattr(diff_auditor.LLMClient, "generate", _never)
