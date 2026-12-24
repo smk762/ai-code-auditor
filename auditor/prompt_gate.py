@@ -273,16 +273,18 @@ KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts."""
+    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts. Refused in an agent session."""
     ap = argparse.ArgumentParser(prog="ai-audit prompt-gate", description=main.__doc__)
     ap.add_argument("eval_dir", help="reports/model_eval/<run> written by model_eval.py --compare")
     ap.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
                     help="accept losing this issue, with why (at least 20 characters); repeatable")
     args = ap.parse_args(argv)
-    if args.waive:  # accepting a loss is a reviewer's, however the gate is run (cli.PERSON_ONLY)
-        from auditor import agent_tokens
+    from auditor import agent_tokens
 
-        agent_tokens.refuse_agent_session("prompt-gate --waive")
+    # Deciding again reads the gate file and the outcomes beside it, and nothing here can tell a line a session wrote
+    # into either from the run's own: an agent session gets no verdict from them, with a waiver or without, however
+    # the gate is run. Accepting a loss is a reviewer's besides (cli.PERSON_ONLY).
+    agent_tokens.refuse_agent_session("prompt-gate --waive" if args.waive else "prompt-gate")
     d = Path(args.eval_dir)
     try:
         prev = json.loads((d / GATE_NAME).read_text(encoding="utf-8"))
@@ -291,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         issues, fps = read_outcomes(d)
         retention = read_retention(d)
         waivers = dict(prev.get("waivers") or {})
+        kept = sorted(waivers)  # nothing here can tell who wrote these: every run says which it applied (below)
         for w in args.waive:
             key, sep, why = w.partition("=")
             if not sep:
@@ -302,8 +305,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"prompt-gate: {exc}", file=sys.stderr)
         return 2
     write(d, issues, fps, result, extra={k: prev[k] for k in KEPT if k in prev})
-    print(json.dumps({k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
-                                              "medium_recall", "blocking") if k in result}, indent=1))
+    for key in kept:
+        print(f"prompt-gate: applied a waiver kept in {d / GATE_NAME}, not given on this run: {key}: {waivers[key]}",
+              file=sys.stderr)
+    print(json.dumps({**{k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
+                                                 "medium_recall", "blocking") if k in result},
+                      "waivers": waivers, "waivers_from_gate_file": kept}, indent=1))
     return 0 if result["status"] == "pass" else 1
 
 

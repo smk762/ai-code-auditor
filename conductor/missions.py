@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import secret_screen
 from auditor.untrusted import NOTE as UNTRUSTED_NOTE
 from auditor.untrusted import block
 
@@ -188,7 +189,6 @@ def scanner_excerpts(repo_path: Path, scanner_findings: list[Any], *, context: i
     """The repo's lines around each hit, one numbered excerpt per file (overlapping windows merged, a short file
     whole), each in an untrusted-repo-data block. Hits without a readable file or line, and secret-scanner hits,
     get none."""
-
     windows: dict[Path, list[tuple[int, int]]] = {}
     names: dict[Path, str] = {}
     for f in scanner_findings:
@@ -204,9 +204,11 @@ def scanner_excerpts(repo_path: Path, scanner_findings: list[Any], *, context: i
     used = 0
     for path, spans in windows.items():
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        # screened whole, before the windows are cut: a window can hold part of a key whose header is above it
+        lines = secret_screen.screen_text(text, cache=False).text.splitlines()
         if len(lines) <= _WHOLE_FILE_LINES:
             spans = [(1, len(lines))]
         merged: list[list[int]] = []

@@ -227,6 +227,28 @@ def test_a_give_up_is_a_decision_not_a_miss(tmp_path):
     assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
 
 
+def test_a_give_up_whose_box_was_kept_is_still_a_decision(tmp_path):
+    """A boxed session that calls the finding wrong opens no PR, so its box is kept and the loop notes where in
+    ``error``. Three of those in a row are three verdicts: they must not end the provider's night."""
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="wontfix")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 6 and rep.stopped == "no packs left to try"
+
+
+def test_a_session_that_failed_and_had_its_box_kept_is_a_miss(tmp_path):
+    def work(pick, **_kw):
+        o = pack_loop.Outcome(pick=pick, started_at=NOW.isoformat(), cost_usd=0.4, status_after="open")
+        o.result_line = "RESULT: gave_up"
+        o.error = f"the session was interrupted; agent box kept at /boxes/{pick.id} (no PR; don't run git in it)"
+        return o
+    rep = _run(tmp_path, 6, worker=work)
+    assert len(rep.outcomes) == 3 and "in a row" in rep.stopped
+
+
 def test_ids_pick_a_sample(tmp_path):
     out = tmp_path / "out"
     _index(out, [_e("a", severity="LOW"), _e("b"), _e("c", severity="HIGH")])
@@ -574,6 +596,14 @@ def test_ci_state():
     assert s({"state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": []}) == "conflict"
     assert s({"state": "OPEN", "statusCheckRollup": [{"context": "gg", "state": "ERROR"}]}) == "red"
     assert s({"state": "MERGED"}) == "merged"
+
+
+@pytest.mark.parametrize("rollup", [{}, {"statusCheckRollup": None}, {"statusCheckRollup": []},
+                                    {"statusCheckRollup": ["not a check"]}])
+def test_a_pr_that_shows_no_check_is_pending_never_green(rollup):
+    assert pack_loop.ci_state({"state": "OPEN", **rollup}) == "pending"
+    assert pack_loop.ci_state({"state": "OPEN", "mergeable": "CONFLICTING", **rollup}) == "conflict"
+    assert pack_loop.ci_state({"state": "CLOSED", **rollup}) == "closed"
 
 
 def _follow(out: Path, urls: dict[str, dict]) -> None:
@@ -1392,6 +1422,43 @@ def test_a_failed_worktree_add_leaves_no_branch_to_block_the_next_attempt(tmp_pa
     blocker.rmdir()
     wt, branch = pack_loop.make_worktree(co, "pack-r-x")  # the retry isn't blocked by a leftover branch
     assert wt == blocker and branch == "fix/pack-loop-r-x" and (wt / ".git").exists()
+
+
+@pytest.mark.parametrize("left", ["worktree", "branch"])
+def test_a_pack_whose_earlier_work_is_in_the_way_is_skipped_not_failed(tmp_path, monkeypatch, left):
+    """A host crash left staged work in a pack's worktree: every later deal of that pack failed on `worktree add`."""
+    import subprocess
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True).stdout
+
+    co = _checkout(tmp_path)["r"]
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(co, "init", "-q", "-b", "dev")
+    git(co, "remote", "add", "origin", str(origin))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    wt, branch = pack_loop.make_worktree(co, "p0")
+    (wt / "fix.py").write_text("x = 1\n")
+    git(wt, "add", "fix.py")
+    if left == "branch":
+        git(wt, "commit", "-q", "-m", "work")
+        git(co, "worktree", "remove", str(wt))
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p1"]
+    assert [o.pick.id for o in rep.preflight] == ["p0"] and rep.preflight[0].preflight.startswith("worktree_left:")
+    assert "worktree_left" in pack_loop.render(rep) and not pack_feedback.for_pack(tmp_path / "out", "p0")
+    assert git(co, "rev-parse", "--verify", branch) and wt.exists() == (left == "worktree")  # the work is untouched
+
+    # a boxed session works in a clone of its own, so what is left here doesn't stop it
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: True)
+    monkeypatch.setattr(pack_loop.agent_box, "sweep", lambda *_a, **_k: [])
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p0", "p1"] and not rep.preflight
 
 
 def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_path):

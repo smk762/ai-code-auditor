@@ -185,6 +185,24 @@ def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: 
     assert not (tree / "pkg" / "big.py").exists()
 
 
+def test_a_write_holds_no_placeholder_the_file_does_not_hold_already(tree: Path) -> None:
+    """Which placeholders, not how many: one swapped for another is a credential the session was never shown."""
+    doc = 'KEY = "<secret:aws-key>"  # how the screen shows a key\nURL = "db://app@host/app"\n'
+    (tree / "pkg" / "doc.py").write_text(doc)
+    wt = fix_loop.Worktree(tree)
+    for content in (doc.replace("<secret:aws-key>", "<secret:url-password>"),
+                    'KEY = "k"\nURL = "db://app:<secret:url-password>@host/app"\n',
+                    doc + 'OTHER = "<secret:aws-key>"\n'):
+        with pytest.raises(ToolError, match="placeholder"):
+            wt.write_file("pkg/doc.py", content)
+    with pytest.raises(ToolError, match="placeholder"):
+        wt.replace_in_file("pkg/doc.py", "<secret:aws-key>", "<secret:private-key>")
+    assert (tree / "pkg" / "doc.py").read_text() == doc
+    wt.replace_in_file("pkg/doc.py", "app@host", "app@other")  # the ones it holds may stay, or go
+    wt.write_file("pkg/doc.py", 'URL = "db://app@other/app"\n')
+    assert (tree / "pkg" / "doc.py").read_text() == 'URL = "db://app@other/app"\n'
+
+
 def test_the_patch_of_a_crlf_file_applies_byte_for_byte(tree: Path) -> None:
     wt = fix_loop.Worktree(tree)
     wt.write_file("pkg/crlf.py", "a = 1\r\nb = 2\r\n")
@@ -693,6 +711,114 @@ def test_a_red_pr_is_fixed_committed_and_pushed_by_the_loop(tree: Path, tmp_path
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
     assert "validate" not in tools and {"done", "cant_fix"} <= tools
     assert f"You have {fix_loop.MAX_TURNS} turns" in provider.bodies[0]["body"]
+
+
+# ── tidied by the loop: ruff's fixes and formatting, with no shell for the model ─────────────
+
+CLEAN = "def pages(n, size):\n    return n // size\n"
+UNTIDY = "import os\ndef pages(n,size):\n    return -(-n//size)\n"   # an unused import, and not ruff's format
+TIDY = "def pages(n, size):\n    return -(-n // size)\n"
+
+
+def test_the_loop_tidies_a_changed_python_file_the_branch_kept_clean(tree: Path) -> None:
+    wt = fix_loop.Worktree(tree)
+    wt.write_file("pkg/m.py", UNTIDY)
+    wt.write_file("notes.txt", "x  =  1\n")
+    assert wt.tidy() == ["pkg/m.py"]
+    assert (tree / "pkg/m.py").read_text() == TIDY and (tree / "notes.txt").read_text() == "x  =  1\n"
+    assert "-(-n // size)" in wt.patch()  # the index too: the patch that is validated is the tidied one
+    assert wt.tidy() == []                # nothing left to do
+    assert not (tree / ".ruff_cache").exists()
+
+
+def test_a_file_the_branch_did_not_keep_clean_is_left_as_the_model_wrote_it(tree: Path) -> None:
+    """A repo that doesn't keep to ruff: tidying its file would rewrite lines the session never touched."""
+    (tree / "pkg/m.py").write_text("import os\ndef pages(n,size):\n    return n//size\n")
+    _git(tree, "commit", "-q", "-am", "an untidy base")
+    wt = fix_loop.Worktree(tree)
+    wt.write_file("pkg/m.py", UNTIDY)
+    assert wt.tidy() == [] and (tree / "pkg/m.py").read_text() == UNTIDY
+
+
+def test_a_new_file_is_tidied_only_beside_python_files_the_branch_keeps_clean(tree: Path) -> None:
+    (tree / "raw").mkdir()
+    (tree / "raw/old.py").write_text("x=1\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "an untidy directory")
+    wt = fix_loop.Worktree(tree)
+    for path in ("pkg/new.py", "raw/new.py", "alone/new.py"):
+        wt.write_file(path, UNTIDY)
+    # raw/ passes ruff's lint but isn't formatted, so its new file gets the lint fix alone; alone/ has no file to say
+    assert wt.tidy() == ["pkg/new.py", "raw/new.py"]
+    assert (tree / "pkg/new.py").read_text() == TIDY and (tree / "alone/new.py").read_text() == UNTIDY
+    assert (tree / "raw/new.py").read_text() == "def pages(n,size):\n    return -(-n//size)\n"
+
+
+def test_the_repos_own_ruff_config_decides_and_what_it_excludes_is_left(tree: Path) -> None:
+    (tree / "pyproject.toml").write_text('[tool.ruff]\nextend-exclude = ["pkg"]\n[tool.ruff.format]\n'
+                                         'quote-style = "single"\n')
+    (tree / "top.py").write_text("x = 'a'\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "ruff config")
+    wt = fix_loop.Worktree(tree)
+    wt.write_file("pkg/m.py", UNTIDY)
+    wt.write_file("top.py", "x   =   'b'\n")
+    assert wt.tidy() == ["top.py"] and (tree / "top.py").read_text() == "x = 'b'\n"
+
+
+def test_tidying_never_writes_what_the_sessions_tools_would_refuse_and_can_be_switched_off(tree: Path, tmp_path: Path,
+                                                                                         monkeypatch) -> None:
+    (tree / "config/held.py").write_text(CLEAN)
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "a harness file")
+    wt = fix_loop.Worktree(tree, harness_paths=("config/held.py",))
+    (tree / "config/held.py").write_text(UNTIDY)  # not by the session's tools, which refuse it
+    outside = tmp_path / "outside.py"
+    outside.write_text(UNTIDY)
+    (tree / "pkg/link.py").symlink_to(outside)
+    assert wt.tidy() == [] and outside.read_text() == UNTIDY and (tree / "config/held.py").read_text() == UNTIDY
+    wt.write_file("pkg/m.py", UNTIDY)
+    monkeypatch.setenv("AI_AUDIT_FIX_LOOP_TIDY", "0")
+    assert wt.tidy() == []
+    monkeypatch.delenv("AI_AUDIT_FIX_LOOP_TIDY")
+    assert wt.tidy() == ["pkg/m.py"]
+
+
+def test_a_packs_validated_patch_and_its_commit_are_the_tidied_fix(tree: Path, tmp_path: Path, keys,
+                                                                   outside_models_allowed) -> None:
+    api = Api(FAILED, RESOLVED)
+    provider = Provider([_call("write_file", path="pkg/m.py", content=UNTIDY)], VALIDATE, VALIDATE)
+    res, prs = _run(tree, provider, api, tmp_path)
+    assert res["result"].startswith("RESULT: resolved") and len(prs) == 1
+    assert api.validated
+    assert all("+    return -(-n // size)" in body["patch"] and "import os" not in body["patch"] for body in api.validated)
+    assert _git(tree, "show", "HEAD:pkg/m.py") == TIDY
+    # the model is told its view of the file is stale
+    assert "ruff, run by the loop, reformatted pkg/m.py" in provider.bodies[2]["body"]
+
+
+def test_red_ci_that_ruff_alone_fixes_is_pushed_without_a_model_call(tree: Path, tmp_path: Path, keys,
+                                                                     outside_models_allowed) -> None:
+    """A PR whose file fails the format check: the loop sets it right and pushes; no session is spent on it."""
+    _pr(tree, UNTIDY)
+
+    def never(*_a, **_kw):
+        raise AssertionError("a model was called")
+
+    res = _ci(tree, tmp_path, never, "red")
+    assert res["result"] == "RESULT: pushed ruff's fixes and formatting, no model call: pkg/m.py"
+    assert res["total_cost_usd"] == 0 and res["num_turns"] == 0 and not res["is_error"]
+    assert _git(tree, "show", "HEAD:pkg/m.py") == TIDY
+    assert _git(tree, "log", "-1", "--format=%s").strip() == "fix CI [p1]"
+    assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
+
+
+def test_a_ci_fix_session_tidies_the_prs_files_before_it_commits(tree: Path, tmp_path: Path, keys,
+                                                                 outside_models_allowed) -> None:
+    _pr(tree)  # tidy: the loop has nothing to push first, so the model gets its session
+    provider = Provider([_call("write_file", path="pkg/m.py", content=UNTIDY)], [_call("done", summary="Round up.")])
+    res = _ci(tree, tmp_path, provider, "red")
+    assert res["result"].startswith("RESULT: pushed Round up.") and _git(tree, "show", "HEAD:pkg/m.py") == TIDY
 
 
 def test_a_ci_fix_that_cant_be_made_says_so_and_changes_nothing(tree: Path, tmp_path: Path, keys,

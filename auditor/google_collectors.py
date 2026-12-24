@@ -381,6 +381,10 @@ def sync(sources: list[str] | None = None, *, force: bool = False, store: UsageS
         except Exception as exc:  # one source's failure is shown, and never stops the next
             status, detail = "error", _said(exc)
             logger.exception("provider usage: %s failed", source)
-        store.synced(source, status, detail, now=at)
+        try:
+            store.synced(source, status, detail, now=at)
+        except Exception as exc:  # the store's failure is this source's too, and never stops the next either
+            logger.exception("provider usage: %s's outcome (%s) couldn't be recorded", source, status)
+            status, detail = "error", f"its outcome ({status}) couldn't be recorded: {_said(exc)}"
         out[source] = {"status": status, "detail": detail}
     return out

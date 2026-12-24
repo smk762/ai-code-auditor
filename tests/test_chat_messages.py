@@ -80,6 +80,23 @@ def test_a_hunt_reads_a_file_and_reports_what_it_found(tmp_path: Path, model: st
     assert res.trace["cost_usd"] == pytest.approx(sum(r[7] for r in rows), abs=1e-5)
 
 
+def test_tool_arguments_already_parsed_do_not_abort_the_turn(tmp_path: Path) -> None:
+    """A chat backend may return function.arguments as a dict, or as a non-string that is not JSON text."""
+    parsed = {"id": "c1", "type": "function",
+              "function": {"name": "read_file", "arguments": {"path": "calc.py"}},
+              "extra_content": {"google": {"thought_signature": "sig"}}}
+    not_text = {"id": "c2", "type": "function", "function": {"name": "grep", "arguments": ["pattern", "adult"]}}
+    p = _Provider(_turn(calls=[parsed], finish="tool_calls"), _turn(calls=[not_text], finish="tool_calls"),
+                  _turn(ANSWER))
+    res = _run(tmp_path, p, "grok-4.7")
+    assert res.status == "COMPLETED" and [f["title"] for f in res.findings] == ["off by one"]
+    ran, refused = res.trace["calls"]
+    assert ran["tool"] == "read_file" and ran["args"] == {"path": "calc.py"} and not ran["error"]
+    assert refused["tool"] == "grep" and refused["error"]  # refused, not a TypeError out of the turn
+    assert p.requests[1]["messages"][2]["tool_calls"] == [parsed]  # as sent, dict arguments included
+    assert "return age >= 18" in p.requests[1]["messages"][3]["content"]
+
+
 def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
     p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
     p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
@@ -105,7 +122,7 @@ def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, se
     p = _Provider()
     res = _run(tmp_path, p)
     assert res.status == "FAILED" and "budget" in res.summary and p.requests == []
-    assert res.trace["out"] == "exhausted"
+    assert not res.trace.get("out") and "budget" in res.trace["over_limit"]  # ours, so no other model takes the task
 
 
 def test_a_turn_that_times_out_after_it_was_sent_is_charged_as_held(tmp_path: Path, monkeypatch) -> None:
@@ -168,3 +185,52 @@ def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(tmp_path: Path
                         lane="hunter_weekly")
     assert res.status == "FAILED" and res.trace["out"] == out
     assert summary in res.summary and (not summary or body not in res.summary)
+
+
+@pytest.mark.parametrize(("assistant_content", "expected"), [
+    ([{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
+     [{"role": "assistant", "content": "one\n\ntwo"}]),
+    ([], []),
+    ([{"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "calc.py"}}],
+     [{"role": "assistant", "content": None,
+       "tool_calls": [{"id": "c1", "type": "function",
+                       "function": {"name": "read_file", "arguments": '{"path": "calc.py"}'}}]}]),
+    ([{"type": "text", "text": "reading"},
+      {"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "calc.py"}}],
+     [{"role": "assistant", "content": "reading",
+       "tool_calls": [{"id": "c1", "type": "function",
+                       "function": {"name": "read_file", "arguments": '{"path": "calc.py"}'}}]}]),
+])
+def test_assistant_turn_without_chat_message_does_not_crash(
+        assistant_content: list[dict[str, Any]], expected: list[dict[str, Any]]) -> None:
+    p = _Provider(_turn("ok"))
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "check calc.py"},
+        {"role": "assistant", "content": assistant_content},
+    ]
+    ChatMessages("grok-4.7", post=p).create(
+        model="grok-4.7", max_tokens=100, system="sys", messages=messages,
+        tools=[], tool_choice={"type": "auto"},
+    )
+    assert p.requests[0]["messages"] == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "check calc.py"},
+        *expected,
+    ]
+
+
+@pytest.mark.parametrize("bad_content", [
+    123,
+    ["not a block"],
+    [{"type": "chat_message"}],
+    [{"type": "chat_message", "message": "not a dict"}],
+])
+def test_malformed_assistant_content_raises_value_error(bad_content: Any) -> None:
+    p = _Provider()
+    with pytest.raises(ValueError):
+        ChatMessages("grok-4.7", post=p).create(
+            model="grok-4.7", max_tokens=100, system="sys",
+            messages=[{"role": "assistant", "content": bad_content}],
+            tools=[], tool_choice={"type": "auto"},
+        )
+    assert p.requests == []

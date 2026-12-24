@@ -12,9 +12,11 @@ Each task is ``conductor.missions.bughunt_task`` run through ``conductor.hunter_
 - the weekly model and effort (``jobs.weekly_hunt`` in ``config/models.yaml``; ``AI_AUDIT_WEEKLY_HUNT_MODEL`` /
   ``_EFFORT`` go before it). With a mix, each task goes to one model: one that has had the fewest tasks so far
   (``job_models.deal_in_turn``, counted from this pass's own log), so every model hunts once before any hunts twice. A
-  repo that hasn't opted in to outside models goes to a Claude model. A model that is out (budget or credit spent, no
-  key, offline: ``auditor/model_outage.py``) before it answered a turn passes its task to another
-  (``job_models.delegate``), and the log and the packs say so. The turn is still counted as its own. A task that fails
+  repo that hasn't opted in to outside models goes to a Claude model. A model whose provider is out (credit
+  spent, no key, offline: ``auditor/model_outage.py``) before it answered a turn passes its task to another
+  (``job_models.delegate``), and the log and the packs say so. The turn is still counted as its own. A task that a budget
+  of ours stopped before its first turn waits (``deferred`` in the log): its repo goes to the same model when it is next
+  hunted (:func:`_waiting`), on the turn already counted. A task that fails
   any other way stays failed, and its repo keeps its place for the next week. Six tasks a week rank nothing for months;
 - a larger turn budget, because Opus ran out of turns on 4 of 7 trial tasks;
 - its own ledger lane, ``hunter_weekly``, so it can't eat the nightly loop's budget.
@@ -32,6 +34,7 @@ import json
 import logging
 import subprocess
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -109,14 +112,13 @@ def _index(output_dir: Path) -> list[dict[str, Any]]:
     return [e for e in items if isinstance(e, dict)]
 
 
-def _turns(output_dir: Path, mix: str) -> dict[str, int]:
-    """How many tasks each model of *mix* was dealt, from the pass's log. One that failed or was passed on counts: a
-    model that is down would otherwise fall behind and be dealt most of a later week."""
-    turns: dict[str, int] = {}
+def _deals(output_dir: Path, mix: str) -> list[dict[str, Any]]:
+    """Every task *mix* dealt so far, from the pass's log, oldest first."""
+    deals: list[dict[str, Any]] = []
     try:
         lines = read_text_lenient(output_dir / "conductor" / LOG).splitlines()
     except FileNotFoundError:
-        return turns
+        return deals
     for line in lines:
         try:
             run = json.loads(line)
@@ -124,9 +126,20 @@ def _turns(output_dir: Path, mix: str) -> dict[str, int]:
             continue
         if not isinstance(run, dict) or run.get("mix") != mix:
             continue
-        for d in run.get("deals") or []:
-            turns[d["first"]] = turns.get(d["first"], 0) + 1
-    return turns
+        deals += run.get("deals") or []
+    return deals
+
+
+def _turns(output_dir: Path, mix: str) -> dict[str, int]:
+    """How many tasks each model of *mix* was dealt. One that failed, waits or was passed on counts, once: a model that
+    is down would otherwise fall behind and be dealt most of a later week."""
+    return dict(Counter(d["first"] for d in _deals(output_dir, mix) if not d.get("again")))
+
+
+def _waiting(output_dir: Path, mix: str) -> dict[str, str]:
+    """{repo: the model its last task still waits for}, because a budget of ours stopped it."""
+    last = {d.get("repo"): d for d in _deals(output_dir, mix)}
+    return {repo: d["first"] for repo, d in last.items() if repo and d.get("deferred")}
 
 
 def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, repos: int = DEFAULT_REPOS,
@@ -164,11 +177,17 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     deals: list[dict[str, Any]] = []
     if runs.mix:
         blocks = {t.id: job_models.repo_block(t.repo) for t in tasks}
-        dealt = job_models.deal_in_turn(runs.mix, [(f"{run_id}:{t.id}", blocks[t.id]) for t in tasks],
+        waiting = _waiting(out, runs.mix.name)
+        model_of = {t.id: m for t in tasks
+                    if (m := waiting.get(t.repo)) and m in runs.models and not blocks[t.id](m)}
+        again = set(model_of)
+        fresh = [t for t in tasks if t.id not in again]
+        dealt = job_models.deal_in_turn(runs.mix, [(f"{run_id}:{t.id}", blocks[t.id]) for t in fresh],
                                         _turns(out, runs.mix.name))
-        model_of = {t.id: d.model for t, d in zip(tasks, dealt, strict=True)}
+        model_of |= {t.id: d.model for t, d in zip(fresh, dealt, strict=True)}
         deals = [{"task": t.id, "repo": t.repo, "first": model_of[t.id], "model": model_of[t.id], "reason": "",
-                  "opted_in": not any(blocks[t.id](m) for m in runs.models)} for t in tasks]
+                  "opted_in": not any(blocks[t.id](m) for m in runs.models), **({"again": True} if t.id in again else {})}
+                 for t in tasks]
     else:
         model_of = {t.id: runs.model for t in tasks}
     summary: dict[str, Any] = {"run_id": run_id, "model": runs.model.split("/", 1)[-1], "effort": runs.effort,
@@ -182,24 +201,44 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
         return summary
 
     is_out: dict[str, str] = {}  # the models found out during this pass, and why
+    over: set[str] = set()  # the models a budget of ours stopped: they take nothing on
+    waits: dict[str, str] = {}  # per task, the budget of ours it waits for
+    discarded: dict[str, float] = {}  # per task, what the runs cost whose result another model's run replaced
 
     def hunt(task: WorkerTask) -> WorkerResult:
         res, first = None, model_of[task.id]
         while True:
             model = model_of[task.id]
             if model not in is_out:
+                if res is not None:  # a model went out mid-run: its result is dropped, what it spent is not
+                    discarded[task.id] = discarded.get(task.id, 0.0) + float((res.trace or {}).get("cost_usd") or 0.0)
                 res = hunter_loop.run_tool_loop(task, model=model, effort=runs.effort, budget=budget, lane=LANE,
                                                 note=f"weekly:{run_id}:{task.id}")
-                if not runs.mix or not (why := (res.trace or {}).get("out")):
+                if runs.mix and (limit := (res.trace or {}).get("over_limit")):
+                    over.add(model)
+                    logger.warning("weekly hunt: %s is over a budget of ours: %s", model, limit)
+                    if model == first:
+                        waits[task.id] = limit
+                        res.summary = f"waits for {model}, over a budget of ours: {limit}"
+                        return res
+                elif not runs.mix or not (why := (res.trace or {}).get("out")):
                     return res
-                is_out[model] = why
-                logger.warning("weekly hunt: %s is %s: %s", model, why, res.summary)
+                else:
+                    is_out[model] = why
+                    logger.warning("weekly hunt: %s is %s: %s", model, why, res.summary)
             taker = job_models.delegate(runs.mix, f"{run_id}:{task.id}",
-                                        lambda m: m not in is_out and not blocks[task.id](m)) if runs.mix else None
+                                        lambda m: m not in is_out and m not in over and not blocks[task.id](m)) if runs.mix else None
             if taker is None:
                 model_of[task.id] = first
-                return res or WorkerResult(task_id=task.id, status="FAILED", summary=f"{model} is {is_out[model]}, and no "
-                                           "other model is left that may see this repo")
+                msg = f"{first} is {is_out[first]}, and no other model is left that may see this repo"
+                if res is None or res.status != "FAILED":
+                    return WorkerResult(
+                        task_id=task.id,
+                        status="FAILED",
+                        summary=f"{res.summary}; {msg}" if res and res.summary else msg,
+                        trace=res.trace if res is not None else None,
+                    )
+                return res
             model_of[task.id] = taker
 
     index = _index(out)
@@ -219,18 +258,20 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
             if d["task"] != task.id:
                 continue
             d["model"] = model_of[task.id]
+            if task.id in waits:
+                d["deferred"] = waits[task.id]
             if d["model"] != d["first"]:
                 d["reason"] = is_out[d["first"]]
             if res.trace is not None:  # the packs name the model that found them, and its deal
                 res.trace.update({"mix": summary["mix"], **{k: d[k] for k in ("first", "reason", "opted_in")}})
                 d["cost_usd"] = res.trace.get("cost_usd")
         write_worker_handoff(task, res, handoffs)
-        cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0)
+        cost += float(((getattr(res, "trace", None) or {}).get("cost_usd")) or 0.0) + discarded.get(task.id, 0.0)
         for f in res.findings or []:
             if isinstance(f, dict):
                 counts["findings"] += 1
                 counts[known_or_new(f, task.repo, index)] += 1
-        if res.status in ("COMPLETED", "PARTIAL"):
+        if res.status in ("COMPLETED", "PARTIAL") and model_of[task.id] not in is_out:
             hunted[task.repo] = rotation.head_sha(task.repo_path)
     (emit or emit_packs_from_worker_results)(output_dir=out, run_id=run_id, tasks=tasks, results_by_id=results,
                                              public_base_url=public_base_url())

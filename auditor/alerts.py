@@ -46,6 +46,10 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
             "commands": ["systemctl --user status ai-audit-watchdog.timer ai-audit-watchdog.service --no-pager"]}
 
 
+def alert_sort_key(a: dict[str, Any]) -> tuple[bool, bool, int]:
+    return (a["level"] != "critical", a["kind"] != "watchdog", _RANK[a["kind"]])
+
+
 def open_alerts(output_dir: str | Path, *, now: datetime | None = None, detail: bool = False) -> dict[str, Any]:
     """``{"ran_at", "alerts"}``, worst first. Before the watchdog's first run ``ran_at`` is None and nothing is listed;
     a report that can't be read raises, so a page never takes it for all clear."""
@@ -75,5 +79,5 @@ def open_alerts(output_dir: str | Path, *, now: datetime | None = None, detail: 
                         "commands": ["ai-audit watchdog"]})
     if stopped := _stopped(ran_at, now or datetime.now(UTC)):
         out.append(stopped)
-    out.sort(key=lambda a: (a["kind"] != "watchdog", a["level"] != "critical", _RANK[a["kind"]]))
+    out.sort(key=alert_sort_key)
     return {"ran_at": ran_at, "alerts": out}

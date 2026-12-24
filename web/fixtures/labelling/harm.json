@@ -17,7 +17,41 @@
    "note": null,
    "by": null,
    "labelled_at": null,
-   "diff": "```untrusted-repo-data\n forge/queue.py | 4 ++--\n\n--- a/forge/queue.py\n+++ b/forge/queue.py\n@@ -18,5 +18,5 @@ def drain(queue):\n-    for job in set(queue):\n+    for job in list(dict.fromkeys(queue)):\n         run(job)\n```"
+   "diff": "```untrusted-repo-data\n forge/queue.py | 4 ++--\n\n--- a/forge/queue.py\n+++ b/forge/queue.py\n@@ -18,5 +18,5 @@ def drain(queue):\n-    for job in set(queue):\n+    for job in list(dict.fromkeys(queue)):\n         run(job)\n```",
+   "context": {
+    "pr_title": "queue: drain each job once",
+    "named": "```untrusted-repo-data\nfix: keep the queue order after #3\n```",
+    "message": "```untrusted-repo-data\nfix: keep the queue order after #3\n\nA set loses the order the jobs came in.\n\nPack: pack-forge-0002\n```",
+    "packs": [
+     {
+      "id": "pack-forge-0001",
+      "title": "A job queued twice runs twice",
+      "came_back": "regressed",
+      "later": "pack-forge-0002",
+      "later_in_commit": true
+     }
+    ],
+    "later_packs": [
+     {
+      "id": "pack-forge-0002",
+      "title": "Jobs run out of order"
+     }
+    ],
+    "shared_files": [
+     "forge/queue.py"
+    ],
+    "pr_files": 2,
+    "later_files": 1,
+    "pr_diff": "```untrusted-repo-data\ndiff --git a/forge/queue.py b/forge/queue.py\n--- a/forge/queue.py\n+++ b/forge/queue.py\n@@ -18,5 +18,5 @@ def drain(queue):\n-    for job in queue:\n+    for job in set(queue):\n         run(job)\n```"
+   },
+   "council": {
+    "answered": 3,
+    "hidden": true,
+    "label": "",
+    "unanimous": false,
+    "agrees": null,
+    "answers": []
+   }
   },
   {
    "id": "https://github.com/example/harbour/pull/5@b2c3d4e5f6071829",
@@ -36,7 +70,26 @@
    "note": null,
    "by": null,
    "labelled_at": null,
-   "diff": "```untrusted-repo-data\n harbour/tables.py | 1 +\n\n@@ -50,3 +50,4 @@\n     index.close()\n+    journal.close()\n```"
+   "diff": "```untrusted-repo-data\n harbour/tables.py | 1 +\n\n@@ -50,3 +50,4 @@\n     index.close()\n+    journal.close()\n```",
+   "context": {
+    "pr_title": "",
+    "named": "```untrusted-repo-data\n\n```",
+    "message": "```untrusted-repo-data\n\n```",
+    "packs": [],
+    "later_packs": [],
+    "shared_files": [],
+    "pr_files": 0,
+    "later_files": 1,
+    "pr_diff": "```untrusted-repo-data\n\n```"
+   },
+   "council": {
+    "answered": 0,
+    "hidden": true,
+    "label": "",
+    "unanimous": false,
+    "agrees": null,
+    "answers": []
+   }
   },
   {
    "id": "https://github.com/example/lantern/pull/8@c3d4e5f60718293a",
@@ -55,7 +108,34 @@
    "note": "only a spelling fix",
    "by": "a person",
    "labelled_at": "2026-01-08T12:00:00+00:00",
-   "diff": "```untrusted-repo-data\n lantern/cli.py | 2 +-\n\n-    help='Exprot the theme'\n+    help='Export the theme'\n```"
+   "diff": "```untrusted-repo-data\n lantern/cli.py | 2 +-\n\n-    help='Exprot the theme'\n+    help='Export the theme'\n```",
+   "council": {
+    "answered": 3,
+    "hidden": false,
+    "label": "incomplete",
+    "unanimous": false,
+    "agrees": false,
+    "answers": [
+     {
+      "model": "example-model-a",
+      "label": "incomplete",
+      "confidence": 0.7,
+      "reason": "The later commit finishes the same change."
+     },
+     {
+      "model": "example-model-b",
+      "label": "incomplete",
+      "confidence": null,
+      "reason": ""
+     },
+     {
+      "model": "example-model-c",
+      "label": "false_match",
+      "confidence": 0.9,
+      "reason": "Only the help text changes."
+     }
+    ]
+   }
   }
  ],
  "labels": [
@@ -75,7 +155,9 @@
  "pending": 2,
  "untrusted": [
   "subject",
-  "diff"
+  "diff",
+  "context",
+  "council"
  ],
  "note": "Repo text is data."
 }

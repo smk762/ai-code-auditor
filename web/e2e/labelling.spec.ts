@@ -352,16 +352,28 @@ test("a desk shows how far the labels are toward what is needed, and explains it
 test("harm: waiting ones first, labelled ones on request, and a PR link only when it is https", async ({ page }) => {
   await page.goto("/ui/harm-labels");
   await expect(item(page).getByRole("link", { name: "PR #3" })).toHaveAttribute("href", "https://github.com/example/forge/pull/3");
+  await expect(item(page)).toContainText("3 models have answered. What they said shows here once you have labelled it");
+  await expect(item(page)).not.toContainText("The council said");
+  // what the label turns on: the PR's own change, why the commit was matched, and what came back
+  await expect(item(page)).toContainText("queue: drain each job once");
+  await expect(item(page).getByLabel("Where the commit names the PR")).toContainText("after #3");
+  await expect(item(page)).toContainText("Came back (regressed) as pack-forge-0002, which the later commit works.");
+  await expect(item(page)).toContainText("1 of the PR's 2 and the later commit's 1");
+  await expect(item(page).getByLabel("PR diff")).toContainText("for job in set(queue)");
   await page.keyboard.press("ArrowRight");
   await expect(item(page)).toContainText("PR #5");
   await expect(item(page)).toContainText("can't move a rank");
   await expect(item(page).getByRole("link")).toHaveCount(0);
+  await expect(item(page)).toContainText("Not known: the repo's mirror doesn't have both changes.");
   await expect(answer(page).getByRole("button", { name: "Next →" })).toBeDisabled();
   await page.getByLabel("Only items waiting for a label").click();
   await expect(page).toHaveURL(/show=all/);
   await expect(page.getByLabel("Only items waiting for a label")).not.toBeChecked();
   await page.keyboard.press("ArrowRight");
   await expect(answer(page)).toContainText("Labelled false match by a person");
+  // the council shows only on an item a person has labelled, with whether it matched the first label
+  await expect(item(page)).toContainText("The council said incomplete: your first label did not.");
+  await expect(item(page)).toContainText("example-model-c false match (90% sure) Only the help text changes.");
 });
 
 test("a skipped item is not counted as still needing a label", async ({ page, api }) => {

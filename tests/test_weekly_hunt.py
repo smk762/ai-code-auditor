@@ -144,6 +144,7 @@ def test_a_suspended_repo_is_not_hunted(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
 # ── on a mix (#1636) ─────────────────────────────────────────────────────────
 
+REAL_LOOP = hunter_loop.run_tool_loop
 MIX = ("claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon", "gemini-helium", "claude-sonnet-5-5",
        "claude-sonnet-5-6")
 
@@ -214,11 +215,106 @@ def test_a_model_that_is_out_passes_its_task_on_and_the_record_says_so(monkeypat
     assert max(turns) - min(turns) <= 1, turns
 
 
+def test_a_task_our_own_budget_stopped_waits_for_its_own_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The real loop's word for it, then the pass: nobody takes the task, and its repo gets the same model next time."""
+    from auditor.spend_ledger import BudgetExceeded
+
+    first, = _weeks(monkeypatch, tmp_path, [*"abcdef"], 1)
+    short, = set(MIX) - {d["first"] for d in first["deals"]}  # the one model still to have a turn: it is dealt one next
+    normal = hunter_loop.run_tool_loop
+
+    def refused(*a: Any, **kw: Any) -> Any:
+        raise BudgetExceeded("monthly budget reached")
+
+    monkeypatch.setattr(hunter_loop, "RepoReader", lambda path: SimpleNamespace(sha="s"))
+    monkeypatch.setattr(hunter_loop.model_scope, "check", lambda *a: None)
+    monkeypatch.setattr(hunter_loop, "ChatMessages", lambda model: object())
+    monkeypatch.setattr(hunter_loop, "anthropic_client", lambda: object())
+    monkeypatch.setattr(hunter_loop, "tool_turn", refused)
+    monkeypatch.setattr(hunter_loop, "run_tool_loop",
+                        lambda task, *, model, **kw: (REAL_LOOP if model == short else normal)(task, model=model, **kw))
+    week = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    held = [d for d in week["deals"] if d["first"] == short]
+    assert held and all((d["model"], d["reason"], d["deferred"]) == (short, "", "monthly budget reached") for d in held)
+    assert all(week["statuses"][d["task"]] == ("FAILED" if d in held else "COMPLETED") for d in week["deals"])
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", normal)
+    after = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    for d in held:
+        now, = [x for x in after["deals"] if x["repo"] == d["repo"]]
+        assert (now["model"], now["again"]) == (short, True) and "deferred" not in now
+    last = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    assert not any("again" in d for d in last["deals"])  # it waits no more
+    turns = [sum(d["first"] == m for w in (first, week, after, last) for d in w["deals"] if "again" not in d) for m in MIX]
+    assert sum(turns) == 24 - len(held) and max(turns) - min(turns) <= 1, turns  # a turn that waited counts once
+
+
+def test_a_taker_over_our_budget_passes_the_task_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    _env(monkeypatch, tmp_path, _repos(tmp_path, *"ab"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+    asked: list[str] = []
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        asked.append(model)
+        state = {1: {"out": "exhausted"}, 2: {"over_limit": "monthly budget reached"}}.get(len(asked), {})
+        return WorkerResult(task_id=task.id, status="FAILED" if state else "COMPLETED", summary="s",
+                            trace={"cost_usd": 0.0, "model": model, **state})
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    w = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: None)
+    d, = w["deals"]
+    assert (d["first"], d["model"], d["reason"]) == (asked[0], asked[2], "exhausted") and "deferred" not in d
+    assert len(set(asked)) == 3 and set(w["statuses"].values()) == {"COMPLETED"}
+
+
+def test_what_a_model_spent_before_it_went_out_is_in_the_pass_cost(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The run another model's run replaced was paid for: the pass's cost and its finds per dollar count it."""
+    _env(monkeypatch, tmp_path, _repos(tmp_path, *"abcdef"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+    asked: list[str] = []
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        asked.append(model)
+        went_out = len(asked) == 1  # whichever model the first task was dealt to
+        r = WorkerResult(task_id=task.id, status="FAILED" if went_out else "COMPLETED", summary="s", findings=[] if went_out
+                         else [{"file": "b.py", "line": 5, "title": f"t {model}", "severity": "LOW"}])
+        r.trace = {"cost_usd": 0.25, "model": model, "effort": effort, **({"out": "exhausted"} if went_out else {})}
+        return r
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    w = weekly_hunt.run_weekly(repos=6, emit=lambda **kw: None)
+    assert asked.count(asked[0]) == 1 and set(w["statuses"].values()) == {"COMPLETED"}
+    assert w["cost_usd"] == pytest.approx(0.25 * len(asked)) and len(asked) == 7
+    assert w["new_per_usd"] == pytest.approx(round(w["new"] / (0.25 * 7), 2))
+    assert all(d["cost_usd"] == 0.25 for d in w["deals"]), "a deal's cost stays its own model's"
+
+
 def test_with_no_model_left_a_hunt_fails_and_keeps_its_place(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     asked: list[tuple[str, str]] = []
     w, = _weeks(monkeypatch, tmp_path, list("ab"), 1, out=dict.fromkeys(MIX, "exhausted"), asked=asked)
     assert set(w["statuses"].values()) == {"FAILED"} and sorted(m for _, m in asked) == sorted(MIX)
     assert all((d["model"], d["reason"]) == (d["first"], "") for d in w["deals"])
+
+
+@pytest.mark.parametrize("fallback_status", ["COMPLETED", "PARTIAL"])
+def test_an_out_fallback_result_is_failed_and_not_marked_hunted(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fallback_status: str):
+    out = _env(monkeypatch, tmp_path, _repos(tmp_path, "closed"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        r = WorkerResult(task_id=task.id, status=fallback_status, summary="partial output",
+                         findings=[{"file": "b.py", "line": 5, "title": f"t {model}", "severity": "LOW"}])
+        r.trace = {"cost_usd": 0.5, "model": model, "effort": effort, "out": "exhausted"}
+        return r
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    emitted: list[Any] = []
+    s = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: emitted.append(kw))
+    assert set(s["statuses"].values()) == {"FAILED"}
+    assert s["findings"] == 0
+    assert rotation.load(out, weekly_hunt.ROTATION) == {}
+    assert all((d["model"], d["reason"]) == (d["first"], "") for d in s["deals"])
+    assert len(emitted) == 1 and emitted[0]["results_by_id"][s["deals"][0]["task"]].status == "FAILED"
 
 
 def test_a_hunts_pack_names_the_model_that_found_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

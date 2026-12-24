@@ -2920,6 +2920,20 @@ def _judge_evidence(
         # sees (auditor.readiness_packs.sync_packs): CI green, or a workflow that runs, can't be shown by a patch.
         status = "in_progress"
         note = f"{note}; readiness stays in progress until its check passes on dev"
+    had = pack.get("status")
+    if action_log.caller().startswith("job:"):
+        # The nightly sweeper replays a PR's diff without the waiver or pack_tests its agent sent: less evidence than
+        # the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
+        # extraction pack (in_progress here): those resolve on what dev holds, which an open PR says nothing about.
+        stays = "resolved on the evidence it has" if had == "resolved" and (
+            status == "in_progress" or (status == "unverified" and not relands)) else ""
+        if status in ("unverified", "in_progress") and had in ("wontfix", "obsolete"):
+            stays = str(had)  # closed while its PR was open: a replay that proves nothing doesn't reopen it
+        if status == "unverified" and had in HOLDING_STATUSES:
+            stays = str(had)  # an agent holds it, to write the missing test say: a replay doesn't free it for another
+        if stays:
+            return {"pack": {"id": pid, "updated": False, "stays": str(had), "evidence": d.kind,
+                             "reason": f"{d.reason} (the pack stays {stays})"}}
     out = _resolve_pack_after_validation(pid, repo=request.repo, tool=tool, status=status,
                                          note=note, evidence=d.evidence)
     out["evidence"] = d.kind
@@ -3170,6 +3184,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          becomes ``unverified`` and ``reason`` says what is missing. A patch that
                          re-lands what a recent revert removed stays ``unverified`` whatever the
                          waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
+                         A readiness pack stays ``in_progress`` until its check passes on dev;
+                         ``readiness_on_patch`` (``{check, status, why}``) says whether it passes on
+                         the patched files, which is what clears its PR's evidence labels. It is
+                         ``unknown`` while the patch re-lands a revert no person has reviewed.
         merge_trust_note: present only when the run isn't recorded for merge trust because the patch
                          needed a whitespace repair (and how to send it), or git couldn't diff it.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
@@ -3225,7 +3243,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
-    from auditor import merge_trust, netns
+    from auditor import merge_trust, netns, readiness_shown
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
     net_scope = netns.set_scope(request.repo, tmp_root)
@@ -3290,6 +3308,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         patch_applied = True
         # now, before any of the patch's code runs: what merge trust records
         applied = merge_trust.applied_diff(repo_copy, patch_file, apply_mode, tmp_root / "applied.index")
+        # also before it runs: whether each readiness pack's check passes on the patched files
+        readiness = readiness_shown.on_patch(
+            request.repo, {pid: cid for pid in _request_pack_ids(request)
+                           if (cid := readiness_shown.check_id(_load_pack_for_repo(pid, request.repo)[0]))},
+            repo_copy, tmp_root / "applied.index") if applied else {}
         # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
         readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
@@ -3489,11 +3512,20 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     reland_scan=lambda: _reland_scan(readings, base),
                     already_on_dev=lambda when, sources: already_on_dev(dev_tip, request.patch, when, sources),
                 )
+            if passed and pid in readiness and not wire.tripped:
+                ready = readiness[pid]
+                # in_progress whatever the evidence bar said, so its reland hold is asked again here: a person's
+                # revert stands against the PR's evidence labels too
+                if hold := reland_hold(repro_cache.get("relands", ([], ""))[0], request.reland_reviewed or ""):
+                    ready = {**ready, "status": "unknown", "why": hold}
+                res["pack"]["readiness_on_patch"] = ready
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
         if request.python and (others := other_pythons()):  # after the repro runs, which build envs too
             response["python_other"] = others
+        if hold := reland_hold(repro_cache.get("relands", ([], ""))[0], request.reland_reviewed or ""):
+            response["reland_hold"] = hold  # about the patch, not a pack: only a person's review clears it
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:
@@ -3510,6 +3542,14 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         elif not applied:
             response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
+        if response.get("passed") and not repaired and not request.revalidate:
+            try:
+                readiness_shown.record(cfg.output_dir, repo=request.repo, applied=applied, got={
+                    str(r["pack"].get("id")): r["pack"]["readiness_on_patch"] for r in results
+                    if (r["pack"].get("updated") or r["pack"].get("stays") == "resolved")
+                    and "readiness_on_patch" in r["pack"]})
+            except OSError as exc:  # the validation stands; the PR's evidence labels then stay on
+                logger.warning("readiness shown on the patch not recorded: %s", exc)
         _note_validation(response, results)
         # Not a run where an env kept another Python than the request's: reused, it would build no env, so nothing
         # would say again that part of it wasn't on the requested version.

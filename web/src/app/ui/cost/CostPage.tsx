@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import "./cost.css";
 import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
@@ -9,11 +10,11 @@ import { Card, FoldCard, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from
 import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
 import { dotInterval, rankedBars } from "@/lib/charts";
-import { ago, int, money, pct, plural, words } from "@/lib/format";
+import { ago, int, money, pct, plural, tierLevel, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { neutral, packStatus, series, status } from "@/lib/palette";
-import type { Column } from "@/lib/table";
+import { type Column, type Direction, sortRows } from "@/lib/table";
 import { olderThan } from "../night/age";
 import { modelLabel } from "../usage/format";
 import { Axis, ceilNice, IntervalMark, MeterRow } from "@/components/marks";
@@ -63,7 +64,7 @@ const OUTCOMES: Part[] = [
 const EFFICIENCY: Column<Cell>[] = [
   { key: "action_type", label: "Work", render: (x) => work(x.action_type) },
   { key: "model", label: "Model", render: (x) => (x.model ? <Mono>{x.model}</Mono> : dash) },
-  { key: "tier", label: "Tier", term: "tier" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
   { key: "n", label: "n", num: true, info: "How many sessions, or units of interactive work, ended in the window." },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
   { key: "correct_verdict", label: "Correct verdict", num: true, term: "correct_verdict" },
@@ -87,6 +88,11 @@ const EFFICIENCY: Column<Cell>[] = [
 ];
 
 const FILTER = { work: "" };
+// The orders the lines can take: each is one of EFFICIENCY's columns, sorted as a table would sort it.
+const ORDERS: { key: string; dir: Direction; label: string }[] = [
+  { key: "model", dir: "asc", label: "model" }, { key: "n", dir: "desc", label: "n, most first" },
+  { key: "success_share", dir: "desc", label: "success, highest first" }, { key: "usd_per_success", dir: "asc", label: "$ per success, cheapest first" },
+];
 
 function EfficiencyRow({ x, top }: { x: Cell; top: number }) {
   const model = x.model ? modelLabel(x.model) : "no model", tier = x.tier ? `${x.tier.toLowerCase()} tier` : "no tier";
@@ -120,6 +126,7 @@ function EfficiencyCard({ r }: { r: Report }) {
   const kinds = [...new Set(r.efficiency.map((x) => x.action_type))];
   const kind = kinds.includes(state.work) ? state.work : kinds[0] ?? "";
   const rows = r.efficiency.filter((x) => x.action_type === kind);
+  const [order, setOrder] = useState("");
   // the scale ends just past the dearest success: an interval from a handful of successes can reach many times
   // further, and would press every dot against zero. Such an interval fades off the scale's end.
   const most = Math.max(0, ...r.efficiency.map((x) => x.usd_per_success ?? 0));
@@ -137,6 +144,12 @@ function EfficiencyCard({ r }: { r: Report }) {
                 </button>
               ))}
             </div>
+            <label className="sort-by">Sort by{" "}
+              <select value={order} onChange={(e) => setOrder(e.target.value)}>
+                <option value="">the order given</option>
+                {ORDERS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+              </select>
+            </label>
             {r.definitions[kind] && <span className="muted counts-as">Success: {r.definitions[kind]}</span>}
           </div>
           <div className="legend" aria-hidden="true">{OUTCOMES.map((p) => <span key={p.key}><i style={{ background: `var(${p.color})` }} />{p.label}</span>)}</div>
@@ -148,7 +161,7 @@ function EfficiencyCard({ r }: { r: Report }) {
               {/* with nothing priced there is no scale to draw: no figure, not even a $0 */}
               <div>$ per success, backed{most > 0 && <Axis ticks={[0, top / 2, top]} max={top} format={dollars} />}</div>
             </div>
-            {rows.map((x) => <EfficiencyRow key={`${x.model}:${x.tier}`} x={x} top={top} />)}
+            {sortRows(EFFICIENCY, rows, ORDERS.find((o) => o.key === order) ?? null).map((x) => <EfficiencyRow key={`${x.model}:${x.tier}`} x={x} top={top} />)}
           </div>
         </>
       )}
@@ -285,7 +298,7 @@ const pointsOr = (x: number | null) => (x == null ? dash : points(x));
 
 const PAIR: Column<Pair>[] = [
   { key: "action_type", label: "Work", render: (c) => work(c.action_type) },
-  { key: "tier", label: "Tier", term: "tier" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
   { key: "cheaper", label: "Cheaper", render: (c) => <Mono>{c.cheaper}</Mono> },
   { key: "dearer", label: "Dearer", render: (c) => <Mono>{c.dearer}</Mono> },
   { key: "price_ratio", label: "Price ratio", num: true, info: "The cheaper model's list input price divided by the dearer one's: below 1, and the smaller it is, the more the cheaper model saves." },

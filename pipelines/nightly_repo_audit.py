@@ -259,7 +259,7 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.pr_labeller import held_for, sweep_quietly as label_prs
 
     logger.info("pr labels: %s", label_prs(cfg.output_dir))
-    # Open PRs labelled needs-evidence for a reason a re-run can clear: re-validate, mark ready or hand over.
+    # The evidence sweeper: open PRs labelled needs-evidence are re-validated, then cleared or handed over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
     logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))

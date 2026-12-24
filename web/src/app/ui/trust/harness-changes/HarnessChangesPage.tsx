@@ -1,8 +1,9 @@
 "use client";
-import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
+import { DataTable } from "@/components/DataTable";
+import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
 import { StackBar } from "@/components/StackBar";
-import { Card, Empty, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
+import { Card, Empty, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
 import { int, words } from "@/lib/format";
@@ -10,7 +11,7 @@ import { patched, useUrlState } from "@/lib/location";
 import { css, neutral, sequential, status, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { day, reading, signed, usd, waitingFor } from "../fmt";
-import { Code, On, Table, Verdict } from "../parts";
+import { Code, On, Verdict } from "../parts";
 import { useSection } from "../sections";
 
 type Changes = Json<"/audit/trust/harness-changes.json">;
@@ -85,6 +86,28 @@ const COLUMNS: Column<Change>[] = [
   { key: "usd_per_unit", label: "$ / unit", num: true, term: "usd_per_unit", render: (c) => usd(c.usd_per_unit) },
 ];
 
+/** The list on screen: fewer columns than the download's, with the picture in place of its figures. */
+const listColumns = (panel: ListPanel): Column<Change>[] => [
+  { key: "change", label: "Change", value: (c) => `${c.change}\n${c.id} · ${c.component}`, sort: (c) => c.change,
+    render: (c) => <><div className="change"><RowLink panel={panel} id={c.id}>{c.change}</RowLink></div><div className="muted mono">{c.id} · {c.component}</div></> },
+  { key: "at", label: "Date", className: "nowrap", render: (c) => day(c.at) },
+  { key: "state", label: "Verdict", term: "change_verdict", render: (c) => <><State of={c} />{c.state === "waiting" && <div className="muted">{waitingFor(c)}</div>}</> },
+  { key: "metric", label: "Metric", term: "judging_metric", render: (c) => <span className="mono metric">{c.metric}</span> },
+  { key: "observed_effect", label: "Before → after", render: (c) => <Dumbbell of={c} />,
+    info: "The metric when the change was recorded (the ring) and at its last observation (the dot, in the colour of the verdict), on a scale that holds zero. The arrowhead at one end of the line points the way that is better. Observed is after minus before, in the metric's units." },
+  { key: "spend", label: "Spend", num: true, value: (c) => c.spend.usd, render: (c) => <>{usd(c.spend.usd, "unknown")}{c.spend.accruing && <div className="muted">accruing</div>}</>,
+    info: "Read from the spend ledger when the page loads, plus anything paid outside it. A change that names no spend shows unknown, never $0." },
+  { key: "usd_per_unit", label: "$ / unit", num: true, term: "usd_per_unit", render: (c) => usd(c.usd_per_unit) },
+];
+
+const READINGS: Column<Change>[] = [
+  { key: "what", label: "", value: () => "Metric" },
+  { key: "before", label: "Before", num: true, render: (c) => <Read of={c.latest?.before ?? c.before} /> },
+  { key: "after", label: "After", num: true, render: (c) => <Read of={c.latest?.after} /> },
+  { key: "expected_effect", label: "Expected effect", num: true, render: (c) => signed(c.expected_effect) },
+  { key: "observed_effect", label: "Observed effect", num: true, render: (c) => <Observed of={c} /> },
+];
+
 function ChangeDetail({ of: c }: { of: Change }) {
   const where = spentOn(c.spend);
   return (
@@ -96,8 +119,7 @@ function ChangeDetail({ of: c }: { of: Change }) {
       <h3>What judges it</h3>
       <p><Code>{c.metric}</Code>: expected {c.expect} ({c.better === "down" ? "lower" : "higher"} is better){c.expected_value && `, ${c.expected_value}`}</p>
       <Dumbbell of={c} />
-      <Table heads={["", { num: "Before" }, { num: "After" }, { num: "Expected effect" }, { num: "Observed effect" }]} rows={[c]} empty=""
-        cells={() => ["Metric", <Read key="" of={c.latest?.before ?? c.before} />, <Read key="" of={c.latest?.after} />, signed(c.expected_effect), <Observed key="" of={c} />]} />
+      <DataTable label="Before and after" columns={READINGS} rows={[c]} empty="" sort={false} />
       {c.latest?.margin != null && <p className="muted">A difference of up to {String(c.latest.margin)} is chance in samples like these.</p>}
       {c.latest && <p className="muted">Last observed <On iso={c.latest.at} />, {int(c.observations)} in all.</p>}
       <h3>What it cost</h3>
@@ -143,29 +165,7 @@ export function HarnessChangesPage() {
         </div>
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.changes.length ? <Empty>{f.state ? "No change has this verdict." : "No change is recorded yet."}</Empty> : (
-          <div className="table-wrap">
-            <table className="rows">
-              <thead><tr>
-                <Th>Change</Th><Th>Date</Th><Th term="change_verdict">Verdict</Th><Th term="judging_metric">Metric</Th>
-                <Th info="The metric when the change was recorded (the ring) and at its last observation (the dot, in the colour of the verdict), on a scale that holds zero. The arrowhead at one end of the line points the way that is better. Observed is after minus before, in the metric's units.">Before → after</Th>
-                <Th num info="Read from the spend ledger when the page loads, plus anything paid outside it. A change that names no spend shows unknown, never $0.">Spend</Th>
-                <Th num term="usd_per_unit">$ / unit</Th>
-              </tr></thead>
-              <tbody>
-                {data.changes.map((c) => (
-                  <tr key={c.id} {...rowProps(panel, c.id)}>
-                    <td><div className="change"><RowLink panel={panel} id={c.id}>{c.change}</RowLink></div><div className="muted mono">{c.id} · {c.component}</div></td>
-                    <td className="nowrap">{day(c.at)}</td>
-                    <td><State of={c} />{c.state === "waiting" && <div className="muted">{waitingFor(c)}</div>}</td>
-                    <td className="mono metric">{c.metric}</td>
-                    <td><Dumbbell of={c} /></td>
-                    <td className="num">{usd(c.spend.usd, "unknown")}{c.spend.accruing && <div className="muted">accruing</div>}</td>
-                    <td className="num">{usd(c.usd_per_unit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable tableClass="rows" label="Changes" filter={false} columns={listColumns(panel)} rows={data.changes} keyOf={(c) => c.id} row={(c) => rowProps(panel, c.id)} order={panel.order} />
         )}
         {data && !!data.changes.length && (
           <div className="chart-foot">

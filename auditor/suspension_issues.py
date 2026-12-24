@@ -176,15 +176,27 @@ def sync_quietly(output_dir: str | Path) -> str:
 
     from auditor.profile import ProfileRefused
 
+    unread = ""
     try:
+        why = ""
         try:
             rep = json.loads((Path(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(rep, dict):
+                why = "not a JSON object"
+        except FileNotFoundError:  # no gate run yet
             rep = None
+        except (OSError, ValueError) as exc:
+            why = f"{type(exc).__name__}: {exc}"
+        if why:
+            # The issues still open and close (that follows the suspension records, not this report), but a new
+            # one names its gates without their values: say so, or the night reads as if the report were there.
+            logger.warning("suspension issues: trust_eval.json could not be read: %s", why)
+            rep, unread = None, "gates report unreadable (trust_eval.json): a new issue names its gates only"
         done = sync(output_dir, gates_report=rep)
     except ProfileRefused as exc:
         return f"skipped: {exc}"
     except Exception as exc:  # reported with its traceback, never fatal to the nightly run
         logger.exception("suspension issues failed")
         return f"failed: {exc}"
-    return ", ".join(f"{k} {' '.join(v)}" for k, v in done.items() if v) or "nothing to do"
+    return ", ".join([*(f"{k} {' '.join(v)}" for k, v in done.items() if v), *([unread] if unread else [])]) \
+        or "nothing to do"

@@ -106,12 +106,28 @@ def test_the_report_gives_the_share_its_interval_the_split_and_a_threshold(tmp_p
 
 
 def test_unclear_and_unlabelled_pairs_leave_the_hit_rate(tmp_path: Path) -> None:
+    # 100 sampled, 60 with a candidate. 55 labelled unrelated; the unclear pair and the four unlabelled
+    # pairs are left out of the hit rate. missed_share = P(candidate) x hit rate, and P(candidate) = 60/100
+    # is known exactly, so missed_share_ci95 is that hit rate's Wilson interval scaled by 0.6 — not the raw
+    # interval on 0/55. For zero successes the Wilson upper bound is z²/(n+z²) ≈ 0.065, which is not < 0.05;
+    # only the candidate-rate scaling puts the share's upper bound under KILL_SHARE. Not a finite-population
+    # correction: the candidate rate is a known factor, not a shrinkage of the binomial standard error.
     items = [_item(f"a{i}>b{i}", d=0.1) for i in range(60)]
-    _queue(tmp_path, items, sampled=100)
-    labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(55)}
+    sampled = 100
+    n = 55
+    _queue(tmp_path, items, sampled=sampled)
+    labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(n)}
     labels["a55>b55"] = {"label": "unclear", "at": ""}
     r = rl.report(tmp_path, labels)
-    assert r["n"] == 55 and r["missed_share"] == 0.0 and r["missed_share_ci95"][1] < 0.05 and r["verdict"] == "stop"
+    with_candidate = len(items) / sampled
+    z2 = 1.96 ** 2  # same z as rl.wilson
+    hit_hi = round(z2 / (n + z2), 4)
+    assert rl.wilson(0, n) == (0.0, hit_hi)
+    expected_ci = (0.0, round(with_candidate * hit_hi, 4))
+    assert r["n"] == n and r["hit_rate"] == 0.0 and r["hit_rate_ci95"] == (0.0, hit_hi)
+    assert r["missed_share"] == 0.0 and r["with_candidate"] == round(with_candidate, 4)
+    assert r["missed_share_ci95"] == expected_ci
+    assert hit_hi > rl.KILL_SHARE > expected_ci[1] and r["verdict"] == "stop"
 
 
 def test_a_partly_labelled_queue_is_not_biased_toward_no_misses(tmp_path: Path) -> None:

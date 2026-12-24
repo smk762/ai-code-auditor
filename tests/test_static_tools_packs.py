@@ -50,6 +50,36 @@ def test_bandit_ids_stay_distinct_when_several_tests_hit_one_line(monkeypatch: p
     assert static_rule_id(ids[0], "bandit") == "B602"
 
 
+def test_suffixed_ids_are_registered_so_renames_cannot_collide(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``:2`` rename must be recorded. Bandit ids are ``bandit:<rule>:<path>:<line>``, so a path that
+    already contains the suffix (``a.py:3`` at line 2) is a later finding whose id is exactly the rename.
+    [X, X, X:2] used to come back as X, X:2, X:2."""
+    hit = {"test_id": "B101", "issue_severity": "LOW"}
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda *a, **k: [])
+
+    def bandit_ids(results: list[dict]) -> list[str]:
+        _fake_tool(monkeypatch, {"results": results})
+        found = static_tools.run_static_checks_on_files("r", ["a.py"])
+        return [f.id for f in found if f.source == "bandit"]
+
+    ids = bandit_ids([
+        {**hit, "filename": "a.py", "line_number": 3},
+        {**hit, "filename": "a.py", "line_number": 3},
+        {**hit, "filename": "a.py:3", "line_number": 2},
+    ])
+    assert ids == ["bandit:B101:a.py:3", "bandit:B101:a.py:3:2", "bandit:B101:a.py:3:2:2"]
+    assert len(ids) == len(set(ids))
+
+    # The suffix can already belong to an earlier finding, so the rename has to skip it.
+    ids = bandit_ids([
+        {**hit, "filename": "a.py", "line_number": 3},
+        {**hit, "filename": "a.py:3", "line_number": 2},
+        {**hit, "filename": "a.py", "line_number": 3},
+    ])
+    assert ids == ["bandit:B101:a.py:3", "bandit:B101:a.py:3:2", "bandit:B101:a.py:3:3"]
+    assert len(ids) == len(set(ids))
+
+
 def test_semgrep_ids_stay_distinct_when_several_rules_hit_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
     hit = {"path": "a.py", "start": {"line": 9}, "extra": {"severity": "ERROR"}}
     _fake_tool(monkeypatch, {"results": [{**hit, "check_id": "py.rule-a"}, {**hit, "check_id": "py.rule-b"}]})
@@ -74,3 +104,11 @@ def test_a_checkout_under_a_tests_directory_keeps_its_bandit_findings(monkeypatc
     assert [f.file_path for f in found] == [f"{root}/app/settings.py"]
     files = static_tools.run_static_checks_on_files("repo", [f"{root}/app/settings.py"], root=root)
     assert [f.file_path for f in files] == [f"{root}/app/settings.py"]
+
+
+def test_tool_path_rejects_paths_and_traversal_segments(tmp_path) -> None:
+    exe = tmp_path / "tool_bin"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    assert static_tools.tool_path(str(exe)) is None
+    assert static_tools.tool_path("../tool_bin") is None

@@ -150,7 +150,10 @@ export function topped(labels: readonly string[], series: readonly Series[], top
   if (!top || labels.length <= top) return { labels, series };
   return {
     labels: [...labels.slice(0, top), `Other (${labels.length - top})`],
-    series: series.map((s) => ({ ...s, values: [...s.values.slice(0, top), s.values.slice(top).reduce<number>((a, v) => a + (v ?? 0), 0)] })),
+    series: series.map((s) => {
+      const parts = s.values.slice(top).filter((v): v is number => v != null);
+      return { ...s, values: [...s.values.slice(0, top), parts.length ? parts.reduce((a, v) => a + v, 0) : null] };
+    }),
   };
 }
 

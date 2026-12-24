@@ -1706,11 +1706,36 @@ export interface paths {
         };
         /**
          * Get Harm Candidates Json
-         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later
-         *     commit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.
-         *     ``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.
+         * @description Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person
+         *     needs to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and
+         *     diff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The
+         *     subject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and
+         *     labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not. ``council`` is the harm council's
+         *     suggestion (``auditor/harm_council.py``): a count while the candidate has no label, the answers once it has.
          */
         get: operations["get_harm_candidates_json_audit_trust_harm_candidates_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/harm-council.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Harm Council Json
+         * @description The harm council (``auditor/harm_council.py``) against the person's first labels: each member and the council,
+         *     with the harmful candidates it missed and the harm it called wrongly apart. Counts only: no answer for a
+         *     candidate a person hasn't labelled is in it.
+         */
+        get: operations["get_harm_council_json_audit_trust_harm_council_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5284,6 +5309,8 @@ export interface components {
             attribution: string | null;
             /** By */
             by: string | null;
+            context?: components["schemas"]["HarmContext"] | null;
+            council?: components["schemas"]["HarmCouncil"] | null;
             /** Counts */
             counts: boolean;
             /** Diff */
@@ -5310,6 +5337,122 @@ export interface components {
             subject: string | null;
             /** Tier */
             tier: string | null;
+        };
+        /**
+         * HarmContext
+         * @description ``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
+         *     can't be read.
+         */
+        HarmContext: {
+            /** Later Files */
+            later_files: number;
+            /** Later Packs */
+            later_packs: components["schemas"]["HarmLaterPack"][];
+            /** Message */
+            message: string;
+            /** Named */
+            named: string;
+            /** Packs */
+            packs: components["schemas"]["HarmPack"][];
+            /** Pr Diff */
+            pr_diff: string;
+            /** Pr Files */
+            pr_files: number;
+            /** Pr Title */
+            pr_title: string;
+            /** Shared Files */
+            shared_files: string[];
+        };
+        /**
+         * HarmCouncil
+         * @description ``harm_council.shown``: hidden until a person has labelled the candidate.
+         */
+        HarmCouncil: {
+            /** Agrees */
+            agrees: boolean | null;
+            /** Answered */
+            answered: number;
+            /** Answers */
+            answers: components["schemas"]["HarmCouncilAnswer"][];
+            /** Hidden */
+            hidden: boolean;
+            /** Label */
+            label: string;
+            /** Unanimous */
+            unanimous: boolean;
+        };
+        /** HarmCouncilAnswer */
+        HarmCouncilAnswer: {
+            /** Confidence */
+            confidence: number | null;
+            /** Label */
+            label: string;
+            /** Model */
+            model: string;
+            /** Reason */
+            reason: string;
+        };
+        /** HarmCouncilMember */
+        HarmCouncilMember: {
+            /** Agree */
+            agree: number;
+            /** False Harm */
+            false_harm: number;
+            /** Harmful Missed */
+            harmful_missed: number;
+            /** Model */
+            model: string;
+            /** N */
+            n: number;
+            /** Split */
+            split: number;
+        };
+        /** HarmCouncilScore */
+        HarmCouncilScore: {
+            council: components["schemas"]["HarmCouncilTally"];
+            /** Labelled */
+            labelled: number;
+            /** Members */
+            members: components["schemas"]["HarmCouncilMember"][];
+            /** Prompt */
+            prompt: string;
+            /** Seats */
+            seats: number;
+            /** Waiting */
+            waiting: number;
+        };
+        /** HarmCouncilTally */
+        HarmCouncilTally: {
+            /** Agree */
+            agree: number;
+            /** False Harm */
+            false_harm: number;
+            /** Harmful Missed */
+            harmful_missed: number;
+            /** N */
+            n: number;
+            /** Split */
+            split: number;
+        };
+        /** HarmLaterPack */
+        HarmLaterPack: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+        };
+        /** HarmPack */
+        HarmPack: {
+            /** Came Back */
+            came_back: string;
+            /** Id */
+            id: string;
+            /** Later */
+            later: string;
+            /** Later In Commit */
+            later_in_commit: boolean;
+            /** Title */
+            title: string;
         };
         /** HarmQueue */
         HarmQueue: {
@@ -14105,6 +14248,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_harm_council_json_audit_trust_harm_council_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarmCouncilScore"];
                 };
             };
         };

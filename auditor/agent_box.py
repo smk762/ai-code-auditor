@@ -267,8 +267,10 @@ def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.r
     An image that is missing or built from older ``docker/agent-box/`` files is built here. That replaces the proxy,
     which cuts off every session using it, so an *unattended* caller (a session about to start) is refused instead
     while another session runs; its pack stays open for a later run.
-    A proxy whose allowlist or subnet differs from *hosts* is replaced. Concurrent lanes take turns (a lock under
-    the box root), so one lane never replaces the proxy another has just made current, nor races it for its name."""
+    A proxy whose allowlist or subnet differs from *hosts* is replaced, with the same refusal while a session runs.
+    One that is down, restarting or not on the box network serves no session, so it is always replaced.
+    Concurrent lanes take turns (a lock under the box root), so one lane never replaces the proxy another has just
+    made current, nor races it for its name."""
     try:
         cfg.root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(cfg.root_path / ".infra.lock", "a", encoding="utf-8") as lock:
@@ -308,10 +310,18 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: 
                      str(DOCKER_DIR)], run=run, timeout=1800)
     want = egress_digest(hosts, subnet, src)
     # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept.
+    # And only one on the box network: a run whose `network connect` failed leaves it up on the bridge alone.
     got = _docker(["inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{index .Config.Labels \"" + LABEL
-                   + ".egress\"}}", cfg.proxy], run=run, check=False)
-    if got.returncode == 0 and got.stdout.split() == ["true", "false", want]:
+                   + ".egress\"}}{{range $name, $_ := .NetworkSettings.Networks}} {{$name}}{{end}}", cfg.proxy],
+                  run=run, check=False)
+    seen = got.stdout.split()
+    serving = got.returncode == 0 and seen[:2] == ["true", "false"] and cfg.network in seen[3:]
+    if serving and seen[2] == want:
         return
+    # A proxy that isn't serving is replaced even so: a session running now has no way out until it is.
+    if serving and unattended and _sessions_running(run):
+        raise BoxRefused(f"proxy {cfg.proxy} has an older allowlist, subnet or image, and replacing it would cut off "
+                         "the box session running now: the next session to start with none running replaces it")
     _docker(["rm", "-f", cfg.proxy], run=run, check=False)
     _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",
              "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only",

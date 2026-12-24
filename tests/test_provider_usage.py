@@ -229,7 +229,8 @@ def _desc(metric_type: str, kind: int = metric_pb2.MetricDescriptor.MetricKind.D
     return metric_pb2.MetricDescriptor(type=metric_type, metric_kind=kind)
 
 
-def test_a_per_minute_limit_is_held_against_its_busiest_minute(store, db, monkeypatch) -> None:
+def test_a_per_minute_limit_pairs_its_busiest_minute_with_the_latest_limit(store, db, monkeypatch) -> None:
+    """Usage is taken from the busiest minute in the last hour, paired with the latest limit."""
     monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
     per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
     fake = FakeMonitoring(
@@ -530,3 +531,22 @@ def test_the_route_serves_the_report(store, db, monkeypatch) -> None:
     store.replace_bill(0, [BillRow(_hour(10, 5).timestamp(), "Gemini API", "p", "USD", 1.0, 1.0)])
     body = TestClient(audit_api.app).get("/audit/usage/google.json").json()
     assert body["billing"]["through"] == "2026-12-10T06:00:00Z" and len(body["sources"]) == 3
+
+
+def test_an_outcome_that_cannot_be_recorded_is_that_sources_error_and_the_rest_still_run(store, monkeypatch) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(gc, "COLLECTORS", {name: lambda s, *, now, name=name: ran.append(name) or ""
+                                           for name in ("billing", "monitoring", "antigravity")})
+    real = store.synced
+
+    def synced(source: str, *a, **k) -> None:
+        if source == "billing":
+            raise sqlite3.OperationalError("database is locked")
+        real(source, *a, **k)
+
+    monkeypatch.setattr(store, "synced", synced)
+    done = gc.sync(store=store, now=AT)
+    assert ran == ["billing", "monitoring", "antigravity"]
+    assert done["billing"]["status"] == "error" and "database is locked" in done["billing"]["detail"]
+    assert done["monitoring"]["status"] == done["antigravity"]["status"] == "ok"
+    assert store.last_sync("billing") is None and store.last_sync("monitoring")["status"] == "ok"

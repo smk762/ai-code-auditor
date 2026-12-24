@@ -119,9 +119,34 @@ def _ro(path: Path) -> sqlite3.Connection:
 
 # ── the auditor's own sessions ──────────────────────────────────────────────
 
+def _sessions_cut_short(line: bytes) -> set[str]:
+    """Session ids a crash left in a line that is not JSON: the id itself, or the one file the worktree names."""
+    text = line.decode("utf-8", "replace")
+    named = re.search(r'"session_id"\s*:\s*"(' + _UUID.pattern + r')"', text)
+    if named:
+        return {named.group(1)}
+    wt = re.search(r'"worktree"\s*:\s*"([^"\\]+)"', text)
+    if wt:
+        path = wt.group(1)
+        if _UUID.fullmatch(Path(path).name):
+            return {Path(path).name}
+        # Claude's project folder spells "/" as "-"; the transcript file's name is the session
+        folder = transcripts_root() / path.replace("/", "-")
+        try:
+            stems = [p.stem for p in folder.iterdir()
+                     if not p.is_symlink() and p.is_file() and p.suffix == ".jsonl" and _UUID.fullmatch(p.stem)]
+        except OSError:
+            stems = []
+        if len(stems) == 1:
+            return set(stems)
+    files = set(re.findall(r"(" + _UUID.pattern + r")\.jsonl", text))
+    return files if len(files) == 1 else set()
+
+
 def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> set[str]:
     """The ids of the sessions the auditor ran: those in the spend ledger's keys (``<lane>:<session>:<model>``) and in
-    the pack loop's run logs, which also hold its plan-billed ones. Raises when either is there and can't be read."""
+    the pack loop's run logs, which also hold its plan-billed ones. A line a crash cut short still counts, by the id it
+    already wrote or by the worktree's transcript file. Raises when either is there and can't be read."""
     ids: set[str] = set()
     db = Path(ledger or os.getenv("AI_AUDIT_SPEND_DB") or LEDGER_PATH)
     try:
@@ -140,6 +165,12 @@ def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> se
                     try:
                         row = json.loads(line)
                     except ValueError:  # cut short: the worktree's name still tells its session
+                        if not line.strip():
+                            continue
+                        found = _sessions_cut_short(line)
+                        if not found:
+                            raise CollectError(f"can't read which sessions the pack loop ran: {Path(log).name} cut short")
+                        ids.update(found)
                         continue
                     if isinstance(row, dict) and row.get("session_id"):
                         ids.add(str(row["session_id"]))
@@ -199,7 +230,9 @@ def _name(value: Any, shape: re.Pattern[str] = _NAME) -> str:
 def _counts(usage: dict[str, Any]) -> list[int]:
     if missing := TOKENS - usage.keys():  # renamed: zeros would be stored, and pass for a full collection
         raise ValueError(f"no {', '.join(sorted(missing))}")
-    split = usage.get("cache_creation") or {}
+    split = usage.get("cache_creation")
+    if not isinstance(split, dict):
+        split = {}
     written = int(usage.get("cache_creation_input_tokens") or 0)
     out = [int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), written,
            min(int(split.get("ephemeral_1h_input_tokens") or 0), written), int(usage.get("cache_read_input_tokens") or 0)]
@@ -272,9 +305,10 @@ class _Reader:
                     self.info.prs[pr] = min(self.info.prs.get(pr) or made, made)
         if kind == "assistant":
             at = _when(d["timestamp"])
-            if message.get("model") != SYNTHETIC:
-                self._message(message, at, origin)
-            self.scan.last_answer = max(self.scan.last_answer or at, at)
+            if at <= self.now:
+                if message.get("model") != SYNTHETIC:
+                    self._message(message, at, origin)
+                self.scan.last_answer = max(self.scan.last_answer or at, at)
 
     def _message(self, message: dict[str, Any], at: datetime, origin: str) -> None:
         mid, model, counts = _name(message["id"]), _name(message["model"]), _counts(message["usage"])
@@ -404,16 +438,21 @@ def _kept(path: Path) -> bool:
 
 
 def _put(conn: sqlite3.Connection, table: str, keys: dict[str, Any], values: dict[str, Any]) -> str:
-    """Write one row; ``added``, ``updated`` or ``unchanged``."""
-    where = " AND ".join(f"{k} = ?" for k in keys)
+    """Write one row; ``added``, ``updated`` or ``unchanged``.
+
+    ``IS``, not ``=``: SQL never treats NULL as equal to NULL, so a None key would miss its row and be inserted again.
+    Compared as tuples: ``fetchone`` is a ``sqlite3.Row`` when the connection's row factory is set, and a Row is not
+    equal to a tuple of the same values.
+    """
+    where = " AND ".join(f"{k} IS ?" for k in keys)
     old = conn.execute(f"SELECT {', '.join(values)} FROM {table} WHERE {where}", (*keys.values(),)).fetchone()
-    if old == tuple(values.values()):
-        return "unchanged"
     if old is None:
         cols = [*keys, *values]
         conn.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                      (*keys.values(), *values.values()))
         return "added"
+    if tuple(old) == tuple(values.values()):
+        return "unchanged"
     conn.execute(f"UPDATE {table} SET {', '.join(f'{k} = ?' for k in values)} WHERE {where}",
                  (*values.values(), *keys.values()))
     return "updated"
@@ -469,6 +508,7 @@ def _write(conn: sqlite3.Connection, found: Scan, own: set[str]) -> dict[str, An
                            "AND day = ? AND side = ?", (sid, model, day, side)).fetchone()
         rate = rates(model, day)
         if old:
+            old = tuple(old)  # a Row does not slice, and is not equal to a tuple
             counts = [max(a, b) for a, b in zip(counts, old, strict=False)]
             rate = old[len(COUNTS):] if old[-1] is not None else rate
         rows[_put(conn, "usage", {"session": sid, "model": model, "day": day, "side": side},
@@ -489,6 +529,8 @@ def _write(conn: sqlite3.Connection, found: Scan, own: set[str]) -> dict[str, An
         info = found.sessions.get(sid) or _Session()
         old = conn.execute("SELECT repo, first_at, last_at, claude_usd, claude_est_usd FROM session WHERE session = ?",
                            (sid,)).fetchone()
+        if old is not None:
+            old = tuple(old)  # a Row does not slice
         repo = (old[0] if old else "") or _repo(info.cwd, repos)
         theirs, ours = old[3:] if old else (None, None)
         if info.claude:
@@ -542,10 +584,16 @@ def _mark(conn: sqlite3.Connection, now: datetime, ok: bool, problems: dict[str,
 def _silent(found: Scan) -> bool:
     """Whether transcripts still grow but nothing new in them is an answer: their format changed. A first prompt after
     some idle days has no answer yet, so lines on one later day alone are no sign of it."""
-    if found.last_line is None or found.last_answer is None:
-        return found.last_line is not None
-    answered = found.last_answer.date()
-    return (found.last_line - found.last_answer > timedelta(days=STALE_DAYS)
+    if found.last_line is None:
+        return False
+    # no answer yet: the first line's date is the reference, so a fresh prompt is not a format change by itself
+    reference = found.last_answer
+    if reference is None:
+        if not found.days:
+            return False
+        reference = datetime.combine(min(found.days), datetime.min.time(), tzinfo=UTC)
+    answered = reference.date()
+    return (found.last_line - reference > timedelta(days=STALE_DAYS)
             and sum(day > answered for day in found.days) > 1)
 
 
@@ -558,8 +606,10 @@ def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Pat
     try:
         found = scan(root or transcripts_root(), now)
         if not found.messages and (found.files or _kept(db)):  # neither: Claude Code isn't used on this host
-            raise CollectError(f"no usage in {found.files} transcript(s) under {root or transcripts_root()}: none are "
-                               "there, or their format changed")
+            # a first prompt has no answer yet; only stale lines across later days say the format changed
+            if _kept(db) or found.last_line is None or _silent(found):
+                raise CollectError(f"no usage in {found.files} transcript(s) under {root or transcripts_root()}: none are "
+                                   "there, or their format changed")
         own = own_sessions(output_dir, ledger)
     except CollectError as exc:
         if not dry_run:

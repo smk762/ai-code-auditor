@@ -296,7 +296,15 @@ def join(sessions: Iterable[Session], facts: Mapping[str, Mapping[str, Any]], *,
     rows.sort(key=lambda r: (-(r["usd"] + r["est_usd"]), r["url"]))  # an order only: the sum is shown nowhere
     merged = states["merged"][0]
     count = n["merged"]
-    in_window = [u for u, f in facts.items() if f.get("state") == "merged" and since <= _at(f["merged_at"]) < until]
+    # Rows above tolerate a missing merged_at. A merged fact with no time, or one that will not parse, is not in the
+    # window: indexing it and parsing it here used to fail the whole report.
+    in_window = []
+    for u, f in facts.items():
+        if f.get("state") != "merged":
+            continue
+        at = action_record._ts(f.get("merged_at"))
+        if at is not None and since <= at < until:
+            in_window.append(u)
     return {
         "total": {"sessions": n["all"], **total.as_dict()},
         "matched": {"sessions": n["matched"], "shared_sessions": n["shared"], **matched.as_dict()},

@@ -32,6 +32,8 @@ from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_name
+
 from auditor import rule_fixes
 from auditor.contracts import Finding
 
@@ -119,6 +121,10 @@ def tool_path(name: str) -> str | None:
     """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
     PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
     without a word until the watchdog's canary (#364) said so."""
+    try:
+        name = safe_name(name, label="tool name")
+    except PathRefused:
+        return None
     found = shutil.which(name)
     if found:
         return found
@@ -181,11 +187,37 @@ def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) 
     return [f for f in findings if not excluded(rel(str(f.file_path or "")), exclude)]
 
 
+def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
+    """Whether a semgrep *path* is a file this named scan was asked to read.
+
+    Absolute and root-relative spellings of one file match. A blank path is kept. With no *root*, a path
+    that cannot be placed against a target of the other kind — a relative path against absolute targets, or
+    an absolute path against relative targets — is kept: more findings, never fewer."""
+    if not path:
+        return True
+    wanted = {os.path.normpath(p) for p in file_paths}
+    norm = os.path.normpath(path)
+    if norm in wanted:
+        return True
+    if not root:
+        # Same-kind spellings were compared above. Different kinds cannot be joined without a root.
+        path_abs = os.path.isabs(path)
+        return any(os.path.isabs(p) != path_abs for p in file_paths)
+    base = os.path.abspath(root)
+
+    def placed(p: str) -> str:
+        p = os.path.normpath(p)
+        return p if os.path.isabs(p) else os.path.normpath(os.path.join(base, p))
+
+    return placed(path) in {placed(p) for p in file_paths}
+
+
 def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None,
                                exclude: tuple[str, ...] = ()) -> list[Finding]:
     """Run static analysis on specific files (for diff-targeted auditing). With *root*, the suite
     rules run too (they key hits by path relative to the repo root), and files the repo's *exclude*
-    globs name are not scanned."""
+    globs name are not scanned. A semgrep hit on a file that was not requested is not a finding of
+    this scan."""
     if root and exclude:
         from auditor.repo_paths import excluded
 
@@ -204,7 +236,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         findings.extend(suite_rules.scan(repo_name, root, rel))
         findings.extend(workaround.scan(repo_name, root, rel))
         findings.extend(_run_secrets(repo_name, root, rel))
-    return findings
+    return [f for f in findings if f.source != "semgrep" or _semgrep_named(str(f.file_path or ""), file_paths, root)]
 
 
 # The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
@@ -496,13 +528,22 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
 def _unique_ids(findings: list[Finding]) -> list[Finding]:
     """Ids are ``<tool>:<rule>:<path>:<line>`` (the rule where ``finding_class.static_rule_id``
     reads it), so two rules on one line stay two findings. A repeat of the same rule on the same
-    line keeps the first id, and later ones get ``:2``, ``:3``. Findings and packs match on repo,
-    file, type and title, never on this id, so the scheme can't reopen or duplicate packs."""
-    seen: dict[str, int] = {}
+    line keeps the first id, and later ones get ``:2``, ``:3``, skipping a suffix already used.
+    Findings and packs match on repo, file, type and title, never on this id, so the scheme can't
+    reopen or duplicate packs."""
+    # Every assigned id is recorded, including a ``:n`` rename. A later finding may already be
+    # named that (a path or rule containing ``:2``), and a later duplicate must not be renamed
+    # onto an id already handed out.
+    seen: set[str] = set()
     for f in findings:
-        n = seen[f.id] = seen.get(f.id, 0) + 1
-        if n > 1:
-            f.id = f"{f.id}:{n}"
+        base = f.id
+        candidate = base
+        n = 1
+        while candidate in seen:
+            n += 1
+            candidate = f"{base}:{n}"
+        f.id = candidate
+        seen.add(candidate)
     return findings
 
 

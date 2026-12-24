@@ -53,11 +53,13 @@ class FakeTagHub:
         self.prs: dict[int, dict] = {50: {"number": 50, "merged": True, "base": "main", "head_ref": "dev",
                                           "head_sha": AGED, "head_repo": "owner/demo", "merge_commit_sha": MAIN_TIP,
                                           "merged_by": "smk762", "merged_by_type": "User"}}
-        self.dates: dict[str, str] = {}
+        # when each commit was committed: the release heads (harm_in_release judges from the head's date)
+        self.dates: dict[str, str] = {AGED: "2026-12-05T02:00:00Z", DEV_TIP: _iso(NOW - timedelta(hours=1))}
         self.created: list[dict] = []
         self.calls: list[str] = []
         self.create_error: Exception | None = None
         self.broken: set[str] = set()
+        self.history: set[tuple[str, str]] = set()  # (head, base): head has base in its history
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -91,6 +93,10 @@ class FakeTagHub:
     def pull(self, slug: str, number: int) -> dict:
         self._call("pull")
         return dict(self.prs[number])
+
+    def contains(self, slug: str, head: str, base: str) -> bool:
+        self._call("contains")
+        return head == base or (head, base) in self.history
 
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
         self._call("create_tag")
@@ -556,6 +562,143 @@ def test_head_not_rc(world) -> None:
     _refused(world, "release", "head_not_rc")
 
 
+def test_a_head_past_its_rc_releases_and_names_the_rc(world) -> None:
+    """dev keeps merging while an rc ages: a release PR whose head contains an rc of the version releases it."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _refused(world, "release", "head_not_rc")  # the head doesn't contain it
+    hub.history.add((DEV_TIP, AGED))
+    o = _tag(world, "release")
+    assert o.tagged and o.tag == "v0.4.0" and o.sha == MAIN_TIP, o.as_dict()
+    assert o.facts["rc"] == "v0.4.0-rc.1" and o.facts["past_rc"] is True
+    assert hub.created[0]["name"] == "v0.4.0"
+
+
+def test_the_newest_contained_rc_is_named_and_another_versions_rc_never_counts(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    # newer than both v0.4.0 candidates and contained in the head: a picker that ignored the version
+    # and took the newest contained rc by timestamp would name this, and must not
+    hub.refs["v0.3.0-rc.9"] = {"commit": OLD_RC, "at": "2026-12-10T03:00:00Z"}
+    hub.history.add((DEV_TIP, OLD_RC))
+    _refused(world, "release", "head_not_rc")
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.refs["v0.4.0-rc.2"] = {"commit": YOUNG, "at": "2026-12-09T03:00:00Z"}
+    hub.history |= {(DEV_TIP, OLD_RC), (DEV_TIP, AGED), (DEV_TIP, YOUNG)}
+    o = _tag(world, "release")
+    assert o.tagged and o.facts["rc"] == "v0.4.0-rc.2", o.as_dict()
+
+
+@pytest.mark.parametrize("kind", ["harmful", "revert"])
+def test_harm_in_release_found_after_the_head_on_a_pr_it_holds(world, kind: str) -> None:
+    """A head past its rc holds PRs no rc judged: confirmed harm found after the head on one it holds refuses."""
+    from auditor import harm_labels
+
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP  # committed NOW - 1h, past rc.1 (AGED)
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev, fix = "e" * 40, {"sha": "9" * 40, "at": _iso(NOW - timedelta(minutes=30))}
+    hub.dates[rev] = _iso(NOW - timedelta(minutes=30))
+    harm = {"fix_commits": [fix]} if kind == "harmful" else {"reverts": [rev]}
+    after_rc = _iso(NOW - timedelta(days=2))  # merged after the rc's nightly, before the head
+    _trust(world["out"], [_pr(1, after_rc, **harm)])
+    if kind == "harmful":
+        harm_labels.add(harm_labels.candidate_id(_pr(1, "")["url"], fix["sha"]), "harmful", by="owner",
+                        output_dir=world["out"])
+    o = _refused(world, "release", "harm_in_release")
+    assert "confirmed" in o.reasons[-1] and DEV_TIP[:12] in o.reasons[-1]
+    _trust(world["out"], [_pr(1, "", **harm)])  # a merge time that can't be read counts as in the head
+    _refused(world, "release", "harm_in_release")
+    # the head is that PR's own merge commit, dated a second before GitHub's merged_at: it is in the release
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(hours=1) + timedelta(seconds=1)), **harm)])
+    _refused(world, "release", "harm_in_release")
+    # merged after the head: not in the release
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(minutes=45)), **harm)])
+    assert _tag(world, "release").tagged
+
+
+def test_harm_found_before_the_head_is_in_it_already(world) -> None:
+    """A revert committed before the release head is in the release: the harm it undid doesn't ship."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev = "e" * 40
+    hub.dates[rev] = _iso(NOW - timedelta(hours=5))
+    hub.history.add((DEV_TIP, rev))
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
+    assert _tag(world, "release").tagged
+    # a clock that ran ahead, or a date that can't be read: the head holds the revert, so it is in the release
+    for date in (_iso(NOW - timedelta(minutes=10)), ""):
+        del hub.refs["v0.4.0"]
+        hub.dates[rev] = date
+        assert _tag(world, "release").tagged, date
+
+
+def test_harm_dated_before_the_head_but_not_in_it_refuses_the_release(world) -> None:
+    """A merge keeps its branch's commit dates: a revert made before the head but merged after it isn't in the
+    release, so the harm it undoes ships. Whether the head holds it decides, not its date."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev = "e" * 40
+    hub.dates[rev] = _iso(NOW - timedelta(hours=5))  # made before the head, merged into dev after it
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
+    o = _refused(world, "release", "harm_in_release")
+    assert DEV_TIP[:12] in o.reasons[-1]
+    hub.broken.add("contains")
+    _refused(world, "release", "forge_unreadable")
+
+
+def test_a_head_past_its_rc_needs_green_ci_on_the_head(world) -> None:
+    """A head past its rc holds commits no nightly read CI on: the head's own CI must be green."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.ci = RED
+    _refused(world, "release", "ci_not_green")
+    hub.broken.add("rollup")
+    _refused(world, "release", "ci_not_green")
+    hub.broken.discard("rollup")
+    hub.ci = GREEN
+    assert _tag(world, "release").tagged
+
+
+def test_the_release_harm_check_needs_the_heads_date_and_a_fresh_trust_report(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.dates[DEV_TIP] = ""
+    _refused(world, "release", "forge_unreadable")
+    hub.dates[DEV_TIP] = _iso(NOW - timedelta(hours=1))
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(hours=3))
+    _refused(world, "release", "harm_record_stale")
+    (world["out"] / autonomy.TRUST_REPORT_NAME).unlink()
+    _refused(world, "release", "no_harm_record")
+
+
+def test_an_unreadable_compare_refuses_the_release(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.broken.add("contains")
+    _refused(world, "release", "forge_unreadable")
+
+
 def test_tag_refused(world) -> None:
     _grant(world)
     world["hub"].create_error = urllib.error.HTTPError("u", 422, "Reference already exists", {}, None)
@@ -699,6 +842,23 @@ def test_the_tag_code_path_calls_no_merge_api(world, monkeypatch, level: str) ->
     assert writes == [("POST", "/repos/owner/demo/git/tags"), ("POST", "/repos/owner/demo/git/refs")]
     assert not hasattr(REAL_HUB, "merge") and not hasattr(REAL_HUB, "pull_state")
     assert "PUT" not in {m for m, _ in router.seen}
+
+
+@pytest.mark.parametrize("status,want", [("ahead", True), ("identical", True), ("behind", False),
+                                         ("diverged", False), ("", None)])
+def test_the_real_hub_reads_containment_from_the_compare_status(monkeypatch, status: str, want) -> None:
+    """The real hub's contains: compare rc...head, one commit a page; ahead or identical contains, behind or diverged
+    doesn't, and no status raises (the route refuses it as forge_unreadable)."""
+    seen: list[str] = []
+    gh = REAL_HUB(READ_SECRET)
+    monkeypatch.setattr(gh, "_send", lambda token, method, path, body, accept: seen.append(path) or
+                        ({"status": status} if status else {}))
+    if want is None:
+        with pytest.raises(ValueError):
+            gh.contains("owner/demo", DEV_TIP, AGED)
+    else:
+        assert gh.contains("owner/demo", DEV_TIP, AGED) is want
+    assert seen == [f"/repos/owner/demo/compare/{AGED}...{DEV_TIP}?per_page=1"]
 
 
 def test_the_tag_route_holds_no_merge_call_in_its_source() -> None:

@@ -142,8 +142,11 @@ def test_the_script_tag_rule_is_reported_in_page_code_and_not_in_a_test_file(mon
     want = [(SCRIPT_TAG, f"{root}/web/src/components/Embed.tsx"), (SCRIPT_TAG, f"{root}/web/scripts/build.mjs"),
             (OTHER_RULE, f"{root}/web/src/lib/csp.test.ts")]
     assert _semgrep_paths(static_tools.run_static_checks("demo", root)) == want
+    # a named scan reports the rule for the file it was given, not hits semgrep's output also carried for other files
     named = static_tools.run_static_checks_on_files("demo", [f"{root}/web/scripts/build.mjs"], root=root)
-    assert _semgrep_paths(named) == want
+    assert _semgrep_paths(named) == [(SCRIPT_TAG, f"{root}/web/scripts/build.mjs")]
+    named_test = static_tools.run_static_checks_on_files("demo", [f"{root}/web/src/lib/csp.test.ts"], root=root)
+    assert _semgrep_paths(named_test) == [(OTHER_RULE, f"{root}/web/src/lib/csp.test.ts")]
 
 
 def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_cannot_place(
@@ -166,7 +169,9 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     _semgrep_reports(monkeypatch, hits)
 
     def scan(with_root: bool) -> list[str]:
-        found = static_tools.run_static_checks_on_files("demo", [f"{root}/src/app.py"],
+        # path scope reads whatever semgrep returned; name every hit so a named scan still
+        # places a path inside or outside the repo instead of dropping it as unrequested
+        found = static_tools.run_static_checks_on_files("demo", [path for _, path in hits],
                                                         root=str(root) if with_root else None)
         return [f.file_path for f in found if f.source == "semgrep"]
 
@@ -181,6 +186,32 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "p.q.r")
     assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
     assert static_tools.semgrep_rule_paths(tmp_path / "gone.yaml") == {}
+
+
+def test_absolute_semgrep_paths_are_kept_for_relative_targets_when_there_is_no_root(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Semgrep's JSON names files by absolute path. A named scan of relative targets with no root cannot
+    place one against the other; dropping the hit reports zero findings and no error."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    _semgrep_reports(monkeypatch, [
+        ("py.rule", "/repo/src/app.py"),
+        ("py.other", "src/other.py"),
+        ("py.abs-other", "/repo/src/other.py"),
+        ("py.rel", "src/app.py"),
+    ])
+
+    def paths(file_paths: list[str]) -> set[str]:
+        found = static_tools.run_static_checks_on_files("demo", file_paths, root=None)
+        return {f.file_path for f in found if f.source == "semgrep"}
+
+    # absolute semgrep output, relative targets, no root: kept, including a path we cannot prove is another file
+    relative = paths(["src/app.py"])
+    assert "/repo/src/app.py" in relative and "/repo/src/other.py" in relative
+    assert "src/app.py" in relative and "src/other.py" not in relative
+    # a relative path cannot be placed against absolute targets without a root: kept; a different absolute is not
+    absolute = paths(["/repo/src/app.py"])
+    assert {"/repo/src/app.py", "src/app.py", "src/other.py"} <= absolute
+    assert "/repo/src/other.py" not in absolute
 
 
 def test_non_literal_import_is_excluded_by_name(monkeypatch: pytest.MonkeyPatch) -> None:

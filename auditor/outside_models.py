@@ -380,20 +380,26 @@ def _xai_turn(model: str, effort: str, messages: list[dict[str, Any]], *, lane: 
                                           note=f"{note} (timed out, estimate)", key=key)
             raise
         usage = data.get("usage") or {}
-        tin, tout = billed_tokens(usage)
-        cached = cached_tokens(usage)
-        usd = ledger.record_usage_or_refuse(lane, model, {
-            "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note, key=key)
+        if not usage:  # answered, so billed, but it doesn't say how much: charged as held, never as $0
+            logger.warning("%s: %s answered with no usage, charged as held (an estimate)", note, model)
+            usd = ledger.record_usage_or_refuse(lane, model, {"input_tokens": guess, "output_tokens": MAX_OUTPUT_TOKENS},
+                                                note=f"{note} (no usage in the reply, estimate)", key=key)
+        else:
+            tin, tout = billed_tokens(usage)
+            cached = cached_tokens(usage)
+            usd = ledger.record_usage_or_refuse(lane, model, {
+                "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note, key=key)
     choice = (data.get("choices") or [{}])[0]
     return str((choice.get("message") or {}).get("content") or ""), usd, str(choice.get("finish_reason") or "")
 
 
 def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
-               readable: Callable[[str], bool], post: Callable[..., Any] | None = None) -> XaiReview:
+               readable: Callable[[str], bool], post: Callable[..., Any] | None = None,
+               ask_again: str = ASK_AGAIN) -> XaiReview:
     """One review by an xAI model. A reply that isn't *readable* and wasn't cut off by length is asked for once more
-    (:data:`ASK_AGAIN`). Each call is charged under *review_key*, so a unit's cost adds up. Raises only for the first
-    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply, and why
-    (``no_second``)."""
+    (*ask_again*, which names the shape the prompt asked for). Each call is charged under *review_key*, so a unit's
+    cost adds up. Raises only for the first call: from then on the unit was sent and paid for, so a second one that
+    fails leaves the first reply, and why (``no_second``)."""
     model_scope.check(repo, model)
     messages = [{"role": "user", "content": prompt}]
 
@@ -403,7 +409,7 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
     text, usd, ended = turn()
     if ended == "length" or readable(text):
         return XaiReview(text, usd)
-    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ASK_AGAIN}]
+    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ask_again}]
     try:
         again, more, _ = turn()
     except Exception as exc:

@@ -1,7 +1,9 @@
 "use client";
 import "./savings.css";
+import { useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
+import { FILTER_FROM } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
 import { Card, Empty, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
@@ -11,7 +13,7 @@ import type { Term } from "@/lib/glossary";
 import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { neutral, series } from "@/lib/palette";
-import type { Column } from "@/lib/table";
+import { type Column, filterRows } from "@/lib/table";
 import { Axis, ceilNice, IntervalMark } from "@/components/marks";
 import { by, pct, SORTS, type SortKey, tok } from "./savings";
 
@@ -116,12 +118,27 @@ function SavingBar({ saving }: { saving: number | null | undefined }) {
   );
 }
 
+type Repo = Report["repos"][number];
+/** What the filter box reads of a repo: its row's figures, and the imports named under its name. */
+const REPO: Column<Repo>[] = (Object.keys(SORTS) as SortKey[]).map((k) => ({
+  key: k, label: SORTS[k].label, ...(k === "repo" ? { value: (r: Repo) => [r.repo, ...r.broken_imports].join(" ") } : {}),
+}));
+
 function Repos({ repos }: { repos: Report["repos"] }) {
   const { state, set } = useUrlState(SORT);
+  const [query, setQuery] = useState("");
+  const found = filterRows(REPO, repos, query);
   const key = (state.sort in SORTS ? state.sort : SORT.sort) as SortKey;
   const up = state.dir === "asc";
   const turn = (k: SortKey) => set({ sort: k, dir: k === key ? (up ? "desc" : "asc") : k === "repo" ? "asc" : "desc" });
   return (
+    <>
+    {(repos.length >= FILTER_FROM || query !== "") && ( // words already typed keep their box when the list gets shorter
+      <div className="table-tools">
+        <input type="search" value={query} aria-label="Filter repos" placeholder="Filter rows…" onChange={(e) => setQuery(e.target.value)} />
+        {query.trim() !== "" && <span className="muted" role="status">{int(found.length)} of {int(repos.length)}</span>}
+      </div>
+    )}
     <div className="table-wrap"><table>
       <thead><tr>{(Object.keys(SORTS) as SortKey[]).map((k) => {
         const s: { label: string; num: boolean; term?: Term; info?: string } = SORTS[k];
@@ -134,7 +151,8 @@ function Repos({ repos }: { repos: Report["repos"] }) {
       })}</tr></thead>
       <tbody>
         {!repos.length && <tr><td colSpan={Object.keys(SORTS).length} className="empty">No repos measured.</td></tr>}
-        {[...repos].sort(by(key, up)).map((r) => (
+        {!!repos.length && !found.length && <tr><td colSpan={Object.keys(SORTS).length} className="muted">No row has “{query.trim()}”.</td></tr>}
+        {found.sort(by(key, up)).map((r) => (
           <tr key={r.repo}>
             <td><AppLink href={findingsUrl({ repo: r.repo })}>{r.repo}</AppLink>
               {!!r.broken_imports.length && <div className="status warn">⚠ {plural(r.broken_imports.length, "broken import")}: <span className="mono">{r.broken_imports.join(", ")}</span></div>}</td>
@@ -146,6 +164,7 @@ function Repos({ repos }: { repos: Report["repos"] }) {
         ))}
       </tbody>
     </table></div>
+    </>
   );
 }
 

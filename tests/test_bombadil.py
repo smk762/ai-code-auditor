@@ -177,6 +177,33 @@ def _mirror(tmp_path: Path) -> Mirror:
     return Mirror("argus-studio", "smk762/argus-studio", root)
 
 
+def test_a_run_steps_script_is_joined_to_its_working_directory_whatever_it_starts_with() -> None:
+    """A run step's path is relative to its working directory: ``scripts/x`` under ``scripts`` is ``scripts/scripts/x``."""
+    wf = parse_workflow(NIGHTLY.replace("""\
+  leaks:
+    defaults:
+      run:
+        working-directory: frontend
+""", """\
+  leaks:
+    defaults:
+      run:
+        working-directory: scripts
+"""), "bombadil-nightly.yml")
+    assert wf is not None
+    assert wf.leak_script == "scripts/scripts/check-leaks.mjs"
+    assert wf.spec == "frontend/bombadil/spec.ts"  # an action input that names the working directory stays rooted
+    # a leak job with no working directory of its own runs at the root: its path is not joined twice
+    rooted = parse_workflow(NIGHTLY.replace("""\
+  leaks:
+    defaults:
+      run:
+        working-directory: frontend
+""", "  leaks:\n").replace("node scripts/check-leaks.mjs out", "node frontend/scripts/check-leaks.mjs out"),
+                            "bombadil-nightly.yml")
+    assert rooted is not None and rooted.leak_script == "frontend/scripts/check-leaks.mjs"
+
+
 @pytest.fixture
 def quiet(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
@@ -319,6 +346,8 @@ def test_severity_and_one_finding_per_property() -> None:
     assert severity_for("noHttpErrorCodes", "status 404") == "MEDIUM"
     assert severity_for("noHorizontalScroll", "") == "MEDIUM"
     assert severity_for("noResourceLeak", "status 500") == "MEDIUM"
+    assert severity_for("memoryLeakUncaughtException", "") == "HIGH"
+    assert severity_for("memoryLeakHttpError", "status 503") == "HIGH"
     hits = properties_in_trace(TRACE)
     assert [h.name for h in hits] == [
         "noUncaughtExceptions", "noHorizontalScroll", "noHttpErrorCodes", "noResourceLeak",

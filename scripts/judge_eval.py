@@ -123,6 +123,10 @@ def _main() -> int:
     ap.add_argument("--resume", default="", metavar="RUN_DIR",
                     help="finish an interrupted batched run in RUN_DIR without paying again for replies harvested")
     args = ap.parse_args()
+    if args.replay and args.exclude:
+        # a replay takes its cases from the sample as they are: the held-out filter only runs on a fresh draw
+        raise SystemExit("--replay judges exactly an earlier sample's cases, so --exclude would hold nothing out: "
+                         "drop one of them (to keep packs out of a replay, take them out of its sample file)")
 
     labels = judge_eval.labels_from_checklist(Path(args.labels).read_text(encoding="utf-8")) if args.labels else {}
     if args.rescore:

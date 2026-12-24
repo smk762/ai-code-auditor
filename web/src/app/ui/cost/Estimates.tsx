@@ -7,7 +7,7 @@ import { Chart } from "@/components/Chart";
 import { Dot } from "@/components/marks";
 import { Card, InfoTip } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
-import { int, money } from "@/lib/format";
+import { int, money, tierLevel } from "@/lib/format";
 import { css, neutral, series, token, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { modelToken } from "../usage/format";
@@ -118,7 +118,7 @@ function Panel({ agent, rows, weeks }: { agent: string; rows: Week[]; weeks: str
 
 const comparables = (min: number): Column<Comparable>[] => [
   { key: "model", label: "Model", render: (c) => (c.model ? <Mono>{c.model}</Mono> : dash) },
-  { key: "tier", label: "Tier", term: "tier" },
+  { key: "tier", label: "Tier", term: "tier", first: "desc", sort: (x) => tierLevel(x.tier) },
   { key: "bucket", label: "Outcome", render: (c) => BUCKET[c.bucket ?? ""] ?? c.bucket },
   { key: "n", label: "Sessions", num: true },
   { key: "mean_usd", label: "Mean $", num: true, term: "backed_cost", render: (c) => money(c.mean_usd) },

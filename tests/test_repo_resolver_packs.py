@@ -233,3 +233,18 @@ def test_askpass_script_is_reused_not_leaked_per_call() -> None:
     assert script.is_file()
     assert "tok-a" not in script.read_text()
     assert b["GIT_TOKEN"] == "tok-b"
+
+
+def test_resolve_repo_path_refuses_trailing_newline_in_repo_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor.config import RepoConfig
+
+    cache_root = tmp_path / "cache"
+    cache_root.mkdir()
+    ran_git: list[list[str]] = []
+    monkeypatch.setattr(rr.subprocess, "run", lambda args, **kw: ran_git.append(args))
+    cfg = RepoConfig(name="demo\n", path="https://github.com/o/demo.git", local_cache_path=str(cache_root))
+    with pytest.raises(ValueError, match="not a safe cache directory name"):
+        rr.resolve_repo_path(cfg)
+    assert ran_git == []

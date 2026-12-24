@@ -9525,6 +9525,26 @@
             ],
             "title": "By"
           },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HarmContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "council": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HarmCouncil"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "counts": {
             "title": "Counts",
             "type": "boolean"
@@ -9674,6 +9694,323 @@
           "labelled_at"
         ],
         "title": "HarmCandidate",
+        "type": "object"
+      },
+      "HarmContext": {
+        "additionalProperties": false,
+        "description": "``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it\ncan't be read.",
+        "properties": {
+          "later_files": {
+            "title": "Later Files",
+            "type": "integer"
+          },
+          "later_packs": {
+            "items": {
+              "$ref": "#/components/schemas/HarmLaterPack"
+            },
+            "title": "Later Packs",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "named": {
+            "title": "Named",
+            "type": "string"
+          },
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/HarmPack"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "pr_diff": {
+            "title": "Pr Diff",
+            "type": "string"
+          },
+          "pr_files": {
+            "title": "Pr Files",
+            "type": "integer"
+          },
+          "pr_title": {
+            "title": "Pr Title",
+            "type": "string"
+          },
+          "shared_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pr_title",
+          "named",
+          "message",
+          "packs",
+          "later_packs",
+          "shared_files",
+          "pr_files",
+          "later_files",
+          "pr_diff"
+        ],
+        "title": "HarmContext",
+        "type": "object"
+      },
+      "HarmCouncil": {
+        "additionalProperties": false,
+        "description": "``harm_council.shown``: hidden until a person has labelled the candidate.",
+        "properties": {
+          "agrees": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agrees"
+          },
+          "answered": {
+            "title": "Answered",
+            "type": "integer"
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/HarmCouncilAnswer"
+            },
+            "title": "Answers",
+            "type": "array"
+          },
+          "hidden": {
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "unanimous": {
+            "title": "Unanimous",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answered",
+          "hidden",
+          "label",
+          "unanimous",
+          "agrees",
+          "answers"
+        ],
+        "title": "HarmCouncil",
+        "type": "object"
+      },
+      "HarmCouncilAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "label",
+          "confidence",
+          "reason"
+        ],
+        "title": "HarmCouncilAnswer",
+        "type": "object"
+      },
+      "HarmCouncilMember": {
+        "additionalProperties": false,
+        "properties": {
+          "agree": {
+            "title": "Agree",
+            "type": "integer"
+          },
+          "false_harm": {
+            "title": "False Harm",
+            "type": "integer"
+          },
+          "harmful_missed": {
+            "title": "Harmful Missed",
+            "type": "integer"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "split": {
+            "title": "Split",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "agree",
+          "harmful_missed",
+          "false_harm",
+          "split",
+          "model"
+        ],
+        "title": "HarmCouncilMember",
+        "type": "object"
+      },
+      "HarmCouncilScore": {
+        "additionalProperties": false,
+        "properties": {
+          "council": {
+            "$ref": "#/components/schemas/HarmCouncilTally"
+          },
+          "labelled": {
+            "title": "Labelled",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/HarmCouncilMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "seats": {
+            "title": "Seats",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt",
+          "seats",
+          "labelled",
+          "waiting",
+          "council",
+          "members"
+        ],
+        "title": "HarmCouncilScore",
+        "type": "object"
+      },
+      "HarmCouncilTally": {
+        "additionalProperties": false,
+        "properties": {
+          "agree": {
+            "title": "Agree",
+            "type": "integer"
+          },
+          "false_harm": {
+            "title": "False Harm",
+            "type": "integer"
+          },
+          "harmful_missed": {
+            "title": "Harmful Missed",
+            "type": "integer"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "split": {
+            "title": "Split",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "agree",
+          "harmful_missed",
+          "false_harm",
+          "split"
+        ],
+        "title": "HarmCouncilTally",
+        "type": "object"
+      },
+      "HarmLaterPack": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "HarmLaterPack",
+        "type": "object"
+      },
+      "HarmPack": {
+        "additionalProperties": false,
+        "properties": {
+          "came_back": {
+            "title": "Came Back",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "later": {
+            "title": "Later",
+            "type": "string"
+          },
+          "later_in_commit": {
+            "title": "Later In Commit",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "came_back",
+          "later",
+          "later_in_commit"
+        ],
+        "title": "HarmPack",
         "type": "object"
       },
       "HarmQueue": {
@@ -34414,7 +34751,7 @@
     },
     "/audit/trust/harm-candidates.json": {
       "get": {
-        "description": "Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with the later\ncommit's diff from the repo's mirror. The subject and the diff are the scanned repo's text: untrusted data.\n``?index=1`` is the ids and labels alone and reads no mirror; ``?id=`` is one candidate, labelled or not.",
+        "description": "Fix-forward candidates from the trust report (pending ones; ``?all=1`` every one), each with what a person\nneeds to label it (``auditor/harm_context.py``): where the later commit names the PR, the PR's title, packs and\ndiff, what came back, the files both change and the later commit's diff, all read from the repo's mirror. The\nsubject, the diff and the context are the scanned repo's text: untrusted data. ``?index=1`` is the ids and\nlabels alone and reads no mirror; ``?id=`` is one candidate, labelled or not. ``council`` is the harm council's\nsuggestion (``auditor/harm_council.py``): a count while the candidate has no label, the answers once it has.",
         "operationId": "get_harm_candidates_json_audit_trust_harm_candidates_json_get",
         "parameters": [
           {
@@ -34474,6 +34811,28 @@
           }
         },
         "summary": "Get Harm Candidates Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/trust/harm-council.json": {
+      "get": {
+        "description": "The harm council (``auditor/harm_council.py``) against the person's first labels: each member and the council,\nwith the harmful candidates it missed and the harm it called wrongly apart. Counts only: no answer for a\ncandidate a person hasn't labelled is in it.",
+        "operationId": "get_harm_council_json_audit_trust_harm_council_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarmCouncilScore"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Harm Council Json",
         "tags": [
           "ui"
         ]

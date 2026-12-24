@@ -1002,6 +1002,89 @@ def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
     assert data["status"] == "in_progress" and "until its check passes on dev" in data["status_note"]
 
 
+def test_a_job_replaying_a_pr_never_undoes_a_resolve_it_has_less_evidence_for(mono, monkeypatch) -> None:
+    """The nightly sweeper sends no waiver and no pack_tests: a pack resolved with one must not fall to unverified."""
+    from auditor import action_log
+    from auditor.agent_pack import load_pack
+
+    assert _post(patch=FIX, pack_id=mono["pack"], evidence_waiver=WAIVER)["pack"]["status"] == "resolved"
+    with monkeypatch.context() as m:
+        m.setattr(action_log, "caller", lambda: "job:host:jobs")
+        body = _post(patch=FIX, pack_id=mono["pack"])
+    assert body["passed"] and not body["pack"]["updated"] and "status" not in body["pack"], body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
+    assert _post(patch=FIX, pack_id=mono["pack"])["pack"]["status"] == "unverified"  # an agent's own run still may
+
+
+@pytest.mark.parametrize("closed", ["wontfix", "obsolete"])
+def test_a_job_replaying_a_pr_never_reopens_a_closed_pack(mono, monkeypatch, closed: str) -> None:
+    """A pack closed while its PR is open: the sweeper's replay, short of evidence, must not make it work again."""
+    from auditor import action_log
+    from auditor.agent_pack import load_pack, update_pack_status, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    write_pack(build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40),
+               mono["out"])
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    for pid in (mono["pack"], pack_id("mono", "branch_rules")):  # one would fall to unverified, one to in_progress
+        update_pack_status(mono["out"], pid, closed, "a person closed it")
+        body = _post(patch=FIX, pack_id=pid)
+        assert body["passed"] and not body["pack"]["updated"], body["pack"]
+        assert load_pack(mono["out"], pid)["status"] == closed
+
+
+@pytest.mark.parametrize("holding", ["claimed", "in_progress"])
+def test_a_job_replaying_a_pr_never_frees_a_pack_an_agent_holds(mono, monkeypatch, holding: str) -> None:
+    from auditor import action_log
+    from auditor.agent_pack import load_pack, update_pack_status
+
+    update_pack_status(mono["out"], mono["pack"], holding, "writing the missing test")
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    body = _post(patch=FIX, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["stays"] == holding, body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == holding
+
+
+def test_a_job_replaying_a_pr_never_reopens_a_readiness_pack_dev_already_passes(mono, tmp_path, monkeypatch) -> None:
+    """The nightly sync resolved it on dev while its PR was open: the replay clears the PR, the pack stays resolved."""
+    from auditor import action_log, readiness_shown
+    from auditor.agent_pack import load_pack, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    pack = build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40)
+    pack.apply_status("resolved", "readiness check branch_rules passes on dev")
+    write_pack(pack, mono["out"], preserve_status=False)
+    pid = pack_id("mono", "branch_rules")
+    diff = pr_diff(tmp_path / "mono", FIX + NEW_TEST + "--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n"
+                   "@@ -0,0 +1,3 @@\n+name: Branch rules\n+on: [push]\n+jobs: {}\n")
+    monkeypatch.setattr(action_log, "caller", lambda: "job:host:jobs")
+    body = _post(patch=diff, pack_id=pid)
+    assert body["pack"]["stays"] == "resolved" and body["pack"]["readiness_on_patch"]["status"] == "pass", body["pack"]
+    assert load_pack(mono["out"], pid)["status"] == "resolved"
+    assert readiness_shown.shown(mono["out"], "mono", diff) == {pid}
+
+
+def test_a_readiness_check_that_passes_on_the_patch_is_kept_for_its_pr_and_not_for_merge_trust(mono, tmp_path) -> None:
+    """argus-cull#225: the pack resolves only on dev, so its PR carried test-missing with no way to clear it."""
+    from auditor import merge_trust, readiness_shown
+    from auditor.agent_pack import write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    write_pack(build_pack("mono", {"id": "branch_rules", "label": "x", "status": "fail", "detail": "d"}, "d" * 40),
+               mono["out"])
+    pid = pack_id("mono", "branch_rules")
+    rules = ("--- /dev/null\n+++ b/.github/workflows/branch-rules.yml\n@@ -0,0 +1,3 @@\n+name: Branch rules\n"
+             "+on: [push]\n+jobs: {}\n")
+    for patch, status, kept in ((FIX + NEW_TEST, "fail", set()), (FIX + NEW_TEST + rules, "pass", {pid})):
+        diff = pr_diff(tmp_path / "mono", patch)
+        body = _post(patch=diff, pack_id=pid)
+        assert body["passed"] and body["pack"]["status"] == "in_progress", body["pack"]
+        assert body["pack"]["readiness_on_patch"]["status"] == status
+        assert readiness_shown.shown(mono["out"], "mono", diff) == kept
+        assert not merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(diff),
+                                        merge_trust.context_fingerprint(diff))
+
+
 def test_endpoint_test_that_passes_on_dev_is_not_proof(mono) -> None:
     passes_anyway = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from app.calc import add\n+\n+\n"
                      "+def test_add_zero():\n+    assert add(0, 0) == 0\n")

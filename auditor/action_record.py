@@ -171,7 +171,7 @@ LANE_TYPES: dict[str, ActionType] = {
     "audit": "scan", "audit_batch": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
     "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
     "conductor": "conductor", "pack_loop": "session", "pr_scanner": "session",
-    "issues_audit": "judge",
+    "issues_audit": "judge", "harm_council": "judge",
 }
 SESSION_LANES = ("pack_loop", "pr_scanner")  # lanes whose rows are a pack-loop session's (the PR scanner runs them too)
 SEVERITY_TIERS: dict[str, Tier] = {sev: t for t, sevs in risk.SEVERITIES.items() for sev in sevs}

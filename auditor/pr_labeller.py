@@ -152,7 +152,9 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
         v.want.setdefault(NEEDS_HUMAN, why)
         v.want[label] = why
     if packs:  # a PR no pack produced carries no validate_patch evidence: its gate is the pre-merge review
-        v.want.update(evidence(packs, d.packs))
+        from auditor import readiness_shown
+
+        v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, str(pr.get("diff") or ""))))
         v.evidence_known = True
     return v
 

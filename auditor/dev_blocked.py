@@ -1,0 +1,210 @@
+"""PRs whose CI is red for a reason outside them (``blocked-by-dev``): park them, and bring them back once ``dev`` is
+fixed.
+
+On 2026-12-22 a release of one package turned the same check red on five open PRs of argus-lightbox, a one-line docs
+change among them. Each was labelled ``fix-attempts-exhausted``, which hands a PR to a person and which no code takes
+off. ``dev`` was fixed 70 minutes later and the five stayed where they were.
+
+``blocked-by-dev`` says "not this PR's fault, and nothing to fix here". The loop's fix session answers it
+(``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). While it is on, no session is paid for
+(:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot, and each whole CI pass
+of the pack loop (it parks PRs too, and goes on when the bot is off or its term has ended), asks :func:`verdict`:
+
+* ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that started after the
+  check first failed on the PR (a rerun that fails again doesn't move that). A run from before it proves nothing:
+  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. The PR is marked for
+  the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
+* ``clear``: nothing is red any more, or dev has passed the red checks since and the branch already holds all of
+  ``dev``, so what is red is its own. The label comes off and the PR is worked like any other.
+* ``person``: still blocked :data:`WAIT` after its failure. Somebody has to fix ``dev``, so a person is told.
+* ``wait``: anything else, an unreadable forge included.
+
+A PR that waits for one other PR, by number, is :mod:`auditor.waiting_pr`: another label and question, let go by the
+same :func:`release`.
+
+The label is an agent's word. All a wrong one buys is a wait of at most :data:`WAIT`: it never makes a red check pass,
+and the merge route still refuses red CI.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import subprocess
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from auditor import check_runs, dev_moved, pr_labels
+
+logger = logging.getLogger(__name__)
+
+STATE = "dev_blocked"  # what unblock.state_of calls a PR that carries the label
+WAIT = timedelta(hours=48)
+Api = Callable[[str, str], list[dict[str, Any]]]  # (path, jq filter) -> the objects it printed, every page
+Ask = Callable[[str, int, str, Api, datetime], tuple[str, str]]  # (slug, number, head, api, now) -> what to do, why
+
+_PR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
+_RUNS = ".check_runs[] | {name, status, conclusion, started_at, completed_at}"
+# A commit status in a check run's shape: CI reads as red on one too (pack_loop.ci_state)
+_STATUSES = ('.[] | {name: .context, status: (if .state == "pending" then "in_progress" else "completed" end), '
+             'conclusion: .state, started_at: .created_at, completed_at: .updated_at}')
+
+
+def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
+    """``gh api`` with every page read. The loop's services have a gh login and no token in their env."""
+    text = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, encoding="utf-8",
+                          errors="replace", timeout=60, check=True).stdout
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def when(value: Any) -> datetime | None:
+    """A GitHub timestamp as an aware time, None when it isn't one."""
+    try:
+        got = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return got if got.tzinfo else got.replace(tzinfo=UTC)
+
+
+def _newest(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each check's last-started run: a re-run stands for the one it replaced."""
+    got: dict[str, dict[str, Any]] = {}
+    for r in sorted(runs, key=lambda r: str(r.get("started_at") or "")):
+        got[str(r.get("name") or "")] = r
+    return got
+
+
+def _checks(slug: str, ref: str, api: Api) -> list[dict[str, Any]]:
+    """Every check run and commit status of *ref*, reruns and what they replaced included. Not the pre-merge review:
+    it waits on a review of this PR, never on dev."""
+    from auditor.pre_merge_review import STATUS_CONTEXT
+
+    rows = [*api(f"repos/{slug}/commits/{ref}/check-runs?per_page=100&filter=all", _RUNS),
+            *api(f"repos/{slug}/commits/{ref}/statuses?per_page=100", _STATUSES)]
+    # GitHub lists the newest first; oldest first here, so that of two started in one second the later one stands
+    return [r for r in reversed(rows) if r.get("name") != STATUS_CONTEXT]
+
+
+def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
+    """When check *name* first failed with no pass since: a rerun that fails again is the same failure.
+
+    The first red run of the streak owns that time. A missing or unreadable ``completed_at`` falls back to
+    ``started_at``; it must not leave the streak undated for a later red run to claim.
+    """
+    since: datetime | None = None
+    seen = False
+    for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
+        if r.get("conclusion") == "success":
+            since, seen = None, False
+        elif check_runs.is_red(r) and not seen:
+            since = when(r.get("completed_at")) or when(r.get("started_at"))
+            seen = True
+    return since
+
+
+def red_checks(slug: str, head: str, api: Api) -> list[str]:
+    """The names of the checks that are red at *head* now."""
+    return sorted(n for n, r in _newest(_checks(slug, head, api)).items() if check_runs.is_red(r))
+
+
+def _ask(slug: str, _number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
+    return verdict(slug, head, api, now)
+
+
+def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
+    """``(merge | clear | person | wait, why)`` for the PR of *slug* at commit *head*."""
+    runs = _checks(slug, head, api)
+    mine = _newest(runs)
+    running = sorted(n for n, r in mine.items() if r.get("status") != "completed")
+    red = sorted(n for n, r in mine.items() if check_runs.is_red(r) and n not in running)
+    if not red and not running:
+        return "clear", "none of its checks is red any more"
+    failed = {n: _failing_since(runs, n) for n in red or running}
+    since = min((t for t in failed.values() if t), default=None)
+    overdue = since is not None and now - since >= WAIT
+    hours = int(WAIT.total_seconds() // 3600)
+    if not red:  # a rerun that never ends (no runner, an approval nobody gives) must not hold the PR for good
+        why = f"{', '.join(running)} still running"
+        return ("person", f"{why} {hours} hours after its checks failed") if overdue else ("wait", why)
+    devs = _newest(_checks(slug, "dev", api))
+    unmet = []
+    for name in red:
+        run, failed_at = devs.get(name) or {}, failed[name]
+        began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
+        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
+                and began > failed_at):
+            unmet.append(name)
+    if not unmet:
+        # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
+        behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
+        if behind and behind[0].get("behind_by") == 0:
+            return "clear", f"the branch already holds all of dev, so what is red is its own: {', '.join(red)}"
+        return "merge", f"dev has passed {', '.join(red)} since"
+    why = f"{', '.join(unmet)} hasn't passed on dev since it failed here"
+    return ("person", f"{why}, {hours} hours on: dev has to be fixed") if overdue else ("wait", why)
+
+
+def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list[str]], None]) -> bool:
+    """Put ``blocked-by-dev`` on *url* and say why in a comment. Whether the label went on: without it the PR stays red
+    and gets another session, so the caller must let this one count as an attempt. *label* is the loop's REST add."""
+    from auditor import secret_screen
+
+    m = _PR.match(url)
+    if not m:
+        logger.warning("dev-blocked: %s is not a GitHub PR URL; not labelled", url)
+        return False
+    try:
+        label(cwd, m.group(1), int(m.group(2)), [pr_labels.BLOCKED_BY_DEV])
+    except (subprocess.SubprocessError, OSError):
+        logger.warning("dev-blocked: couldn't label %s", url, exc_info=True)
+        return False
+    body = (f"**{pr_labels.BLOCKED_BY_DEV}**: {why}\n\nNo fix session runs here while the label is on. Once the same "
+            "checks pass on `dev`, the conflict bot takes it off and merges `dev` in. After "
+            f"{int(WAIT.total_seconds() // 3600)} hours a person is asked instead.")
+    try:
+        subprocess.run(["gh", "pr", "comment", url, "--body", secret_screen.redact(body, where=f"dev-blocked {url}")],
+                       cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+    except (subprocess.SubprocessError, OSError):  # the label is on, which is what parks it
+        logger.warning("dev-blocked: couldn't comment on %s", url, exc_info=True)
+    return True
+
+
+def _unlabel(url: str, label: str) -> None:
+    m = _PR.match(url)
+    if m:
+        subprocess.run(["gh", "api", "--method", "DELETE",
+                        f"repos/{m.group(1)}/issues/{int(m.group(2))}/labels/{quote(label, safe='')}"],
+                       capture_output=True, timeout=60, check=True)
+
+
+def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: datetime,
+            hand_over: Callable[[str, str], None], api: Api | None = None,
+            unlabel: Callable[[str], None] | None = None, ask: Ask = _ask,
+            label: str = pr_labels.BLOCKED_BY_DEV) -> dict[str, str]:
+    """Ask *ask* (:func:`verdict`) about each agent PR in *items* parked with *label* (``unblock.selection`` in
+    :data:`STATE`, with heads) and act on it: ``{url: what came of it}``. One PR's failure leaves it parked and the rest go on. The caller's next
+    read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
+    raises when it couldn't: that PR stays parked and is asked about again."""
+    done: dict[str, str] = {}
+    for item in items:
+        url, head = item["url"], item["head"]
+        m = _PR.match(url)
+        if item.get("lease") or not (m and head):
+            continue
+        try:
+            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
+                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
+            elif what == "person":  # and here: were the label off alone, the PR would be nobody's
+                hand_over(url, why)
+            if what != "wait":
+                (unlabel or partial(_unlabel, label=label))(url)
+            done[url] = f"{what}: {why}"
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
+            logger.warning("%s: %s stays parked: %s", label, url, exc, exc_info=True)
+            done[url] = f"wait: {type(exc).__name__}"
+    return done
