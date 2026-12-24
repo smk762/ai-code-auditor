@@ -793,6 +793,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cr = cmp_sub.add_parser("report", help="Per comparison and arm: assigned, attempted, resolved (credited), wontfix, "
                             "errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect")
     cr.add_argument("--json", action="store_true", help="Print the report as JSON")
+    ce = cmp_sub.add_parser("effort", help="The fix loop's thinking trial (fix_loop_effort in config/models.yaml): packs, "
+                            "credited resolves and cost at the lower effort against the provider's default")
+    ce.add_argument("--json", action="store_true", help="Print the report as JSON")
     cs = cmp_sub.add_parser("sample", help="A fixed sample of a comparison's open packs per arm, priced from the run "
                             "logs; spends nothing (run it with the pack-loop line it prints)")
     cs.add_argument("comparison", help="Comparison name")
@@ -2464,6 +2467,11 @@ def _run_compare(args: argparse.Namespace) -> None:
         elif args.compare_cmd == "report":
             rep = comparison_report.refresh(out)  # and the API serves what this wrote
             print(json.dumps(rep, indent=2) if args.json else comparison_report.render(rep))
+        elif args.compare_cmd == "effort":
+            from auditor import effort_report
+
+            rep = effort_report.report(out)
+            print(json.dumps(rep, indent=2) if args.json else effort_report.render(rep))
         elif args.compare_cmd in ("draw", "run"):
             _run_compare_sample(args, out)
         else:
