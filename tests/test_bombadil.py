@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,11 +12,14 @@ import pytest
 
 from auditor.agent_pack import AgentCodingPack, list_packs, load_pack
 from auditor.bombadil import (
+    MAX_REACH_BYTES,
+    MAX_SCRIPT_BYTES,
     BombadilError,
     GitHub,
     Mirror,
     RunOutcome,
     Workflow,
+    discover,
     fetch_outcome,
     findings_for,
     ingest,
@@ -251,8 +255,6 @@ jobs:
     assert wf is not None
     assert wf.time_limit == "0"
     assert wf.origin == "False"
-    parts = replay_command(wf).split()
-    assert parts[parts.index("--time-limit") + 1] == "0"
 
     false_limit = """\
 name: Bombadil nightly
@@ -287,7 +289,6 @@ jobs:
     assert missing is not None
     assert missing.time_limit == ""
     assert missing.origin == "http://127.0.0.1:4173/"
-    assert "--time-limit" not in replay_command(missing).split()
 
 
 def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
@@ -371,7 +372,8 @@ def test_severity_and_one_finding_per_property() -> None:
     assert by_title["noUncaughtExceptions"].file_path == "frontend/bombadil/spec.ts"
     assert "bombadil browser test" in by_title["noUncaughtExceptions"].recommendation
     assert "--reproduce bombadil-output" in by_title["noUncaughtExceptions"].recommendation
-    assert "--time-limit 45m" in by_title["noUncaughtExceptions"].recommendation
+    # Bombadil refuses --time-limit with --reproduce, so the run's limit is not in the replay.
+    assert "--time-limit" not in by_title["noUncaughtExceptions"].recommendation
     assert "https://github.com/smk762/argus-studio/actions/runs/1/artifacts/2" in (
         by_title["noUncaughtExceptions"].recommendation)
     assert "npm run build:static" in by_title["noUncaughtExceptions"].recommendation
@@ -427,7 +429,7 @@ def test_a_violation_is_a_finding_with_one_pack_and_the_replay(quiet, memdb, tmp
     assert "--reproduce bombadil-output" in brief
     assert "http://127.0.0.1:4173/" in brief
     assert "bombadil/spec.ts" in brief
-    assert "--headless" in brief and "--no-sandbox" in brief and "--time-limit 45m" in brief
+    assert "--headless" in brief and "--no-sandbox" in brief and "--time-limit" not in brief
     assert "https://github.com/smk762/argus-studio/actions/runs/42/artifacts/9" in brief
     assert "npm run build:static" in brief
     assert "node scripts/static-server.mjs out --port=4173" in brief
@@ -731,3 +733,160 @@ def test_with_no_repo_audit_run_the_fallback_bombadil_run_is_reused_and_replaced
             select(FindingRecord).where(FindingRecord.source == "bombadil")).scalars()}
     assert len(runs) == 1
     assert titles == {"propB2"}
+
+
+# --- a repo that runs Bombadil through its own script -------------------------------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "bombadil"
+SCRIPT_NIGHTLY = (FIXTURES / "script-nightly.yml").read_text()  # argus-mask#353's workflow
+RUN_SH = (FIXTURES / "run.sh").read_text()  # and the script it runs
+VIOLATED = (FIXTURES / "violated-0.8.jsonl").read_text()  # `bombadil trace --json` of a 0.8.1 run
+CLEAN = (FIXTURES / "clean-0.8.jsonl").read_text()  # the same, from a walk that violated nothing
+BINARY = b"BMBDTRC\x00\x01\x00\x02\x00"
+REACH = "15 states: a clip playing 0, the credits open 1\nThe walk never saw a clip playing, so spec.ts did not test it\n"
+
+
+def _script_mirror(tmp_path: Path, workflow: str = SCRIPT_NIGHTLY, script: str = RUN_SH) -> Mirror:
+    root = tmp_path / "argus-mask"
+    demo = root / "demo" / "bombadil"
+    demo.mkdir(parents=True)
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "bombadil-nightly.yml").write_text(workflow)
+    (demo / "run.sh").write_text(script)
+    (demo / "spec.ts").write_text(
+        'import { always } from "@antithesishq/bombadil";\n\nexport { noUncaughtExceptions } from "x";\n')
+    return Mirror("argus-mask", "smk762/argus-mask", root)
+
+
+def _artifact(**members: str | bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in members.items():
+            zf.writestr({"trace": "trace.jsonl", "reach": "reach.txt"}.get(name, name), data)
+    return buf.getvalue()
+
+
+def _night(mirror: Mirror, artifact: bytes, tmp_path: Path) -> dict:
+    return ingest([mirror], output_dir=tmp_path / "packs", github=GitHub(opener=_GitHub(artifact)),
+                  public_base_url="")
+
+
+def test_a_nightly_that_runs_bombadil_through_the_repos_script_is_found(tmp_path: Path) -> None:
+    mirror = _script_mirror(tmp_path)
+    assert parse_workflow(SCRIPT_NIGHTLY, "bombadil-nightly.yml") is None  # the workflow alone doesn't say
+    (wf,) = discover(mirror.path)
+    assert (wf.workdir, wf.script, wf.spec) == ("demo/bombadil", "run.sh", "demo/bombadil/spec.ts")
+    assert wf.artifact_name == "bombadil-output" and wf.instrument == "inline"
+    assert wf.build_steps == ["npm ci"] and wf.serve.startswith("./run.sh ")
+    assert replay_command(wf, "bombadil-output/out") == (
+        "bombadil browser test --headless --no-sandbox --instrument-javascript inline "
+        "--reproduce bombadil-output/out http://127.0.0.1:4173/ spec.ts")
+
+
+def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None:
+    text = (FIXTURES / "reusable-nightly.yml").read_text()  # argus-assay's
+    wf = parse_workflow(text, "bombadil-nightly.yml", _script_mirror(tmp_path).path)
+    assert wf is not None and wf == parse_workflow(text, "bombadil-nightly.yml")
+    assert wf.spec == "web/bombadil/spec.ts" and wf.script == ""
+    assert wf.time_limit == "45m"
+    assert replay_command(wf) == ("bombadil browser test --headless --no-sandbox --reproduce bombadil-output "
+                                  "http://127.0.0.1:4173/ bombadil/spec.ts")
+
+
+@pytest.mark.parametrize(("run", "workdir", "found"), [
+    ("bash demo/bombadil/run.sh", "", True),
+    ("LIMIT=1m ./bombadil/run.sh  # the walk", "demo", True),
+    ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here
+    ("../../demo/bombadil/run.sh", "demo/bombadil", False),
+    ("./run.sh", "../argus-mask/demo/bombadil", False),
+    ("./run.sh", "${{ matrix.dir }}", False),
+    ("echo './run.sh", "demo/bombadil", False),
+])
+def test_only_a_script_the_step_starts_in_the_repo_is_read(
+    tmp_path: Path, run: str, workdir: str, found: bool,
+) -> None:
+    workflow = json.dumps({"on": {"schedule": [{"cron": "1 1 * * *"}]}, "jobs": {
+        "walk": {"steps": [{"run": run, **({"working-directory": workdir} if workdir else {})}]}}})
+    wfs = discover(_script_mirror(tmp_path, workflow=workflow).path)
+    assert [w.spec for w in wfs] == (["demo/bombadil/spec.ts"] if found else [])
+
+
+def test_a_scheduled_workflow_that_runs_an_unrelated_script_is_not_bombadil(tmp_path: Path) -> None:
+    # It sits beside a spec, and names the command only in a comment.
+    mirror = _script_mirror(tmp_path, script="#!/bin/sh\n# npx bombadil browser test\nnpx bombadil trace --json out\n")
+    assert discover(mirror.path) == []
+    # and the real script on a pull request is not nightly
+    (mirror.path / "demo" / "bombadil" / "run.sh").write_text(RUN_SH)
+    (mirror.path / ".github" / "workflows" / "bombadil-nightly.yml").write_text(
+        SCRIPT_NIGHTLY.replace("  schedule:\n    - cron: \"23 3 * * *\"\n", "  pull_request:\n"))
+    assert discover(mirror.path) == []
+
+
+@pytest.mark.parametrize("how", ["link", "link inside", "linked directory", "fifo", "too long"])
+def test_a_script_that_is_linked_too_long_or_no_file_is_not_read(tmp_path: Path, how: str) -> None:
+    mirror = _script_mirror(tmp_path)
+    demo = mirror.path / "demo"
+    script = demo / "bombadil" / "run.sh"
+    if how == "too long":
+        script.write_text(RUN_SH + "#" * MAX_SCRIPT_BYTES)
+    elif how == "linked directory":
+        demo.rename(tmp_path / "outside")
+        demo.symlink_to(tmp_path / "outside")
+    else:
+        script.rename(tmp_path / "outside.sh")
+        if how == "link":
+            script.symlink_to(tmp_path / "outside.sh")
+        elif how == "link inside":
+            (demo / "real.sh").write_text(RUN_SH)
+            script.symlink_to(demo / "real.sh")
+        else:
+            os.mkfifo(script)
+    assert discover(mirror.path) == []
+
+
+def test_a_violation_in_a_0_8_trace_is_a_finding_with_its_replay(quiet, memdb, tmp_path: Path) -> None:
+    mirror = _script_mirror(tmp_path)
+    result = _night(mirror, _artifact(out=BINARY, trace=CLEAN + VIOLATED), tmp_path)
+    assert result["errors"] == [] and result["skipped"] == []
+    (row,) = result["findings"]
+    assert row == {"repo": "argus-mask", "workflow": "bombadil-nightly.yml", "title": "noUncaughtExceptions",
+                   "severity": "HIGH", "file": "demo/bombadil/spec.ts", "line": 3}
+    (pack_id,) = result["packs"]
+    brief = AgentCodingPack.from_dict(load_pack(tmp_path / "packs", pack_id), fallback_id=pack_id).to_brief_md()
+    assert "--instrument-javascript inline --reproduce bombadil-output/out" in brief
+    assert "./run.sh (it builds, serves and walks the site" in brief
+
+
+def test_a_walk_that_only_missed_a_state_is_reported_as_that(quiet, memdb, tmp_path: Path) -> None:
+    mirror = _script_mirror(tmp_path)
+    result = _night(mirror, _artifact(out=BINARY, trace=CLEAN, reach=REACH), tmp_path)
+    (row,) = result["findings"]
+    assert (row["title"], row["severity"], row["file"]) == ("reachCheck", "MEDIUM", "demo/bombadil/spec.ts")
+    (pack_id,) = result["packs"]
+    brief = AgentCodingPack.from_dict(load_pack(tmp_path / "packs", pack_id), fallback_id=pack_id).to_brief_md()
+    assert "No property was violated" in brief and "never saw a clip playing" in brief
+    assert "Bombadil violated" not in brief and "Replay: ./run.sh" in brief
+    # A violation is the finding when there is one, whatever the reach check said.
+    both = _night(mirror, _artifact(out=BINARY, trace=VIOLATED, reach=REACH), tmp_path)
+    assert [f["title"] for f in both["findings"]] == ["noUncaughtExceptions"]
+
+
+def test_what_the_reach_check_printed_is_cut_and_put_on_one_line(tmp_path: Path) -> None:
+    (wf,) = discover(_script_mirror(tmp_path).path)
+    gh = GitHub(opener=_GitHub(_artifact(trace=CLEAN, reach="a\x1b[2J\n```\n" + "x" * 100_000)))
+    outcome = fetch_outcome(gh, "smk762/argus-mask", wf)
+    assert outcome is not None and outcome.reach.startswith("a [2J ``` x") and len(outcome.reach) <= MAX_REACH_BYTES
+
+
+@pytest.mark.parametrize(("artifact", "reason"), [
+    (_artifact(out=BINARY), "only a binary trace"),  # argus-mask's artifact as #353 leaves it
+    (_artifact(out=BINARY, reach=REACH), "only a binary trace"),
+    (_artifact(out=BINARY, trace=CLEAN), "no violation in its trace"),
+    (_artifact(log="x"), "failed with no trace"),
+])
+def test_a_failed_run_whose_artifact_says_too_little_is_skipped_with_the_reason(
+    quiet, memdb, tmp_path: Path, artifact: bytes, reason: str,
+) -> None:
+    result = _night(_script_mirror(tmp_path), artifact, tmp_path)
+    assert result["findings"] == [] and result["packs"] == [] and result["cleared"] == []
+    assert [reason in row["reason"] for row in result["skipped"]] == [True]

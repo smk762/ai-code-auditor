@@ -60,6 +60,8 @@ spend:
                             # 60, raised 2026-12-24 to last the month; to be scaled back in January (#501)
     issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     harm_council_usd: 5     # the harm council's suggestions (`ai-audit harm-council run`, auditor/harm_council.py)
+    pr_audit_usd: 20        # the pre-merge audit trial (#617, auditor/pr_audit.py): about $0.35 a day when priced on
+                            # 2026-12-24. Its own lane, so it can't spend the post-merge audits' budget, which measure it
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
   # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
   # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
@@ -273,6 +275,14 @@ pre_merge_review:
   # Counted since 2026-12-22 as the PR's own hand-written lines (auditor/diff_size.py): generated files and an open
   # stack parent's lines left out. The sample counted every line, so the floor now catches somewhat fewer PRs.
   min_added_lines: 400
+
+pr_audit:
+  # The pre-merge audit trial (#617, auditor/pr_audit.py): registered PRs that add at least this many own hand-written
+  # lines are in it. PRs of 100+ carried 81% of the introduced MEDIUM+ findings from 2026-12-14 to 12-24.
+  min_added_lines: 100
+  # Of 100 such PRs, those audited before they merge; the rest are the control. 0 turns the trial off. A PR keeps the
+  # arm it was dealt, so a change here applies to later PRs only. Record it with `ai-audit harness-change add`.
+  share_pct: 50
 
 class_packs:
   # Open findings of one class before it gets a class pack.

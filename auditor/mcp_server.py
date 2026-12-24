@@ -390,8 +390,25 @@ async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Register the PR you just opened, with your own agent token. The server takes the agent from the token,
     never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and
     appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the
-    first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust."""
+    first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+    When the answer's pr_audit has a `next`, the server is auditing the lines your PR adds: follow it (pr_audit)."""
     return (await _call(ctx, "POST", "/audit/prs/opened", body={"repo": repo, "pr": pr})).json()
+
+
+@_tool("read")
+async def pr_audit(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """The pre-merge audit of a PR you opened: its state, its findings on the lines the PR adds, and in `prompt` what
+    to do with them. Advice: it doesn't hold up the merge. Answer each finding with pr_audit_answer."""
+    got = (await _call(ctx, "GET", "/audit/prs/audit/handoff", params={"repo": repo, "pr": pr})).json()
+    # a finding's words and path are the scanned repo's text: an agent reads them only in prompt's untrusted blocks
+    return {**got, "findings": [{k: f[k] for k in ("id", "severity", "answer")} for f in got["findings"]]}
+
+
+@_tool("write")
+async def pr_audit_answer(ctx: Context, repo: str, pr: int, answers: list[dict[str, str]]) -> dict[str, Any]:
+    """Answer your PR's pre-merge audit findings: each {id, answer: "fixed" or "dismissed", reason}. A dismissal needs
+    its reason. A later answer replaces an earlier one. Information only: merge trust does not read it."""
+    return (await _call(ctx, "POST", "/audit/prs/audit/answers", body={"repo": repo, "pr": pr, "answers": answers})).json()
 
 
 @_tool("read")
