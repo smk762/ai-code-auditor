@@ -66,8 +66,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
-                     session_archive, trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_open, lost_tests, model_scope, pack_feedback, review_findings,
+                     secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
@@ -708,6 +708,20 @@ def _edited(chat: Chat) -> bool:
     return any(r.get("tool") in WRITE_NAMES and not r.get("error") for r in chat.trace)
 
 
+def _keep_tests(wt: Worktree, way_out: str, *, merging: str = "") -> None:
+    """Refuse a session's work while a test it started with is gone (:mod:`auditor.lost_tests`)."""
+    try:
+        gone = lost_tests.in_worktree(wt.root, merging=merging)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ToolError(f"couldn't check that every test is still there ({type(exc).__name__}): try again, or "
+                        f"{way_out}") from exc
+    if gone:
+        shown = "\n".join(f"{p}: {_one_line(n, 200)}" for p, n in gone[:20])
+        raise ToolError(f"{len(gone)} test(s) that were there are gone. Put them back as they were, under the same "
+                        f"names; if one really has to go or be renamed, {way_out}: a person decides that.\n"
+                        + untrusted.block(shown))
+
+
 def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
     """What the session has left of *turns*, as the loop enforces it: a line for the end of a turn's last message."""
     left = turns - chat.turns
@@ -961,6 +975,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
+        _keep_tests(wt, "call give_up and say which")
         if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1
@@ -1275,6 +1290,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             raise ToolError(f"conflict markers are left in {', '.join(left[:10])} (<<<<<<<, ======= or >>>>>>>)")
         if gone := [p for p in conflicted if not (worktree / p).is_file()]:
             raise ToolError(f"{', '.join(gone[:10])} is gone: keep the file")
+        _keep_tests(wt, "call cant_fix and say which", merging="MERGE_HEAD" if conflicted else "")
         said["summary"] = clean_text(a.get("summary"))
         return End("pushed")
 
@@ -1430,6 +1446,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         if fixed != bool(wt.changed()):
             raise ToolError("a finding is marked fixed, but no file has changed" if fixed else
                             "files have changed, but no finding is marked fixed")
+        _keep_tests(wt, "call cant_fix and say which")
         got.update(summary=clean_text(a.get("summary")), findings=findings)
         return End("reviewed")
 
