@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import comparison_report, effort_trial, fix_loop, pack_loop
+from auditor import comparison_report, effort_report, effort_trial, fix_loop, pack_loop
 from auditor.model_registry import EffortTrial
 
 HELIUM = "gemini/gemini-helium"
@@ -108,13 +108,13 @@ def test_the_report_counts_only_the_trials_own_sessions_and_credited_resolves(mo
     monkeypatch.setattr(comparison_report, "load_runs", lambda _o: (sessions, ci, []))
     monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {
         "a": [(late, AGENT)], "b": [(late, "claude-code:claude-opus-5.6")], "c": [(early, AGENT)]})
-    rep = effort_trial.report(tmp_path)
+    rep = effort_report.report(tmp_path)
     low, default = (next(r for r in rep["rows"] if r["model"] == "all" and r["effort"] == e) for e in ("low", "default"))
     assert (low["packs"], low["resolved"], low["usd"], low["output_tokens_per_pack"]) == (2, 1, 0.8, 175)
     assert (default["packs"], default["resolved"]) == (1, 0)
-    assert not rep["enough"] and rep["rate_gap"] is None and "Not enough data" in effort_trial.render(rep)
+    assert not rep["enough"] and rep["rate_gap"] is None and "Not enough data" in effort_report.render(rep)
     many = [_row(f"{arm}{i}", arm) for arm in ("low", "default") for i in range(10)]
     monkeypatch.setattr(comparison_report, "load_runs", lambda _o: (many, [], []))
     monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {f"low{i}": [(late, AGENT)] for i in range(5)})
-    rep = effort_trial.report(tmp_path)
-    assert rep["rate_gap"] == 0.5 and "+50 points" in effort_trial.render(rep) and json.dumps(rep)
+    rep = effort_report.report(tmp_path)
+    assert rep["rate_gap"] == 0.5 and "+50 points" in effort_report.render(rep) and json.dumps(rep)

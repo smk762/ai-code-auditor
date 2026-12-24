@@ -184,7 +184,7 @@ def test_a_pack_id_never_names_a_worktree_outside_the_checkouts_dir(tmp_path: Pa
 
 
 def test_a_session_id_never_writes_a_trace_outside_its_dir(tmp_path: Path) -> None:  # b73a4a9dad
-    chat = SimpleNamespace(model="m", agent="a", turns=0, spent=0.0, trace=[], tools=[], prompt_sha="", served=[],
+    chat = SimpleNamespace(model="m", agent="a", turns=0, spent=0.0, effort="", trace=[], tools=[], prompt_sha="", served=[],
                            archived="", messages=[{"role": "user", "content": "x"}])
     out = tmp_path / "a" / "b" / "out"
     fix_loop._write_trace(out, "../x", chat)

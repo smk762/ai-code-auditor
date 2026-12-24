@@ -2468,10 +2468,10 @@ def _run_compare(args: argparse.Namespace) -> None:
             rep = comparison_report.refresh(out)  # and the API serves what this wrote
             print(json.dumps(rep, indent=2) if args.json else comparison_report.render(rep))
         elif args.compare_cmd == "effort":
-            from auditor import effort_trial
+            from auditor import effort_report
 
-            rep = effort_trial.report(out)
-            print(json.dumps(rep, indent=2) if args.json else effort_trial.render(rep))
+            rep = effort_report.report(out)
+            print(json.dumps(rep, indent=2) if args.json else effort_report.render(rep))
         elif args.compare_cmd in ("draw", "run"):
             _run_compare_sample(args, out)
         else:
