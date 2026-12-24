@@ -116,3 +116,23 @@ def test_what_cant_be_read_is_left_empty(case, tmp_path: Path) -> None:
     got = harm_context.context(cand, tmp_path / "nothing", mirrors=mirrors)  # no PR cache, no trust report
     assert (got["pr_title"], got["packs"], got["pr_diff"], got["shared_files"]) == ("", [], empty, [])
     assert got["later_files"] == 4
+
+
+def test_split_files_handles_b_in_path_and_renames() -> None:
+    # A path containing " b/" where both sides have the same path
+    raw_diff = "diff --git a/path/x b/y b/z b/path/x b/y b/z\n--- a/path/x b/y b/z\n+++ b/path/x b/y b/z\n@@ -1 +1 @@\n+1"
+    files = harm_context.split_files(raw_diff)
+    assert len(files) == 1
+    assert files[0][0] == "path/x b/y b/z"
+
+    # A rename with rename from / rename to lines when -M is enabled
+    rename_diff = (
+        "diff --git a/old b/one b/new b/two\n"
+        "similarity index 100%\n"
+        "rename from old b/one\n"
+        "rename to new b/two"
+    )
+    files = harm_context.split_files(rename_diff)
+    assert len(files) == 1
+    assert files[0][0] == "new b/two"
+

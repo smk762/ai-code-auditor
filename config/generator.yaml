@@ -21,7 +21,8 @@ workers:
   tool_loop_effort: medium
   tool_loop_budget:
     max_turns: 12          # tool turns; past it (or the bytes) the task ends PARTIAL with what it found
-    max_tool_bytes: 100000 # tool output handed to the model over the whole task
+    max_tool_bytes: 200000 # tool output handed to the model over the whole task; was 100000, which Sonnet 5.6
+                           # hit on 11 of 13 hunts (2026-12-22 and 12-23)
 pr_review:
   model: anthropic/claude-opus-4-5
   intensity_default: high

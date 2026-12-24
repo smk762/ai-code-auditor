@@ -1424,6 +1424,43 @@ def test_a_failed_worktree_add_leaves_no_branch_to_block_the_next_attempt(tmp_pa
     assert wt == blocker and branch == "fix/pack-loop-r-x" and (wt / ".git").exists()
 
 
+@pytest.mark.parametrize("left", ["worktree", "branch"])
+def test_a_pack_whose_earlier_work_is_in_the_way_is_skipped_not_failed(tmp_path, monkeypatch, left):
+    """A host crash left staged work in a pack's worktree: every later deal of that pack failed on `worktree add`."""
+    import subprocess
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True).stdout
+
+    co = _checkout(tmp_path)["r"]
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(co, "init", "-q", "-b", "dev")
+    git(co, "remote", "add", "origin", str(origin))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    wt, branch = pack_loop.make_worktree(co, "p0")
+    (wt / "fix.py").write_text("x = 1\n")
+    git(wt, "add", "fix.py")
+    if left == "branch":
+        git(wt, "commit", "-q", "-m", "work")
+        git(co, "worktree", "remove", str(wt))
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p1"]
+    assert [o.pick.id for o in rep.preflight] == ["p0"] and rep.preflight[0].preflight.startswith("worktree_left:")
+    assert "worktree_left" in pack_loop.render(rep) and not pack_feedback.for_pack(tmp_path / "out", "p0")
+    assert git(co, "rev-parse", "--verify", branch) and wt.exists() == (left == "worktree")  # the work is untouched
+
+    # a boxed session works in a clone of its own, so what is left here doesn't stop it
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: True)
+    monkeypatch.setattr(pack_loop.agent_box, "sweep", lambda *_a, **_k: [])
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p0", "p1"] and not rep.preflight
+
+
 def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_path):
     import subprocess
 

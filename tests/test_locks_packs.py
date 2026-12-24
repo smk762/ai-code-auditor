@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
 from types import SimpleNamespace
 
@@ -128,3 +129,76 @@ def test_a_killed_runs_lock_is_freed_by_its_token_and_no_other_is(fake):
     assert "ai_audit_lock:nightly" not in fake.store
     fake.fail_release = True
     locks.release_lock("nightly", "run-1")  # Redis down: logged, never raised
+
+
+def test_slow_renewal_finishes_before_release_and_loss_check(fake, monkeypatch):
+    """A stalled renewal lasting past the old 5s join timeout must finish before release/ensure_held."""
+    extend_started = threading.Event()
+    extend_done = threading.Event()
+    events: list[str] = []
+    lost_when_releasing: list[bool] = []
+    lock_ref: list[locks.PipelineLock] = []
+    orig_eval = fake.eval
+
+    def slow_eval(script, numkeys, key, token, *args):
+        if "pexpire" in script:
+            fake.store[key] = b"other-run-token"
+            extend_started.set()
+            time.sleep(5.2)
+            events.append("extend_done")
+            extend_done.set()
+            return 0
+        if "del" in script:
+            events.append("release")
+            lost_when_releasing.append(lock_ref[0].lost.is_set())
+        return orig_eval(script, numkeys, key, token, *args)
+
+    monkeypatch.setattr(fake, "eval", slow_eval)
+    try:
+        with pytest.raises(locks.LockLostError):
+            with locks.pipeline_lock("nightly", ttl_s=0.15) as lock:
+                lock_ref.append(lock)
+                assert extend_started.wait(2.0), "renewer never entered extend"
+        assert events == ["extend_done", "release"]
+        assert lost_when_releasing == [True]
+        assert fake.store["ai_audit_lock:nightly"] == b"other-run-token"
+    finally:
+        extend_done.wait(2.0)
+
+
+def test_unstoppable_heartbeat_marks_lock_lost_and_skips_release(fake, monkeypatch):
+    """If the renewer cannot be joined, mark the lock lost, fail the run, and skip release."""
+    monkeypatch.setattr(locks, "HEARTBEAT_JOIN_TIMEOUT_S", 0.1, raising=False)
+    extend_started = threading.Event()
+    unblock_extend = threading.Event()
+    events: list[str] = []
+    orig_eval = fake.eval
+
+    def hung_eval(script, numkeys, key, token, *args):
+        if "pexpire" in script:
+            extend_started.set()
+            unblock_extend.wait(10.0)
+            return 1
+        if "del" in script:
+            events.append("release")
+        return orig_eval(script, numkeys, key, token, *args)
+
+    monkeypatch.setattr(fake, "eval", hung_eval)
+    holder: list[locks.PipelineLock] = []
+    try:
+        with pytest.raises(locks.LockLostError):
+            with locks.pipeline_lock("nightly", ttl_s=0.15) as lock:
+                holder.append(lock)
+                assert extend_started.wait(2.0), "renewer never entered extend"
+        assert events == []
+        assert holder[0].lost.is_set()
+    finally:
+        unblock_extend.set()
+
+
+def test_lock_lost_before_release_fails_clean_body(fake):
+    """Even if the lock is stolen before the next renewal tick, release returning 0 fails the run."""
+    with pytest.raises(locks.LockLostError):
+        with locks.pipeline_lock("nightly", ttl_s=3600):
+            fake.store["ai_audit_lock:nightly"] = b"other-run-token"
+    assert fake.store["ai_audit_lock:nightly"] == b"other-run-token"

@@ -60,3 +60,22 @@ def test_cited_code_flags_out_of_range_and_reversed_citations(code: Path) -> Non
     assert "app.py L4-L2 (LINES DO NOT EXIST; file has 5 lines)" in shown
     assert "===== app.py L1-L1 =====\n    1| def one():" in shown
     assert "L47" not in shown and "L4-L1" not in shown
+
+
+def test_cited_code_drops_file_when_screening_collapses_pem_lines(code: Path) -> None:
+    head, foot = ("-----" + word + " RSA PRIVATE KEY-----" for word in ("BEGIN", "END"))
+    key = "\x0c".join([head, "EXAMPLEfakeKEYbody000" * 3, foot])
+    (code / "odd_key.py").write_text(f"import os\n\n{key}\n\ndef widget_total():\n    return 1\n")
+    shown = citations.cited_code("a [odd_key.py:L5-L8]", code, pad=0)
+    assert "def widget_total():" not in shown
+    assert "fakeKEY" not in shown
+    assert "odd_key.py (not shown: screening changed line count)" in shown
+
+
+def test_cited_code_drops_file_when_screening_expands_lines(code: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor.secret_screen import Screened
+
+    monkeypatch.setattr(citations.secret_screen, "screen_text", lambda text, cache=False: Screened(text + "\nextra\n", ()))
+    shown = citations.cited_code("a [app.py:L1-L2]", code, pad=0)
+    assert "def one():" not in shown
+    assert "app.py (not shown: screening changed line count)" in shown

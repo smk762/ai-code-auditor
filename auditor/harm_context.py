@@ -39,6 +39,96 @@ _FILE_RE = re.compile(r"^diff --git a/.* b/(.*)$")
 _PACK_LINE = re.compile(r"^Pack:[ \t]*(pack-[a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _SHOW = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "show", "--no-color", "--no-ext-diff",
          "--no-textconv", "-M")
+_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+
+
+def _c_unquote(s: str) -> str:
+    """Decode git's C-quoted path to the real name."""
+    if not (s.startswith('"') and s.endswith('"') and len(s) >= 2):
+        return s
+    body, out, i = s[1:-1], bytearray(), 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            if nxt in "01234567" and re.match(r"[0-7]{3}", body[i + 1:i + 4]):
+                out.append(int(body[i + 1:i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+                continue
+        out += ch.encode("utf-8", errors="surrogateescape")
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _clean_path(raw: str, prefix: str = "") -> str:
+    raw = raw.strip()
+    if raw.startswith('"'):
+        end = 1
+        while end < len(raw):
+            if raw[end] == "\\":
+                end += 2
+                continue
+            if raw[end] == '"':
+                break
+            end += 1
+        path = _c_unquote(raw[:end + 1])
+    else:
+        path = raw.split("\t", 1)[0].strip()
+    if prefix and path.startswith(prefix):
+        path = path[len(prefix):]
+    return path
+
+
+def _parse_header_path(header: str) -> str:
+    if not header.startswith("diff --git "):
+        return ""
+    rest = header[len("diff --git "):].strip()
+    if rest.startswith('"'):
+        end = 1
+        while end < len(rest):
+            if rest[end] == "\\":
+                end += 2
+                continue
+            if rest[end] == '"':
+                break
+            end += 1
+        b_part = rest[end + 1:].strip()
+        return _clean_path(b_part, "b/")
+    if rest.endswith('"') and ' "b/' in rest:
+        _, b_part = rest.rsplit(' "b/', 1)
+        return _clean_path('"b/' + b_part, "b/")
+    if rest.startswith("a/"):
+        n = len(rest)
+        if n % 2 == 1:
+            half = (n - 1) // 2
+            old, new = rest[:half], rest[half + 1:]
+            if old.startswith("a/") and new.startswith("b/") and old[2:] == new[2:]:
+                return old[2:]
+        if rest.count(" b/") == 1:
+            return rest.split(" b/", 1)[1]
+    m = _FILE_RE.match(header)
+    return m.group(1) if m else ""
+
+
+def _section_path(lines: list[str]) -> str:
+    for line in lines:
+        if line.startswith(("rename to ", "copy to ")):
+            return _clean_path(line.split(" ", 2)[2])
+    for line in lines:
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target != "/dev/null":
+                return _clean_path(target, "b/")
+    for line in lines:
+        if line.startswith("--- "):
+            target = line[4:].strip()
+            if target != "/dev/null":
+                return _clean_path(target, "a/")
+    return _parse_header_path(lines[0]) if lines else ""
 
 
 def _git(path: Path, *args: str) -> str:
@@ -52,14 +142,13 @@ def _git(path: Path, *args: str) -> str:
 
 def split_files(diff: str) -> list[tuple[str, str]]:
     """``[(path, that file's part of the diff)]`` in the diff's own order. Text before the first file is dropped."""
-    out: list[tuple[str, list[str]]] = []
+    sections: list[list[str]] = []
     for line in diff.splitlines():
-        m = _FILE_RE.match(line)
-        if m:
-            out.append((m.group(1), [line]))
-        elif out:
-            out[-1][1].append(line)
-    return [(path, "\n".join(lines)) for path, lines in out]
+        if line.startswith("diff --git "):
+            sections.append([line])
+        elif sections:
+            sections[-1].append(line)
+    return [(_section_path(lines), "\n".join(lines)) for lines in sections]
 
 
 def _kind(path: str) -> int:

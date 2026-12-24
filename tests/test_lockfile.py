@@ -3,10 +3,12 @@ what runs moves only when a PR moves the lock. These keep the lock in step with 
 install path on it, without the network."""
 from __future__ import annotations
 
+import copy
 import re
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -67,8 +69,21 @@ def test_ruff_is_one_version_everywhere() -> None:
     """The lint workflow, the dev extra and the image's validate_patch lint read the same rules."""
     lint = re.findall(r'"ruff==([\d.]+)"', (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     extras = PYPROJECT["project"]["optional-dependencies"]
-    pins = {str(Requirement(r).specifier) for k in ("dev", "image") for r in extras[k] if r.startswith("ruff")}
-    assert len(set(lint)) == 1 and pins == {f"=={lint[0]}"}, (lint, pins)
+    pins = {k: [str(Requirement(r).specifier) for r in extras[k] if canonicalize_name(Requirement(r).name) == "ruff"]
+            for k in ("dev", "image")}
+    assert len(set(lint)) == 1, lint
+    assert pins == {k: [f"=={lint[0]}"] for k in ("dev", "image")}, (lint, pins)
+
+
+@pytest.mark.parametrize("extra", ["dev", "image"])
+def test_an_extra_without_its_ruff_pin_is_caught(monkeypatch, extra: str) -> None:
+    """pack-ai-code-auditor-079f1e419c: the other extra's pin doesn't stand in for the missing one."""
+    project = copy.deepcopy(PYPROJECT)
+    extras = project["project"]["optional-dependencies"]
+    extras[extra] = [r for r in extras[extra] if canonicalize_name(Requirement(r).name) != "ruff"]
+    monkeypatch.setitem(globals(), "PYPROJECT", project)
+    with pytest.raises(AssertionError):
+        test_ruff_is_one_version_everywhere()
 
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
