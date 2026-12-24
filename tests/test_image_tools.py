@@ -4,7 +4,16 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+IMAGE_BINARY = "/opt/semgrep/bin/semgrep"
+
+
+def substitute_binary(script: str, fake: Path) -> str:
+    # str.replace does nothing when the target is absent, so the test would run the real binary path or fail unclearly.
+    assert IMAGE_BINARY in script, f"docker/semgrep.sh no longer names {IMAGE_BINARY}; update this test with it"
+    return script.replace(IMAGE_BINARY, str(fake))
 
 
 def test_the_scanners_semgrep_is_the_images_pin() -> None:
@@ -19,13 +28,20 @@ def test_the_scanners_semgrep_is_the_images_pin() -> None:
     assert not [r for r in every if re.match(r"semgrep\b", r)]
 
 
+def test_the_binary_swap_refuses_a_script_that_no_longer_names_the_image_binary(tmp_path: Path) -> None:
+    # A refactor of docker/semgrep.sh (a variable, another path) must fail here, not swap nothing and run the real binary.
+    script = '#!/bin/sh\nexec "$SEMGREP_BIN" "$@"\n'
+    with pytest.raises(AssertionError):
+        substitute_binary(script, tmp_path / "opt" / "semgrep")
+
+
 def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
     # The container runs as a uid whose HOME is /; semgrep must not depend on writing there.
     import os
     import subprocess
 
     fake = tmp_path / "opt" / "semgrep"
-    script = (ROOT / "docker" / "semgrep.sh").read_text().replace("/opt/semgrep/bin/semgrep", str(fake))
+    script = substitute_binary((ROOT / "docker" / "semgrep.sh").read_text(), fake)
     fake.parent.mkdir(parents=True)
     fake.write_text('#!/bin/sh\necho "HOME=$HOME METRICS=$SEMGREP_SEND_METRICS"\n')
     fake.chmod(0o755)
