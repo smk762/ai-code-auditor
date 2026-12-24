@@ -772,7 +772,7 @@ def test_with_no_model_left_the_units_wait(world) -> None:
 def test_a_night_stays_inside_the_lanes_budget_with_the_units_handed_over(world, monkeypatch) -> None:
     for i in range(0, 60, 4):
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
-    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY")
+    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY", raising=False)
     whole = world.night(dry_run=True)
     cap = whole.estimated_usd / 2
     world.limits({"spend.lanes.audit_batch_usd": cap})

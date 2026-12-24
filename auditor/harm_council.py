@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -192,7 +193,11 @@ def parse(text: str) -> dict[str, Any] | None:
             continue
         if isinstance(got, dict) and got.get("label") in harm_labels.LABELS:
             raw = got.get("confidence")
-            conf = min(1.0, max(0.0, float(raw))) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+            conf = None
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                f_raw = float(raw)
+                if math.isfinite(f_raw):
+                    conf = min(1.0, max(0.0, f_raw))
             return {"label": got["label"], "confidence": conf, "reason": str(got.get("reason") or "")[:REASON_LIMIT]}
     return None
 
@@ -251,8 +256,9 @@ def seated(answers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """One candidate's answers from its council's latest seats, or {} while one of them is still empty: a lone answer
     is not the council's. An answer from a model that no longer sits (the mix changed) is its own, not the council's."""
     last = max(answers.values(), key=lambda a: str(a.get("at") or ""), default={})
-    who = [str(m) for m in last.get("seats") or answers]
-    return {m: answers[m] for m in who} if all(m in answers for m in who) else {}
+    raw_seats = last.get("seats")
+    who = [str(m) for m in (answers if raw_seats is None else raw_seats)]
+    return {m: answers[m] for m in who} if who and all(m in answers for m in who) else {}
 
 
 def first_labels(output_dir: str | Path | None = None) -> dict[str, str]:
@@ -334,7 +340,7 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
     for c in harm_labels.candidates(output_dir):
         if only and c["id"] != only:
             continue
-        ctx = harm_context.context(c, _out(output_dir), mirrors=mirrors)
+        ctx = harm_context.context(c, _out(output_dir), mirrors=mirrors, unread_as_none=True)
         who = seats(c, _message(ctx), claimed=claimed.get(str(c.get("pr") or ""), ()))
         todo = [m for m in who["seats"] if m not in answers.get(c["id"], {})]
         if not todo:
@@ -352,9 +358,10 @@ def plan(output_dir: str | Path | None = None, *, only: str = "", limit: int = 0
 
 def unreadable(context: dict[str, Any]) -> str:
     """Which diff of a candidate could not be read, or "". A member asked without both would answer from the commit
-    messages alone, and a seat that has answered is never asked again."""
+    messages alone, and a seat that has answered is never asked again. ``0`` means the diff was read and empty;
+    missing or ``None`` means it could not be read."""
     missing = [name for name, key in (("the pull request's diff", "pr_files"), ("the later commit's diff", "later_files"))
-               if not context.get(key)]
+               if key not in context or context[key] is None]
     return " and ".join(missing)
 
 

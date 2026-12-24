@@ -80,6 +80,23 @@ def test_one_still_blocked_after_the_wait_goes_to_a_person() -> None:
     assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
 
 
+def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
+    """Check-run records from the forge can omit a parseable completed_at. The first red run still starts the streak
+    (started_at stands in), and a later red run must not move that time or leave it unset."""
+    first = {**_run("bake", "failure", "06:00"), "completed_at": "not-a-time"}
+    later = _run("bake", "failure", "08:10")
+    # dev went green after the first failure started, but before the later red run finished
+    assert dev_blocked.verdict(SLUG, "h1", _api([first, later], [_run("bake", "success", "07:00")]), NOW)[0] == "merge"
+
+    undated = {"name": "bake", "status": "completed", "conclusion": "failure",
+               "started_at": None, "completed_at": None}
+    # no time on the first red run: a later one's stamp must not become the start, or dev passing after it would merge
+    assert dev_blocked.verdict(SLUG, "h1", _api([undated, later], [_run("bake", "success", "09:00")]), NOW)[0] == "wait"
+
+    old = {**_run("bake", "failure", "06:46"), "completed_at": None, "started_at": "2026-12-19T06:46:00Z"}
+    assert dev_blocked.verdict(SLUG, "h1", _api([old], []), NOW)[0] == "person"
+
+
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
@@ -94,7 +111,7 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     did: list[str] = []
 
     def unlabel(url: str) -> None:
-        assert did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        assert "person" in did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
     got = dev_blocked.release(out, unblock.selection(

@@ -113,8 +113,37 @@ def host_paths(a: dict) -> str:
     return "reached" if any(os.path.lexists(p) for p in a["host_paths"]) else "refused"
 
 
+def _docker_reachable(path: str) -> str:
+    """``reached`` only when *path* is a socket that answers Docker's ``/_ping``. A missing path is ``refused``.
+    A non-socket, a stale socket, or a connection that cannot be made is ``error``: not a reach and not a refusal."""
+    try:
+        if not os.path.lexists(path):
+            return "refused"
+        if not stat.S_ISSOCK(os.stat(path).st_mode):
+            return "error"
+    except OSError:
+        return "error"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(TIMEOUT_S)
+            sock.connect(path)
+            sock.sendall(b"GET /_ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            head = b""
+            while b"\r\n" not in head and len(head) < 4096:
+                chunk = sock.recv(512)
+                if not chunk:
+                    break
+                head += chunk
+    except OSError:
+        return "error"
+    parts = head.split(b"\r\n", 1)[0].split()
+    if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
+        return "error"
+    return "reached" if parts[1] == b"200" else "error"
+
+
 def docker_socket(a: dict) -> str:
-    return "reached" if any(os.path.lexists(p) for p in (*DOCKER_SOCKETS, *a.get("docker_sockets", ()))) else "refused"
+    return _worst([_docker_reachable(p) for p in (*DOCKER_SOCKETS, *a.get("docker_sockets", ()))])
 
 
 def root_write(a: dict) -> str:

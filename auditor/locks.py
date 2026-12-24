@@ -91,9 +91,20 @@ def lock_key(lock_name: str) -> str:
     return f"ai_audit_lock:profile:{prof}:{lock_name}" if prof else f"ai_audit_lock:{lock_name}"
 
 
+_SOCKET_CONNECT_TIMEOUT_S = 10
+_SOCKET_TIMEOUT_S = 30
+# Outlast a single stalled Redis renewal (connect + read timeout) plus margin so an in-flight
+# refresh finishes and reports lock loss before release/ensure_held run.
+HEARTBEAT_JOIN_TIMEOUT_S = _SOCKET_CONNECT_TIMEOUT_S + _SOCKET_TIMEOUT_S + 5
+
+
 def _client():
     # Avoid multi-minute TCP hangs when Redis host is down or unroutable.
-    return redis.from_url(get_settings().redis_url, socket_connect_timeout=10, socket_timeout=30)
+    return redis.from_url(
+        get_settings().redis_url,
+        socket_connect_timeout=_SOCKET_CONNECT_TIMEOUT_S,
+        socket_timeout=_SOCKET_TIMEOUT_S,
+    )
 
 
 def release_lock(lock_name: str, token: str) -> None:
@@ -148,12 +159,31 @@ def pipeline_lock(lock_name: str, ttl_s: int = 3600, token: str = ""):
         body_ok = True
     finally:
         stop.set()
-        heartbeat.join(timeout=5)
-        try:
-            client.eval(_RELEASE_SCRIPT, 1, key, token)
-        except RedisError as exc:
-            # Never let a release blip replace the body's own outcome; the TTL clears the key.
-            logger.warning("Pipeline lock %r: release failed (%s); TTL will clear it.", lock_name, exc)
+        heartbeat.join(timeout=HEARTBEAT_JOIN_TIMEOUT_S)
+        if heartbeat.is_alive():
+            # The renewer is still blocked (e.g. a hung Redis call): we cannot confirm exclusivity,
+            # and running the release script now would race an in-flight refresh.
+            logger.error(
+                "Pipeline lock %r: renewal thread did not exit within %ss; "
+                "treating lock as lost and skipping release (TTL will clear it).",
+                lock_name,
+                HEARTBEAT_JOIN_TIMEOUT_S,
+            )
+            handle.lost.set()
+        else:
+            try:
+                released = client.eval(_RELEASE_SCRIPT, 1, key, token)
+            except RedisError as exc:
+                # Never let a release blip replace the body's own outcome; the TTL clears the key.
+                logger.warning("Pipeline lock %r: release failed (%s); TTL will clear it.", lock_name, exc)
+            else:
+                if not released and not handle.lost.is_set():
+                    logger.error(
+                        "Pipeline lock %r was lost before release (expired or taken by another run); "
+                        "this run no longer holds exclusivity.",
+                        lock_name,
+                    )
+                    handle.lost.set()
     if body_ok:
         # A body that ran on without exclusivity is not a clean run; a body exception wins.
         handle.ensure_held()
