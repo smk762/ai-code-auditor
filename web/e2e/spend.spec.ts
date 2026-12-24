@@ -472,6 +472,8 @@ test.describe("by agent", () => {
     // an agent the ledger never charged is named on the page, in words, and never as $0
     const unrecorded = card(page, "Not in the bars").getByRole("listitem").filter({ hasText: /^Not recorded/ });
     await expect(unrecorded).toContainText("cursor:grok-4.7");
+    // a bar isn't all an agent spent: its interactive sessions are named as missing
+    await expect(card(page, "Not in the bars").getByRole("listitem").filter({ hasText: /^Interactive sessions/ })).toContainText("agents with a bar too");
     await expect(card(page, "Not in the bars")).not.toContainText("$0");
     await open(page);
     await expect(everyAgent(page).filter({ hasText: "claude-code:claude-opus-5.5" })).toContainText("$12.40");
