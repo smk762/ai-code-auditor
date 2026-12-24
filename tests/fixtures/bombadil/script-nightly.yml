@@ -1,0 +1,48 @@
+name: Bombadil nightly
+
+# The long random walk round the hosted demo: ci.yml's `bombadil` job, which has one minute on a pull request, for 45
+# minutes on dev. It also fails when the walk never saw a state demo/bombadil/reached.mjs asks for. The trace is its
+# artifact. Keep the steps in step with ci.yml.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      time-limit:
+        description: How long Bombadil explores (up to 100m)
+        default: 45m
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bombadil-nightly
+  cancel-in-progress: false
+
+jobs:
+  bombadil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the docs' version and the clips' drift check read the history
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: demo/bombadil/package-lock.json
+      - run: npm ci
+        working-directory: demo/bombadil
+      - run: ./run.sh
+        working-directory: demo/bombadil
+        env:
+          TIME_LIMIT: ${{ inputs.time-limit || '45m' }}
+      - if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bombadil-output
+          path: demo/bombadil/out
+          retention-days: 14
