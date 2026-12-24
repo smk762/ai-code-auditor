@@ -255,8 +255,6 @@ jobs:
     assert wf is not None
     assert wf.time_limit == "0"
     assert wf.origin == "False"
-    parts = replay_command(wf).split()
-    assert parts[parts.index("--time-limit") + 1] == "0"
 
     false_limit = """\
 name: Bombadil nightly
@@ -291,7 +289,6 @@ jobs:
     assert missing is not None
     assert missing.time_limit == ""
     assert missing.origin == "http://127.0.0.1:4173/"
-    assert "--time-limit" not in replay_command(missing).split()
 
 
 def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
@@ -375,7 +372,8 @@ def test_severity_and_one_finding_per_property() -> None:
     assert by_title["noUncaughtExceptions"].file_path == "frontend/bombadil/spec.ts"
     assert "bombadil browser test" in by_title["noUncaughtExceptions"].recommendation
     assert "--reproduce bombadil-output" in by_title["noUncaughtExceptions"].recommendation
-    assert "--time-limit 45m" in by_title["noUncaughtExceptions"].recommendation
+    # Bombadil refuses --time-limit with --reproduce, so the run's limit is not in the replay.
+    assert "--time-limit" not in by_title["noUncaughtExceptions"].recommendation
     assert "https://github.com/smk762/argus-studio/actions/runs/1/artifacts/2" in (
         by_title["noUncaughtExceptions"].recommendation)
     assert "npm run build:static" in by_title["noUncaughtExceptions"].recommendation
@@ -431,7 +429,7 @@ def test_a_violation_is_a_finding_with_one_pack_and_the_replay(quiet, memdb, tmp
     assert "--reproduce bombadil-output" in brief
     assert "http://127.0.0.1:4173/" in brief
     assert "bombadil/spec.ts" in brief
-    assert "--headless" in brief and "--no-sandbox" in brief and "--time-limit 45m" in brief
+    assert "--headless" in brief and "--no-sandbox" in brief and "--time-limit" not in brief
     assert "https://github.com/smk762/argus-studio/actions/runs/42/artifacts/9" in brief
     assert "npm run build:static" in brief
     assert "node scripts/static-server.mjs out --port=4173" in brief
@@ -780,7 +778,6 @@ def test_a_nightly_that_runs_bombadil_through_the_repos_script_is_found(tmp_path
     assert (wf.workdir, wf.script, wf.spec) == ("demo/bombadil", "run.sh", "demo/bombadil/spec.ts")
     assert wf.artifact_name == "bombadil-output" and wf.instrument == "inline"
     assert wf.build_steps == ["npm ci"] and wf.serve.startswith("./run.sh ")
-    # The replay is one 0.8.1 accepts: --reproduce refuses --time-limit.
     assert replay_command(wf, "bombadil-output/out") == (
         "bombadil browser test --headless --no-sandbox --instrument-javascript inline "
         "--reproduce bombadil-output/out http://127.0.0.1:4173/ spec.ts")
@@ -791,7 +788,9 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
     wf = parse_workflow(text, "bombadil-nightly.yml", _script_mirror(tmp_path).path)
     assert wf is not None and wf == parse_workflow(text, "bombadil-nightly.yml")
     assert wf.spec == "web/bombadil/spec.ts" and wf.script == ""
-    assert "--time-limit 45m --reproduce bombadil-output " in replay_command(wf)
+    assert wf.time_limit == "45m"
+    assert replay_command(wf) == ("bombadil browser test --headless --no-sandbox --reproduce bombadil-output "
+                                  "http://127.0.0.1:4173/ bombadil/spec.ts")
 
 
 @pytest.mark.parametrize(("run", "workdir", "found"), [

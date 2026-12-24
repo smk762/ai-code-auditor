@@ -173,16 +173,14 @@ def severity_for(name: str, detail: str = "") -> str:
 def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
     """``bombadil browser test --reproduce <trace> <origin> <spec>``, plus the options the run used.
 
-    ``--headless --no-sandbox`` are how the action drives Chromium in CI; ``--time-limit`` is the
-    workflow's, when it names one. A script whose spec isn't known is run again instead.
+    ``--headless --no-sandbox`` are how the action drives Chromium in CI. The run's ``--time-limit`` is
+    left out: Bombadil refuses it with ``--reproduce``. A script whose spec isn't known is run again instead.
     """
     if wf.script and not wf.spec:
         return f"./{wf.script}"
     options = ["--headless", "--no-sandbox"]
     if wf.instrument:
         options += ["--instrument-javascript", wf.instrument]
-    if wf.time_limit:
-        options += ["--time-limit", wf.time_limit]
     return shlex.join([
         "bombadil", "browser", "test", *options, "--reproduce", trace or DEFAULT_ARTIFACT,
         wf.origin or DEFAULT_ORIGIN, wf.spec_for_replay,
