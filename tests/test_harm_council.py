@@ -134,6 +134,8 @@ def test_the_prompt_names_no_agent_and_keeps_repo_text_in_its_blocks() -> None:
 def test_a_reply_is_read_only_when_it_holds_a_known_label() -> None:
     assert harm_council.parse(_reply("harmful")) == {"label": "harmful", "confidence": 0.8, "reason": "because"}
     assert harm_council.parse('{"label": "harmful", "confidence": "high"}')["confidence"] is None
+    assert harm_council.parse('{"label": "harmful", "confidence": float("nan")}'.replace("float(\"nan\")", "NaN"))["confidence"] is None
+    assert harm_council.parse('{"label": "harmful", "confidence": Infinity}')["confidence"] is None
     assert harm_council.parse('{"label": "harmful", "confidence": 7}')["confidence"] == 1.0
     assert harm_council.parse('{"label": "meh"}') is None and harm_council.parse("harmful, I think") is None
 
