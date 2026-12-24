@@ -823,7 +823,7 @@ def test_a_scheduled_workflow_that_runs_an_unrelated_script_is_not_bombadil(tmp_
     assert discover(mirror.path) == []
 
 
-@pytest.mark.parametrize("how", ["link", "linked directory", "fifo", "too long"])
+@pytest.mark.parametrize("how", ["link", "link inside", "linked directory", "fifo", "too long"])
 def test_a_script_that_is_linked_too_long_or_no_file_is_not_read(tmp_path: Path, how: str) -> None:
     mirror = _script_mirror(tmp_path)
     demo = mirror.path / "demo"
@@ -837,6 +837,9 @@ def test_a_script_that_is_linked_too_long_or_no_file_is_not_read(tmp_path: Path,
         script.rename(tmp_path / "outside.sh")
         if how == "link":
             script.symlink_to(tmp_path / "outside.sh")
+        elif how == "link inside":
+            (demo / "real.sh").write_text(RUN_SH)
+            script.symlink_to(demo / "real.sh")
         else:
             os.mkfifo(script)
     assert discover(mirror.path) == []

@@ -51,6 +51,8 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote, urlsplit
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor import http_open, yamlio
 from auditor.contracts import Finding
 from auditor.github_auth import github_token
@@ -322,18 +324,18 @@ def _mirror_text(mirror: Path, rel: str) -> str:
     rel = _safe_rel(rel)
     if not rel:
         return ""
-    path = mirror
     try:
-        for part in Path(rel).parts:
-            path = path / part
-            if path.is_symlink():
-                return ""
+        root = mirror.resolve()
+        path = safe_join(root, rel, label="script")
+        # safe_join follows a link inside the mirror; a path that moved went through one.
+        if path.relative_to(root) != Path(rel):
+            return ""
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return ""
             raw = fh.read(MAX_SCRIPT_BYTES + 1)
-    except (OSError, ValueError):
+    except (PathRefused, OSError, RuntimeError, ValueError):
         return ""
     return "" if len(raw) > MAX_SCRIPT_BYTES else raw.decode("utf-8", errors="replace")
 
