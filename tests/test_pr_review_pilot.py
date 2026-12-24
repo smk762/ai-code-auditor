@@ -98,6 +98,15 @@ def test_a_match_is_same_file_within_the_tolerance():
     assert not pilot.matches({"file": "auditor/a.py", "line": "n/a"}, o)
 
 
+def test_a_dot_prefixed_path_matches_its_oracle_entry():
+    # lstrip("./") strips every leading '.' and '/', so ".github/..." became "github/..." and never matched.
+    o = {"file": ".github/workflows/ci.yml", "line": 10}
+    assert pilot.matches({"file": ".github/workflows/ci.yml", "line": 10}, o)
+    assert pilot.matches({"file": "./.github/workflows/ci.yml", "line": 10}, o)
+    dotfile = {"file": ".env.example", "line": 3}
+    assert pilot.matches({"file": ".env.example", "line": 3}, dotfile)
+
+
 def test_a_wontfix_pack_is_not_in_the_oracle():
     pr = {"mergedAt": "2026-12-01T00:00:00Z"}
     hit = {"file": "a.py", "line": 10, "detected_at": "2026-12-01T01:00:00+00:00"}
