@@ -26,6 +26,7 @@ import logging
 import re
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -61,7 +62,8 @@ def _git(cwd: Path, *args: str) -> str:
 def cases(repos: Iterable[str], mirror: Callable[[str], Path], *, since: str = "60 days ago",
           max_added: int = MAX_ADDED, per_repo: int = 3) -> list[Case]:
     """Commits on each repo's ``origin/dev`` that fix exactly one pack in at most *max_added* added lines, newest
-    first, *per_repo* at most from each repo. A merge commit is skipped: its own diff isn't the fix."""
+    first, *per_repo* at most from each repo. A merge commit is skipped: its own diff isn't the fix. So is a pack that
+    more than one commit names: at a later commit's parent the finding may be fixed already."""
     out: list[Case] = []
     for repo in repos:
         root = mirror(repo)
@@ -71,10 +73,13 @@ def cases(repos: Iterable[str], mirror: Callable[[str], Path], *, since: str = "
             logger.warning("taste: %s skipped: %s", repo, exc)
             continue
         found = 0
-        for rec in log.split("\x1e"):
-            sha, _, body = rec.strip().partition("\x00")
-            packs = _PACK.findall(body)
-            if not sha or len(packs) != 1:
+        recs = [(sha, _PACK.findall(body)) for sha, _, body in (r.strip().partition("\x00") for r in log.split("\x1e"))]
+        named: dict[str, int] = {}
+        for _, packs in recs:
+            for p in set(packs):
+                named[p] = named.get(p, 0) + 1
+        for sha, packs in recs:
+            if not sha or len(packs) != 1 or named[packs[0]] > 1:
                 continue
             stat = _git(root, "show", "--numstat", "--format=", sha)
             added = sum(int(a) for a, *_ in (ln.split("\t") for ln in stat.splitlines() if ln) if a.isdigit())
@@ -156,7 +161,7 @@ def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[
         _git(root, "checkout", "-q", "--detach", f"{case.commit}^")
         reference = _git(root, "diff", f"{case.commit}^", case.commit)
         wt = fix_loop.Worktree(root)
-        chat = fix_loop.Chat(model=model, agent=f"taste:{model.rsplit('/', 1)[-1]}", session=f"taste-{case.pack_id}",
+        chat = fix_loop.Chat(model=model, agent=f"taste:{model.rsplit('/', 1)[-1]}", session=f"taste-{uuid.uuid4().hex[:16]}",
                              budget_usd=budget_usd, lane=LANE, note=f"taste:{case.pack_id}", post=post)
         said: dict[str, Any] = {}
 

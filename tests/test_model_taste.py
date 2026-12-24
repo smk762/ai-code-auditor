@@ -32,6 +32,11 @@ def mirror(tmp_path: Path) -> Path:
     (origin / "n.py").write_text("x = 1\n")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "fix: two\n\nPack: pack-r-a\nPack: pack-r-b")
+    (origin / "o.py").write_text("y = 1\n")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-q", "-m", "fix: first go\n\nPack: pack-r-twice")
+    (origin / "o.py").write_text("y = 2\n")
+    _git(origin, "commit", "-qam", "fix: follow-up\n\nPack: pack-r-twice")
     (origin / "big.py").write_text("".join(f"v{i} = {i}\n" for i in range(200)))
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "fix: big\n\nPack: pack-r-big")
@@ -83,7 +88,7 @@ def env(monkeypatch, mirror, set_limits):
     return lambda repo: mirror
 
 
-def test_cases_take_one_pack_fixes_under_the_size_cap(mirror):
+def test_cases_take_one_pack_fixes_under_the_size_cap_named_by_one_commit(mirror):
     got = model_taste.cases(["r"], lambda r: mirror, max_added=80)
     assert [c.pack_id for c in got] == ["pack-r-small"]
     assert got[0].added == 1
@@ -136,3 +141,14 @@ def test_report_sums_results(env, tmp_path):
                        post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
     (row,) = model_taste.report(tmp_path)
     assert row["model"] == MODEL and row["outcomes"] == {"gave_up": 1} and row["same_files"] == 0
+
+
+def test_every_models_session_is_charged_on_its_own(env, tmp_path):
+    from auditor.spend_ledger import get_ledger
+
+    case = model_taste.cases(["r"], env)[0]
+    for model in (MODEL, "openrouter/z-ai/glm-5.3"):
+        model_taste.replay(case, model, output_dir=tmp_path, mirror=env,
+                           post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
+    rows = [r for r in get_ledger().rows_since(0) if r[1] == model_taste.LANE]
+    assert sorted(r[2] for r in rows) == sorted([MODEL, "openrouter/z-ai/glm-5.3"])
