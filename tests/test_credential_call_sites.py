@@ -95,7 +95,7 @@ def test_a_url_that_cant_be_read_is_a_refusal_where_the_call_site_never_raises(n
     bad = "http://[::1/hook"
     monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, "t0ken")
     out = webhook.notify_mithrandir(webhook_url=bad, status={})
-    assert (out["sent"], out["skipped"]) == (False, True) and "t0ken" not in str(out)
+    assert (out["sent"], out["skipped"], out["reason"]) == (False, True, "unreadable_url") and "t0ken" not in str(out)
     monkeypatch.setenv("SCOUT_TOKEN", "t0ken")
     (out,) = webhook.notify_extra_targets(status={}, targets=[
         webhook.WebhookTarget(name="scout", url=bad, token_env="SCOUT_TOKEN")])
@@ -128,17 +128,20 @@ def test_the_scan_learns_at_its_health_check_that_its_key_is_not_sent(nothing_se
 
 @pytest.fixture
 def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
-    """A server on this machine that sends every path to ``/second``: its base URL, and for each request it got,
-    the path and whether a credential header came with it."""
+    """Two servers on this machine, so two origins. The first sends a path under ``/same`` to its own ``/second``
+    and every other path to the second server's ``/second``. Its base URL, and for each request either got, the
+    path and whether a credential header came with it."""
     seen: list[tuple[str, bool]] = []
+    servers: list[HTTPServer] = []
 
     class Handler(BaseHTTPRequestHandler):
         def _answer(self) -> None:
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append((self.path, any(self.headers.get(h) for h in ("Authorization", "X-API-Token"))))
             if self.path != "/second":
+                other = "" if self.path.startswith("/same") else f"http://127.0.0.1:{servers[1].server_port}"
                 self.send_response(302)
-                self.send_header("Location", "/second")
+                self.send_header("Location", f"{other}/second")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -153,13 +156,15 @@ def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
         def log_message(self, *args: object) -> None:
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    Thread(target=server.serve_forever, daemon=True).start()
+    for _ in range(2):
+        servers.append(HTTPServer(("127.0.0.1", 0), Handler))
+        Thread(target=servers[-1].serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", seen
+        yield f"http://127.0.0.1:{servers[0].server_port}", seen
     finally:
-        server.shutdown()
-        server.server_close()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
 
 
 def test_a_redirect_gets_no_token_from_the_clients(redirecting: tuple[str, list[tuple[str, bool]]],
@@ -175,6 +180,17 @@ def test_a_redirect_gets_no_token_from_the_clients(redirecting: tuple[str, list[
     cli._post_merge_refresh(base, {"repo": "r"})
     assert seen == [("/app", True), ("/second", False), ("/repos/o/r", True), ("/second", False),
                     ("/audit/packs/p1", True), ("/second", False), ("/audit/merge", True), ("/second", False)]
+
+
+def test_a_redirect_on_the_same_origin_keeps_the_token(redirecting: tuple[str, list[tuple[str, bool]]]) -> None:
+    """GitHub answers a renamed or transferred repo's old path with a redirect on its own host: followed without
+    the token, a private repo would read as missing."""
+    from auditor import merge_app, merge_enforcement
+
+    base, seen = redirecting
+    merge_app.GitHubAppHub(api=base).request("GET", "/same/app", bearer="t0ken")
+    assert merge_enforcement.GitHubReadHub(token="t0ken", api=base).get("/same/repos/old/name")[0] == 200
+    assert seen == [("/same/app", True), ("/second", True), ("/same/repos/old/name", True), ("/second", True)]
 
 
 def test_linchpin_sends_its_token_where_a_redirect_does_not_copy_it(monkeypatch: pytest.MonkeyPatch,

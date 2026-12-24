@@ -3,7 +3,7 @@
 The part of the class a check can hold: a request is given a credential only by :mod:`auditor.http_credential`,
 which refuses a URL that is plain http to a host neither this machine nor listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``
 (the rule is ``argus_cortex.net.plaintext_credential_host``, the suite's one copy), and whose urllib requests carry
-the credential on the first request only, never on a redirect.
+the credential on the first request and on a redirect to the same scheme, host and port, never to another.
 
 :func:`findings` reports a credential header (:data:`auditor.http_credential.CREDENTIAL_HEADERS`) written anywhere
 else: as a key of a dict, stored under its name, or passed to ``add_header``, ``add_unredirected_header`` or
@@ -191,15 +191,25 @@ def test_a_request_is_built_for_http_and_https_only(url: str) -> None:
             build()
 
 
-def test_a_redirect_is_followed_without_the_credential() -> None:
+def test_a_request_to_a_url_that_cant_be_read_is_the_same_refusal() -> None:
+    for build in (lambda: http_credential.request("http://[::1/x"),
+                  lambda: http_credential.request("http://user:s3cret@[::1/x", bearer="t0ken")):
+        with pytest.raises(http_credential.CredentialRefused) as refused:
+            build()
+        assert "t0ken" not in str(refused.value) and "s3cret" not in str(refused.value)
+
+
+def test_a_redirect_carries_the_credential_to_the_same_origin_only() -> None:
     seen: list[tuple[str, str | None, str | None]] = []
+    servers: list[HTTPServer] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             seen.append((self.path, self.headers.get("Authorization"), self.headers.get("Accept")))
-            if self.path == "/first":
+            if self.path != "/second":
+                other = "" if self.path == "/same" else f"http://127.0.0.1:{servers[1].server_port}"
                 self.send_response(302)
-                self.send_header("Location", "/second")
+                self.send_header("Location", f"{other}/second")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -211,19 +221,40 @@ def test_a_redirect_is_followed_without_the_credential() -> None:
         def log_message(self, *args: object) -> None:
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    Thread(target=server.serve_forever, daemon=True).start()
+    for _ in range(2):  # two ports on this machine: two origins
+        servers.append(HTTPServer(("127.0.0.1", 0), Handler))
+        Thread(target=servers[-1].serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{servers[0].server_port}"
+
+    def fetch(req: urllib.request.Request) -> None:
+        with http_open.urlopen(req, timeout=10) as r:
+            assert r.read() == b"ok"
+
     try:
-        url = f"http://127.0.0.1:{server.server_port}/first"
-        with http_open.urlopen(http_credential.request(url, bearer="t0ken", headers={"Accept": "j"}), timeout=10) as r:
-            assert r.read() == b"ok"
-        hand_made = urllib.request.Request(url, headers={"Accept": "j"})
+        fetch(http_credential.request(f"{base}/away", bearer="t0ken", headers={"Accept": "j"}))
+        fetch(http_credential.request(f"{base}/same", bearer="t0ken", headers={"Accept": "j"}))
+        hand_made = urllib.request.Request(f"{base}/away", headers={"Accept": "j"})
         hand_made.add_header("Authorization", "Bearer t0ken")
-        with http_open.urlopen(hand_made, timeout=10) as r:
-            assert r.read() == b"ok"
+        fetch(hand_made)
     finally:
-        server.shutdown()
-        server.server_close()
-    assert seen[:2] == [("/first", "Bearer t0ken", "j"), ("/second", None, "j")]
-    assert seen[2:] == [("/first", "Bearer t0ken", "j"), ("/second", "Bearer t0ken", "j")], "what the helper is for"
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+    assert seen[:2] == [("/away", "Bearer t0ken", "j"), ("/second", None, "j")]
+    assert seen[2:4] == [("/same", "Bearer t0ken", "j"), ("/second", "Bearer t0ken", "j")]
+    assert seen[4:] == [("/away", "Bearer t0ken", "j"), ("/second", "Bearer t0ken", "j")], "what the helper is for"
+
+
+@pytest.mark.parametrize(("first", "then", "same"), (
+    ("https://api.github.com/repos/o/old", "https://api.github.com/repositories/1", True),
+    ("https://api.github.com/a", "https://API.github.com:443/b", True),
+    ("https://api.github.com/a", "http://api.github.com/b", False),
+    ("https://api.github.com/a", "https://api.github.com:8443/b", False),
+    ("https://api.github.com/a", "https://api.github.com.evil.test/b", False),
+    ("https://api.github.com/a", "https://user@evil.test/b", False),
+))
+def test_the_same_origin_is_the_same_scheme_host_and_port(first: str, then: str, same: bool) -> None:
+    req = http_credential.request(first, bearer="t0ken")
+    new = http_open.SameOriginRedirect().redirect_request(req, None, 302, "Found", {}, then)
+    assert new is not None and (new.get_header("Authorization") == "Bearer t0ken") is same
 

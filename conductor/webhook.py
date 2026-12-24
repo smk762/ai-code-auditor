@@ -158,10 +158,12 @@ def _post(url: str, payload: dict[str, Any], *, headers: dict[str, str] | None, 
 
 
 def _refused(url: str, exc: Exception) -> dict[str, Any]:
-    """The result of a target that would have got its token over plain http: nothing was sent."""
+    """The result of a target that would have got its token over plain http, or whose URL can't be read: nothing
+    was sent."""
     error = _redact_text(str(exc), url)
     logger.warning("status webhook %s not sent: %s", redact_url(url), error)
-    return {"sent": False, "skipped": True, "reason": "plain_http_token", "error": error, "url": redact_url(url)}
+    reason = "unreadable_url" if isinstance(exc, http_credential.UnreadableURL) else "plain_http_token"
+    return {"sent": False, "skipped": True, "reason": reason, "error": error, "url": redact_url(url)}
 
 
 def notify_mithrandir(

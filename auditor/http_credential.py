@@ -6,8 +6,9 @@ host the operator listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS`` (the suite's list, re
 :class:`CredentialRefused` says which host and how to list it, before a byte is sent. Nothing is resolved: the
 URL's host is judged as written.
 
-:func:`request` also keeps the credential off a redirect: it is set as an unredirected header, which urllib sends
-with the first request only, so a 3xx to another host (or the same one) is followed without it.
+:func:`request` also keeps the credential off a redirect to anywhere else: it is set as an unredirected header,
+which urllib sends with the first request only, and ``auditor.http_open`` adds it again only when the redirect goes
+to the same scheme, host and port (GitHub answers a renamed repo's old path that way).
 :func:`with_bearer` and :func:`with_header` return a header dict for a client that isn't urllib (``requests``,
 which drops ``Authorization`` on a redirect to another host itself, and nothing else).
 
@@ -32,6 +33,10 @@ class CredentialRefused(ValueError):
     credential is sent there."""
 
 
+class UnreadableURL(CredentialRefused):
+    """The URL's host can't be read at all (an unclosed ``[``): listing a host or moving to https changes nothing."""
+
+
 def check(url: str, *, what: str = "a credential") -> str:
     """*url*, or :class:`CredentialRefused` when *what* would cross the network in the clear on its way there, or
     when the URL has no host that can be judged."""
@@ -40,7 +45,7 @@ def check(url: str, *, what: str = "a credential") -> str:
     except ValueError:
         # urlsplit refuses the URL (an unclosed "[", a bracketed host that is no address): nothing to judge, so no
         # credential, and one error type for every caller. Its message can quote the netloc, so it isn't repeated.
-        raise CredentialRefused(f"{what} is not sent to a URL whose host can't be read") from None
+        raise UnreadableURL(f"{what} is not sent to a URL whose host can't be read") from None
     if host is not None:
         raise CredentialRefused(f"{what} is not sent over plain http to {host}: use an https URL, or list "
                                 f"{host} in {PLAIN_HTTP_KEY_HOSTS_VAR} (the suite file) if that network is trusted")
@@ -67,13 +72,19 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
             headers: Mapping[str, str] | None = None, data: bytes | None = None, method: str | None = None,
             what: str = "") -> urllib.request.Request:
     """A ``urllib`` request to *url* carrying *bearer* (a token) or *credential* (a header's name and value), neither
-    of which follows a redirect. Open it with ``auditor.http_open.urlopen``. ValueError for a URL that isn't http(s):
-    urllib also opens ``file:`` and ``ftp:``, and :func:`check` judges plain http only."""
-    if urlsplit(url).scheme not in ("http", "https"):
+    of which follows a redirect to another origin. Open it with ``auditor.http_open.urlopen``, which is what keeps
+    it on a redirect to the same one. ValueError for a URL that isn't http(s): urllib also opens ``file:`` and
+    ``ftp:``, and :func:`check` judges plain http only. :class:`CredentialRefused` for one that can't be read."""
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:
+        raise UnreadableURL("no request is made to a URL whose host can't be read") from None
+    if scheme not in ("http", "https"):
         raise ValueError("only http(s) URLs are requested")
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     name, value = credential or ("Authorization", f"Bearer {bearer}" if bearer else "")
     if value:
         check(url, what=what or ("the bearer token" if credential is None else f"the {name} header"))
         req.add_unredirected_header(name, value)
+        setattr(req, "same_origin_headers", {name: value})  # http_open keeps it on a same-origin redirect
     return req
