@@ -171,6 +171,6 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
     if missing := report.get("missing_mirrors"):
         out.append({"name": "bombadil:mirrors", "status": "warn", "alert_key": ",".join(missing),
                     "detail": f"no mirror on this host for {', '.join(missing)}: a nightly there would not be seen",
-                    "next_step": "Sync it, or take it out of config/repo_mirrors.yaml"})
+                    "next_step": "Sync it, or take it out of the mirror set"})
     return out or [{"name": "bombadil", "status": "ok",
                     "detail": f"{len(rows)} repo(s) with a nightly Bombadil run ingested at {report['ran_at']}"}]
