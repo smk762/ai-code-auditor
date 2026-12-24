@@ -3487,7 +3487,12 @@ def _run_repair(
     }
 
     # Only the rag-chat key goes over the wire; the ai-audit JWT is not a rag-chat credential.
-    headers = {"Authorization": f"Bearer {rag_key}"} if rag_key else {}
+    from auditor import http_credential
+
+    try:
+        headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
+    except http_credential.CredentialRefused as exc:
+        raise SystemExit(f"repair not run: {exc}") from exc
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3654,8 +3659,6 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> d
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
-    import urllib.request
-
     base = (
         api_base
         or os.getenv("AI_AUDIT_PUBLIC_BASE_URL")
@@ -3667,15 +3670,16 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> d
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if tok:
-        headers["X-API-Token"] = tok
-    req = urllib.request.Request(
+    from auditor import http_credential, http_open
+
+    req = http_credential.request(
         f"{base}/audit/merge",
+        credential=("X-API-Token", tok),
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
+        what="the audit API token",
     )
-    from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
     max_bytes = 10 * 1024 * 1024

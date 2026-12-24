@@ -50,7 +50,7 @@ def _targets(monkeypatch, targets):
 
 def test_mithrandir_gets_its_bearer_token_when_set(posts, monkeypatch):
     calls, _ = posts
-    monkeypatch.setenv(webhook.MITHRANDIR_WEBHOOK_ENV, "http://m:8400/api/companion/events")
+    monkeypatch.setenv(webhook.MITHRANDIR_WEBHOOK_ENV, "https://m:8400/api/companion/events")
     monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, " s3cret ")
     assert webhook.notify_mithrandir(status=STATUS)["sent"] is True
     (call,) = calls
@@ -109,7 +109,7 @@ def test_no_extra_targets_by_default(posts):
 
 def test_extra_target_gets_the_bearer_token_from_its_env(posts, monkeypatch):
     calls, _ = posts
-    _targets(monkeypatch, [{"name": "scout", "url": "http://s:8402/api/events/ai-code-auditor", "token_env": "TOK"}])
+    _targets(monkeypatch, [{"name": "scout", "url": "https://s:8402/api/events/ai-code-auditor", "token_env": "TOK"}])
     monkeypatch.setenv("TOK", "s3cret")
     (result,) = webhook.notify_extra_targets(status=STATUS)
     assert result == {
@@ -117,7 +117,7 @@ def test_extra_target_gets_the_bearer_token_from_its_env(posts, monkeypatch):
         "sent": True,
         "skipped": False,
         "status_code": 200,
-        "url": "http://s:8402/…",
+        "url": "https://s:8402/…",
     }
     (call,) = calls
     assert call["headers"] == {"Authorization": "Bearer s3cret"}

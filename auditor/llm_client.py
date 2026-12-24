@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from auditor import dropped_findings, model_scope, secret_screen
+from auditor import dropped_findings, http_credential, model_scope, secret_screen
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -435,9 +435,7 @@ class LLMClient:
                 # Pass num_gpu only when we want explicit CPU offload control.
                 if self.num_gpu_layers >= 0:
                     payload["options"]["num_gpu"] = self.num_gpu_layers
-            headers: dict[str, str] = {}
-            if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
+            headers = http_credential.with_bearer(self.endpoint, self.api_key or "", what="the LLM API key")
             if not self.breaker.allow():
                 self.breaker_skips += 1
                 return ""

@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from auditor import http_open
+from auditor import http_credential, http_open
 from auditor.pr_model import (
     WAITING,
     PrIntel,
@@ -444,11 +444,11 @@ def _ledger_path(output_dir: str | Path | None) -> Path:
 
 
 def _rest(token: str, method: str, path: str, body: dict[str, Any] | None = None, *, timeout_s: float = 20.0) -> None:
-    req = urllib.request.Request(
+    req = http_credential.request(
         f"https://api.github.com{path}",
+        bearer=token,
         data=json.dumps(body).encode() if body is not None else None,
         headers={
-            "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
             "Content-Type": "application/json",
             "User-Agent": "ai-code-auditor-linchpin",

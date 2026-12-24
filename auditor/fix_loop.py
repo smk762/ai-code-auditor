@@ -66,8 +66,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
-                     session_archive, trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_credential, http_open, model_scope, pack_feedback, review_findings,
+                     secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
@@ -455,8 +455,9 @@ class AgentApi:
 
     def __init__(self, base: str, token: str, session: str, timeout: float = 60):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
-        self.headers = {"Content-Type": "application/json", "X-API-Token": token,
-                        **action_log.origin_headers("pack-loop", session)}
+        # the token is added per request (http_credential.request): over https or to this machine only, and never
+        # on a redirect
+        self.headers = {"Content-Type": "application/json", **action_log.origin_headers("pack-loop", session)}
 
     MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -465,7 +466,8 @@ class AgentApi:
         url = self.base + path
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"the audit API base must be http(s), not {self.base[:40]!r}")
-        req = urllib.request.Request(url, data=data, method=method, headers=self.headers)
+        req = http_credential.request(url, credential=("X-API-Token", self.token), data=data, method=method,
+                                      headers=self.headers, what="the agent token")
         with http_open.urlopen(req, timeout=timeout or self.timeout) as r:
             raw = r.read(self.MAX_RESPONSE_BYTES + 1)
         if len(raw) > self.MAX_RESPONSE_BYTES:

@@ -87,15 +87,13 @@ class GitHubReadHub:
     def get(self, path: str) -> tuple[int, Any]:
         from urllib.parse import urlsplit
 
-        from auditor import http_open
+        from auditor import http_credential, http_open
 
         url = self.api + path
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError("the GitHub API base must be http(s)")
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor-merge-enforcement"}
-        if self._token:
-            headers["Authorization"] = f"Bearer {self._token}"
-        req = urllib.request.Request(url, headers=headers)
+        req = http_credential.request(url, bearer=self._token or "", headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor-merge-enforcement"})
         try:
             with http_open.urlopen(req, timeout=30) as resp:
                 raw = read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=30,

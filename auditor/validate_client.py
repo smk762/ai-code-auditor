@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from auditor import http_open
+from auditor import http_credential, http_open
 
 Poster = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -60,16 +60,16 @@ def api_poster(api_base: str = "", timeout_s: int | None = None, busy_wait_s: fl
     # *origin* and one session id per run, so the action log tells this job's validations from agents'
     run = f"{origin}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
     headers = {"Content-Type": "application/json", **action_log.origin_headers(origin, run)}
-    if tok := _token(origin):
-        headers["X-API-Token"] = tok
+    tok = _token(origin)
 
     def post(body: dict[str, Any]) -> dict[str, Any]:
         if not base:  # no built-in host: refuse rather than guess where the API is
             raise ValueError("revalidate needs the audit API: set AI_AUDIT_PUBLIC_BASE_URL or pass api_base")
         waited = 0.0
         while True:
-            req = urllib.request.Request(f"{base}/audit/validate_patch", data=json.dumps(body).encode(),
-                                         headers=headers, method="POST")
+            req = http_credential.request(f"{base}/audit/validate_patch", credential=("X-API-Token", tok),
+                                          data=json.dumps(body).encode(), headers=headers, method="POST",
+                                          what="the audit API token")
             try:
                 with http_open.urlopen(req, timeout=timeout_s) as resp:  # http(s) only: the base comes from env
                     raw = resp.read(10 * 1024 * 1024 + 1)
