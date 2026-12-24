@@ -20,7 +20,8 @@ So only the **patched suite run** (:func:`validator.validate_patch_tree`) is kep
 It is reused only when everything that can change that run's outcome is the same: the repo, the full base commit sha
 and whether it was pinned, the repo's directory in its checkout, the patch's bytes, the test timeout, the repo's
 config entry, the validator's own code and its network plan file, whether CI's interpreter is used, whether pinned
-torch packages get their CPU builds, how many workers a suite may be split across, the network and filesystem isolation modes, and **the caller**
+torch packages get their CPU builds, how many workers a listed repo's suite is split across
+(:func:`split_workers`), the network and filesystem isolation modes, and **the caller**
 (below); and when every recorded env is still there with the same identity (an env evicted or rebuilt with other
 versions is a miss). A new ``dev`` commit is a new base sha, so reuse can never hide what a later commit broke: it
 only repeats a run on the very tree it already ran on.
@@ -259,15 +260,17 @@ def torch_cpu_flag() -> bool:
         return False
 
 
-def test_workers() -> int:
-    """``validate.test_workers`` in config/limits.yaml: a suite split across another number of workers is another run.
-    Whether the suite is split at all follows from the commit, the patch and the env (:func:`validator.parallel_args`)."""
+def split_workers(repo: str) -> int:
+    """How many workers *repo*'s suite may be split across (``validate.test_workers``), 0 where it isn't split: it isn't
+    named in ``validate.split_repos`` (config/limits.yaml), or the count is 1. Its CI and test env have a say too
+    (:func:`validator.parallel_args`); those follow from the commit, the patch and the env."""
     from auditor import limits
 
     try:
-        return limits.count("validate.test_workers")
+        workers = limits.count("validate.test_workers")
+        return workers if workers > 1 and repo in limits.words("validate.split_repos") else 0
     except (OSError, ValueError, KeyError, TypeError):  # an unreadable limits file: one process
-        return 1
+        return 0
 
 
 def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, patch: str, timeout_s: int,
@@ -282,10 +285,12 @@ def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, p
         "patch": hashlib.sha256(patch.encode("utf-8", "surrogateescape")).hexdigest(),
         "timeout_s": int(timeout_s), "repo_cfg": _digest(repo_cfg), "validator": validator_version(),
         "network_allowances": network_allowances(), "ci_python": ci_python_flag(), "caller": caller,
-        "torch_cpu": torch_cpu_flag(), "test_workers": test_workers(),
+        "torch_cpu": torch_cpu_flag(),
         # how the tests are isolated (netns): a run made with the network or the filesystem open isn't this one
         "isolation": [os.getenv("AI_AUDIT_VALIDATE_NETWORK", ""), os.getenv("AI_AUDIT_VALIDATE_FS", "")],
     }
     if python:  # a run on a Python the request chose (#1484) is never one on the default's; default keys unchanged
         parts["python"] = python
+    if workers := split_workers(repo):  # a suite split across another number of workers, or not split, is another run
+        parts["split_workers"] = workers
     return KeptResults(directory, hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest())
