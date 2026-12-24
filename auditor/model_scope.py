@@ -47,7 +47,7 @@ _VISIBILITY: dict[str, str] = {}
 def _github_visibility(repo: str) -> str | None:
     """'public' / 'private' from GitHub, or None when the lookup fails."""
     from auditor.github_auth import github_token
-    from wiki.public import github_visibility
+    from auditor.repo_visibility import github_visibility
 
     return github_visibility(repo, github_token())
 
