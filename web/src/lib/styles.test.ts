@@ -35,13 +35,14 @@ const areaOf = (file: string) => (file.startsWith("ui/") ? file.split("/")[1] ??
 const owns = (root: string, cls: string) => (root.endsWith("-") ? cls.startsWith(root) : cls === root);
 
 /** The selectors of every style rule in a sheet: comments dropped, every at-rule that groups style rules looked into
- *  (`@media`, `@supports`, `@starting-style`, one not yet invented), the ones that hold none (keyframes, a font) not. */
+ *  (`@media`, `@supports`, `@starting-style`, one not yet invented), the ones that hold none (keyframes, a font) not.
+ *  A rule nested in a style rule is given as the browser reads it: `&` is the outer selector, which leads without one. */
 const NO_RULES = /^@(-\w+-)?(keyframes|font-face|font-feature-values|font-palette-values|property|counter-style|page|position-try|view-transition)\b/;
 export function selectors(text: string): string[] {
   const out: string[] = [];
   const src = text.replace(/\/\*[\s\S]*?\*\//g, "");
   let at = 0;
-  const block = (end: number) => {
+  const block = (end: number, outer: readonly string[]) => {
     while (at < end) {
       const open = src.indexOf("{", at);
       if (open < 0 || open >= end) { at = end; return; }
@@ -49,12 +50,17 @@ export function selectors(text: string): string[] {
       let depth = 1, close = open + 1;
       for (; close < src.length && depth; close++) depth += src[close] === "{" ? 1 : src[close] === "}" ? -1 : 0;
       at = open + 1;
-      if (prelude.startsWith("@")) { if (!NO_RULES.test(prelude)) block(close - 1); }
-      else out.push(...split(prelude));
+      if (prelude.startsWith("@")) { if (!NO_RULES.test(prelude)) block(close - 1, outer); }
+      else {
+        const own = split(prelude).flatMap((s) => (!outer.length ? [s]
+          : outer.map((o) => (s.includes("&") ? s.replaceAll("&", o) : `${o} ${s}`))));
+        out.push(...own);
+        block(close - 1, own);
+      }
       at = close;
     }
   };
-  block(src.length);
+  block(src.length, []);
   return out;
 }
 
@@ -86,6 +92,11 @@ describe("the selector reader", () => {
   it("reads rules inside @media, skips keyframes and comments, and splits only at top-level commas", () => {
     const css = "/* .no { } */ .a b, .c:is(.d, .e) { x: y } @media (x) { .f { x: y } } @keyframes k { from { x: y } to { x: z } } dialog.g::backdrop { } @starting-style { .h { x: y } } @scope (.i) { .j { x: y } } @font-face { x: y }";
     expect(selectors(css)).toEqual([".a b", ".c:is(.d, .e)", ".f", "dialog.g::backdrop", ".h", ".j"]);
+  });
+  it("reads a rule nested in a style rule as the browser does", () => {
+    const css = ".a { x: y; .b { x: y } &.c, td & { x: y; .d { x: y } } @media (x) { x: y; & .e { x: y } } x: y } .f { x: y }";
+    expect(selectors(css)).toEqual([".a", ".a .b", ".a.c", "td .a", ".a.c .d", "td .a .d", ".a .e", ".f"]);
+    expect(selectors(".a, .b { .c { x: y } }")).toEqual([".a", ".b", ".a .c", ".b .c"]);
   });
   it("finds the class a selector starts from", () => {
     expect([".a .b", "dialog.a h2", ':root[data-theme="dark"] .a .b', ":root:not([data-theme=\"light\"]) .a", "td .a", ":is(.a, .b) c", "#a .b"].map(lead))

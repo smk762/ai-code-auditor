@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 from collections.abc import Sequence
 
 BAND_POINTS = 10000  # a point is sha256 mod this, / 100, in percent
@@ -38,10 +39,20 @@ def point(salt: str, key: str) -> float:
 
 
 def band(shares: Sequence[float], p: float) -> int | None:
-    """The index of the band *p* falls in, the bands laid end to end in the order given; None past the last."""
+    """The index of the band *p* falls in, the bands laid end to end in the order given; None past the last.
+
+    Each share must be finite and non-negative. A negative share would move the edge backwards and overlap an
+    earlier band; NaN or infinity would match nothing. Shares are percentages of the 0-100 point range.
+    """
+    widths: list[float] = []
+    for share in shares:
+        width = float(share)
+        if not math.isfinite(width) or width < 0:
+            raise ValueError(f"share must be finite and non-negative, got {share!r}")
+        widths.append(width)
     edge = 0.0
-    for i, share in enumerate(shares):
-        lo, edge = edge, edge + float(share)
+    for i, share in enumerate(widths):
+        lo, edge = edge, edge + share
         if lo <= p < edge:
             return i
     return None

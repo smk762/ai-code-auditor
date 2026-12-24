@@ -39,27 +39,116 @@ _FILE_RE = re.compile(r"^diff --git a/.* b/(.*)$")
 _PACK_LINE = re.compile(r"^Pack:[ \t]*(pack-[a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _SHOW = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "show", "--no-color", "--no-ext-diff",
          "--no-textconv", "-M")
+_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 
 
-def _git(path: Path, *args: str) -> str:
+def _c_unquote(s: str) -> str:
+    """Decode git's C-quoted path to the real name."""
+    if not (s.startswith('"') and s.endswith('"') and len(s) >= 2):
+        return s
+    body, out, i = s[1:-1], bytearray(), 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            if nxt in "01234567" and re.match(r"[0-7]{3}", body[i + 1:i + 4]):
+                out.append(int(body[i + 1:i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+                continue
+        out += ch.encode("utf-8", errors="surrogateescape")
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _clean_path(raw: str, prefix: str = "") -> str:
+    raw = raw.strip()
+    if raw.startswith('"'):
+        end = 1
+        while end < len(raw):
+            if raw[end] == "\\":
+                end += 2
+                continue
+            if raw[end] == '"':
+                break
+            end += 1
+        path = _c_unquote(raw[:end + 1])
+    else:
+        path = raw.split("\t", 1)[0].strip()
+    if prefix and path.startswith(prefix):
+        path = path[len(prefix):]
+    return path
+
+
+def _parse_header_path(header: str) -> str:
+    if not header.startswith("diff --git "):
+        return ""
+    rest = header[len("diff --git "):].strip()
+    if rest.startswith('"'):
+        end = 1
+        while end < len(rest):
+            if rest[end] == "\\":
+                end += 2
+                continue
+            if rest[end] == '"':
+                break
+            end += 1
+        b_part = rest[end + 1:].strip()
+        return _clean_path(b_part, "b/")
+    if rest.endswith('"') and ' "b/' in rest:
+        _, b_part = rest.rsplit(' "b/', 1)
+        return _clean_path('"b/' + b_part, "b/")
+    if rest.startswith("a/"):
+        n = len(rest)
+        if n % 2 == 1:
+            half = (n - 1) // 2
+            old, new = rest[:half], rest[half + 1:]
+            if old.startswith("a/") and new.startswith("b/") and old[2:] == new[2:]:
+                return old[2:]
+        if rest.count(" b/") == 1:
+            return rest.split(" b/", 1)[1]
+    m = _FILE_RE.match(header)
+    return m.group(1) if m else ""
+
+
+def _section_path(lines: list[str]) -> str:
+    for line in lines:
+        if line.startswith(("rename to ", "copy to ")):
+            return _clean_path(line.split(" ", 2)[2])
+    for line in lines:
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target != "/dev/null":
+                return _clean_path(target, "b/")
+    for line in lines:
+        if line.startswith("--- "):
+            target = line[4:].strip()
+            if target != "/dev/null":
+                return _clean_path(target, "a/")
+    return _parse_header_path(lines[0]) if lines else ""
+
+
+def _git(path: Path, *args: str) -> str | None:
     try:
         got = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("git %s failed in %s: %s", args[0] if args else "", path, exc)
-        return ""
-    return got.stdout.decode("utf-8", "replace") if got.returncode == 0 else ""
+        return None
+    return got.stdout.decode("utf-8", "replace") if got.returncode == 0 else None
 
 
 def split_files(diff: str) -> list[tuple[str, str]]:
     """``[(path, that file's part of the diff)]`` in the diff's own order. Text before the first file is dropped."""
-    out: list[tuple[str, list[str]]] = []
+    sections: list[list[str]] = []
     for line in diff.splitlines():
-        m = _FILE_RE.match(line)
-        if m:
-            out.append((m.group(1), [line]))
-        elif out:
-            out[-1][1].append(line)
-    return [(path, "\n".join(lines)) for path, lines in out]
+        if line.startswith("diff --git "):
+            sections.append([line])
+        elif sections:
+            sections[-1].append(line)
+    return [(_section_path(lines), "\n".join(lines)) for lines in sections]
 
 
 def _kind(path: str) -> int:
@@ -115,10 +204,11 @@ def _title(output_dir: Path, pack_id: str) -> str:
 
 
 def context(candidate: dict[str, Any], output_dir: str | Path, *,
-            mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+            mirrors: dict[str, Path] | None = None, unread_as_none: bool = False) -> dict[str, Any]:
     """Everything above for one candidate (a row of ``harm_labels.candidates``). What can't be read (no mirror, a
     commit the mirror lacks, a PR the cache dropped) is left empty: the page says so, and the label is still the
-    person's to give."""
+    person's to give. With *unread_as_none*, ``pr_files`` and ``later_files`` are ``None`` when the diff could not be
+    read and ``0`` when it was read and had no files."""
     from auditor.repo_paths import mirror_paths
     from auditor.trust_metrics import merged_diff
 
@@ -126,13 +216,15 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
-    message, later, pr = "", [], []
+    message, later, pr = "", None, None
     if path and _SHA_RE.fullmatch(sha):
-        message = _git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()
-        later = split_files(_git(path, *_SHOW, "--format=", "--patch", sha, "--"))
+        message = (_git(path, *_SHOW, "-s", "--format=%B", sha, "--") or "").strip()
+        raw_later = _git(path, *_SHOW, "--format=", "--patch", sha, "--")
+        later = split_files(raw_later) if raw_later is not None else None
     if path and listed.get("merge_sha"):
-        pr = split_files(merged_diff(path, str(listed["merge_sha"])) or "")
-    shared = {f for f, _ in pr} & {f for f, _ in later}
+        raw_pr = merged_diff(path, str(listed["merge_sha"]))
+        pr = split_files(raw_pr) if raw_pr is not None else None
+    shared = {f for f, _ in pr or ()} & {f for f, _ in later or ()}
 
     # every ``Pack:`` line, not only the last paragraph's (``trailers.parse``): a reader wants the ones a later
     # ``Co-Authored-By`` paragraph pushed out of the trailers too. Display only.
@@ -151,7 +243,8 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
         "packs": packs,
         "later_packs": [{"id": pid, "title": _title(out, pid)} for pid in later_ids],
         "shared_files": sorted(shared)[:FILES_LIMIT],
-        "pr_files": len(pr), "later_files": len(later),
-        "pr_diff": untrusted.block(ordered(pr, shared)),
-        "diff": untrusted.block(ordered(later, shared)),
+        "pr_files": (None if unread_as_none else 0) if pr is None else len(pr),
+        "later_files": (None if unread_as_none else 0) if later is None else len(later),
+        "pr_diff": untrusted.block(ordered(pr or [], shared)),
+        "diff": untrusted.block(ordered(later or [], shared)),
     }

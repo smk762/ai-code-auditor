@@ -38,6 +38,8 @@ describe("the trend", () => {
   it("adds up the last weeks only", () => {
     const week = (n: number) => ({ week: `2026-11-0${n}`, resolved: n, wontfix: 1, obsolete: 0 });
     expect(recent([week(1), week(2), week(3)], 2)).toEqual({ resolved: 5, wontfix: 2, obsolete: 0 });
+    expect(recent([week(1), week(2), week(3)], 0)).toEqual({ resolved: 0, wontfix: 0, obsolete: 0 });
+    expect(recent([week(1), week(2), week(3)], -1)).toEqual({ resolved: 0, wontfix: 0, obsolete: 0 });
     expect(totalOf(week(3))).toBe(4);
     expect(recent([], 4).resolved).toBe(0);
   });

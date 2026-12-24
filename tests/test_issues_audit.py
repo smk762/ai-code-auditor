@@ -151,6 +151,26 @@ def test_the_model_reads_the_commits_and_code_the_issue_names_and_no_strangers_c
     assert "Tuesday" in model.prompts[0] and "IGNORE" not in model.prompts[0]
 
 
+def test_no_credential_in_a_title_a_commit_subject_or_a_path_reaches_the_prompt(out: Path, root: Path) -> None:
+    keys = ["ghp_" + c * 4 + "EXAMPLEexample0123456789EXAMPLEe" for c in "abcd"]
+    (root / "pkg/widget.py").write_text("def widget_total():\n    return 2\n")
+    _commit(root, f"rotate {keys[0]}", "2026-12-06T00:00:00+00:00")
+    (root / f"pkg/{keys[1]}.py").write_text("x = 1\n")
+    # the cut to 160 characters goes through this one, and what it leaves no longer looks like a token
+    _commit(root, f"{'word ' * 27}{keys[2]} #1", "2026-12-07T00:00:00+00:00")
+    (root / f"pkg/{keys[1]}.py").unlink()
+    _commit(root, "drop it", "2026-12-08T00:00:00+00:00")
+    pr = {**_pr(50, "Part of #1"), "title": f"Use {keys[3]}"}
+    title = f"Leaked {keys[3]}"
+    hub = Hub([_issue(1, f"See `pkg/widget.py` and pkg/{keys[1]}.py", title=title)], [pr])
+    model = Model()
+    _run(out, hub, root, model)
+    prompt = model.prompts[0]
+    assert [k for k in keys if k[:12] in prompt] == []
+    assert "Leaked <secret:github-token>" in prompt and "#50 Use <secret:github-token>" in prompt
+    assert "rotate <secret:github-token>" in prompt and "word <secret:github-token>" in prompt
+
+
 def test_an_epic_is_read_only_when_all_its_tasks_are_done(out: Path, root: Path) -> None:
     epic = ("epic",)
     hub = Hub([_issue(1, "- [x] a\n- [ ] b", epic), _issue(2, "- [x] a", epic, sub_issues_summary={"total": 2, "completed": 1}),

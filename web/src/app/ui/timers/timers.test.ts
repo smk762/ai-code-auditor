@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { durations, nextUnit, readSchedule, sitePath, type Unit, untilRun } from "./timers";
+import { durations, nextUnit, readSchedule, resultTone, sitePath, type Unit, untilRun } from "./timers";
 
 const NOW = Date.parse("2026-11-20T14:00:00Z");
 
@@ -32,4 +32,14 @@ test("a schedule is put in words only for the plain forms, and left as written f
 test("a job's trend is its finished runs' durations, oldest first", () => {
   const u = { runs: [{ result: "running", duration_s: null }, { result: "success", duration_s: 30 }, { result: "failed", duration_s: 12 }, { result: "skipped" }] } as unknown as Unit;
   expect(durations(u)).toEqual([12, 30]);
+});
+
+test("resultTone returns correct tone for known results and empty for unknown or prototype properties", () => {
+  expect(resultTone("success")).toBe("ok");
+  expect(resultTone("failed")).toBe("critical");
+  expect(resultTone("running")).toBe("warn");
+  expect(resultTone("unknown")).toBe("");
+  expect(resultTone("constructor")).toBe("");
+  expect(resultTone("toString")).toBe("");
+  expect(resultTone("__proto__")).toBe("");
 });

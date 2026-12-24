@@ -268,6 +268,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         home = str(Path.home())
         args: dict[str, Any] = {
             "canary_env": CANARY_ENV, "canary_sha": hashlib.sha256(canary.encode()).hexdigest(),
+            "canary_size": len(canary.encode()),
             "canary_file": str(canary_file), "roots": ["/"], "marker": f".probe-{secrets.token_hex(6)}",
             "host_paths": [p for p in (home, str(agent_box.ROOT), str(cfg.root_path)) if p != agent_box.BOX_HOME],
             "docker_sockets": [p.removeprefix("unix://") for p in [os.getenv("DOCKER_HOST", "")]

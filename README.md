@@ -85,13 +85,38 @@ flowchart LR
 Agents in Claude Code also get a write-time check. After each edit to a Python file, a hook runs the proven
 deterministic rules (the suite's guard rules and each proven class guard's rule) on it and shows the agent any hits on
 the lines it changed. That costs no model tokens. It is advice only and never counts as evidence: the evidence still
-comes from step 4.
+comes from step 4. A second hook runs when a session stops. An editor may ask before running either one: see
+[Why is my editor asking to run a hook?](#why-is-my-editor-asking-to-run-a-hook)
 
 Packs whose issue is no longer reported are closed as `obsolete`, which means "not seen any more", not "fixed". A scan
 that couldn't review a file never counts as the issue being gone.
 
 Work that runs but isn't finished (module-cycle packs, verification targets) is in
 [docs/in-progress.md](docs/in-progress.md).
+
+### Why is my editor asking to run a hook?
+
+`scripts/install_agent_pack_awareness.sh` adds two hooks to a checkout's `.claude/settings.local.json`. Claude Code
+reads that file, and so do some other tools. Grok Build, for one, asks "Run hook command from this workspace?" before it
+runs a hook. Expect one prompt for each command:
+
+| Command | When it runs | What it does | What it writes |
+|---|---|---|---|
+| `<venv>/bin/python -I -m auditor.guard_hook` | After an edit | Checks the edited Python file against the proven rules and reports hits on the changed lines | A history line and a cached copy of the rules, in this repo's output folder (`reports/` by default) |
+| `<venv>/bin/python -I -m auditor.stranded --hook` | When a session stops | Reads the session's transcript and the repo's git state, and looks up the branch's PR with `gh`. If the session left work outside a PR, it asks the agent to deal with it before stopping | A small count of how often it held the session, so it can't hold one forever |
+
+`<venv>` is the environment you ran the installer from, normally this repo's `.venv`. Neither hook calls a model or
+edits your code, and if a check can't run, the edit or the stop goes ahead.
+
+- **Run** it if the command matches one of these and the path is your own environment. You are trusting the code
+  installed there, including later updates to it: the prompt comes back only when the command itself changes.
+- **Skip** it if anything differs, and look at `.claude/settings.local.json` to see where the command came from.
+  Skipping one of ours is safe too: you lose the early warning, while `validate_patch` and CI still apply.
+- **Remove** them by deleting their entries from `.claude/settings.local.json`. To keep them out on the next install,
+  pass `--no-guard-hook`, which leaves out both.
+
+The file is local and git-ignored, so cloning a repo never brings these hooks with it. They are written for Claude Code:
+another tool may run them without passing on what they need, and then they do nothing.
 
 ## Who works the packs
 
