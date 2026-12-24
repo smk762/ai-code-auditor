@@ -286,7 +286,8 @@ def test_no_secret_reaches_the_model_or_the_trace(tree: Path, tmp_path: Path, ke
     assert not any(secret in kept for secret in (KEY, SHARED, made["token"]))
     assert all(b["url"] == fix_loop.ENDPOINTS["xai"] for b in provider.bodies)
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
-    assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "validate", "give_up"}
+    assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "restore_file", "validate",
+                     "give_up"}
 
 
 def test_a_repo_that_has_not_opted_in_gets_no_session(tree: Path, tmp_path: Path, keys) -> None:
@@ -1141,6 +1142,129 @@ def _review(tree: Path, tmp_path: Path, provider, comment=None) -> tuple[dict, l
 
 
 BUG = {"file": "pkg/m.py", "severity": "HIGH", "what": "an exact multiple gives a page too many"}
+
+
+TESTS = "def test_one():\n    assert 1\n\n\ndef test_two():\n    assert 2\n"
+KEPT = TESTS + "\n\ndef test_new():\n    assert 3\n"
+GUTTED = "def test_one():\n    assert 1\n"
+
+
+def _with_tests(tree: Path) -> str:
+    """The branch as a PR whose repo already holds two tests, on dev too."""
+    (tree / "tests").mkdir(exist_ok=True)
+    (tree / "tests" / "test_p.py").write_text(TESTS)
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "tests")
+    _git(tree, "push", "-q", "origin", "HEAD:refs/heads/dev")
+    _git(tree, "fetch", "-q", "origin")
+    return _pr(tree)
+
+
+def test_a_ci_fix_that_lost_a_test_is_refused_until_it_is_back(tree: Path, tmp_path: Path, keys,
+                                                               outside_models_allowed) -> None:
+    """2026-12-23, argus-echo #307: 53 tests went in a push that said "fixed formatting"."""
+    head = _with_tests(tree)
+    done = [_call("done", summary="Fixed formatting.")]
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=GUTTED)], done,
+                        [_call("write_file", path="tests/test_p.py", content=KEPT)], done)
+    res = _ci(tree, tmp_path, provider, "red")
+    assert "tests/test_p.py: test_two" in provider.bodies[2]["body"] and "from memory" in provider.bodies[2]["body"]
+    assert res["result"].startswith("RESULT: pushed") and _git(tree, "show", "HEAD:tests/test_p.py") == KEPT
+    assert _git(tree, "rev-list", "--count", f"{head}..origin/fix/pack-loop-p1").strip() == "1"
+
+
+def test_a_file_is_restored_from_git_never_from_memory(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    """The refusal alone left the model to retype tests it could no longer read."""
+    _with_tests(tree)
+    done = [_call("done", summary="Formatted.")]
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=GUTTED)], done,
+                        [_call("restore_file", path="tests/test_p.py")],
+                        [_call("replace_in_file", path="tests/test_p.py", old="assert 1", new="assert True")], done)
+    res = _ci(tree, tmp_path, provider, "red")
+    assert "restore_file" in provider.bodies[2]["body"] and "from memory" in provider.bodies[2]["body"]
+    assert res["result"].startswith("RESULT: pushed")
+    assert _git(tree, "show", "HEAD:tests/test_p.py") == TESTS.replace("assert 1", "assert True")
+
+
+def test_restore_file_writes_only_what_git_holds_and_only_where_a_write_may_go(tree: Path) -> None:
+    (tree / "pkg" / "crlf.py").write_bytes(b"a = 1\r\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "x")
+    wt = fix_loop.Worktree(tree, harness_paths=("*config/prompts.yaml",))
+    wt.write_file("pkg/crlf.py", "gone\n")
+    wt.restore_file("pkg/crlf.py")
+    assert (tree / "pkg" / "crlf.py").read_bytes() == b"a = 1\r\n" and wt.changed() == []
+    for path, why in (("pkg/new.py", "nothing to restore"), ("config/prompts.yaml", "needs a person"),
+                      ("../x", "refus")):
+        with pytest.raises(ToolError, match=why):
+            wt.restore_file(path)
+
+
+def test_a_session_that_never_puts_the_test_back_pushes_nothing(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed) -> None:
+    head = _with_tests(tree)
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=GUTTED)], [_call("done", summary="x")],
+                        [_call("cant_fix", reason="test_two has to go")])
+    res = _ci(tree, tmp_path, provider, "red")
+    assert res["result"] == "RESULT: cant_fix test_two has to go"
+    assert _git(tree, "rev-parse", "HEAD").strip() == _git(tree, "rev-parse", "origin/fix/pack-loop-p1").strip() == head
+
+
+def test_a_pack_fix_that_lost_a_test_is_never_validated(tree: Path, tmp_path: Path, keys,
+                                                        outside_models_allowed) -> None:
+    _with_tests(tree)
+    api = Api(RESOLVED)
+    provider = Provider([*FIX, _call("write_file", path="tests/test_p.py", content=GUTTED)], VALIDATE,
+                        [_call("give_up", category="other", message="test_two has to go, says the finding")])
+    _res, prs = _run(tree, provider, api, tmp_path)
+    assert api.validated == [] and prs == [] and "tests/test_p.py: test_two" in provider.bodies[2]["body"]
+
+
+def test_a_reviews_fix_that_lost_a_test_is_refused(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    _with_tests(tree)
+    provider = Provider([_call("read_diff", path="pkg/m.py")],
+                        [_call("write_file", path="tests/test_p.py", content=GUTTED)],
+                        [_call("reviewed", summary="x", findings=[{**BUG, "status": "fixed"}])],
+                        [_call("cant_fix", reason="stop")])
+    res, said = _review(tree, tmp_path, provider)
+    assert "tests/test_p.py: test_two" in provider.bodies[3]["body"] and said == []
+    assert res["result"].startswith("RESULT: cant_fix")
+
+
+def test_a_resolved_conflict_that_lost_devs_test_goes_to_a_person(tree: Path, tmp_path: Path, keys,
+                                                                    outside_models_allowed) -> None:
+    _with_tests(tree)
+    path = tree / "tests" / "test_p.py"
+    ours, theirs = "\n\ndef test_ours():\n    assert 3\n", "\n\ndef test_theirs():\n    assert 4\n"
+    path.write_text(TESTS + ours)
+    _git(tree, "commit", "-q", "-am", "ours")
+    _git(tree, "push", "-q", "origin", "HEAD:refs/heads/fix/pack-loop-p1")
+    _git(tree, "checkout", "-q", "--detach", "origin/dev")
+    path.write_text(TESTS + theirs)
+    _git(tree, "commit", "-q", "-am", "theirs")
+    _git(tree, "push", "-q", "origin", "HEAD:refs/heads/dev")
+    _git(tree, "checkout", "-q", "fix/pack-loop-p1")
+    head = _git(tree, "rev-parse", "HEAD").strip()
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=TESTS + ours)],
+                        [_call("done", summary="Kept both.")])
+    res = _ci(tree, tmp_path, provider, "conflict")
+    assert res["result"].startswith("RESULT: cant_fix resolving the conflict with dev lost 1 test(s), the first "
+                                    "test_theirs in tests/test_p.py") and not res["is_error"]
+    assert len(provider.bodies) == 2  # no try at retyping it
+    assert "restore_file" not in {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
+    assert _git(tree, "rev-parse", "HEAD").strip() == _git(tree, "rev-parse", "origin/fix/pack-loop-p1").strip() == head
+    assert not _git(tree, "status", "--porcelain").strip()
+
+
+def test_nothing_is_restored_in_a_started_merge(tree: Path) -> None:
+    """HEAD's file would silently undo what dev changed in it and git merged cleanly."""
+    _conflicting(tree)
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(tree, "merge", "-q", "origin/dev")
+    before = (tree / "pkg" / "m.py").read_bytes()
+    with pytest.raises(ToolError, match="a merge is under way"):
+        fix_loop.Worktree(tree).restore_file("pkg/m.py")
+    assert (tree / "pkg" / "m.py").read_bytes() == before
 
 
 def test_a_review_is_recorded_only_once_the_whole_diff_was_read_and_nothing_above_low_is_left(

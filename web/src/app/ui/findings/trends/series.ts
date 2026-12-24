@@ -38,3 +38,10 @@ export function packWork(matrix: Trends["pack_matrix"], repo: string) {
   }
   return { status, resolved };
 }
+
+/** How many of the last run's `total` findings are left to do: a pack an agent resolved, or one closed as wontfix or
+ *  obsolete, is reported again by every scan until the code changes, but is no work. A finding with no pack is left. */
+export function leftToDo(status: Record<string, number>, total: number) {
+  const { resolved = 0, wontfix = 0, obsolete = 0 } = status;
+  return { left: Math.max(0, total - resolved - wontfix - obsolete), closed: { wontfix, resolved, obsolete } };
+}

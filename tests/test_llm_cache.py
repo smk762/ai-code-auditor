@@ -13,6 +13,7 @@ from auditor.config import ModelProviderConfig, RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_cache import ReviewCache
 from auditor.llm_client import LLMClient
+from tests.fake_sdk import FakeSDK
 
 
 def _unit(text: str = "def f():\n    return 1\n", uid: str = "u1") -> CodeUnit:
@@ -104,8 +105,7 @@ def test_batch_prefetch_fills_cache_then_skips(cache_env: Path, monkeypatch: pyt
     fake = _FakeBatches('[{"title": "batched"}]')
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(
-        messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     repos = [RepoConfig(name="r", path="/tmp")]
 
     stats = br.prefetch_reviews(repos, poll_s=0)
@@ -265,3 +265,45 @@ def test_the_nights_of_a_deal_are_kept_90_days_and_only_for_dealt_units(tmp_path
     assert rows == [("k", now - 89 * 86400), ("k", now)]
     with pytest.raises(ValueError, match="unknown deal state"):
         cache.add_deal_nights({"k": ("lost", "")})
+
+
+def test_unit_key_anchors_relative_file_path_to_root_regardless_of_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor.llm_cache import unit_key
+
+    root = tmp_path / "checkout"
+    cwd_a = tmp_path / "cwd_a"
+    cwd_b = tmp_path / "cwd_b"
+    root.mkdir()
+    cwd_a.mkdir()
+    cwd_b.mkdir()
+
+    rel_unit = CodeUnit(
+        id="u1", repo="demo", file_path="pkg/mod.py", symbol="fn",
+        kind="function", language="python", start_line=1, end_line=2, raw_text="def fn():\n    return 1\n",
+    )
+    abs_unit = CodeUnit(
+        id="u1", repo="demo", file_path=str(root / "pkg" / "mod.py"), symbol="fn",
+        kind="function", language="python", start_line=1, end_line=2, raw_text="def fn():\n    return 1\n",
+    )
+    prefixed_rel_unit = CodeUnit(
+        id="u1", repo="demo", file_path="checkout/pkg/mod.py", symbol="fn",
+        kind="function", language="python", start_line=1, end_line=2, raw_text="def fn():\n    return 1\n",
+    )
+
+    monkeypatch.chdir(cwd_a)
+    key_a = unit_key(rel_unit, root)
+    rel_root_a = unit_key(rel_unit, Path("checkout"))
+    prefixed_a = unit_key(prefixed_rel_unit, Path("checkout"))
+
+    monkeypatch.chdir(cwd_b)
+    key_b = unit_key(rel_unit, root)
+    rel_root_b = unit_key(rel_unit, Path("checkout"))
+    prefixed_b = unit_key(prefixed_rel_unit, Path("checkout"))
+
+    expected = unit_key(abs_unit, root)
+    assert key_a == key_b == expected
+    assert rel_root_a == rel_root_b == expected
+    assert prefixed_a == prefixed_b == expected
+

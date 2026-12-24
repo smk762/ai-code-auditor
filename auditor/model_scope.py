@@ -17,6 +17,11 @@ doesn't recognise, or any model behind a hosting prefix: ``vertex_ai/claude-…`
 calls it: the scan client (``LLMClient.generate``), the conductor (``conductor.llm.completion``), the
 outside-model judge (``public_scope.PublicScope.refusal``, on top of its public-repo and opsec checks) and
 the remote code embedder (``semantic.embedding_index.EmbeddingIndex.rebuild`` and ``search``).
+
+A provider in :data:`PUBLIC_ONLY` also needs every repo public on GitHub, opted in or not: OpenRouter passes the
+call to a host it picks, which may keep what it is sent (owner's call, 2026-12-24). An ``openai-compatible``
+endpoint on its host counts as it. A lookup that fails counts as
+private, and only a definite answer is remembered for the process.
 """
 from __future__ import annotations
 
@@ -33,6 +38,44 @@ logger = logging.getLogger(__name__)
 ANTHROPIC = "anthropic"
 OUTSIDE = "outside"
 OPT_IN_KEY = "allow_outside_models"
+
+
+# Providers that see public repos only, whatever a repo's opt-in says.
+PUBLIC_ONLY = frozenset({"openrouter"})
+# Their API hosts: an ``openai-compatible`` provider aimed at one is that provider's call.
+_PUBLIC_ONLY_HOSTS = ("openrouter.ai",)
+_VISIBILITY: dict[str, str] = {}
+
+
+def _github_visibility(repo: str) -> str | None:
+    """'public' / 'private' from GitHub, or None when the lookup fails."""
+    from auditor.github_auth import github_token
+    from auditor.repo_visibility import github_visibility
+
+    return github_visibility(repo, github_token())
+
+
+def _public_only(provider_or_model: str, endpoint: str) -> bool:
+    """Whether the call goes to a :data:`PUBLIC_ONLY` provider, by its name, its model id or the *endpoint*'s host."""
+    name = (provider_or_model or "").strip().lower()
+    host = (urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or "").rstrip(".")
+    return (name in PUBLIC_ONLY or provider_of(name) in PUBLIC_ONLY
+            or any(host == h or host.endswith("." + h) for h in _PUBLIC_ONLY_HOSTS))
+
+
+def public(repo: str) -> bool:
+    """Whether GitHub says *repo* is public. A failed lookup is not remembered, and counts as not public. In an audit
+    profile, never: the lookup asks about the suite owner's repo of that name, which may be another repo."""
+    from auditor import profile
+
+    if profile.active() is not None:
+        return False
+    if repo not in _VISIBILITY:
+        seen = _github_visibility(repo) if repo else None
+        if seen is None:
+            return False
+        _VISIBILITY[repo] = seen
+    return _VISIBILITY[repo] == "public"
 
 
 class OutsideModelRefused(PermissionError):
@@ -128,6 +171,10 @@ def refusal(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoi
             return f"{provider_or_model} is an outside model and no repo config could be read"
     blocked = sorted({n or "(unnamed repo)" for n in names if not flags.get(n, False)})
     if not blocked:
+        if _public_only(provider_or_model, endpoint) and (hidden := sorted(n for n in names if not public(n))):
+            return (f"{provider_or_model} sees public repos only, and {', '.join(hidden[:5])}"
+                    f"{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''} "
+                    f"{'is' if len(hidden) == 1 else 'are'} not public on GitHub")
         return None
     shown = ", ".join(blocked[:5]) + (f" and {len(blocked) - 5} more" if len(blocked) > 5 else "")
     scope = "a suite call with no single repo involves every repo, and " if suite else ""

@@ -31,6 +31,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from auditor import http_credential
+
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 50
@@ -149,16 +151,18 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
     if session is None:
         import requests as session  # module with the same .post as a Session
 
-    headers = {"Content-Type": "application/json"}
     key = os.getenv("RAG_CHAT_API_KEY", "").strip()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
     body: dict[str, Any] = {"query": query, "top_k": max(1, min(int(top_k), 20)), "tags": list(tags or [])}
     if repo:
         body["repo"] = repo
     if kind:
         body["kind"] = kind
     target = url or f"{chat_url()}/search"
+    try:
+        headers = http_credential.with_bearer(target, key, {"Content-Type": "application/json"},
+                                              what="RAG_CHAT_API_KEY")
+    except http_credential.CredentialRefused as exc:
+        raise RuntimeError(f"rag-chat not asked: {exc}") from exc
     try:
         resp = session.post(target, data=json.dumps(body), headers=headers, timeout=timeout)
     except Exception as exc:

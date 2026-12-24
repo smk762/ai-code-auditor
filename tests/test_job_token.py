@@ -133,8 +133,8 @@ def test_revalidate_and_awaiting_evidence_send_the_job_token(monkeypatch) -> Non
         return _Resp()
 
     monkeypatch.setattr(http_open, "urlopen", urlopen)
-    validate_client.api_poster("http://api.test", timeout_s=1)({"repo": "r"})
-    validate_client.api_poster("http://api.test", timeout_s=1, origin="awaiting-evidence")({"repo": "r"})
+    validate_client.api_poster("https://api.test", timeout_s=1)({"repo": "r"})
+    validate_client.api_poster("https://api.test", timeout_s=1, origin="awaiting-evidence")({"repo": "r"})
     assert sent == ["aat_job", "aat_job"]
 
 
@@ -162,7 +162,7 @@ def test_an_agent_sessions_revalidate_sends_its_own_token(monkeypatch, origin, o
 
     monkeypatch.setattr(http_open, "urlopen", refuse)
     with pytest.raises(urllib.error.HTTPError):
-        validate_client.api_poster("http://api.test", timeout_s=1, origin=origin)({"repo": "r"})
+        validate_client.api_poster("https://api.test", timeout_s=1, origin=origin)({"repo": "r"})
     assert sent == [want]
 
 
@@ -191,7 +191,7 @@ def test_merge_poll_sends_the_job_token_and_a_persons_merge_refresh_the_shared_o
         return _Resp()
 
     monkeypatch.setattr(http_open, "urlopen", urlopen)
-    assert cli._post_merge_refresh("http://api.test", {"repo": "r"}, job=job) == {"ok": True}
+    assert cli._post_merge_refresh("https://api.test", {"repo": "r"}, job=job) == {"ok": True}
     assert sent == [want]
 
 

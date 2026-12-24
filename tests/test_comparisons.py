@@ -46,13 +46,10 @@ def _h(salt: str, pid: str) -> int:
     return int(hashlib.sha256(f"{salt}:{pid}".encode()).hexdigest(), 16)
 
 
-# Grok's share of LOW (outside-low), owner's call 2026-12-10: 10% -> 50%. Its band is the one after Gemini's, so it
-# only widens: every pack Grok had stays Grok's, Gemini's 10% is the same packs, and the new packs come out of the
-# LOW trial's remainder. MEDIUM stays 10% each.
-GROK_SHARE = {"MEDIUM": 10.0, "LOW": 50.0, "INFO": 50.0}
-# Owner's call 2026-12-13: Gemini works MEDIUM and HIGH only. Its LOW arms are stopped, not removed, so its LOW band
-# falls through to the trial and Grok's band (10-60) doesn't move; outside-high deals it 10% of HIGH by its own salt.
-GEMINI_STOPPED = {"LOW", "INFO"}
+# Arms of outside-low that are stopped, not removed, so no other band moves and their packs fall through: Neon's
+# (owner, 2026-12-13: Gemini Neon works MEDIUM and HIGH only) and Grok's (owner, 2026-12-24: to the cheap models).
+_STOPPED = frozenset({"gemini/gemini-4-neon", "xai/grok-4.7"})
+LOW_STOPPED = {"LOW": _STOPPED, "INFO": _STOPPED}
 
 
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
@@ -60,9 +57,10 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus (35-55% as a counted arm, 2026-12-22).
     - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, 70-90% Opus 5.6 (its
       baseline, 2026-12-22), rest Sonnet.
-    - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt outside-1) 0-10% Neon
-      (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash, 72.5-85% 3.5 Flash-Lite, rest Haiku (half Sonnet
-      until its arm stopped, 2026-12-20)."""
+    - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt outside-1) 0-10% Neon and
+      10-60% Grok (both stopped, fall through), 60-72.5% 3.8 Flash, 72.5-85% 3.5 Flash-Lite; then (salt
+      low-after-grok-1, 2026-12-24) 0-5% Grok, 5-40% 3.8 Flash, 40-75% 3.5 Flash-Lite; rest Haiku (half Sonnet until
+      its arm stopped, 2026-12-20)."""
     if severity == "HIGH":
         point = _h("outside-high", pid) % 10000 / 100
         if outside_may:
@@ -84,11 +82,17 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     edge = 0.0
     for model, share in arms:
         lo, edge = edge, edge + share
-        stopped = model == "gemini/gemini-4-neon" and severity in GEMINI_STOPPED
+        stopped = severity in LOW_STOPPED and model in LOW_STOPPED[severity]
         if lo <= point < edge and outside_may and not stopped:
             return model
     if severity == "MEDIUM":
         return "claude-opus-5-6" if 70.0 <= point < 90.0 else pack_loop.SONNET
+    if outside_may:
+        after = _h("low-after-grok-1", pid) % 10000 / 100
+        for model, top in (("xai/grok-4.7", 5.0), ("gemini/gemini-3.8-flash", 40.0),
+                           ("gemini/gemini-3.5-flash-lite", 75.0)):
+            if after < top:
+                return model
     return pack_loop.HAIKU
 
 
@@ -97,8 +101,8 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
 @pytest.mark.parametrize("opted_in", [True, False])
 def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in):
     """Moving the LOW trial and the outside shares into config/comparisons.yaml changed no pack's model: the
-    checked-in file deals 3000 ids of each split severity exactly as the old code did (Grok's LOW band widened to
-    50%, GROK_SHARE; Opus 5.6's 20% of each tier added), with outside models allowed and with them held."""
+    checked-in file deals 3000 ids of each split severity exactly as the old code did (but for the owner's
+    changes since, named in _old_route_model), with outside models allowed and with them held."""
     from auditor import model_scope
 
     monkeypatch.setenv("XAI_API_KEY", "xk")
@@ -377,6 +381,50 @@ def test_a_forced_session_stays_out_even_when_its_comparison_name_matches(tmp_pa
     haiku = next(a for a in c["arms"] if a["agent"] == HAIKU_AGENT)
     assert haiku["forced_not_counted"] == {"packs": 1, "sessions": 1}
     assert (haiku["attempted"], haiku["resolved"], haiku["cost"]["usd"]) == (0, 0, None)
+
+
+def test_a_pack_an_outside_model_already_failed_is_shown_apart_from_the_arms_rate(tmp_path, set_comparisons):
+    """Only a Claude arm gets such a pack, so it would weigh on that arm's rate alone. Shown with its result."""
+    from auditor import cost_efficiency
+
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(HAIKU_AGENT, 5)
+    _index(tmp_path, [_e(p) for p in mine])
+    clean = [_session(mine[0], pack_loop.HAIKU, after="resolved"), _session(mine[1], pack_loop.HAIKU)]
+    failed = [_session(p, pack_loop.HAIKU, after=after, pick={"id": p, "repo": "r", "outside_failed": 1})
+              for p, after in zip(mine[2:], ("resolved", "wontfix", "open"), strict=True)]
+    # a second session of a clean pack stays with it, whatever failed in between
+    clean.append({**failed[0], "pick": {**failed[0]["pick"], "id": mine[1]}, "started_at": "2026-12-08T02:00:00+00:00"})
+    credits = [_credit(mine[0], HAIKU_AGENT), _credit(mine[2], HAIKU_AGENT)]
+
+    def haiku(sessions: list[dict]) -> dict:
+        _write(tmp_path, sessions, credits)
+        rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+        text.append(comparison_report.render(rep))
+        return next(a for a in rep["comparisons"][0]["arms"] if a["agent"] == HAIKU_AGENT)
+
+    text: list[str] = []
+    without, got = haiku(clean), haiku(clean + failed)
+    apart = got.pop("after_outside_failed")
+    assert apart == {"packs": 3, "sessions": 3, "resolved": 1, "usd": pytest.approx(0.3),
+                     "outcomes": {"resolved": 1, "wontfix": 1, "no_verdict": 1}}
+    assert without.pop("after_outside_failed")["packs"] == 0
+    assert got == without and (got["attempted"], got["resolved"], got["sessions"]) == (2, 1, 3)
+    assert "already failed by an outside model" not in text[0]
+    assert "already failed by an outside model, not in the rate: 3 packs, 1 resolved, 1 wontfix, 1 no_verdict, $0.30" in text[1]
+
+    # the cost report's randomised pairs read the same sessions
+    w = cost_efficiency.Work(kind="session", id="x", at=NOW, agent=HAIKU_AGENT, model=pack_loop.HAIKU, tier="LOW", repo="r",
+                             pack_id=mine[0], bucket="resolved", cause=None, billing="api", comparison=TRIAL)
+
+    def in_the_pair() -> int:
+        (cell,) = [c for c in cost_efficiency.cheaper_model_cells([w]) if c["tier"] == "LOW"
+                   and c["cheaper"] == pack_loop.HAIKU and TRIAL in c["design"]]
+        return cell["cheaper_side"]["n"]
+
+    assert in_the_pair() == 1
+    w.outside_failed = True
+    assert in_the_pair() == 0
 
 
 def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_comparisons):

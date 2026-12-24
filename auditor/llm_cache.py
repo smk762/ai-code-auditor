@@ -96,7 +96,15 @@ def unit_key(unit: CodeUnit, root: str | Path) -> str:
     """The unit alone, whichever model and prompt review it and wherever the repo is checked out: what a mix deals on
     (``auditor/job_models.py``). *root* is the repo's scan root; the path counts from there. Changing what goes in here
     deals every unit again."""
-    path = Path(os.path.relpath(unit.file_path, root)).as_posix()
+    fp, rt = Path(unit.file_path), Path(root)
+    if not fp.is_absolute():
+        if rt.is_absolute():
+            fp = rt / fp
+        else:
+            rt_n, fp_n = Path(os.path.normpath(rt)), Path(os.path.normpath(fp))
+            rel = fp_n.relative_to(rt_n) if fp_n.is_relative_to(rt_n) else fp_n
+            return _key(["unit", unit.repo, rel.as_posix(), unit.symbol, normalise_code(unit.raw_text, unit.language)])
+    path = Path(os.path.relpath(fp, rt)).as_posix()
     return _key(["unit", unit.repo, path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
 
 

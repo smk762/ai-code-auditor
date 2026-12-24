@@ -20,6 +20,9 @@ the harm labels:
   session says why in ``no_sessions_why``, from the run logs.
 * **handed over**: the arm's packs another model worked because the arm's was down for the night (``handed`` on the
   session's line). They count for no arm, and a later session of the arm on such a pack isn't counted either.
+* **after an outside model failed**: the arm's packs a fix-loop session had already failed when the arm first got them
+  (``outside_failed`` on the session's pick). An outside arm never gets such a pack, so in a Claude arm's rate they
+  would weigh as hard packs. They are shown with their own count and result, and are in no other figure of the arm.
 * **resolved (verified)**: an attempted pack that validate_patch resolved on a run the server credits to the arm's
   agent (its own token, ``merge_trust.record``): the rule ranks earn by. A pack resolved any other way (another
   agent, the shared token) is shown as ``resolved_not_credited`` and never counted. By evidence kind from the pack.
@@ -328,14 +331,24 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
     by_pack: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in sorted(rows, key=lambda r: str(r.get("started_at") or "")):
         by_pack[str(r["pick"]["id"])].append(r)
+
+    def came_out(pid: str) -> str:
+        rs = by_pack[pid]
+        first = str(rs[0].get("started_at") or "")
+        credited = any(agent == arm.agent and at >= first[:19] for at, agent in credits.get(pid, []))
+        return _outcome(rs[-1], status_now.get(pid, ""), credited)
+
+    worked = set(by_pack)
+    after = {pid: (came_out(pid), by_pack[pid]) for pid, rs in by_pack.items() if rs[0]["pick"].get("outside_failed")}
+    for pid in after:
+        del by_pack[pid]
+    rows = [r for r in rows if str(r["pick"]["id"]) in by_pack]
     outcomes: Counter[str] = Counter()
     errors: Counter[str] = Counter()
     evidence: Counter[str] = Counter()
     resolved: list[str] = []
     for pid, rs in by_pack.items():
-        first = str(rs[0].get("started_at") or "")
-        credited = any(agent == arm.agent and at >= first[:19] for at, agent in credits.get(pid, []))
-        o = _outcome(rs[-1], status_now.get(pid, ""), credited)
+        o = came_out(pid)
         outcomes[o] += 1
         if o == "resolved":
             resolved.append(pid)
@@ -368,7 +381,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
             s["events"] += int(g.get("n") or 0)
             s["packs"].update(str(p) for p in g.get("packs") or [])
             s["last_why"] = str(g.get("why") or "")
-    never = set(mine) - set(by_pack)
+    never = set(mine) - worked
     skip_rows = {r: {"runs": s["runs"], "events": s["events"], "packs": len(s["packs"]),
                      "never_attempted": len(s["packs"] & never), "budget": r in BUDGET_SKIPS,
                      "text": SKIP_TEXT.get(r, r), "last_why": s["last_why"]} for r, s in sorted(skipped.items())}
@@ -408,6 +421,11 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
                                          if r.get("status_after") == "resolved"}),
                         "to": dict(Counter(str(r.get("agent") or r.get("model") or "") for r in moved).most_common()),
                         "reasons": dict(Counter(str(r["handed"].get("reason") or "") for r in moved).most_common())},
+        "after_outside_failed": {"packs": len(after), "sessions": sum(len(rs) for _, rs in after.values()),
+                                 "resolved": sum(o == "resolved" for o, _ in after.values()),
+                                 "outcomes": dict(Counter(o for o, _ in after.values()).most_common()),
+                                 "usd": round(sum(float(r.get("cost_usd") or 0) for _, rs in after.values() for r in rs
+                                                  if (r.get("billing") or "api") == "api"), 4)},
         "resolved": k, "resolve_rate": round(k / n, 4) if n else None,
         "resolve_interval": cost_efficiency.share_interval(k, n),
         "by_evidence": dict(evidence.most_common()),
@@ -484,7 +502,7 @@ def no_sessions_why(c: Comparison, arms: list[dict[str, Any]], sessions: list[di
                     last_stop: str = "") -> str | None:
     """One line on why comparison *c* has dealt packs but no session ever ran by its deal, from the run logs: the
     tiers the loop's routed sessions were at, and how its last run stopped. None once a session ran by the deal."""
-    if any(a["sessions"] for a in arms):
+    if any(a["sessions"] or a["after_outside_failed"]["sessions"] for a in arms):
         return None
     # not a session handed over from another model, nor one refused before any work: neither ran by a deal
     routed = [r for r in sessions if not r.get("preflight") and r.get("tier") not in (None, "", "forced", "handed")
@@ -557,6 +575,8 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
             "handed_over": "The arm's packs another model of the tier worked because the arm's was down for the night "
                            "(credit, key, or its provider failing). They count for no arm, nor does a later session of the arm "
                            "on one of them.",
+            "after_outside_failed": "The arm's packs an outside model had already failed. Only a Claude arm gets them, and "
+                                    "they are harder, so they are in no other figure of the arm.",
             "resolve_rate": "Resolved with a validate_patch run credited to the arm's agent, over packs attempted "
                             "by the arm's sessions under this comparison.",
             "interval": "90% two-sided (Newcombe, from each rate's Clopper-Pearson bounds).",
@@ -760,6 +780,9 @@ def render(rep: dict[str, Any]) -> str:
                 lines.append(f"      handed over, not counted: {ho['packs']} packs while the model was down "
                              f"({', '.join(ho['reasons'])}), {ho['resolved']} resolved, by "
                              + ", ".join(f"{g} {n}" for g, n in ho["to"].items()))
+            if (af := a["after_outside_failed"])["packs"]:
+                lines.append(f"      already failed by an outside model, not in the rate: {af['packs']} packs, "
+                             + ", ".join(f"{n} {o}" for o, n in af["outcomes"].items()) + f", {_usd(af['usd'])}")
             for reason, n in a["held"].items():
                 lines.append(f"      held {n}: {reason}")
             for reason, s in a["skipped"].items():

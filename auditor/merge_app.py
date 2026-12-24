@@ -150,17 +150,17 @@ class GitHubAppHub:
     def request(self, method: str, path: str, *, bearer: str, body: Any = None) -> tuple[int, Any, datetime | None]:
         from urllib.parse import urlsplit
 
-        from auditor import http_open
+        from auditor import http_credential, http_open
 
         url = self.api + path
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError("the GitHub API base must be http(s)")
-        req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": f"Bearer {bearer}",
-                                              "Accept": "application/vnd.github+json",
-                                              "X-GitHub-Api-Version": "2022-11-28",
-                                              "Content-Type": "application/json",
-                                              "User-Agent": "ai-code-auditor-merge-route"})
+        req = http_credential.request(url, bearer=bearer, method=method,
+                                      data=None if body is None else json.dumps(body).encode(),
+                                      headers={"Accept": "application/vnd.github+json",
+                                               "X-GitHub-Api-Version": "2022-11-28",
+                                               "Content-Type": "application/json",
+                                               "User-Agent": "ai-code-auditor-merge-route"})
         try:
             with http_open.urlopen(req, timeout=30) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")

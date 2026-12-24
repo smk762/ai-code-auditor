@@ -205,6 +205,8 @@ test("the trend narrows to a repo and its runs open the list", async ({ page }) 
   await page.goto("/ui/findings/trends");
   await expect(page.getByRole("img", { name: /Findings per run for all repos/ })).toBeVisible();
   await expect(page.getByText("+14 from 1 repo scanned for the first time").first()).toBeVisible();
+  // 60 reported, 6 of them wontfix and 6 resolved: closed packs aren't work
+  await expect(page.locator(".headline").first()).toContainText("48left to do of 60 reported (6 wontfix, 6 resolved)");
   await expect(page.getByText("partial scan")).toBeVisible(); // the legend names the mark over a run that skipped files
   const runs = page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).first();
   await runs.click();

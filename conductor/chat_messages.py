@@ -62,6 +62,8 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
         raw = fn.get("arguments")
         try:
             args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+            if not isinstance(args, dict):
+                args = None
         except (TypeError, ValueError):
             args = None  # the reader refuses it, and the model is told so
         out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args or {}})

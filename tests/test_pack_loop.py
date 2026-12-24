@@ -613,6 +613,13 @@ def _follow(out: Path, urls: dict[str, dict]) -> None:
              "state": "", "needs_human": False, **extra} for u, extra in urls.items()}))
 
 
+@pytest.fixture
+def outside_keys(monkeypatch) -> None:
+    """The outside providers' keys: without one, no session on a provider's PR starts."""
+    monkeypatch.setenv("XAI_API_KEY", "xk")
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")
+
+
 def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {"state": "merged"}})
@@ -669,7 +676,7 @@ def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
 
-def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(tmp_path, monkeypatch):
+def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(outside_keys, tmp_path, monkeypatch):
     """Like works on like (owner, 2026-12-17): a review session runs as the PR's author, counted apart from fixes.
     An outside model's PR is reviewed on that model. A fix-loop agent no harness runs as has nobody who could take its
     PR: it goes to a person (needs-human) on first sight, never to another model."""
@@ -1721,7 +1728,7 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
     assert saved["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
 
 
-def test_one_box_refusal_ends_the_passs_boxed_sessions_and_takes_no_attempt(tmp_path, monkeypatch):
+def test_one_box_refusal_ends_the_passs_boxed_sessions_and_takes_no_attempt(outside_keys, tmp_path, monkeypatch):
     """The box refuses on the host's account: the next PR would be refused too. A session that can't run boxed (here
     the fix loop's) still runs, and one that ran and failed keeps its attempt."""
     out = tmp_path / "out"
@@ -2024,7 +2031,7 @@ def test_one_providers_failing_sessions_end_its_night_not_the_others(tmp_path, m
     assert rep.stopped == "xai: 2 sessions in a row ended without a decision"
 
 
-def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(tmp_path):
+def test_an_outside_prs_ci_fix_is_capped_at_what_its_provider_has_left(outside_keys, tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/g": {"model": GROK}, "u/s": {"model": pack_loop.SONNET}})
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
@@ -2067,7 +2074,7 @@ def test_a_claude_prs_ci_fix_takes_what_the_night_has_left(tmp_path):
     assert caps == {} and res[0].error == "budget: no fix session"
 
 
-def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(tmp_path):
+def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(outside_keys, tmp_path):
     out = tmp_path / "out"
     _follow(out, {f"u/g{i}": {"model": GROK} for i in range(3)})
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
@@ -2083,6 +2090,35 @@ def test_one_ci_pass_cant_spend_a_provider_past_what_it_has_left(tmp_path):
     res = pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=left, view=lambda _u: red, fixer=fixer)
     assert caps == {"u/g0": 1.0, "u/g1": 0.6}  # the third would have $0.20: under what a session needs
     assert {r.url: r.error for r in res}["u/g2"] == "budget: no fix session"
+
+
+@pytest.mark.parametrize("why", ["XAI_API_KEY is not set", "month cap"])
+def test_a_provider_that_cant_pay_costs_its_pr_no_attempt_and_no_person(tmp_path, monkeypatch, why):
+    """The night budget has room, but the key is missing or the month is spent: the PR waits, however many nights."""
+    out = tmp_path / "out"
+    if why == "month cap":
+        monkeypatch.setenv("XAI_API_KEY", "xk")
+        monkeypatch.setattr("auditor.spend_ledger.SpendLedger.remaining",
+                            lambda self, lane, model=None, **_kw: 0.0 if model == GROK else 100.0)
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_kw: pytest.fail("handed to a person"))
+    _follow(out, {"u/g": {"model": GROK}, "u/s": {"model": pack_loop.SONNET}})
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    ran = []
+
+    def fixer(r, p, v, **_kw):
+        ran.append(r.url)
+        r.action = "fix"
+        return r
+
+    for night in range(pack_loop.MAX_CI_FIXES + 1):
+        res = {r.url: r for r in pack_loop.ci_pass(
+            out, binary="claude", per_pack_usd=3, budget_left=lambda *_p: 10.0, view=lambda _u: red, fixer=fixer,
+            max_fixes=pack_loop.MAX_CI_FIXES + 2)}
+        assert why in res["u/g"].error and res["u/g"].error.startswith("budget: no fix session")
+        prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+        assert prs["u/g"]["fixes"] == 0 and not prs["u/g"]["needs_human"]
+        assert prs["u/s"]["fixes"] == night + 1  # Claude's PR is worked all the same
+    assert set(ran) == {"u/s"}
 
 
 def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_outside_session(tmp_path, outside):

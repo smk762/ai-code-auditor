@@ -2488,6 +2488,21 @@ export interface components {
             /** Repo */
             repo: string;
         };
+        /** AfterOutsideFailed */
+        AfterOutsideFailed: {
+            /** Outcomes */
+            outcomes: {
+                [key: string]: number;
+            };
+            /** Packs */
+            packs: number;
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** Usd */
+            usd: number;
+        };
         /** AgentCredit */
         AgentCredit: {
             /** Agent */
@@ -2822,6 +2837,7 @@ export interface components {
         };
         /** ArmReport */
         ArmReport: {
+            after_outside_failed?: components["schemas"]["AfterOutsideFailed"] | null;
             /** Agent */
             agent: string;
             /** Assigned */

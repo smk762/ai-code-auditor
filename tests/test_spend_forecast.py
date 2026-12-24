@@ -383,6 +383,22 @@ def test_per_provider_night_budgets_cap_each_providers_share(tmp_path: Path, lim
     assert not [r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop"]
 
 
+def test_claudes_budget_below_high_is_forecast_on_top_of_its_night_budget(tmp_path: Path, lim) -> None:
+    db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0)])
+    snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
+                     _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]),
+                     _unit("ai-audit-pack-loop-day", next_run=_t(9, 7), schedule="*-*-* 15:00", runs=[(_t(6, 19), _t(6, 23))]))
+    night = {"anthropic": 10, "xai": 5, "gemini": 5, "openai": None}
+    for loop, below, want in ((night, 5, 15.0), (night, None, 10.0), ({**night, "anthropic": None}, 5, 0.0)):
+        lim(pack_loop_night_usd=loop, pack_loop_below_high_night_usd=below)
+        f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
+        stage = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")["stages"][0]
+        assert stage["expected_usd"] == want
+        assert ("pack_loop_below_high_night_usd" in stage["basis"]) == (want == 15.0)
+        day = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop-day")["stages"][0]
+        assert "below_high" not in day["basis"]  # the day run has none of it
+
+
 def test_a_provider_whose_night_budget_is_none_is_forecast_at_zero(tmp_path: Path, lim) -> None:
     """None (or a provider left out, which reads as None) means that provider runs no pack-loop session tonight
     (limits.pack_loop_night_usd), so its past spend is not forecast; an explicit 0 is the same."""
@@ -402,15 +418,17 @@ def test_a_provider_whose_night_budget_is_none_is_forecast_at_zero(tmp_path: Pat
 
 
 def test_an_account_the_night_budgets_do_not_name_is_left_uncapped(tmp_path: Path, lim) -> None:
-    """spend.pack_loop_night_usd names only the makers; a hosted account's pack-loop spend (openrouter, vertex) is
+    """spend.pack_loop_night_usd names no cloud platform; such an account's pack-loop spend (vertex, bedrock) is
     bounded by no night budget, so it is forecast whole, never capped to $0 for a key the config can't have."""
     db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
-                            (_t(6, 21), "pack_loop", "openrouter/some-model", 3.0)])
+                            (_t(6, 21), "pack_loop", "vertex_ai/some-model", 3.0),
+                            (_t(6, 22), "pack_loop", "openrouter/z-ai/glm-5.3", 7.0)])
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                      _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
+    lim(pack_loop_night_usd={"anthropic": 10, "openrouter": 5})
     f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
-    assert loop["stages"][0]["expected_usd"] == 13.0  # $10 Claude (capped) + $3 OpenRouter (no night budget)
+    assert loop["stages"][0]["expected_usd"] == 18.0  # $10 Claude and $5 OpenRouter (capped) + $3 Vertex (no night budget)
 
 
 def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: Path, lim) -> None:

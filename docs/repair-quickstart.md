@@ -301,6 +301,7 @@ docker logs -f audit-api 2>&1 | grep -E "WARNING|validate_patch|infra|git"
 | Error | Cause | Fix |
 |---|---|---|
 | `Audit API unreachable` | rag-chat can't reach `host.docker.internal:8765` | Add `extra_hosts: ["host.docker.internal:host-gateway"]` to rag-chat in `docker-compose.yml` and set `AUDIT_API_URL=http://host.docker.internal:8765` |
+| `repair not run: … is not sent over plain http to <host:port>` | `RAG_CHAT_API_KEY` is set and rag-chat's URL is plain http to another host | Use an https URL, or list that `host:port` in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (the suite file) |
 | `Branch 'X' not found in local refs` | Branch hasn't been fetched locally | Run `git fetch origin` in the repo, or use the branch name shown by `GET /audit/repos/status` |
 | `409` on git/branch | Repo `.git` is read-only (SSHFS mount) | Git ops only work on locally writable repos |
 | `patch_applied: false` | Diff is stale (already merged) or wrong base | Use `POST /audit/git/diff` to get a fresh diff |

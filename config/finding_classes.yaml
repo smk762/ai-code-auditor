@@ -87,6 +87,12 @@ classes:
     description: A secret (token, key, password) is sent, stored, logged or defaulted where others can read or guess it.
     cwe: 200
     guard: semgrep
+    guard_scope: >-
+      A token or key attached to an outbound request: it is sent only over https, to the same machine or to a host
+      the operator listed (argus_cortex.net.plaintext_credential_host decides), and never onto a redirect to another
+      origin. In ai-code-auditor that is auditor.http_credential.request opened with auditor.http_open. A secret
+      compared with == (argus-ci's token-compare) is the suite rule's part. A secret that is logged, stored,
+      defaulted, or put in a URL, a body or a command line is out of scope.
     title:
       - '\b(token|api key|secret|credentials?|password)s?\b.*\b(plaintext|plain[- ]http|over http|logs?|verbatim|forwarded|sent to|stored as|base64|redirect)\b'
       - '\b(sent|forwarded) (over|to)\b.*\b(plain|http|host|url)\b'

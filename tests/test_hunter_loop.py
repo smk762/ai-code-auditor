@@ -78,6 +78,7 @@ class FakeClient:
         self.script = script
         self.requests: list[dict[str, Any]] = []
         self.messages = self
+        self.with_options = lambda **kw: self
 
     def create(self, **kw):
         self.requests.append(kw)

@@ -39,6 +39,7 @@ class _SDK:
         self.replies: dict[str, str] = {}  # custom_id -> text; a request without one errored
         self.create_error: Exception | None = None
         self.messages = SimpleNamespace(create=self._create, batches=self)
+        self.with_options = lambda **kw: self
 
     def _create(self, **kw: Any) -> Any:
         self.sent.append(kw)
@@ -71,6 +72,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "cache.db"))
     monkeypatch.setenv("AI_AUDIT_LLM_EFFORT", "low")
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    monkeypatch.setattr("auditor.model_outage.pause", lambda s: None)
     return tmp_path
 
 

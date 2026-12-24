@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import io
 import json
 import logging
 import os
@@ -59,6 +60,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,12 +68,12 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
-                     session_archive, trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_credential, http_open, lost_tests, model_scope, pack_feedback,
+                     review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, is_free_variant, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -198,6 +200,8 @@ WRITE_TOOLS = [
         ["path", "content"]),
     _fn("replace_in_file", "Replace one exact piece of text in a file. old must occur exactly once.",
         {"path": _PATH, "old": {"type": "string"}, "new": {"type": "string"}}, ["path", "old", "new"]),
+    _fn("restore_file", "Put a file back exactly as it was before your edits. Use it, never your memory, to bring back "
+        "text you removed.", {"path": _PATH}, ["path"]),
 ]
 DIFF_TOOL = _fn("read_diff", "Read what the PR changes in one file, from a line of that diff on.",
                 {"path": _PATH, "start": {"type": "integer", "description": "first line of the diff to show, from 1"}},
@@ -217,6 +221,8 @@ PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),
             _fn("cant_fix", "Stop without a fix, and say why.", {"reason": {"type": "string"}}, ["reason"])]
+# in a started merge a file "as it was" is one side whole: restoring it would drop what the other side changed
+CONFLICT_TOOLS = [t for t in CI_TOOLS if t["function"]["name"] != "restore_file"]
 
 SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 REVIEW_TOOLS = [*READ_TOOLS, DIFF_TOOL, *WRITE_TOOLS,
@@ -375,6 +381,24 @@ class Worktree(RepoReader):
             raise ToolError(f"old occurs {n} times in {rel}: it must occur exactly once (give more of the text)")
         return self._write(rel, target, text.replace(old, new))
 
+    def restore_file(self, path: str) -> str:
+        """*path* as the branch has it, byte for byte; never in a started merge, where that is one side's file and
+        would drop the other's changes. A credential in it was never shown to the model, and isn't now: the bytes go
+        from git to the file."""
+        rel, target = self._target(path)
+        if self._git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode != 1:  # 1: there is none
+            raise ToolError("a merge is under way: restoring a file would drop what the other side changed in it")
+        try:
+            data = lost_tests.Tree(self.root, "HEAD", _commit_env()).read(rel)
+        except subprocess.CalledProcessError as exc:
+            raise ToolError("git couldn't read the branch's commit") from exc
+        if data is None:
+            raise ToolError(f"{rel} was not there before, so there is nothing to restore")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        self.refresh()
+        return f"restored {rel} ({len(data)} bytes)"
+
     def _was_clean(self, rel: str, clean: Sequence[str], base: str) -> bool:
         """Was *rel* clean by *clean* (ruff args) at *base*? For a file added since: its directory's other Python
         files, as *base* has them (none: not known, so no)."""
@@ -455,8 +479,9 @@ class AgentApi:
 
     def __init__(self, base: str, token: str, session: str, timeout: float = 60):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
-        self.headers = {"Content-Type": "application/json", "X-API-Token": token,
-                        **action_log.origin_headers("pack-loop", session)}
+        # the token is added per request (http_credential.request): over https or to this machine only, and on a
+        # redirect only to the same origin
+        self.headers = {"Content-Type": "application/json", **action_log.origin_headers("pack-loop", session)}
 
     MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -465,7 +490,8 @@ class AgentApi:
         url = self.base + path
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"the audit API base must be http(s), not {self.base[:40]!r}")
-        req = urllib.request.Request(url, data=data, method=method, headers=self.headers)
+        req = http_credential.request(url, credential=("X-API-Token", self.token), data=data, method=method,
+                                      headers=self.headers, what="the agent token")
         with http_open.urlopen(req, timeout=timeout or self.timeout) as r:
             raw = r.read(self.MAX_RESPONSE_BYTES + 1)
         if len(raw) > self.MAX_RESPONSE_BYTES:
@@ -521,6 +547,29 @@ def _turned_away(resp: Any) -> bool:
     return status in REFUSED_STATUS or (status == 400 and dead_key(resp.text))
 
 
+def _error_in_body(data: Any, url: str) -> Any:
+    """The HTTP error answer a router's 200 stands for, or None. OpenRouter sends the 200 as soon as it takes the
+    request, so what fails after that is an ``error`` ({code, message}) in the body, or on a choice cut short with
+    ``finish_reason: error``. Its code becomes the status (a server fault when it is no HTTP error code). As for any HTTP
+    error, only the status is ever quoted: the message is the body the outage rules read, cut to what they read."""
+    import requests
+
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    error = data.get("error") or first.get("error")
+    if not error and first.get("finish_reason") != "error":
+        return None
+    said = error if isinstance(error, dict) else {"message": error}
+    code = said.get("code")
+    resp = requests.Response()
+    resp.status_code = code if type(code) is int and 400 <= code < 600 else 502
+    resp.url, resp.reason, resp.encoding = url, "error in the body of a 200", "utf-8"
+    resp.raw = io.BytesIO(str(said.get("message") or "")[:2000].encode("utf-8", "replace"))
+    return resp
+
+
 def _transient(exc: Exception) -> bool:
     import requests
 
@@ -571,11 +620,32 @@ class Chat:
         prompt = max(size_estimate, self.last_prompt_tokens + added)
         return cost_usd(self.model, prompt, MAX_OUTPUT_TOKENS)
 
+    def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
+        """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
+        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's."""
+        prompt, tout = billed_tokens(usage)
+        # every turn resends the conversation, and the provider reads most of it from its cache: that part
+        # bills at the cache rate, as on the invoice (the turn's worst case assumes no cache at all).
+        # A model whose cache rate isn't written down is charged in full.
+        cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
+        tin = prompt - cached
+        try:
+            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+                                      agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}{tail}")
+        except Exception:  # the ledger is accounting: the session's own count still caps it
+            logger.exception("could not record fix-loop spend for %s", self.note)
+            usd = cost_usd(self.model, tin, tout, cache_read=cached)
+        self.spent += usd
+        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
+            self.tokens_out + tout
+        return prompt, tin, cached, tout, usd
+
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Send the conversation; the model's message, as a dict. OverBudget or BudgetExceeded before anything is
         sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
         import requests
 
+        self.refused = False
         worst = self.worst_case(tools)
         if self.spent + worst > self.budget_usd:
             raise OverBudget(f"${self.spent:.2f} spent; the next turn could cost ${worst:.2f}, past the "
@@ -591,36 +661,40 @@ class Chat:
                 "messages": secret_screen.screen_request(self.messages, where=self.note)}
         post = self.post or requests.post
 
+        failed = 0
+
         def call() -> dict[str, Any]:
+            nonlocal failed
+            self.refused = False
+            if failed:  # a failed reply may have been billed
+                if self.spent + worst > self.budget_usd:
+                    raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
+                if hold_key:
+                    ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
+                else:
+                    ledger.check(self.lane, self.model)
             resp = post(ENDPOINTS[provider], json=body, timeout=300,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             self.refused = _turned_away(resp)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            if BY_ID[provider].hosted and (error := _error_in_body(data, ENDPOINTS[provider])) is not None:
+                failed += 1
+                if isinstance(data.get("usage"), dict) and any(billed_tokens(data["usage"])):
+                    self._book(data["usage"], f":failed-{failed}")
+                self.refused = _turned_away(error)
+                error.raise_for_status()
+            return data
 
         self.turns += 1
-        with ledger.hold(self.lane, worst, model=self.model):
+        with ledger.hold(self.lane, worst, model=self.model) as hold_key:
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
                                 what=f"{self.model} turn {self.turns}")
             usage = data.get("usage") or {}
             served = str(data.get("model") or "")[:100]
             if served and served not in self.served:
                 self.served.append(served)
-            prompt, tout = billed_tokens(usage)
-            # every turn resends the conversation, and the provider reads most of it from its cache: that part
-            # bills at the cache rate, as on the invoice (the turn's worst case above assumes no cache at all).
-            # A model whose cache rate isn't written down is charged in full.
-            cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
-            tin = prompt - cached
-            try:
-                usd = ledger.record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
-                                    agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}")
-            except Exception:  # the ledger is accounting: the session's own count still caps it
-                logger.exception("could not record fix-loop spend for %s", self.note)
-                usd = cost_usd(self.model, tin, tout, cache_read=cached)
-        self.spent += usd
-        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
-            self.tokens_out + tout
+            prompt, tin, cached, tout, usd = self._book(usage)
         self.last_prompt_tokens = prompt
         self.chars_at_bill = self._size()
         msg = ((data.get("choices") or [{}])[0].get("message") or {})
@@ -681,6 +755,11 @@ def _text(args: dict[str, Any], name: str) -> str:
     return value
 
 
+def _shown(text: str, limit: int = 200) -> str:
+    """A name from the repo on one line, with bytes that are no text replaced (a request couldn't carry them)."""
+    return _one_line(text.encode("utf-8", "replace").decode(), limit)
+
+
 def _tidied_note(paths: Sequence[str]) -> str:
     """Told to the model when the loop rewrote files it will edit again: its view of them is stale."""
     if not paths:
@@ -690,7 +769,7 @@ def _tidied_note(paths: Sequence[str]) -> str:
 
 
 def file_handlers(wt: Worktree) -> dict[str, Handler]:
-    """The file tools every session gets, the two that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
+    """The file tools every session gets, those that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
     and a review session edit files too."""
     return {
         "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
@@ -698,6 +777,7 @@ def file_handlers(wt: Worktree) -> dict[str, Handler]:
         "read_file": lambda a: wt.read_once(_text(a, "path"), a.get("start"), a.get("end")),
         "write_file": lambda a: wt.write_file(_text(a, "path"), _text(a, "content")),
         "replace_in_file": lambda a: wt.replace_in_file(_text(a, "path"), _text(a, "old"), _text(a, "new")),
+        "restore_file": lambda a: wt.restore_file(_text(a, "path")),
     }
 
 
@@ -706,6 +786,31 @@ def _edited(chat: Chat) -> bool:
     few turns and were cut off before they could validate it, with the reading paid for. A pack session that succeeds
     ends a median of 2 turns after its first edit, 97% of them within 10 (245 sessions to 2026-12-20)."""
     return any(r.get("tool") in WRITE_NAMES and not r.get("error") for r in chat.trace)
+
+
+def _gone_tests(wt: Worktree, way_out: str, merging: str = "") -> list[tuple[str, str]]:
+    """The tests the session's work lost, by file and name (:mod:`auditor.lost_tests`)."""
+    try:
+        return lost_tests.in_worktree(wt.root, merging=merging, env=_commit_env())
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ToolError(f"couldn't check that every test is still there ({type(exc).__name__}): try again, or "
+                        f"{way_out}") from exc
+
+
+def _keep_tests(wt: Worktree, way_out: str, *, note: str = "") -> None:
+    """Refuse a session's work while a test it started with is gone. Not for a merge: nothing can be restored there."""
+    if gone := _gone_tests(wt, way_out):
+        # by file: the names past the first 20 come back with the file they were in
+        by_file = Counter(p for p, _ in gone)
+        files = ", ".join(f"{_shown(p)} ({n})" for p, n in list(by_file.items())[:20])
+        if len(by_file) > 20:
+            files += f" and {len(by_file) - 20} more files, named once these are back"
+        shown = "\n".join(f"{_shown(p)}: {_shown(n)}" for p, n in gone[:20])
+        more = f"\n(and {len(gone) - 20} more)" if len(gone) > 20 else ""
+        raise ToolError(f"{len(gone)} test(s) that were there are gone. Don't rewrite them from memory: call "
+                        "restore_file on each file below, then make your change again without removing a test. If one "
+                        f"really has to go or be renamed, {way_out}: that isn't this session's to decide.\n{note}"
+                        + untrusted.block(f"{files}\n\n{shown}{more}"))
 
 
 def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
@@ -866,7 +971,11 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
 
 def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
     """(*agent*'s session token, a new session id) for *model* on *repo*, or the error that stops the session
-    before anything is sent: the repo hasn't opted in, or the agent can't be given a token."""
+    before anything is sent: a ``:free`` variant, a repo that hasn't opted in, or an agent that can't be given a token."""
+    if is_free_variant(model):
+        raise model_scope.OutsideModelRefused(
+            f"{model} is a :free variant whose host may keep prompts: only model_taste (public repos, chat only) "
+            "may run it, never real packs or PRs")
     model_scope.check(repo, model)  # OutsideModelRefused: this repo's code may not go to this model
     return agent_tokens.session_token(agent), f"fl-{uuid.uuid4().hex[:16]}"
 
@@ -961,6 +1070,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
+        _keep_tests(wt, "call give_up and say which", note=_tidied_note(tidied))
         if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1
@@ -1275,6 +1385,13 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             raise ToolError(f"conflict markers are left in {', '.join(left[:10])} (<<<<<<<, ======= or >>>>>>>)")
         if gone := [p for p in conflicted if not (worktree / p).is_file()]:
             raise ToolError(f"{', '.join(gone[:10])} is gone: keep the file")
+        if not conflicted:
+            _keep_tests(wt, "call cant_fix and say which")
+        elif lost := _gone_tests(wt, "call cant_fix and say so", merging="MERGE_HEAD"):
+            # no second try: neither side's file is the merged one, so the model would have to retype the tests
+            return End("cant_fix", _one_line(f"resolving the conflict with dev lost {len(lost)} test(s), the first "
+                                             f"{_shown(lost[0][1])} in {_shown(lost[0][0])}, so nothing was pushed "
+                                             "and a person has to merge it", 500))
         said["summary"] = clean_text(a.get("summary"))
         return End("pushed")
 
@@ -1285,8 +1402,9 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             "Merging origin/dev into it conflicts in:\n\n" + untrusted.block("\n".join(conflicted)) if conflicted
             else f"CI is red. The failed checks and logs:\n\n{detail}")},
     ]
-    end = converse(chat, CI_TOOLS, {**file_handlers(wt), "done": done,
-                                    "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
+    end = converse(chat, CONFLICT_TOOLS if conflicted else CI_TOOLS, {
+        **file_handlers(wt), "done": done,
+        "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error = "", ""
     if end.outcome == "pushed":
         try:
@@ -1430,6 +1548,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         if fixed != bool(wt.changed()):
             raise ToolError("a finding is marked fixed, but no file has changed" if fixed else
                             "files have changed, but no finding is marked fixed")
+        _keep_tests(wt, "call cant_fix and say which")
         got.update(summary=clean_text(a.get("summary")), findings=findings)
         return End("reviewed")
 

@@ -1,7 +1,7 @@
-"""The cleanup crew's three PR bots: every few minutes, a session for each agent PR that is blocked.
+"""The cleanup crew's three PR bots: every hour, a session for each agent PR that is blocked.
 
 The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. Each
-bot (:data:`BOTS`) looks every five minutes and works one kind of block: ``conflict_resolution_bot`` a conflict with
+bot (:data:`BOTS`) looks hourly and works one kind of block: ``conflict_resolution_bot`` a conflict with
 dev, ``red_ci_bot`` red CI, ``review_bot`` a PR whose only red check is the pre-merge review. Each has its own timer, so
 a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/cleanup_crew.yaml``),
 standing agent (what stops it after failures) and status file. What a PR waits on is read from the forge every pass, so
@@ -10,10 +10,12 @@ pr-scanner --bot NAME`` runs one bot's pass; without ``--bot``, each bot's in tu
 
 * **What it looks at** is :func:`auditor.unblock.selection`: the pack loop's PRs and the ones an agent registered
   (``POST /audit/prs/opened``), never a person's, never one labelled ``needs-human``. A PR another session holds
-  (:func:`auditor.pr_lease.claim`) is passed over. A registered PR is its author's to take at
-  ``GET /audit/work/unblock``, except one whose author is a model the fix loop runs too (``pr_lease.SAME_MODEL``:
-  Grok 4.7 in Cursor): once it has been blocked for :data:`REGISTERED_AFTER`, :func:`adopt` records it in
-  ``prs.json``, author and source kept, and from then on the loop follows it like its own.
+  (:func:`auditor.pr_lease.claim`) is passed over. A registered PR is its author's first: once it has been blocked for
+  :data:`REGISTERED_AFTER`, one whose author's model runs unattended (a Claude Code model, or
+  ``pr_lease.SAME_MODEL``) is recorded by :func:`adopt` in ``prs.json``, author and source kept, and from then on the
+  loop follows it like its own. Any other waits for its author at ``GET /audit/work/unblock``.
+* **While it is worked** a PR is a draft labelled ``<task>-in-progress`` (:mod:`auditor.pr_progress`); a mark whose
+  session died is taken off by the next pass.
 * **Who works it** is the agent that opened it, on its own model (:func:`auditor.pr_lease.unattended_model`). Where no
   unattended harness runs as that agent in that state, the PR is left, and the pass's log says why. Never another
   model.
@@ -54,7 +56,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, providers, standing_agents, suspension, unblock, waiting_pr
+from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,8 @@ CONFIG = Path(__file__).resolve().parents[1] / "config" / "cleanup_crew.yaml"
 REQUESTS = "cleanup_requests.json"  # bot → who asked for its next pass, and when, in pack_loop/
 HOLDS = "cleanup_holds.json"  # session → what it may still spend, in pack_loop/
 HOLDS_UNREADABLE = f"pack_loop/{HOLDS} can't be read, so what other bots' sessions may spend is unknown"
+# every state an open PR can show, for the ones left marked
+_ANY_OPEN = (*unblock.STATES, "green", "pending", "needs_human", "bad_branch", dev_blocked.STATE, waiting_pr.STATE)
 # A pass of every bot in turn (no --bot) starts none later than this, so the last one's two sessions (90 minutes each)
 # still end inside the unit's TimeoutStartSec (4h), which would kill them.
 START_WITHIN_S = 3600
@@ -234,20 +238,16 @@ def scan(output_dir: str | Path, who: Bot, *, binary: str, day_usd: float, per_s
 
 def _outside_refusal(repo: str, model: str) -> str:
     """Why no session on outside *model* may start on *repo*, found before it would cost the PR an attempt."""
-    from auditor.spend_ledger import get_ledger
-
+    if providers.is_free_variant(model):
+        return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
-    if not providers.api_key(provider):
-        return f"{providers.key_var(provider)} is not set, so {model} can't run"
     try:
         model_scope.check(repo, model)
     except model_scope.OutsideModelRefused as exc:
         return str(exc)[:300]
-    if (left := get_ledger().remaining(LANE, model)) < pack_loop.OUTSIDE_MIN_SESSION_USD:
-        return f"{provider} has ${max(left, 0):.2f} left of its month cap, under one session's minimum"
-    return ""
+    return pack_loop.unfunded(model, LANE)
 
 
 CLONES = Path.home() / ".cache" / "ai-audit" / "pr-checkouts"
@@ -292,6 +292,21 @@ def adopt(out: Path, item: dict[str, Any], model: str, *, lines: dict[str, pr_fi
     return ""
 
 
+def _unmark_stale(out: Path, *, view: Callable[[str], dict[str, Any]] | None, now: datetime) -> None:
+    """Take the in-progress mark off a PR no lease holds: its session ended without doing so."""
+    stale = [i for i in unblock.selection(out, view=view, now=now, states=_ANY_OPEN, with_head=True) if i["marked"] and not i["lease"]]
+    for item in stale:
+        url = item["url"]
+        try:  # the lease again, under its lock: a session may have started since the selection
+            lease = pr_lease.claim(out, url, item["author"])
+        except (pr_lease.Held, OSError, ValueError):
+            continue
+        try:
+            pr_progress.finish(url, Path.home(), view or unblock.gh_view)
+        finally:
+            pr_lease.release(out, url, item["author"], lease["token"])
+
+
 def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool,
           view: Callable[[str], dict[str, Any]] | None, ci: Callable[..., list[pack_loop.CiResult]],
           spent: Callable[[datetime], float | None], month: Callable[[], float], preflight: Callable[[str], str],
@@ -324,6 +339,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
                 for url, came in by.release(
                         out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
                     rep.left[url] = f"{label}: {came}"
+    if not dry_run:
+        _unmark_stale(out, view=view, now=now)
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
@@ -335,13 +352,11 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         url = item["url"]
         if item.get("lease"):
             rep.leased.append(url)
-        elif url not in followed and item["author"] not in pr_lease.SAME_MODEL:
-            rep.left[url] = REGISTERED_WHY
-        elif not (want := pr_lease.unattended_model(item))[0] \
+        elif not (want := pr_lease.unattended_model(item))[0] and url in followed \
                 and str(item.get("author")).startswith(f"{pack_loop.OUTSIDE_TOOL}:"):
             label_only.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
         elif not want[0]:
-            rep.left[url] = want[1]
+            rep.left[url] = REGISTERED_WHY if url not in followed else want[1]
         elif followed.get(url, {}).get("needs_human"):
             rep.left[url] = "handed to a person: the loop sends it no more sessions"
         elif pack_loop.is_outside(want[0]) and (why := _outside_refusal(item["repo"], want[0])):

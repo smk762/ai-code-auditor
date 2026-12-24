@@ -1,9 +1,9 @@
 [Unit]
-Description=Cleanup crew review-bot every 5 minutes (opt-in: install_overnight_timers.sh --cleanup-crew)
+Description=Cleanup crew review-bot hourly (opt-in: install_overnight_timers.sh --cleanup-crew)
 
 [Timer]
-OnBootSec=7min
-OnUnitActiveSec=5min
+# hourly, the crew a quarter of an hour apart so their passes don't run into each other
+OnCalendar=*-*-* *:35:00
 Persistent=false
 
 [Install]

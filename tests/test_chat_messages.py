@@ -14,6 +14,7 @@ from conductor import hunter_loop
 from conductor.chat_messages import ChatMessages
 from conductor.hunter_loop import LoopBudget, run_tool_loop
 from tests.test_model_outage import DEAD, _http, _sdk
+from tests.fake_sdk import FakeSDK
 from tests.test_hunter_loop import CALC, _task, make_repo
 
 ANSWER = json.dumps({"task_id": "demo-bughunt-001", "status": "COMPLETED", "summary": "one bug",
@@ -97,6 +98,15 @@ def test_tool_arguments_already_parsed_do_not_abort_the_turn(tmp_path: Path) -> 
     assert "return age >= 18" in p.requests[1]["messages"][3]["content"]
 
 
+@pytest.mark.parametrize("arguments", ["[1]", "\"text\"", "5", "null"])
+def test_json_tool_arguments_must_be_an_object(arguments: str) -> None:
+    provider = _Provider(_turn(calls=[_call("read_file", arguments)], finish="tool_calls"))
+    result = ChatMessages("grok-4.7", post=provider).create(
+        model="grok-4.7", max_tokens=100, system="", messages=[], tools=[], tool_choice={"type": "auto"})
+    assert result.content[-1]["type"] == "tool_use"
+    assert result.content[-1]["input"] == {}
+
+
 def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
     p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
     p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
@@ -174,17 +184,23 @@ def test_an_outside_model_never_goes_to_the_anthropic_client(tmp_path: Path, mon
 @pytest.mark.parametrize(("status", "body", "out", "summary"), [
     (503, "", "offline", ""), (529, "", "offline", ""), (500, "", "", ""),
     (401, "sk-ant-secret", "offline", "the provider refused its API key (HTTP 401)")])
-def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(tmp_path: Path, status: int, body: str, out: str,
-                                                                  summary: str) -> None:
+def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(
+        tmp_path: Path, monkeypatch, status: int, body: str, out: str, summary: str) -> None:
     """A message has no batch behind it that a 503 could hide."""
+    monkeypatch.setattr("auditor.model_outage.pause", lambda s: None)
+    asked: list[Any] = []
+
     def create(**kw: Any) -> Any:
+        asked.append(kw)
         raise _sdk(status, body)
 
-    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    client = FakeSDK(SimpleNamespace(create=create))
     res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="claude-opus-5-6", client=client,
                         lane="hunter_weekly")
     assert res.status == "FAILED" and res.trace["out"] == out
     assert summary in res.summary and (not summary or body not in res.summary)
+    # again only while it was certainly not taken, and never by the SDK, which would hide a lost answer
+    assert client.options == [{"max_retries": 0}] and len(asked) == (4 if status in (503, 529) else 1)
 
 
 @pytest.mark.parametrize(("assistant_content", "expected"), [

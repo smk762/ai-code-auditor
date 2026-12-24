@@ -153,7 +153,7 @@ function ClearPacks() {
   const query = { severity: f.severity, count: f.count.trim(), repo: named ? repo : "" };
   const { data, error } = useApi("/audit/work/clear-packs", { query });
   return (
-    <Card span={6} title="Clear packs from your own agent" hint="An interactive agent (Claude Code, Cursor) works the repo's packs one at a time, in the loop's order."
+    <Card span={6} title="Clear packs from your own agent" hint="An interactive agent (Claude Code, Cursor) works the repo's packs one at a time, critical and high ones first."
       info="It goes on until the count is reached or nothing is left. Each pack it clears is one the paid loop doesn't work.">
       <div className="toolbar" role="group" aria-label="Clear packs">
         <RepoPick repos={repos.data?.repos ?? []} value={repo} onChange={choose} />

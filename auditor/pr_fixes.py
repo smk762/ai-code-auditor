@@ -5,7 +5,7 @@ its block is known only later, so it is read from two logs:
 
 * ``pack_loop/ci-<date>.jsonl``: one line per session (:func:`auditor.pack_loop._append_ci`).
 * ``pack_loop/pr_states.jsonl``: one line each time an agent PR's state changes, written by :func:`note_states`
-  whenever :mod:`auditor.unblock` reads the forge (every five minutes while the scanner's timer runs).
+  whenever :mod:`auditor.unblock` reads the forge (at least hourly while the scanner's timers run).
 
 :func:`judge` gives a session one of :data:`OUTCOMES`. ``cleared`` needs the forge to show it: the PR merged, or stayed
 green for :data:`HELD` (a PR shows no checks for a moment after a push, which reads as green), or a red or conflicting
@@ -84,7 +84,9 @@ def note_states(output_dir: str | Path, rows: Mapping[str, Mapping[str, Any]], n
     logged = {url: line[-1][1] for url, line in timelines(output_dir).items()}
     lines = [json.dumps({"at": now.isoformat(timespec="seconds"), "url": url, "state": r.get("state")})
              for url, r in sorted(rows.items())
-             if r.get("state") not in ("unknown", logged.get(url))]
+             if r.get("state") not in ("unknown", logged.get(url))
+             # GitHub not knowing yet whether it merges is no sign a conflict went
+             and not (logged.get(url) == "conflict" and r.get("merge_unknown"))]
     if lines:
         file = Path(output_dir) / REPORT_DIR / STATES_NAME
         with file.open("a", encoding="utf-8") as fh:

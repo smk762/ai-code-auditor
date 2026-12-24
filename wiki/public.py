@@ -44,10 +44,10 @@ from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.hashing import sha256_hex
 
 from auditor import secret_screen
+from auditor.repo_visibility import OWNER, github_visibility
 
 PUBLIC_PAGES = ("overview", "architecture", "interfaces", "integration")  # never "findings"
 DEFAULT_DENYLIST = Path.home() / ".config" / "ai-code-auditor" / "opsec-denylist.txt"
-OWNER = "smk762"
 
 # an address may end a sentence ("… at 192.168.200.9."), so only a dot followed by a digit
 # means "part of a longer dotted number"
@@ -238,26 +238,6 @@ def private_repo_names(vis: dict[str, str | None]) -> list[str]:
     """Every repo the gate must not let a public page name: anything not reported public by GitHub,
     argus-* included (a private argus repo, or one whose lookup failed, is still private)."""
     return sorted(n for n, v in vis.items() if v != "public")
-
-
-def github_visibility(repo: str, token: str = "") -> str | None:
-    """'public' / 'private' from the GitHub API; None if the lookup fails (treated as private)."""
-    import urllib.error
-    import urllib.request
-
-    from auditor import http_open
-
-    req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}",
-                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor",
-                                          **({"Authorization": f"Bearer {token}"} if token else {})})
-    try:
-        with http_open.urlopen(req, timeout=15) as resp:
-            raw = resp.read(1 * 1024 * 1024 + 1)
-        if len(raw) > 1 * 1024 * 1024:
-            return None
-        return json.loads(raw.decode("utf-8")).get("visibility")
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
 
 
 # ── export ───────────────────────────────────────────────────────────────────

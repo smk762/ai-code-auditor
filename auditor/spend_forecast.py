@@ -70,7 +70,7 @@ JOBS: tuple[Job, ...] = (
     Job("ai-audit-pack-loop", "nightly pack loop", (("pack_loop", "pack-loop sessions"),)),
     # opt-in (install_overnight_timers.sh --day-pack-loop): a host without its timer has no unit in the snapshot
     Job("ai-audit-pack-loop-day", "daytime pack loop", (("pack_loop", "pack-loop sessions"),)),
-    # opt-in (install_overnight_timers.sh --cleanup-crew), every 5 minutes under spend.pr_scanner_day_usd. The crew's
+    # opt-in (install_overnight_timers.sh --cleanup-crew), hourly under spend.pr_scanner_day_usd. The crew's
     # three bots share the lane and the day cap, so one of them stands for it here: three would count it three times
     Job("ai-audit-red-ci-bot", "cleanup crew", (("pr_scanner", "the cleanup crew's sessions"),)),
     Job("ai-audit-issues-audit-bot", "issues audit", (("issues_audit", "reading the open issues"),)),  # opt-in, as the crew
@@ -196,7 +196,8 @@ def _runs(unit: dict[str, Any]) -> list[tuple[float, float]]:
 def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, float, str]],
               *, profile: str = "") -> dict[str, Estimate]:
     """Per lane of *job*: the most one of its last finished runs spent in it (*rows*: ts, lane, model, usd,
-    profile). The pack loop's is capped per provider at ``spend.pack_loop_night_usd.<provider>``."""
+    profile). The pack loop's is capped per provider at ``spend.pack_loop_night_usd.<provider>``, and
+    the nightly run's Claude share has ``spend.pack_loop_below_high_night_usd`` added."""
     from auditor.provider_credit import account_of
 
     runs = _runs(unit)
@@ -217,13 +218,18 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            # A maker's key is always there (None/0: it runs no session, so $0); an account the budgets don't
-            # name (a hosted platform: openrouter, vertex) has no night budget to bound it, so it stays whole.
+            # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
+            # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
             nights = limits.pack_loop_night_usd()
             capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
             if capped != acc:
                 acc, top = capped, sum(capped.values())
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
+            # whole, on top of the runs before it: its first nights are in no history yet
+            if (job.unit == "ai-audit-pack-loop" and nights["anthropic"] is not None
+                    and (below := limits.usd("spend.pack_loop_below_high_night_usd"))):
+                acc, top = {**acc, "anthropic": acc.get("anthropic", 0.0) + below}, top + below
+                basis += f", plus the ${below:.2f} of spend.pack_loop_below_high_night_usd"
         out[lane] = Estimate(lane, top, acc or {"anthropic": top}, len(runs), basis)
     return out
 

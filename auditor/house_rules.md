@@ -42,7 +42,11 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
 
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it touches
 a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no `Pack:`
-trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer that didn't write
+trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). A `touches-*` hold alone reserves the
+merge for a person (§3), not this review or its branch fixes, whereas `human-only` takes the PR away from agents
+altogether (§8): before starting the review, and again before pushing fixes or posting a comment, check the PR's
+labels (`gh pr view <pr> --json labels`) and stop without reviewing, commenting or pushing if `human-only` is on it.
+Hand it to a reviewer that didn't write
 it: a subagent with a fresh context (the Agent tool) that runs
 `/code-review high --fix --max-findings 20 <pr url> --include-nits` through the Skill tool (typed by a person, the
 skill would keep the cap for their later runs) in a worktree of the PR's branch, naming the PR so the review covers
@@ -158,7 +162,8 @@ and comment one line on it saying why it waits (`route.reasons`, or the refusal'
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
 
 The route also refuses while a person holds the PR: the `needs-human` label, a review requesting changes, or an
-unresolved review thread a person started. Do the work the hold asks for, push it and say so on the PR, but leave
+unresolved review thread a person started. If `human-only` is on the PR (§8), stop and touch nothing (do not fix,
+rerun, comment or push). Otherwise do the work the hold asks for, push it and say so on the PR, but leave
 lifting the hold to a person: never remove the label, dismiss the review or resolve the thread to get a merge.
 
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
@@ -200,7 +205,8 @@ or who has to act (a secret, a runner, a decision, a fix in another repo).
 
 ## 4. Resolve conflicts without asking
 
-When your PR conflicts with `dev`, or `dev` moved under it, fix it:
+When your PR conflicts with `dev`, or `dev` moved under it, check its labels first (`gh pr view <pr> --json labels` —
+if `human-only` is on it, stop and leave it to the person handling it, §8), then fix it:
 
 ```bash
 git fetch origin && git merge origin/dev     # merge, never rebase a pushed branch, never merge main
@@ -285,6 +291,9 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
+| `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
+| `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

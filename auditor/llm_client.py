@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from auditor import dropped_findings, model_scope, secret_screen
+from auditor import dropped_findings, http_credential, model_scope, secret_screen
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -435,9 +435,7 @@ class LLMClient:
                 # Pass num_gpu only when we want explicit CPU offload control.
                 if self.num_gpu_layers >= 0:
                     payload["options"]["num_gpu"] = self.num_gpu_layers
-            headers: dict[str, str] = {}
-            if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
+            headers = http_credential.with_bearer(self.endpoint, self.api_key or "", what="the LLM API key")
             if not self.breaker.allow():
                 self.breaker_skips += 1
                 return ""
@@ -453,9 +451,10 @@ class LLMClient:
             return text
         except Exception as exc:  # noqa: BLE001 — never let one unit kill the audit run
             self._failures += 1
-            # a refused budget or an unscreened request says nothing about the backend: neither counts toward the breaker
-            if self.provider != "anthropic" and not isinstance(exc, (BudgetExceeded, secret_screen.ScreenUnavailable)) \
-                    and self.breaker.failure():
+            # a refused budget, an unscreened request or a key that isn't sent says nothing about the backend: none
+            # counts toward the breaker
+            unsent = (BudgetExceeded, secret_screen.ScreenUnavailable, http_credential.CredentialRefused)
+            if self.provider != "anthropic" and not isinstance(exc, unsent) and self.breaker.failure():
                 logger.warning(
                     "LLM backend %s failed %d times in a row: skipping it (heuristics only) for %.0fs",
                     self.endpoint, self.breaker.consecutive, self.breaker.cooldown_s,
@@ -558,6 +557,13 @@ class LLMClient:
         # Use the short healthcheck timeout — we just want to know if the server responds,
         # not wait for a full model load/generate cycle.
         timeout = self.provider_config.healthcheck_timeout_s
+        # A key this client won't send (plain http to another host, auditor/http_credential.py) fails every generate
+        # call before it leaves: say so here, where a run can stop on it, instead of once per unit in the log.
+        if self.provider != "anthropic" and self.api_key:
+            try:
+                http_credential.check(self.endpoint, what="the LLM API key")
+            except http_credential.CredentialRefused as exc:
+                return False, str(exc)
         # For Ollama, hit the lightweight /api/tags endpoint instead of /api/generate
         # so we don't accidentally trigger a model download.
         if self.provider.startswith("ollama"):

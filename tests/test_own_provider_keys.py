@@ -45,10 +45,10 @@ def test_anthropic_and_the_hosted_platforms_keep_their_one_name(monkeypatch):
 
 def test_a_claude_session_never_gets_an_outside_providers_key():
     base = {"PATH": "/bin", "ANTHROPIC_API_KEY": "sk-x", **{v: "k" for v in OUTSIDE},
-            **{f"AI_AUDIT_{v}": "k" for v in OUTSIDE}}
+            **{f"AI_AUDIT_{v}": "k" for v in OUTSIDE}, "OPENROUTER_API_KEY": "k"}
     env = pack_loop.session_env(base)
     assert not set(env) & providers.outside_key_vars()
-    assert providers.outside_key_vars() == {*OUTSIDE, *(f"AI_AUDIT_{v}" for v in OUTSIDE)}
+    assert providers.outside_key_vars() == {*OUTSIDE, *(f"AI_AUDIT_{v}" for v in OUTSIDE), "OPENROUTER_API_KEY"}
     assert env["ANTHROPIC_API_KEY"] == "sk-x"  # an API-billed session still bills its key
 
 

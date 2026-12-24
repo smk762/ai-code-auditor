@@ -1,4 +1,4 @@
-# The cleanup crew (auditor/pr_scanner.py): one bot per kind of blocked agent PR, each on its own 5-minute timer
+# The cleanup crew (auditor/pr_scanner.py): one bot per kind of blocked agent PR, each on its own hourly timer
 # (scripts/install_overnight_timers.sh --cleanup-crew). They share spend.pr_scanner_day_usd (config/limits.yaml) and the
 # per-PR lease. How many sessions a PR gets in all is pack_loop.MAX_CI_FIXES, MAX_CONFLICTS and MAX_REVIEWS.
 bots:

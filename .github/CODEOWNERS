@@ -1,0 +1,40 @@
+# Protects what steers CI, releases and agents here: the workflows and this file, the agent instructions,
+# and the merge and tag policy. A change to any of them asks its owner for review.
+/.github/ @smk762
+/.github/CODEOWNERS @smk762
+/CLAUDE.md @smk762
+/AGENTS.md @smk762
+/.cursor/rules/ @smk762
+# Merge and tag policy: every path in autonomy.POLICY_PATHS (auditor/autonomy.py, which is one of them), in its order.
+# tests/test_codeowners.py fails when one is missing. A name with no slash matches in any directory.
+autonomy.yaml @smk762
+guard_seeds.yaml @smk762
+/auditor/autonomy.py @smk762
+/auditor/evidence.py @smk762
+/auditor/reland.py @smk762
+/auditor/suspension.py @smk762
+/auditor/house_rules.md @smk762
+/auditor/merge_trust.py @smk762
+/auditor/trust_metrics.py @smk762
+/auditor/awaiting_evidence.py @smk762
+/auditor/trailers.py @smk762
+/auditor/action_log.py @smk762
+/auditor/diff_parser.py @smk762
+/auditor/server_merge.py @smk762
+/auditor/merge_grants.py @smk762
+/auditor/authority_log.py @smk762
+/auditor/fsutil.py @smk762
+/auditor/server_tag.py @smk762
+/auditor/tag_grants.py @smk762
+/auditor/trust_recompute.py @smk762
+/auditor/repo_readiness.py @smk762
+/auditor/agent_tokens.py @smk762
+/auditor/github_auth.py @smk762
+/auditor/merge_app.py @smk762
+/auditor/merge_enforcement.py @smk762
+/config/models.yaml @smk762
+/auditor/model_registry.py @smk762
+/auditor/harm_labels.py @smk762
+harm_labels.jsonl @smk762
+/auditor/risk.py @smk762
+/auditor/audit_api.py @smk762

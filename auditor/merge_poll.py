@@ -21,7 +21,7 @@ from urllib.parse import quote, urlparse
 
 from argus_cortex.limits import TooLarge, read_response
 
-from auditor import http_open
+from auditor import http_credential, http_open
 from auditor.config import _bool_env
 from auditor.github_auth import github_token  # callers import it from here too
 from auditor.merge_state import (  # callers import the state helpers from here too
@@ -97,15 +97,12 @@ class PollResult:
         return asdict(self)
 
 
-def _github_headers(token: str = "") -> dict[str, str]:
-    headers = {
+def _github_headers() -> dict[str, str]:
+    return {
         "Accept": "application/vnd.github+json",
         "User-Agent": "ai-code-auditor-merge-poll",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
 
 
 def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: float = 20.0) -> str:
@@ -128,7 +125,7 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
     for cand in candidates:
         # Encoded: a ``#``, ``?`` or ``%`` in a branch name would otherwise cut the path to another branch's ref.
         url = f"https://api.github.com/repos/{slug}/git/ref/heads/{quote(cand, safe='/')}"
-        req = urllib.request.Request(url, headers=_github_headers(token), method="GET")
+        req = http_credential.request(url, bearer=token, headers=_github_headers(), method="GET")
         try:
             with http_open.urlopen(req, timeout=timeout_s) as resp:
                 payload = json.loads(read_response(resp, MAX_GITHUB_REF_BYTES, deadline=timeout_s,

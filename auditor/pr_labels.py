@@ -18,6 +18,9 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
   (``auditor/awaiting_evidence.py``) re-validates every one and takes the labels off a proven PR. One it couldn't clear
   also gets ``sweeper-unblock-failed``, which stays until the PR is proven.
 
+``conflict-in-progress``, ``ci-fix-in-progress`` and ``review-in-progress`` are on while a session works the PR, which
+is a draft meanwhile (``auditor/pr_progress.py``).
+
 ``blocked-by-dev`` is neither: the PR's CI is red for a reason outside it, so no session runs on it until dev has the
 fix (``auditor/dev_blocked.py``, which takes the label off again).
 
@@ -45,7 +48,7 @@ class Label:
     name: str
     color: str
     description: str  # GitHub's limit is 100 characters
-    group: str        # "human" | "evidence" | "override" | "wait" | "sweep"
+    group: str        # "human" | "evidence" | "override" | "wait" | "sweep" | "work"
     primary: bool = False
 
 
@@ -69,6 +72,9 @@ WAITING_FOR_PR = "waiting-for-pr"
 HUMAN_ONLY = "human-only"
 HOLD_LIFTED = "hold-lifted"
 SWEEP_FAILED = "sweeper-unblock-failed"
+# A session is working the PR right now (auditor/pr_progress.py), by the block it works.
+PROGRESS_FOR = {"conflict": "conflict-in-progress", "red": "ci-fix-in-progress", "review": "review-in-progress"}
+IN_PROGRESS = frozenset(PROGRESS_FOR.values())
 
 TEST_MISSING = "test-missing"
 TEST_ENV_ERROR = "test-env-error"
@@ -107,6 +113,8 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(EVIDENCE_STALE, "FEF2C0", "No validate_patch run on this exact diff (never run, or the PR changed since)",
           "evidence"),
     Label(SWEEP_FAILED, _AMBER, "The nightly sweeper tried to clear needs-evidence on this head and couldn't", "sweep"),
+    *(Label(n, "1D76DB", "An agent session is working this PR; it is a draft until the session ends", "work")
+      for n in PROGRESS_FOR.values()),
 )}
 EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
@@ -147,7 +155,7 @@ def may_ready(reasons: frozenset[str] | None, labels: Iterable[str]) -> bool:
     on before the line existed (``awaiting-evidence``). Never one with a hold on: ``needs-human`` or a reason for it.
     Any other draft waits on something code can't see, so a person or its agent marks it ready."""
     have = {str(n).lower() for n in labels}
-    if NEEDS_HUMAN in have or have & HUMAN_REASONS:
+    if NEEDS_HUMAN in have or have & HUMAN_REASONS or have & IN_PROGRESS:
         return False
     if reasons is None:
         return LEGACY_EVIDENCE in have

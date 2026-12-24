@@ -169,6 +169,43 @@
         "title": "ActiveSuspension",
         "type": "object"
       },
+      "AfterOutsideFailed": {
+        "additionalProperties": false,
+        "properties": {
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "packs",
+          "sessions",
+          "resolved",
+          "outcomes",
+          "usd"
+        ],
+        "title": "AfterOutsideFailed",
+        "type": "object"
+      },
       "AgentCredit": {
         "additionalProperties": false,
         "properties": {
@@ -1467,6 +1504,16 @@
       "ArmReport": {
         "additionalProperties": false,
         "properties": {
+          "after_outside_failed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AfterOutsideFailed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent": {
             "title": "Agent",
             "type": "string"

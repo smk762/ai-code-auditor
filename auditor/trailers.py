@@ -469,8 +469,8 @@ def agent_for(model: str, harness: str = "") -> str:
     a Claude model run in the fix loop is ``fix-loop:claude-…``, never Claude Code's agent, whose track record it
     didn't earn. The model part ignores the host (#571): ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``. With
     no *harness* (an old run-log row, a model named without its session) the tool is inferred from who made the
-    model, as every id before the harness was passed was: an outside maker's is ``fix-loop``, any other
-    ``claude-code``."""
+    model, as every id before the harness was passed was: a Claude or local model's is ``claude-code``, whoever hosts
+    it, and any other maker's, known or not, ``fix-loop``."""
     from auditor.providers import OUTSIDE_TOOL, is_outside_maker
 
     tool = harness or (OUTSIDE_TOOL if is_outside_maker(model) else CLAUDE_CODE_TOOL)
