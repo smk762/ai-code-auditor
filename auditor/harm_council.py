@@ -152,9 +152,11 @@ def seats(candidate: dict[str, Any], message: str = "", *, claimed: Iterable[str
             left[m] = "it wrote the later commit"
         elif provider_of(m) not in CALLABLE:
             left[m] = "no single-call path for this provider yet"
+        elif len(sitting) >= SEATS:
+            left[m] = "seats full"
         elif why := refusal(repo, m):
             left[m] = why
-        elif len(sitting) < SEATS:
+        else:
             sitting.append(m)
     return {"seats": sitting, "left_out": left}
 
