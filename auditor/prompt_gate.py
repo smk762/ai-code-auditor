@@ -273,7 +273,7 @@ KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts."""
+    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts. Refused in an agent session."""
     ap = argparse.ArgumentParser(prog="ai-audit prompt-gate", description=main.__doc__)
     ap.add_argument("eval_dir", help="reports/model_eval/<run> written by model_eval.py --compare")
     ap.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
