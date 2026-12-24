@@ -16,6 +16,7 @@ Read-only report calls (:func:`google_usage`, :func:`plan_windows`) fail open: w
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import time
@@ -74,13 +75,20 @@ def _decode_reply(raw: bytes) -> dict[str, Any]:
     return data
 
 
+def _send(req: urllib.request.Request, timeout: float) -> dict[str, Any]:
+    try:
+        with open_peer(req, timeout=timeout) as resp:
+            raw = read_response(resp, MAX_BYTES, deadline=timeout, what="argus-tally response")
+    except http.client.HTTPException as exc:  # a reply cut short or not HTTP: neither an OSError nor a ValueError
+        raise ConnectionError(f"the reply was cut short or malformed ({type(exc).__name__})") from exc
+    return _decode_reply(raw)
+
+
 def _get_json(url: str, *, timeout: float = TIMEOUT_S) -> dict[str, Any]:
     if urlsplit(url).scheme not in ("http", "https"):
         raise ValueError("argus-tally URL must use http or https")
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with open_peer(req, timeout=timeout) as resp:
-        raw = read_response(resp, MAX_BYTES, deadline=timeout, what="argus-tally response")
-    return _decode_reply(raw)
+    return _send(req, timeout)
 
 
 def _post_json(base: str, path: str, payload: dict[str, Any], *, timeout: float = TIMEOUT_S) -> dict[str, Any]:
@@ -94,15 +102,13 @@ def _post_json(base: str, path: str, payload: dict[str, Any], *, timeout: float 
     }
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(target, data=body, headers=headers, method="POST")
-    with open_peer(req, timeout=timeout) as resp:
-        raw = read_response(resp, MAX_BYTES, deadline=timeout, what="argus-tally response")
-    return _decode_reply(raw)
+    return _send(req, timeout)
 
 
 def _extract_http_detail(exc: urllib.error.HTTPError) -> str:
     try:
         raw = exc.read(ERROR_BODY_MAX_BYTES)
-    except OSError:
+    except (OSError, http.client.HTTPException):
         raw = b""
     if raw:
         try:
@@ -247,10 +253,11 @@ def record_window_reading(
 
 
 def sync(sources: list[str] | None = None, *, force: bool = False) -> dict[str, dict[str, str]]:
-    """Ask ``argus-tally`` to sync *sources* (or all sources) and return each source's status and detail."""
+    """Ask ``argus-tally`` to sync *sources* (or all sources) and return each source's status and detail. With no
+    ``ARGUS_TALLY_URL`` each is ``off``, not an error: the 5-minute timer runs on hosts that have no tally."""
     url = _base_url()
     if url is None:
-        raise ValueError("ARGUS_TALLY_URL is not set")
+        return {s: {"status": "off", "detail": "ARGUS_TALLY_URL is not set"} for s in sources or SOURCES}
     try:
         reply = _post_json(url, "/v1/sync", {"sources": sources, "force": force}, timeout=SYNC_TIMEOUT_S)
     except urllib.error.HTTPError as exc:

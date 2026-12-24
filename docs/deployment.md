@@ -179,8 +179,12 @@ sources. When `ARGUS_TALLY_URL` is unset or `off`, those views show `null` (neve
    projects and `agy`).
 2. Point this auditor at it in `.env`:
 
-   - `ARGUS_TALLY_URL=http://127.0.0.1:8410` (or the suite's tally host)
-   - `ARGUS_TALLY_API_TOKEN=<token>` (for `POST /v1/sync` and `POST /v1/windows/readings`)
+   - `ARGUS_TALLY_URL=http://<tally host>:8410`: an address that both the host (the timer, the CLI) and the `audit-api`
+     container (the pages) reach. Not `127.0.0.1`: in the container that is the container itself, so both pages would
+     show an error. `argus-tally` must then listen beyond loopback, and list a host name (not an IP) in
+     `ARGUS_TALLY_TRUSTED_HOSTS`.
+   - `ARGUS_TALLY_API_TOKEN=<token>` (for `POST /v1/sync` and `POST /v1/windows/readings`). It is not sent over plain
+     `http://` to another host unless `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists that host.
 
 What the figures mean:
 

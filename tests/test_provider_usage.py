@@ -312,12 +312,26 @@ def test_sync_http_error_without_detail_uses_generic_fallback(monkeypatch: pytes
         tally_client.sync()
 
 
-def test_cli_sync_exits_1_on_source_error_and_clean_exit_when_unset(
+def test_google_usage_reply_cut_short_returns_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+
+    class CutShort(_FakeResp):
+        length = 100  # what the connection still owed when it dropped
+
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: CutShort({}))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" and "cut short" in s["detail"] for s in rep["sources"])
+    assert rep["billing"] is None
+    GoogleUsage.model_validate(rep)
+
+
+def test_cli_sync_exits_1_on_source_error_and_0_when_unset(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "sync"])
-    with pytest.raises(SystemExit, match="ARGUS_TALLY_URL is not set"):
-        cli.main()
+    cli.main()  # the timer runs it on every host, so no tally is not a failure
+    assert "billing: off (ARGUS_TALLY_URL is not set)" in capsys.readouterr().out
 
     monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
     monkeypatch.setattr(
