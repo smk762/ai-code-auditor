@@ -1808,7 +1808,7 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
 
     try:
         shas = agent_tokens.revoke_matching(agent=body.agent.strip(), sha_prefix=body.sha_prefix,
-                                            label=body.label.strip(), by="api")
+                                            label=body.label, by="api")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:

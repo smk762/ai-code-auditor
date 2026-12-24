@@ -338,7 +338,12 @@ def test_revoking_by_label_is_stripped_like_the_agent_filter() -> None:
     tok = agent_tokens.add("claude-code:claude-haiku-5.5", "work", label="box-a")
     with pytest.raises(ValueError, match="name an agent"):
         agent_tokens.revoke(label="  ")
+    # a blank label with an agent is refused too, and must not revoke that agent's other live token
+    other = agent_tokens.add("claude-code:claude-haiku-5.5", "work", label="box-b")
+    with pytest.raises(ValueError, match="blank label"):
+        agent_tokens.revoke(agent="claude-code:claude-haiku-5.5", label="  ")
     assert agent_tokens.resolve(tok).agent == "claude-code:claude-haiku-5.5"
+    assert agent_tokens.resolve(other).agent == "claude-code:claude-haiku-5.5"
     assert agent_tokens.revoke(label=" box-a ") == 1
     with pytest.raises(agent_tokens.TokenRefused):
         agent_tokens.resolve(tok)
