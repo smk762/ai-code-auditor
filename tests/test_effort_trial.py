@@ -1,6 +1,7 @@
 """The fix loop's thinking trial (auditor/effort_trial.py): who gets the lower effort, what is sent, what is counted."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -22,9 +23,8 @@ def _on(arm: str, trial: EffortTrial = TRIAL) -> str:
 
 @pytest.fixture
 def trial(monkeypatch):
-    import dataclasses
-
-    monkeypatch.setattr(effort_trial, "REGISTRY", dataclasses.replace(effort_trial.REGISTRY, fix_loop_effort=TRIAL))
+    for mod in (effort_trial, effort_report):
+        monkeypatch.setattr(mod, "REGISTRY", dataclasses.replace(mod.REGISTRY, fix_loop_effort=TRIAL))
 
 
 def test_the_deal_is_the_salt_and_the_pack_id_alone():
@@ -85,24 +85,48 @@ def test_a_ci_fix_runs_at_its_packs_effort_and_a_review_at_the_default(monkeypat
     o = pack_loop.work_one(pick, api=Api(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7,
                            model=HELIUM)
     assert o.effort_arm == arm and o.effort == sent["run_pack"]["effort"] == effort_trial.sent(arm)
+    # the PR's entry says how its session ran, as the run log has it
+    (tmp_path / pack_loop.REPORT_DIR).mkdir()
+    o.pr_url = "u"
+    pack_loop._append(tmp_path, o)
+    entry = pack_loop._load_prs(tmp_path)["u"]
     for state, kind in (("conflict", "run_ci_fix"), ("review", "run_review")):
         r = pack_loop.fix_pr(pack_loop.CiResult(url="u", pack_id=pid, repo="r", state=state),
-                             {"branch": "fix/x", "checkout": str(tmp_path), "fixes": 1, "reviews": 1},
+                             {**entry, "checkout": str(tmp_path), "fixes": 1, "reviews": 1},
                              {"headRefName": "fix/x"}, binary="claude", budget_usd=1, model=HELIUM, max_fixes=3)
         assert kind in sent, r.error
         assert (r.effort_arm, r.effort) == ((arm, effort_trial.sent(arm)) if state == "conflict" else ("", ""))
+        assert r.effort_salt == ("s" if state == "conflict" else "")
+    assert o.effort_salt == "s"
     assert sent["run_ci_fix"]["effort"] == effort_trial.sent(arm) and "effort" not in sent["run_review"]
 
 
+@pytest.mark.parametrize("entry", [{"source": "registered"}, {}, {"effort_arm": "low", "effort_salt": "s"}])
+def test_a_ci_fix_is_at_the_default_when_its_pr_was_dealt_no_effort_or_the_trial_ended(monkeypatch, tmp_path, trial, entry):
+    """A registered PR, one opened before the trial, and one the trial dealt ``low`` before its block was removed."""
+    if entry.get("effort_arm"):
+        monkeypatch.setattr(pack_loop, "REGISTRY", dataclasses.replace(pack_loop.REGISTRY, fix_loop_effort=None))
+    sent = {}
+    monkeypatch.setattr(fix_loop, "run_ci_fix", lambda **kw: sent.update(kw) or {"result": "RESULT: blocked"})
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
+    monkeypatch.setattr(pack_loop, "_drop_detached", lambda *_a: None)
+    r = pack_loop.fix_pr(pack_loop.CiResult(url="u", pack_id=_on("low"), repo="r", state="conflict"),
+                         {"branch": "fix/x", "checkout": str(tmp_path), **entry},
+                         {"headRefName": "fix/x"}, binary="claude", budget_usd=1, model=HELIUM, max_fixes=3)
+    assert sent["effort"] == r.effort == r.effort_arm == r.effort_salt == "", r.error
+
+
 def _row(pid: str, arm: str, **kw) -> dict:
-    return {"pick": {"id": pid}, "model": HELIUM, "agent": AGENT, "effort_arm": arm, "cost_usd": 0.2,
+    return {"pick": {"id": pid}, "model": HELIUM, "agent": AGENT, "effort_arm": arm, "effort_salt": "s", "cost_usd": 0.2,
             "started_at": "2026-12-25T01:00:00+00:00", "tokens": {"out": 100}, "tier": "MEDIUM", **kw}
 
 
 def test_the_report_counts_only_the_trials_own_sessions_and_credited_resolves(monkeypatch, trial, tmp_path: Path):
     sessions = [_row("a", "low"), _row("a", "low", cost_usd=0.1), _row("b", "default"), _row("c", "low"),
-                _row("old", ""), _row("forced", "low", tier="forced"), _row("refused", "low", cost_usd=0.0)]
-    ci = [{"pack_id": "a", "model": HELIUM, "effort_arm": "low", "cost_usd": 0.3, "tokens": {"out": 50}},
+                _row("old", ""), _row("forced", "low", tier="forced"), _row("refused", "low", cost_usd=0.0),
+                _row("a", "default", effort_salt="earlier")]  # another trial dealt it the other side
+    ci = [{"pack_id": "a", "model": HELIUM, "effort_arm": "low", "effort_salt": "s", "cost_usd": 0.3,
+           "started_at": "2026-12-25T03:00:00+00:00", "tokens": {"out": 50}},
           {"pack_id": "a", "model": HELIUM, "effort_arm": "", "cost_usd": 9.0}]  # its review: at the default
     late, early = "2026-12-25T02:00:00+00:00", "2026-12-24T02:00:00+00:00"
     monkeypatch.setattr(comparison_report, "load_runs", lambda _o: (sessions, ci, []))
@@ -113,8 +137,33 @@ def test_the_report_counts_only_the_trials_own_sessions_and_credited_resolves(mo
     assert (low["packs"], low["resolved"], low["usd"], low["output_tokens_per_pack"]) == (2, 1, 0.8, 175)
     assert (default["packs"], default["resolved"]) == (1, 0)
     assert not rep["enough"] and rep["rate_gap"] is None and "Not enough data" in effort_report.render(rep)
+    # a person's forced session on the pack after the trial's: its resolve and its PR's CI fix are not the trial's
+    later = "2026-12-25T01:30:00+00:00"
+    monkeypatch.setattr(comparison_report, "load_runs", lambda _o: (
+        [*sessions, _row("a", "low", tier="forced", started_at=later)], ci, []))
+    row = next(r for r in effort_report.report(tmp_path)["rows"] if r["model"] == "all" and r["effort"] == "low")
+    assert (row["packs"], row["resolved"], row["usd"]) == (2, 0, 0.5)
     many = [_row(f"{arm}{i}", arm) for arm in ("low", "default") for i in range(10)]
     monkeypatch.setattr(comparison_report, "load_runs", lambda _o: (many, [], []))
     monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {f"low{i}": [(late, AGENT)] for i in range(5)})
     rep = effort_report.report(tmp_path)
+    # once the block is gone, the last trial is still read
+    monkeypatch.setattr(effort_report, "REGISTRY", dataclasses.replace(effort_report.REGISTRY, fix_loop_effort=None))
+    ended = effort_report.report(tmp_path)
+    assert (ended["salt"], ended["running"], ended["rows"]) == ("s", False, rep["rows"])
     assert rep["rate_gap"] == 0.5 and "+50 points" in effort_report.render(rep) and json.dumps(rep)
+
+
+def test_the_trials_first_lines_and_prs_which_name_no_salt_are_still_the_first_trials(monkeypatch, tmp_path: Path):
+    first = dataclasses.replace(TRIAL, salt="fix-effort-1")
+    monkeypatch.setattr(effort_report, "REGISTRY", dataclasses.replace(effort_report.REGISTRY, fix_loop_effort=first))
+    row = {**_row("a", "low"), "pr_url": "u"}
+    del row["effort_salt"]
+    monkeypatch.setattr(comparison_report, "load_runs", lambda _o: ([row, _row("old", "", effort_salt="")], [], []))
+    monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {})
+    assert sum(r["packs"] for r in effort_report.report(tmp_path)["rows"] if r["model"] == "all") == 1
+    logs = tmp_path / pack_loop.REPORT_DIR
+    logs.mkdir()
+    (logs / pack_loop.PRS_NAME).write_text(json.dumps({"u": {"pack_id": "a", "fixes": 1}}))
+    (logs / "2026-12-25.jsonl").write_text(json.dumps(row) + "\n")
+    assert pack_loop._load_prs(tmp_path)["u"] == {"pack_id": "a", "fixes": 1, "effort_arm": "low", "effort_salt": ""}
