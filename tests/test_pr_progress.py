@@ -17,6 +17,7 @@ from auditor import (
     pr_labels,
     pr_lease,
     pr_progress,
+    pr_read,
     pr_scanner,
     unblock,
 )
@@ -119,8 +120,8 @@ def test_the_ci_pass_reads_a_pr_the_host_token_cant_with_the_app(monkeypatch) ->
         return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "OPEN", "mergeable": answers.pop(0)}))
 
     monkeypatch.setattr(pack_loop.subprocess, "run", run)
-    monkeypatch.setattr(unblock, "app_read_token", lambda _u: "app")
-    monkeypatch.setattr(unblock.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(pr_read, "app_read_token", lambda _u: "app")
+    monkeypatch.setattr(pr_read.time, "sleep", lambda _s: None)
     assert pack_loop.gh_view(_url(1))["mergeable"] == "CONFLICTING"
 
 
@@ -162,7 +163,7 @@ def _forge(monkeypatch, answer) -> None:
 def test_an_unknown_mergeability_is_read_again(monkeypatch) -> None:
     answers = ["UNKNOWN", "CONFLICTING"]
     _forge(monkeypatch, lambda _t: {"state": "OPEN", "mergeable": answers.pop(0)})
-    monkeypatch.setattr(unblock.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(pr_read.time, "sleep", lambda _s: None)
     assert unblock.gh_view(_url(1))["mergeable"] == "CONFLICTING"
 
 

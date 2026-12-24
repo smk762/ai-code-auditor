@@ -195,6 +195,7 @@ from auditor import (
     pr_labels,
     pr_lease,
     pr_progress,
+    pr_read,
     pre_merge_review,
     review_findings,
     risk,
@@ -1900,19 +1901,15 @@ def review_only(view: dict[str, Any]) -> bool:
 def gh_view(url: str) -> dict[str, Any]:
     """One PR for the CI pass, through ``gh``. As :func:`unblock.gh_view`: read again while GitHub doesn't know
     whether it merges, and with a read-only agent App token where the host's can't read its check runs."""
-    from auditor import unblock
-
-    return unblock.settled(url, _gh_pr_view)
+    return pr_read.settled(url, _gh_pr_view)
 
 
 def _gh_pr_view(url: str) -> dict[str, Any]:
-    from auditor import unblock
-
     cmd = ["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft"]
     try:
         out = subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     except subprocess.CalledProcessError as exc:
-        if "not accessible by" not in str(exc.stderr) or not (app := unblock.app_read_token(url)):
+        if "not accessible by" not in str(exc.stderr) or not (app := pr_read.app_read_token(url)):
             raise
         out = subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True,
                              env={**os.environ, "GH_TOKEN": app}).stdout

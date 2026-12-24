@@ -33,7 +33,6 @@ import logging
 import re
 import shlex
 import subprocess
-import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -42,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pre_merge_review, untrusted, waiting_pr, work
+from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pr_read, pre_merge_review, untrusted, waiting_pr, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -159,26 +158,6 @@ def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]
             "statusCheckRollup": [c for c in (head.get("contexts") or {}).get("nodes") or [] if isinstance(c, dict)]}
 
 
-UNKNOWN_RETRIES = 2
-UNKNOWN_WAIT_S = 3.0
-# actions: a private repo's workflow runs, without which a replaced cancelled run reads as red (check_runs)
-_APP_READ = {"checks": "read", "statuses": "read", "actions": "read", "pull_requests": "read", "contents": "read",
-             "metadata": "read"}
-
-
-def app_read_token(url: str) -> str:
-    """A read-only agent-App token for PR *url*'s repo, "" where the App isn't set up here or doesn't cover it."""
-    from auditor import agent_box, merge_app
-
-    if not (m := _PR_URL.match(url)):
-        return ""
-    try:
-        return merge_app.tokens_for(agent_box.app_settings()).token(f"{m.group(1)}/{m.group(2)}", _APP_READ)
-    except (agent_box.BoxRefused, merge_app.MintError) as exc:
-        logger.warning("unblock: no App token to read %s: %s", url, exc)
-        return ""
-
-
 def _read_view(url: str) -> dict[str, Any]:
     """One read of PR *url*."""
     from auditor.github_auth import github_token
@@ -190,7 +169,7 @@ def _read_view(url: str) -> dict[str, Any]:
             return _graphql_view(url, github_graphql(token))
         except RuntimeError as exc:
             # a fine-grained token reads no check runs of a private repo; the agent App may
-            if "not accessible by" not in str(exc) or not (app := app_read_token(url)):
+            if "not accessible by" not in str(exc) or not (app := pr_read.app_read_token(url)):
                 raise
             return _graphql_view(url, github_graphql(app))
     out = subprocess.run(["gh", "pr", "view", url, "--json", _FIELDS], capture_output=True, encoding="utf-8",
@@ -202,18 +181,7 @@ def gh_view(url: str) -> dict[str, Any]:
     """One PR as ``gh pr view --json`` :data:`_FIELDS` gives it. GitHub works out ``mergeable`` only once asked, so an
     open PR it doesn't know yet is read again: a pass an hour apart would otherwise miss its conflict. Through the GitHub API with the process's token
     (the API's image has no ``gh``), else through ``gh`` (a host with no token in its env but a gh login)."""
-    return settled(url, _read_view)
-
-
-def settled(url: str, read: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
-    """*read* of PR *url*, again while GitHub hasn't worked out whether the open PR merges."""
-    view = read(url)
-    for _ in range(UNKNOWN_RETRIES):
-        if not _merge_unknown(view):
-            break
-        time.sleep(UNKNOWN_WAIT_S)
-        view = read(url)
-    return view
+    return pr_read.settled(url, _read_view)
 
 
 def state_of(view: Mapping[str, Any]) -> str:
@@ -273,11 +241,6 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
         return dict(pool.map(one, urls))
 
 
-def _merge_unknown(v: Mapping[str, Any]) -> bool:
-    """Whether GitHub hasn't yet worked out if open PR *v* merges, so a state other than conflict proves nothing."""
-    return str(v.get("state") or "").upper() == "OPEN" and str(v.get("mergeable") or "").upper() == "UNKNOWN"
-
-
 def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
     agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines). A view that failed to read
@@ -299,7 +262,7 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
             "fork": bool(v.get("isCrossRepository")),
             "agents": sorted(set(named)), "marked": pr_progress.marked(v),
-            "merge_unknown": _merge_unknown(v)}
+            "merge_unknown": pr_read.merge_unknown(v)}
 
 
 def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max_age_s: int) -> bool:
