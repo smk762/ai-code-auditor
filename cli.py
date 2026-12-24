@@ -506,6 +506,14 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR")
     pl.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    pc = sub.add_parser("pr-card", help="Write the status card at the top of open PRs' bodies from the facts "
+                        "(auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS")
+    pc.add_argument("--repo", default="", help="Only this repo's PR (with --pr)")
+    pc.add_argument("--pr", type=int, default=0, help="Only this PR (with --repo)")
+    pc.add_argument("--dry-run", action="store_true", help="Say which bodies would change; change no PR")
+    pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
+                    "includes the body it would write)")
+
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
     vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
@@ -1666,6 +1674,9 @@ def _run_pack_loop(args, out: str) -> None:
     if getattr(args, "claude_only", False):
         provider_budgets = {}  # the outside providers' picks wait for the night (pack_loop.run: no budget, no session)
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
+    if args.model and pack_loop.is_free_variant(args.model):
+        raise SystemExit(f"pack-loop: {args.model} is a :free variant whose host may keep prompts "
+                         "(only model-taste runs :free variants, on public repos)")
     args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0 and not args.nightly:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
@@ -2204,6 +2215,32 @@ def _run_pr_labels(args: argparse.Namespace) -> None:
             print(f"  {r['url']}  {verb} {', '.join(r['added']) or '-'}; removed {', '.join(r['removed']) or '-'}{ready}")
 
 
+def _run_pr_card(args: argparse.Namespace) -> None:
+    from auditor import pr_card
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if bool(args.repo) != bool(args.pr):
+        raise SystemExit("--repo and --pr go together")
+    if args.repo:
+        rep = {"prs": [{"url": f"{args.repo}#{args.pr}",
+                        **pr_card.sync_pr(args.repo, args.pr, out, dry_run=args.dry_run)}]}
+    else:
+        rep = pr_card.sweep(out, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    if rep.get("skipped"):
+        print(f"pr-card skipped: {rep['skipped']}")
+        raise SystemExit(1)
+    verb = "would change" if args.dry_run else "changed"
+    for r in rep["prs"]:
+        if r.get("error") or r.get("problem"):
+            print(f"  left   {r['url']}  {(r.get('error') or r['problem'])[:140]}")
+        elif r.get("changed"):
+            print(f"  {verb}  {r['url']}")
+    print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
+
+
 def _run_validate_circuit(args: argparse.Namespace) -> None:
     from auditor import validate_circuit
 
@@ -2316,13 +2353,20 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     if args.json:
         print(json.dumps(items, indent=2))
         return
+    def _clean(val: object, *, multiline: bool = False) -> str:
+        allowed = ("\n", "\t") if multiline else ()
+        return "".join(ch if (ch in allowed or (ch.isprintable() and ord(ch) >= 32)) else " " for ch in str(val or ""))
+
     print(f"{sum(1 for c in items if not c['label'])} waiting for a label. {untrusted.NOTE}")
     for c in items:
-        print(f"\n{c['id']}\n  {c.get('agent')} {c.get('tier')} {c.get('attribution')}"
-              f"{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {c['label'] or 'none'}")
-        print(untrusted.block(str(c.get("subject") or "")))
+        cid = _clean(c["id"])
+        lbl = _clean(c["label"] or "none")
+        meta = f"{_clean(c.get('agent'))} {_clean(c.get('tier'))} {_clean(c.get('attribution'))}".strip()
+        subj = _clean(c.get("subject") or "", multiline=True)
+        print(f"\n{cid}{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {lbl}")
+        print(untrusted.block(f"{meta}\n{subj}" if meta else subj))
         if c.get("diff"):
-            print(untrusted.block(c["diff"]))
+            print(untrusted.block(_clean(c["diff"], multiline=True)))
 
 
 AGENT_SESSION_BY = "cli:agent-session"
@@ -3500,7 +3544,12 @@ def _run_repair(
     }
 
     # Only the rag-chat key goes over the wire; the ai-audit JWT is not a rag-chat credential.
-    headers = {"Authorization": f"Bearer {rag_key}"} if rag_key else {}
+    from auditor import http_credential
+
+    try:
+        headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
+    except http_credential.CredentialRefused as exc:
+        raise SystemExit(f"repair not run: {exc}") from exc
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3671,8 +3720,6 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
-    import urllib.request
-
     base = (
         api_base
         or os.getenv("AI_AUDIT_PUBLIC_BASE_URL")
@@ -3684,20 +3731,18 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    req = urllib.request.Request(
+    from auditor import http_credential, http_open
+
+    # Each goes to the API only (https, this machine or a listed host), and on a redirect only to the same origin.
+    req = http_credential.request(
         f"{base}/audit/merge",
+        credentials=(("X-API-Token", tok), ("X-Auth-Code", auth_code)),
+        bearer=auth_token,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
+        what="the audit API token",
     )
-    # Unredirected: urllib copies ordinary headers to wherever a redirect points, another host included.
-    if tok:
-        req.add_unredirected_header("X-API-Token", tok)
-    if auth_code:
-        req.add_unredirected_header("X-Auth-Code", auth_code)
-    if auth_token:
-        req.add_unredirected_header("Authorization", f"Bearer {auth_token}")
-    from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
     max_bytes = 10 * 1024 * 1024
@@ -4218,6 +4263,8 @@ def main() -> None:
         if args.schedule:
             import urllib.error
 
+            from auditor import http_credential
+
             try:
                 body = _post_merge_refresh(
                     args.api_base,
@@ -4235,6 +4282,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: {exc.code} {exc.read().decode('utf-8', 'replace')}") from exc
             except urllib.error.URLError as exc:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
+            except http_credential.CredentialRefused as exc:  # a plain-http base: nothing was sent
+                raise SystemExit(f"schedule failed: {exc}") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
             from auditor import pack_gc
@@ -4474,6 +4523,8 @@ def main() -> None:
         _run_awaiting_evidence(args)
     elif args.command == "pr-labels":
         _run_pr_labels(args)
+    elif args.command == "pr-card":
+        _run_pr_card(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":

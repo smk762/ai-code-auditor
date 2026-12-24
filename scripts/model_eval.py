@@ -690,6 +690,8 @@ class SuiteReader:
             raise ToolError("tool input must be an object")
         rest = {k: v for k, v in args.items() if k != "repo"}
         repo = args.get("repo")
+        if repo is not None and not isinstance(repo, str):
+            raise ToolError(f"repo must be a string, got {type(repo).__name__}")
         if repo in (None, "", self.name):
             return self.home.call(name, rest)
         if repo not in self._paths:
@@ -698,6 +700,8 @@ class SuiteReader:
 
     def has_file(self, path: str) -> bool:
         """A citation's file: in the reviewed repo, or ``<repo>/<path>`` in another repo of the suite."""
+        if not isinstance(path, str):
+            return False
         if self.home.has_file(path):
             return True
         repo, _, rest = path.partition("/")

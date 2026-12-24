@@ -49,12 +49,12 @@ def test_chat_url_resolution(monkeypatch) -> None:
 
 
 def test_search_sends_filters_and_key(monkeypatch) -> None:
-    monkeypatch.setenv("RAG_CHAT_URL", "http://chat.test")
+    monkeypatch.setenv("RAG_CHAT_URL", "https://chat.test")
     s = _Session(_Resp(200, {"collection": "audit_docs", "tags": ["repo:argus-mint", "kind:wiki"], "hits": [HIT]}))
     res = rag_client.search("  how is it configured ", repo="argus-mint", kind="wiki", top_k=50, session=s)
     assert res["hits"][0]["title"].startswith("argus-mint")
     url, body, headers = s.calls[0]
-    assert url == "http://chat.test/search"
+    assert url == "https://chat.test/search"
     assert body == {"query": "how is it configured", "top_k": 20, "tags": [], "repo": "argus-mint", "kind": "wiki"}
     assert "Authorization" not in headers
     monkeypatch.setenv("RAG_CHAT_API_KEY", "k.1")

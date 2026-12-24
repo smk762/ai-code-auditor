@@ -456,3 +456,19 @@ def test_the_pre_merge_marker_does_not_cover_commits_the_reviewer_just_wrote() -
     assert "on that new head" in text
     assert "second reviewer" in text
     assert "session that wrote the fixes" in text
+
+
+def test_pre_merge_review_and_branch_maintenance_check_human_only_before_acting_or_pushing() -> None:
+    """pack-ai-code-auditor-1fe992d166: human-only stops pre-merge review, CI fixes, conflict merges and branch pushes."""
+    from auditor import unblock
+
+    text = (Path(__file__).resolve().parents[1] / "auditor/house_rules.md").read_text(encoding="utf-8")
+    sec2 = text.split("## 2. Finish with a PR", 1)[1].split("## 3. Watch CI", 1)[0]
+    sec3 = text.split("## 3. Watch CI", 1)[1].split("## 4. Resolve conflicts", 1)[0]
+    sec4 = text.split("## 4. Resolve conflicts", 1)[1].split("## 5. Releases", 1)[0]
+    assert "human-only" in sec2 and "before pushing" in sec2
+    assert "human-only" in sec3
+    assert "human-only" in sec4
+    joined_steps = " ".join(unblock.steps("https://audit.example"))
+    assert "human-only" in joined_steps and "before pushing" in joined_steps
+

@@ -1,0 +1,216 @@
+"""The call sites moved to ``auditor.http_credential`` (#1148): each keeps its token from a host it would reach over
+plain http, and says so before anything is sent. ``CredentialRefused`` is a ``ValueError``; the guard that keeps other
+call sites from writing the header by hand is ``test_secret_exposure_guard``."""
+from __future__ import annotations
+
+import urllib.request
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from auditor import http_open
+
+
+@pytest.fixture(autouse=True)
+def _no_listed_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+
+
+LAN = "http://192.0.2.10:8765"
+
+
+@pytest.fixture
+def nothing_sent(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every way out of the process the moved call sites have, each recording that it was used."""
+    import requests
+
+    sent: list[str] = []
+
+    def record(*args: object, **kwargs: object) -> None:
+        sent.append(str(args[0] if args else kwargs.get("url")))
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr(http_open, "urlopen", record)
+    monkeypatch.setattr(urllib.request, "urlopen", record)
+    monkeypatch.setattr(requests, "post", record)
+    return sent
+
+
+def test_the_github_clients_keep_their_token_from_a_plain_http_api_base(nothing_sent: list[str]) -> None:
+    from auditor import merge_app, merge_enforcement, server_merge
+
+    with pytest.raises(ValueError):
+        merge_app.GitHubAppHub(api=LAN).request("GET", "/app", bearer="t0ken")
+    with pytest.raises(ValueError):
+        server_merge.GitHubRest(server_merge.StaticToken("t0ken"), api=LAN)._send("t0ken", "GET", "/x", None, "a/b")
+    with pytest.raises(ValueError):
+        merge_enforcement.GitHubReadHub(token="t0ken", api=LAN).get("/repos/o/r")
+    assert nothing_sent == []
+
+
+def test_the_audit_api_clients_keep_their_token_from_a_plain_http_base(nothing_sent: list[str],
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    import cli
+    from auditor import fix_loop, validate_client
+
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "t0ken")
+    monkeypatch.setenv("AI_AUDIT_JOB_TOKEN", "t0ken")
+    with pytest.raises(ValueError):
+        fix_loop.AgentApi(LAN, "t0ken", "s1")._open("GET", "/audit/packs/p1", None)
+    with pytest.raises(ValueError):
+        cli._post_merge_refresh(LAN, {"repo": "r"})
+    with pytest.raises(ValueError):
+        validate_client.api_poster(LAN, timeout_s=5, busy_wait_s=0)({"repo": "r", "patch": ""})
+    assert nothing_sent == []
+
+
+def test_rag_chat_and_the_webhooks_keep_their_token_from_a_plain_http_host(nothing_sent: list[str],
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import rag_client
+    from conductor import webhook
+
+    monkeypatch.setenv("RAG_CHAT_API_KEY", "t0ken")
+    with pytest.raises(RuntimeError, match="not sent over plain http to 192.0.2.10:9150"):
+        rag_client.search("anything", url="http://192.0.2.10:9150/search")
+    monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, "t0ken")
+    out = webhook.notify_mithrandir(webhook_url=f"{LAN}/events", status={})
+    assert (out["sent"], out["skipped"], out["reason"]) == (False, True, "plain_http_token") and "t0ken" not in str(out)
+    monkeypatch.setenv("SCOUT_TOKEN", "t0ken")
+    (out,) = webhook.notify_extra_targets(status={}, targets=[
+        webhook.WebhookTarget(name="scout", url=f"{LAN}/api/events", token_env="SCOUT_TOKEN")])
+    assert (out["name"], out["sent"], out["reason"]) == ("scout", False, "plain_http_token")
+    assert nothing_sent == []
+
+
+def test_a_url_that_cant_be_read_is_a_refusal_where_the_call_site_never_raises(nothing_sent: list[str],
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """``notify_extra_targets`` never raises and ``notify_mithrandir`` is non-fatal; ``search`` raises RuntimeError
+    for anything but an empty query. An unclosed ``[`` in the URL is still one target's result, its token kept back."""
+    from auditor import rag_client
+    from conductor import webhook
+
+    bad = "http://[::1/hook"
+    monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, "t0ken")
+    out = webhook.notify_mithrandir(webhook_url=bad, status={})
+    assert (out["sent"], out["skipped"], out["reason"]) == (False, True, "unreadable_url") and "t0ken" not in str(out)
+    monkeypatch.setenv("SCOUT_TOKEN", "t0ken")
+    (out,) = webhook.notify_extra_targets(status={}, targets=[
+        webhook.WebhookTarget(name="scout", url=bad, token_env="SCOUT_TOKEN")])
+    assert (out["name"], out["sent"]) == ("scout", False) and "t0ken" not in str(out)
+    monkeypatch.setenv("RAG_CHAT_API_KEY", "t0ken")
+    with pytest.raises(RuntimeError, match="rag-chat not asked"):
+        rag_client.search("anything", url=bad)
+    assert nothing_sent == []
+
+
+def test_the_scan_learns_at_its_health_check_that_its_key_is_not_sent(nothing_sent: list[str],
+                                                                     monkeypatch: pytest.MonkeyPatch,
+                                                                     outside_models_allowed: None) -> None:
+    """``generate`` never raises, so a refused key would be one swallowed error per unit under a health check that
+    passed ("key present"); and a key that isn't sent says nothing about the backend, so the breaker stays shut."""
+    from auditor import llm_client
+    from auditor.config import ModelProviderConfig
+
+    monkeypatch.setenv("LAN_LLM_KEY", "t0ken")
+    monkeypatch.setenv("AI_AUDIT_LLM_BREAKER_FAILURES", "1")
+    client = llm_client.LLMClient(provider_config=ModelProviderConfig(
+        provider="openai-compatible", model="m", endpoint="http://192.0.2.10:8000/v1/chat/completions",
+        api_key_env="LAN_LLM_KEY"))
+    ok, why = client.health_check()
+    assert not ok and "192.0.2.10:8000" in why and "t0ken" not in why
+    assert client.generate("hi") == "" and client._failures == 1
+    assert not client.breaker.is_open
+    assert nothing_sent == []
+
+
+@pytest.fixture
+def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
+    """Two servers on this machine, so two origins. The first sends a path under ``/same`` to its own ``/second``
+    and every other path to the second server's ``/second``. Its base URL, and for each request either got, the
+    path and whether a credential header came with it."""
+    seen: list[tuple[str, bool]] = []
+    servers: list[HTTPServer] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.path, any(self.headers.get(h) for h in ("Authorization", "X-API-Token"))))
+            if self.path != "/second":
+                other = "" if self.path.startswith("/same") else f"http://127.0.0.1:{servers[1].server_port}"
+                self.send_response(302)
+                self.send_header("Location", f"{other}/second")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    for _ in range(2):
+        servers.append(HTTPServer(("127.0.0.1", 0), Handler))
+        Thread(target=servers[-1].serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{servers[0].server_port}", seen
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+def test_a_redirect_gets_no_token_from_the_clients(redirecting: tuple[str, list[tuple[str, bool]]],
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    import cli
+    from auditor import fix_loop, merge_app, merge_enforcement
+
+    base, seen = redirecting
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "t0ken")
+    merge_app.GitHubAppHub(api=base).request("GET", "/app", bearer="t0ken")
+    merge_enforcement.GitHubReadHub(token="t0ken", api=base).get("/repos/o/r")
+    fix_loop.AgentApi(base, "t0ken", "s1")._open("GET", "/audit/packs/p1", None)
+    cli._post_merge_refresh(base, {"repo": "r"})
+    assert seen == [("/app", True), ("/second", False), ("/repos/o/r", True), ("/second", False),
+                    ("/audit/packs/p1", True), ("/second", False), ("/audit/merge", True), ("/second", False)]
+
+
+def test_a_redirect_on_the_same_origin_keeps_the_token(redirecting: tuple[str, list[tuple[str, bool]]]) -> None:
+    """GitHub answers a renamed or transferred repo's old path with a redirect on its own host: followed without
+    the token, a private repo would read as missing."""
+    from auditor import merge_app, merge_enforcement
+
+    base, seen = redirecting
+    merge_app.GitHubAppHub(api=base).request("GET", "/same/app", bearer="t0ken")
+    assert merge_enforcement.GitHubReadHub(token="t0ken", api=base).get("/same/repos/old/name")[0] == 200
+    assert seen == [("/same/app", True), ("/second", True), ("/same/repos/old/name", True), ("/second", True)]
+
+
+def test_linchpin_sends_its_token_where_a_redirect_does_not_copy_it(monkeypatch: pytest.MonkeyPatch,
+                                                                    tmp_path: Path) -> None:
+    from auditor import http_open, linchpin
+
+    sent: list[urllib.request.Request] = []
+
+    class Answer:
+        def __enter__(self) -> "Answer":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, **kw: sent.append(req) or Answer())
+    report = {"linchpins": [{"ref": "argus-a#1", "slug": "o/argus-a", "number": 1, "labels": [], "external": False}]}
+    linchpin.apply_labels(report, token="t0ken", output_dir=tmp_path)
+    assert sent
+    req = sent[0]
+    # urllib copies `headers` onto the request it makes for a redirect, and leaves `unredirected_hdrs` behind
+    assert "Authorization" not in req.headers
+    assert req.unredirected_hdrs["Authorization"] == "Bearer t0ken"

@@ -349,3 +349,23 @@ def test_the_cli_prices_a_run_without_sending(out: Path, monkeypatch, capsys) ->
     cli.main()
     text = capsys.readouterr().out
     assert "2 candidates with an empty seat, 6 calls, about $" in text and "left out: claude-opus-5-5" in text
+
+
+def test_every_unseated_model_is_in_left_out_and_refusal_stops_once_seats_fill() -> None:
+    asked: list[str] = []
+
+    def refusal(_repo: str, model: str) -> str | None:
+        asked.append(model)
+        # If evaluated after SEATS models already sat, this misleading refusal would hide "seats full".
+        return "misleading refusal" if len(asked) > harm_council.SEATS else None
+
+    got = harm_council.seats(_cand(agent="unknown"), models=POOL, refusal=refusal)
+    assert len(got["seats"]) == harm_council.SEATS
+    assert set(got["seats"]) | set(got["left_out"]) == set(POOL)
+    assert not (set(got["seats"]) & set(got["left_out"]))
+    overflow = [m for m in POOL if m not in got["seats"] and m != "gemini-4-neon"]
+    assert len(overflow) == 2
+    for m in overflow:
+        assert got["left_out"][m] == "seats full"
+    assert asked == got["seats"]
+

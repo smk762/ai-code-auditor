@@ -452,7 +452,9 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         work_step,
         "Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard "
         "seed, or --no-verify. Run only the tests of the files you changed, once: CI runs the rest.",
-        f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.{after_push}",
+        (f"Check `gh pr view {url} --json labels` before pushing: if `{pr_labels.HUMAN_ONLY}` was added meanwhile, stop "
+         f"without pushing or commenting and release. Otherwise commit (TZ=UTC) and push to {branch}: the PR's own "
+         f"branch, never a new PR. Don't wait for CI.{after_push}"),
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
         f"If you labelled it {pr_labels.WAITING_FOR_PR} or {pr_labels.BLOCKED_BY_DEV}, only release: a needs-human label would keep it from coming back. "

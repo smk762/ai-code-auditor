@@ -218,17 +218,15 @@ class GitHubRest:
 
         from argus_cortex.limits import read_response
 
-        from auditor import http_open
+        from auditor import http_credential, http_open
 
         url = self.api + path
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError("the GitHub API base must be http(s)")
-        req = urllib.request.Request(url, method=method,
-                                     data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Authorization": f"Bearer {token}",
-                                              "Accept": accept,
-                                              "Content-Type": "application/json",
-                                              "User-Agent": self.USER_AGENT})
+        req = http_credential.request(url, bearer=token, method=method,
+                                      data=None if body is None else json.dumps(body).encode(),
+                                      headers={"Accept": accept, "Content-Type": "application/json",
+                                               "User-Agent": self.USER_AGENT})
         with http_open.urlopen(req, timeout=60) as resp:
             raw = read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=60,
                                 what="GitHub API response").decode("utf-8", errors="replace")

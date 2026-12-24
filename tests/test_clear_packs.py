@@ -4,6 +4,7 @@ work page."""
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -248,3 +249,47 @@ def test_work_next_refuses_a_repo_whose_mirror_leaves_the_mirrors_root(tmp_path,
     (real / "pyproject.toml").write_text("[project]\nname='demo'\n")
     monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {REPO: real})
     assert c.get("/audit/work/next", params={"repo": REPO}).json()["pack"]["id"] == "pack-demo"
+
+
+def test_work_next_treats_a_symlink_loop_as_an_unusable_checkout(tmp_path, monkeypatch) -> None:
+    """pack-ai-code-auditor-200df00300: a mirror that is a symlink cycle is an unusable checkout, not a
+    request-time crash. The name arrives as GET /audit/work/next?repo= and is joined under the mirrors
+    root; before 3.13 Path.resolve() raises RuntimeError ("Symlink loop"), not OSError, so the handler
+    that only caught OSError let it out."""
+    _no_samples(monkeypatch)
+    write_pack(_mk_pack("pack-loop", repo=REPO, kind="nightly", severity="HIGH"), tmp_path)
+    rebuild_index(tmp_path)
+    root = tmp_path / "mirrors"
+    root.mkdir()
+    loop = root / REPO
+    loop.symlink_to(REPO)  # relative link to itself: a cycle under the mirrors root
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {REPO: loop})
+    c = _client(tmp_path, monkeypatch)
+    got = c.get("/audit/work/next", params={"repo": REPO})
+    assert got.status_code == 200
+    body = got.json()
+    assert body["pack"] is None and body["known"] is True and "no mirror" in body["none"]
+
+
+def test_work_next_treats_a_symlink_chain_past_the_stack_as_unusable(tmp_path, monkeypatch) -> None:
+    """pack-ai-code-auditor-200df00300: Path.resolve() raises RuntimeError, not OSError, when the mirror is a
+    symlink chain deeper than the stack (RecursionError). A cycle does the same before 3.13, and this suite's
+    interpreter no longer raises on a cycle, so that input cannot fail on dev. The name still arrives as
+    GET /audit/work/next?repo= and is joined under the mirrors root; either way the checkout is unusable."""
+    _no_samples(monkeypatch)
+    write_pack(_mk_pack("pack-chain", repo=REPO, kind="nightly", severity="HIGH"), tmp_path)
+    rebuild_index(tmp_path)
+    root = tmp_path / "mirrors"
+    root.mkdir()
+    # One Python frame per link inside resolve(); longer than the stack, so the walk raises RuntimeError
+    # before it can return a path. Targets are relative names in this directory, not a path escape.
+    n = sys.getrecursionlimit() + 50
+    (root / REPO).symlink_to("s0")
+    for i in range(n):
+        (root / f"s{i}").symlink_to(f"s{i + 1}")
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {REPO: root / REPO})
+    c = _client(tmp_path, monkeypatch)
+    got = c.get("/audit/work/next", params={"repo": REPO})
+    assert got.status_code == 200
+    body = got.json()
+    assert body["pack"] is None and body["known"] is True and "no mirror" in body["none"]

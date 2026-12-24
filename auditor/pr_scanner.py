@@ -236,6 +236,8 @@ def _outside_refusal(repo: str, model: str) -> str:
     """Why no session on outside *model* may start on *repo*, found before it would cost the PR an attempt."""
     from auditor.spend_ledger import get_ledger
 
+    if providers.is_free_variant(model):
+        return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
