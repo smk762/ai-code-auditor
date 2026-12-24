@@ -700,13 +700,15 @@ secret_exposure:
               return session.post(f"{base}/audit/merge", json=body, timeout=30).status_code
     fixes:
       - id: secret_api_token_through_the_helper
-        why: the helper builds the header, or refuses the URL
-        imports: [import requests, from auditor import http_credential]
+        why: the helper builds the request or refuses the URL, and the token follows no redirect to another origin
+        imports: [import json, from auditor import http_credential, from auditor import http_open]
         code: |
           def _seeded_secret_api_token_through_the_helper(base: str, token: str, body: dict) -> int:
-              url = f"{base}/audit/merge"
-              headers = http_credential.with_header(url, "X-API-Token", token)
-              return requests.post(url, json=body, headers=headers, timeout=30).status_code
+              req = http_credential.request(f"{base}/audit/merge", credential=("X-API-Token", token), method="POST",
+                                            data=json.dumps(body).encode(),
+                                            headers={"Content-Type": "application/json"})
+              with http_open.urlopen(req, timeout=30) as resp:
+                  return resp.status
   - id: secret_provider_key_header
     why: a model provider's key sent as its own header (x-api-key), the shape of the clients not yet on the helper
     imports: [import json, import urllib.request]
