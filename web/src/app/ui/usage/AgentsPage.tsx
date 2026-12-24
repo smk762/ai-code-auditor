@@ -76,10 +76,11 @@ export function AgentsPage() {
                   note={`${WINDOWS.find(([k]) => k === w)?.[1]}; idle agents and callers that aren't agents too`} />
               </div>
             </Card>
-            <Card title="Not in the bars" span={5} hint="An agent with no bar has no spend the ledger can show. That is not the same as none.">
+            <Card title="Not in the bars" span={5} hint="Spend the ledger can't show. That is not the same as none.">
               {!data.rows.length ? <Empty>No agents.</Empty> : (
                 <ul className="words">
                   {!data.ledger_readable && <li><b>Unknown</b> for every agent: the spend ledger could not be read.</li>}
+                  {!!spent.length && <li><b>Interactive sessions</b>, of the agents with a bar too: a bar counts only the sessions the auditor started itself (the pack loop, the PR bots). What an agent did in a person&apos;s own session is billed to its plan or account, and isn&apos;t recorded here.</li>}
                   {!!unrecorded.length && <li><b>Not recorded</b> ({int(unrecorded.length)}): {names(unrecorded)}. The ledger has never charged them: their spend may be on a plan or an account it doesn&apos;t see.</li>}
                   {!!idle.length && <li><b>Nothing spent in this window</b> ({int(idle.length)}): {names(idle)}.</li>}
                   {!!callers.length && <li><b>Never charged</b> ({int(callers.length)}): {names(callers, false)}. Callers that aren&apos;t agents; the ledger charges agents only.</li>}
