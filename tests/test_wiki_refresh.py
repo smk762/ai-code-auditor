@@ -474,6 +474,21 @@ def test_a_citation_keeps_the_comment_lines_it_opens_or_closes_with() -> None:
     assert critical.classify_range(old, ["import os", "x = 0", "def f():", "    return 1"], 2, 4, "py").new == (3, 4)
 
 
+def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
+    # pack-ai-code-auditor-1700a8f51c: "Dockerfile.dev" and "app.Dockerfile" are dockerfiles, not .dev or .app
+    # files, so their "#" lines are comments; a dotfile (.bashrc) has no extension: its leading dot is not one
+    from wiki import critical
+
+    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
+        assert critical.classify_file(path, old, noted, [[2, 2]]) == [
+            critical.RangeVerdict((2, 2), "cosmetic", (2, 2))], path
+    # a dotfile has no language: its "#" line is code on both sides, so a whitespace-only edit is cosmetic
+    assert critical.classify_file("home/.bashrc", "alias ll='ls -l'\n# a comment\n",
+                                  "alias ll='ls -l'\n# a comment  \n", [[2, 2]]) == [
+        critical.RangeVerdict((2, 2), "cosmetic", (2, 2))]
+
+
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
