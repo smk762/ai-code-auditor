@@ -1029,7 +1029,9 @@ def test_a_model_with_no_cache_rate_on_file_pays_the_full_rate(tree: Path, tmp_p
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     from auditor import spend_ledger
 
-    monkeypatch.delitem(spend_ledger.CACHE_READ_MULT, "grok-4.7")  # the 0.1x default is Anthropic's rate
+    # the 0.1x default is Anthropic's rate. A copy: delitem puts the entry back last, and the table's order is tested
+    rates = {m: r for m, r in spend_ledger.CACHE_READ_MULT.items() if m != "grok-4.7"}
+    monkeypatch.setattr(spend_ledger, "CACHE_READ_MULT", rates)
     res, _ = _run(tree, Provider(FIX, VALIDATE, usage=(1000, 200), cached=800), Api(RESOLVED), tmp_path)
     assert res["tokens"]["cache_read"] == 0 and res["tokens"]["in"] == 2000
     assert res["total_cost_usd"] == pytest.approx(2 * (1000 * 2 + 200 * 6) / 1e6)

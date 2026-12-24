@@ -103,6 +103,29 @@ class HistoryPoint(RunRef):
     new_repos: list[str]
     unreviewed: dict[str, int]
     by_repo: dict[str, dict[str, int]]
+    wontfix: dict[str, dict[str, int]]  # the part of by_repo whose pack is wontfix now; only severities it has
+
+
+class WontfixFinding(Shape):
+    """``note`` closed the pack; ``feedback`` is what an agent reported, where the note is empty or points at it."""
+    id: int
+    repo: str
+    path: str
+    line: int
+    severity: str
+    title: str
+    source: str
+    pack_id: str
+    decided_at: str | None
+    note: str
+    feedback: str
+    kind: Literal["false_positive", "fixed", "bulk", "other", "none"]
+
+
+class WontfixFindings(Shape):
+    run: RunRef | None
+    findings: list[WontfixFinding]
+    by_kind: dict[str, int]
 
 
 class FindingsTrends(Shape):

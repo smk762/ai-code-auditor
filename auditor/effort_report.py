@@ -13,6 +13,8 @@ from auditor import comparison_report, cost_efficiency
 from auditor.effort_trial import DEFAULT
 from auditor.model_registry import REGISTRY
 
+UNNAMED = "fix-effort-1"  # the first trial: its earliest lines (from 2026-12-24) name a side and no salt
+
 
 def _side(packs: dict[str, dict[str, Any]]) -> dict[str, Any]:
     n, k = len(packs), sum(p["resolved"] for p in packs.values())
@@ -24,10 +26,30 @@ def _side(packs: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "output_tokens_per_pack": round(sum(p["out"] for p in packs.values()) / n) if n else None}
 
 
+def _salt(r: dict[str, Any]) -> str:
+    """The trial a run-log line belongs to, "" for none."""
+    return str(r.get("effort_salt") or (UNNAMED if r.get("effort_arm") else ""))
+
+
 def report(output_dir: str | Path) -> dict[str, Any]:
     """Each side's packs, resolves the server credits to the session's own agent, and cost with CI fixes, per model and
-    over all of them, with the gap in resolve rate and the smallest one these counts could show. Read-only."""
+    over all of them, with the gap in resolve rate and the smallest one these counts could show. One trial's sessions
+    only: the running one's, or the last one's when none runs. Read-only."""
     sessions, ci, _ = comparison_report.load_runs(output_dir)
+    trial = REGISTRY.fix_loop_effort
+    last = max((r for r in sessions if _salt(r)), key=lambda r: str(r.get("started_at") or ""), default={})
+    salt = trial.salt if trial else _salt(last)
+    forced: dict[tuple[str, str], list[str]] = defaultdict(list)  # when a person ran a model on a pack
+    for r in sessions:
+        if r.get("tier") == "forced":
+            forced[str(r.get("model")), str((r.get("pick") or {}).get("id") or "")].append(str(r.get("started_at") or "")[:19])
+
+    def ours(model: str, pid: str, since: str, at: str) -> bool:
+        """Whether what happened to the pack at *at* follows the trial's session, not a person's forced one after it."""
+        return at >= since and not any(since <= f <= at for f in forced[model, pid])
+
+    # another salt deals the packs anew: with its sessions in, one pack could be on both sides
+    sessions, ci = ([r for r in rows if salt and _salt(r) == salt] for rows in (sessions, ci))
     credits = comparison_report.load_credits(output_dir)
     packs: dict[tuple[str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     for r in sorted(sessions, key=lambda r: str(r.get("started_at") or "")):
@@ -41,14 +63,13 @@ def report(output_dir: str | Path) -> dict[str, Any]:
         p["out"] += int((r.get("tokens") or {}).get("out") or 0)
     for r in ci:
         fixed = packs.get((str(r.get("model")), str(r.get("effort_arm") or "")), {}).get(str(r.get("pack_id") or ""))
-        if fixed:
+        if fixed and ours(str(r.get("model")), str(r.get("pack_id")), fixed["since"], str(r.get("started_at") or "")):
             fixed["usd"] += float(r.get("cost_usd") or 0)
             fixed["out"] += int((r.get("tokens") or {}).get("out") or 0)
-    for side in packs.values():
+    for (model, _), side in packs.items():
         for pid, p in side.items():
-            p["resolved"] = any(agent == p["agent"] and at >= p["since"] for at, agent in credits.get(pid, []))
+            p["resolved"] = any(agent == p["agent"] and ours(model, pid, p["since"], at) for at, agent in credits.get(pid, []))
 
-    trial = REGISTRY.fix_loop_effort
     low = trial.effort if trial else next((a for _, a in packs if a != DEFAULT), "low")
     both: dict[str, dict[str, dict[str, Any]]] = {low: {}, DEFAULT: {}}
     rows = []
@@ -61,7 +82,7 @@ def report(output_dir: str | Path) -> dict[str, Any]:
     rows += [{"model": "all", "effort": low, **a}, {"model": "all", "effort": DEFAULT, **b}]
     enough = min(a["packs"], b["packs"]) >= comparison_report.MIN_PER_ARM
     pooled = (a["resolved"] + b["resolved"]) / (a["packs"] + b["packs"]) if enough else None
-    return {"effort": low, "running": trial is not None, "rows": rows, "enough": enough,
+    return {"effort": low, "salt": salt, "running": trial is not None, "rows": rows, "enough": enough,
             "min_packs": comparison_report.MIN_PER_ARM,
             "rate_gap": round(a["rate"] - b["rate"], 4) if enough else None,
             "rate_gap_interval": cost_efficiency.diff_interval(a["resolved"], a["packs"], b["resolved"], b["packs"])

@@ -21,7 +21,6 @@ import re
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import tempfile
 import time
@@ -1565,188 +1564,20 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
 _CI_PARALLEL_RE = re.compile(r"\bpytest\b[^\n#]*\s(?:-n[ =]?|--numprocesses[ =])(?:auto|logical|[1-9]\d*)\b")
 
 
-# argus-ci's python-ci.yml takes the count as an input: ``with: test-workers: 4``. Its default, 0, is one process.
-_CI_TEST_WORKERS_RE = re.compile(r"""test-workers:[ \t]*(["']?)[1-9]\d{0,3}\1[ \t]*(?:#.*)?""")
-
-
-def _passes_test_workers(job: str) -> bool:
-    """Whether a workflow *job* calls a reusable workflow and passes it ``test-workers`` of 1 or more. The same key in
-    a step's ``env:`` or ``with:``, or a workflow declaring the input, passes nothing."""
-    lines = [(len(ln) - len(bare), bare.rstrip()) for ln in job.split("\n") if (bare := ln.lstrip(" ")).strip()]
-    level = next((depth for depth, ln in lines if ln.startswith("uses:")
-                  and ln[5:].partition("#")[0].strip(" \"'").partition("@")[0].endswith((".yml", ".yaml"))), None)
-    inside = False
-    for depth, ln in lines:
-        if level is not None and depth <= level:
-            inside = depth == level and ln.partition("#")[0].rstrip() == "with:"
-        elif inside and _CI_TEST_WORKERS_RE.fullmatch(ln):
-            return True
-    return False
-
-
-_MAKEFILES = ("GNUmakefile", "makefile", "Makefile")  # make reads the first of these it finds
-MAKEFILE_MAX_BYTES = 256 * 1024
-_MAKE_LINE_MAX = 4000  # chars of one recipe line read, and of one variable's value put into it (below)
-_MAKE_VALUE_MAX = 100
-_MAKE_TARGETS_MAX = 8  # targets read for one `make test`: itself and those it needs
-_MAKE_VAR_RE = re.compile(r"(?:(?:export|override|private)[ \t]+){0,3}([A-Za-z0-9_.-]+)[ \t]*(\?=|:{1,3}=|\+=|!=|=)(.*)")
-_MAKE_REF_RE = re.compile(r"\$(?:\(([A-Za-z0-9_.-]+)\)|\{([A-Za-z0-9_.-]+)\})")
-_WORKER_COUNT_RE = re.compile(r"auto|logical|[1-9]\d{0,3}")
-
-
-def _makefile_text(root: Path) -> str:
-    """The Makefile make would read in *root*, or "": no file, a link, not a regular file, or too large to read."""
-    for name in _MAKEFILES:
-        try:
-            fd = os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return ""
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return ""
-            with os.fdopen(fd, "rb", closefd=False) as fh:
-                data = fh.read(MAKEFILE_MAX_BYTES + 1)
-        except OSError:
-            return ""
-        finally:
-            os.close(fd)
-        return data.decode("utf-8", "replace") if len(data) <= MAKEFILE_MAX_BYTES else ""
-    return ""
-
-
-def _make_recipe(text: str, target: str) -> tuple[list[tuple[str, bool]], dict[str, str | None], list[str]]:
-    """The recipe lines of *target*, each with whether it always applies (it isn't inside an ``ifdef``), the file's
-    variables, and the targets it needs first. A variable whose value the text alone doesn't settle (set in a
-    conditional, appended to, from a shell command, or set for the target) is None."""
-    needs: list[str] = []
-    values: dict[str, str | None] = {}
-    recipe: list[tuple[str, bool]] = []
-    current: list[tuple[str, bool]] | None = None  # the recipe being read; None outside the test target's
-    in_rule = in_define = every = False
-    conditionals = 0
-    for line in text.replace("\\\n", " ").split("\n"):
-        if in_define:
-            in_define = line.split()[:1] != ["endef"]
-            continue
-        if line.startswith("\t") and in_rule:
-            if current is not None:
-                if not current:  # make runs the last recipe given for a target, and every one of a `target::`
-                    current = recipe = recipe if every else current
-                current.append((line.strip(), not conditionals))
-            continue
-        line = line.partition("#")[0].strip()
-        words = line.split(None, 2)
-        if not words:
-            continue
-        if words[0] in ("ifeq", "ifneq", "ifdef", "ifndef"):
-            conditionals += 1
-            continue
-        if words[0] in ("else", "endif"):
-            conditionals -= words[0] == "endif"
-            continue
-        in_rule, current = False, None
-        if "define" in words[:2] and "=" not in words[0]:
-            in_define = True
-            values.update(dict.fromkeys(words[1:]))
-            continue
-        if var := _MAKE_VAR_RE.fullmatch(line):
-            name, op, value = var.groups()
-            if op == "?=" and name in values:
-                continue
-            values[name] = None if conditionals or op in ("+=", "!=") else value.strip()
-            continue
-        head, colon, rest = line.partition(":")
-        if colon:
-            in_rule = True
-            if target in head.split():
-                if var := _MAKE_VAR_RE.fullmatch(rest.lstrip(": \t")):
-                    values[var.group(1)] = None
-                else:
-                    current, every = [], rest.startswith(":")
-                    needs += rest.lstrip(":").partition(";")[0].split()
-    return recipe, values, needs
-
-
-def _pytest_worker_counts(line: str) -> list[str]:
-    """The worker count each pytest command on a shell *line* is given, "" for one given none. "" too for one run
-    after a ``cd``, on some other suite, and for a make of its own, whose tests this line doesn't show."""
-    out: list[str] = []
-    moved = False
-    for command in re.split(r"[;&|]+", re.split(r"(?:^|\s)#", line, maxsplit=1)[0]):
-        toks = command.split()
-        first = toks[0].lstrip("(") if toks else ""
-        moved = moved or first == "cd"
-        if first in ("$(MAKE)", "${MAKE}", "make"):
-            out.append("")
-            continue
-        at = next((i for i, t in enumerate(toks) if t in ("pytest", "py.test") or t.endswith("/pytest")), None)
-        if at is None or toks[0] in ("echo", "printf") or "install" in toks[:at]:
-            continue
-        count = ""
-        args = toks[at + 1:]
-        for tok, after in zip(args, [*args[1:], ""], strict=False):
-            if tok in ("-n", "--numprocesses"):
-                count = after
-            elif tok.startswith("--numprocesses="):
-                count = tok.partition("=")[2]
-            elif tok.startswith("-n"):
-                count = tok[2:].removeprefix("=")
-        out.append("" if moved else count)
-    return out
-
-
-def _make_test_splits(root: Path) -> bool:
-    """Whether ``make test`` in *root* splits its suite: every pytest run by its recipe, or by a target it needs, is
-    given ``-n`` or ``--numprocesses`` with a count of 1 or more, literal or a variable's default in the file.
-
-    The Makefile is the scanned repo's, so it is read as text and make never runs: ``$(shell ...)`` would. Whatever
-    the text doesn't settle is no split. A recipe that runs part of its tests in one process says that those can't
-    share a machine, and we run them all together, so it doesn't count either."""
-    text = _makefile_text(root)
-    counts: list[str] = []
-    todo, seen = ["test"], set[str]()
-    while todo:
-        if (target := todo.pop()) in seen:
-            continue
-        seen.add(target)
-        if len(seen) > _MAKE_TARGETS_MAX:
-            return False
-        recipe, values, needs = _make_recipe(text, target)
-        todo += needs
-
-        def value(ref: re.Match[str], values: dict[str, str | None] = values) -> str:
-            known = values.get(ref.group(1) or ref.group(2))
-            return known if known is not None and len(known) <= _MAKE_VALUE_MAX else ref.group(0)
-
-        for line, always in recipe:
-            if len(line) > _MAKE_LINE_MAX:
-                return False
-            found = _pytest_worker_counts(_MAKE_REF_RE.sub(value, line.lstrip("@-+ \t")))
-            counts += found if always else [""] * len(found)
-    return bool(counts) and all(_WORKER_COUNT_RE.fullmatch(c) for c in counts)
-
-
-def _repo_splits_its_suite(root: Path) -> bool:
-    texts = _install_lines(root)
-    return (any(_CI_PARALLEL_RE.search(text) for text in texts)
-            or any(_passes_test_workers(job) for text in texts for job in _workflow_jobs(text))
-            or _make_test_splits(root))
+# The repo validate_patch_tree is testing, by its name in our config: whether its suite may be split goes by that.
+VALIDATED_REPO: ContextVar[str] = ContextVar("validated_repo", default="")
 
 
 def parallel_args(root: Path, python: Path) -> list[str]:
     """The pytest options that split *root*'s suite across ``validate.test_workers`` workers, or none.
 
-    Only a repo that splits its suite itself is split, since nothing else says its tests can share a machine (one that
-    leans on another test's leftovers would fail here and pass there): its CI runs pytest with ``-n`` or passes
-    ``test-workers`` to a reusable workflow, or its own ``make test`` does (:func:`_make_test_splits`). And only in a
-    test env that holds pytest-xdist. The count is ours, not the repo's: several validations share this host. A failure
-    of a split run is judged by runs in one process (:func:`_against_base`)."""
-    from auditor import limits
-
-    workers = limits.count("validate.test_workers")
-    if workers < 2 or not _repo_splits_its_suite(root):
+    Only a repo named in ``validate.split_repos`` is split, which says what a split costs in verdicts. Its own CI must
+    run pytest with ``-n`` too, since nothing else says its tests can share a machine (one that leans on another test's
+    leftovers would fail here and pass there), and its test env must hold pytest-xdist. The count is ours, not CI's
+    ``auto``: several validations share this host. A failure of a split run is judged by runs in one process
+    (:func:`_against_base`)."""
+    workers = validate_result_cache.split_workers(VALIDATED_REPO.get())
+    if not workers or not any(_CI_PARALLEL_RE.search(text) for text in _install_lines(root)):
         return []
     if not any((python.parent.parent / "lib").glob("python*/site-packages/xdist/__init__.py")):
         return []
@@ -1789,7 +1620,7 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     (:mod:`auditor.netns`); ``skipped_reason`` says why. Never a pass or a failure.
     *only* limits the run to those test ids (a rerun of suspected flakes), and such a run is never split across
     workers; *serial* keeps a whole run in one process too. A split run whose workers collected different tests ran
-    none of them, so the suite is run again in one process."""
+    none of them, so the suite is run again in one process, unless a module is missing too: that is an ``env_gap``."""
     import os
 
     from auditor import netns
@@ -1823,7 +1654,8 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
 
     try:
         proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
-        if split and _WORKERS_DISAGREE_RE.search(proc.stdout):  # both within the one run's limit
+        if (split and _WORKERS_DISAGREE_RE.search(proc.stdout)  # both within the one run's limit
+                and not _ENV_GAP_RE.search(proc.stdout + proc.stderr)):
             proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
@@ -2159,8 +1991,12 @@ def validate_patch_tree(
                 return lint
             duration += lint.duration_ms
         py_skips: list[str] = []
-        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
-                                       lint_only=lint_only, base_runs=base_runs, changed=changed)
+        named = VALIDATED_REPO.set(repo.name)
+        try:
+            py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
+                                           lint_only=lint_only, base_runs=base_runs, changed=changed)
+        finally:
+            VALIDATED_REPO.reset(named)
         ran += py_ran
         if py_skips:
             skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
@@ -2497,10 +2333,14 @@ def _against_base(
     base_only = [t for t in only if (base_root / t).is_file()] if only else None
     if only and not base_only:  # every test file is new in the patch: nothing to compare with
         return res
+    base_split = [] if only else parallel_args(base_root, python)
+    split = bool(base_split) or not only and bool(parallel_args(root, python))
     until = time.monotonic() + 2 * timeout_s
 
     def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
-        return _run_project_tests(where, python, max(1, min(timeout_s, int(until - time.monotonic()))), **how)
+        # a suite in one process has at most the two runs, each with its whole limit
+        limit = max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
+        return _run_project_tests(where, python, limit, **how)
 
     def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
@@ -2510,8 +2350,6 @@ def _against_base(
             kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
         return {"failed": sorted(failed - errored), "errored": sorted(errored)}
 
-    base_split = [] if only else parallel_args(base_root, python)
-    split = bool(base_split) or not only and bool(parallel_args(root, python))
     cut_short = False  # the base tree's failures could not be run again in one process in the time there is
 
     def timed_out(ran: ValidationResult) -> bool:

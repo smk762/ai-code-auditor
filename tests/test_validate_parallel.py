@@ -1,5 +1,5 @@
-"""validate_patch splits a suite across pytest-xdist workers only where the repo splits it itself, in CI or in `make
-test` (validator.parallel_args), and a failure that comes from the split alone decides nothing."""
+"""validate_patch splits a suite across pytest-xdist workers only for a repo named in ``validate.split_repos`` whose own
+CI splits it too (validator.parallel_args), and a failure that comes from the split alone decides nothing."""
 from __future__ import annotations
 
 import sys
@@ -15,7 +15,7 @@ from auditor.contracts import ValidationResult
 
 @pytest.fixture
 def project(tmp_path: Path):
-    """A repo whose CI runs *run*, and a test env with pytest-xdist."""
+    """The repo ``demo`` under validation, whose CI runs *run*, and a test env with pytest-xdist."""
     def make(run: str, xdist: bool = True) -> tuple[Path, Path]:
         root = tmp_path / "repo"
         (root / ".github" / "workflows").mkdir(parents=True)
@@ -27,42 +27,49 @@ def project(tmp_path: Path):
             (site / "xdist").mkdir()
             (site / "xdist" / "__init__.py").touch()
         return root, tmp_path / "venv" / "bin" / "python"
-    return make
+    named = validator.VALIDATED_REPO.set("demo")
+    yield make
+    validator.VALIDATED_REPO.reset(named)
+
+
+LISTED = {"validate.test_workers": 6, "validate.split_repos": ["demo"]}
 
 
 @pytest.mark.parametrize("run", ["pytest -q -n auto", "python -m pytest -n4 tests", "pytest --numprocesses=logical"])
 def test_a_suite_ci_splits_is_split_across_our_own_worker_count(project, set_limits, run: str) -> None:
-    set_limits({"validate.test_workers": 6})
+    set_limits(LISTED)
     assert validator.parallel_args(*project(run)) == ["-n", "6"]
 
 
 @pytest.mark.parametrize("run", ["pytest -q", "pytest --no-header -q", "pytest -n 0", "pytest -q  # not -n auto yet",
                                  "echo -n auto"])
 def test_a_suite_ci_runs_in_one_process_stays_in_one(project, set_limits, run: str) -> None:
-    set_limits({"validate.test_workers": 6})
+    set_limits(LISTED)
     assert validator.parallel_args(*project(run)) == []
 
 
 def test_no_split_without_xdist_in_the_env_or_with_one_worker(project, set_limits) -> None:
     root, python = project("pytest -n auto", xdist=False)
-    set_limits({"validate.test_workers": 6})
+    set_limits(LISTED)
     assert validator.parallel_args(root, python) == []
     (python.parent.parent / "lib" / "python3.12" / "site-packages" / "xdist").mkdir()
     (python.parent.parent / "lib" / "python3.12" / "site-packages" / "xdist" / "__init__.py").touch()
     assert validator.parallel_args(root, python) == ["-n", "6"]
-    set_limits({"validate.test_workers": 1})
+    set_limits({**LISTED, "validate.test_workers": 1})
     assert validator.parallel_args(root, python) == []
 
 
-def _judge(tmp_path: Path, monkeypatch, args: list[str], patched: dict[str, str], base: dict[str, str],
+def _judge(tmp_path: Path, monkeypatch, args: list[str] | None, patched: dict[str, str], base: dict[str, str],
            timeout_s: int = 120, addopts: str = "", kept=None):
-    """validate_patch_tree of the test files *patched* over *base*, its suites run with *args*; the result and each
-    pytest run as (tree, what it was limited to, split or not)."""
+    """validate_patch_tree of the test files *patched* over *base*, its suites run with *args* (None: as the limits
+    say, in a repo whose CI splits); the result and each pytest run as (tree, what it was limited to, split or not)."""
     for name, files in (("patched", patched), ("base", base)):
         tree = tmp_path / name
         (tree / "tests").mkdir(parents=True, exist_ok=True)
         (tree / "pyproject.toml").write_text("[project]\nname='demo'\nversion='0'\n[tool.pytest.ini_options]\n"
                                              f"addopts = '{addopts}'\n", encoding="utf-8")
+        (tree / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (tree / ".github" / "workflows" / "t.yml").write_text("run: pytest -n auto\n", encoding="utf-8")
         for f, text in files.items():
             (tree / "tests" / f).write_text(text, encoding="utf-8")
     seen: list[tuple[str, list[str], bool]] = []
@@ -75,7 +82,8 @@ def _judge(tmp_path: Path, monkeypatch, args: list[str], patched: dict[str, str]
         return real(cmd, **kw)
     monkeypatch.setattr(validator, "proc_run", spy)
     monkeypatch.setattr(validator, "ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
-    monkeypatch.setattr(validator, "parallel_args", lambda root, python: args)
+    if args is not None:
+        monkeypatch.setattr(validator, "parallel_args", lambda root, python: args)
     res = validator.validate_patch_tree(RepoConfig(name="demo", path=str(tmp_path / "patched")), tmp_path / "patched",
                                         [f"tests/{f}" for f in patched], timeout_s=timeout_s, cache_dir=tmp_path / "cache",
                                         base_tree=lambda: tmp_path / "base", base_runs=kept)
@@ -87,6 +95,25 @@ def _validate(tmp_path: Path, monkeypatch, args: list[str]):
     """A patch that breaks one test and skips another."""
     test = "import pytest\n\ndef test_ok(): pass\n\ndef test_bad(): assert {ok}\n\n@pytest.mark.skip(reason='later')\ndef test_s(): pass\n"
     return _judge(tmp_path, monkeypatch, args, {"test_s.py": test.format(ok=0)}, {"test_s.py": test.format(ok=1)})
+
+
+def test_only_a_listed_repo_is_split(tmp_path: Path, monkeypatch, set_limits) -> None:
+    """The name is the validated repo's own (validate_patch_tree). An unlisted one runs in one process, its reruns take
+    the failed tests alone, and each run has its whole limit."""
+    ok = {"test_a.py": "def test_x(): assert 1\n"}
+    fails = {"test_a.py": "def test_x(): assert 0\n"}
+    set_limits(LISTED)
+    _, seen = _judge(tmp_path / "listed", monkeypatch, None, fails, ok)
+    assert seen[:2] == [("patched", [], True), ("base", [], True)]
+    limits: list[float] = []
+    real = validator.proc_run
+    monkeypatch.setattr(validator, "proc_run", lambda cmd, **kw: (limits.append(kw["timeout"]), real(cmd, **kw))[1])
+    for n, names in enumerate((["another"], [])):
+        set_limits({**LISTED, "validate.split_repos": names})
+        res, seen = _judge(tmp_path / str(n), monkeypatch, None, fails, ok)
+        assert not res.passed and seen == [("patched", [], False), ("base", [], False),
+                                           ("patched", ["tests/test_a.py::test_x"], False)]
+    assert set(limits) == {120}
 
 
 def test_a_rerun_of_suspects_stays_serial(tmp_path: Path, monkeypatch) -> None:
@@ -101,178 +128,6 @@ def test_a_split_runs_failures_and_counts_read_like_a_serial_runs(tmp_path: Path
     assert serial.tests == split.tests and serial.tests["passed"] == 1 and serial.tests["failed"] == 1
     for res in (serial, split):
         assert not res.passed and "new failures from this patch: tests/test_s.py::test_bad" in res.raw_output
-
-
-# ── `make test` ─────────────────────────────────────────────────────────────────────────────────────────────
-
-# The suite repos' own (argus-mask's Makefile).
-MAKEFILE = """UV ?= uv
-
-.PHONY: help install lint test ci build clean
-
-help:  ## Show this help
-\t@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "%s\\n", $$1}'
-
-lint:  ## Ruff
-\t$(UV) run --no-sync ruff check .
-
-# pytest processes; TEST_WORKERS=0 runs one, for a debugger
-TEST_WORKERS ?= 4
-test:  ## Run the test suite
-\t$(UV) run --no-sync pytest --tb=short -q -n $(TEST_WORKERS)
-
-ci: lint test  ## What CI runs
-
-clean:  ## Remove build output
-\trm -rf dist build .venv *.egg-info .pytest_cache .ruff_cache src/argus_mask/_version.py
-"""
-COMMAND = "$(UV) run --no-sync pytest --tb=short -q -n $(TEST_WORKERS)"
-CI = "make test"
-
-
-@pytest.mark.parametrize("old,new", [
-    ("", ""),                                             # as the suite repos have it
-    ("UV ?= uv", "UV := uv"),
-    ("-n $(TEST_WORKERS)", "-n ${TEST_WORKERS}"),
-    ("-n $(TEST_WORKERS)", "-n 4"),
-    ("-n $(TEST_WORKERS)", "-nauto"),
-    ("-n $(TEST_WORKERS)", "--numprocesses=$(TEST_WORKERS)"),
-    ("-n $(TEST_WORKERS)", "--numprocesses logical"),
-    ("-n $(TEST_WORKERS)", "\\\n\t\t-n $(TEST_WORKERS)"),   # a continued line
-    ("?= 4", "?= 1"),
-    ("?= 4", "= auto  # one a core"),
-    ("?= 4", ":= logical"),
-    ("$(UV) run --no-sync pytest", "@python -m pytest"),
-    (COMMAND, COMMAND + "\n\t@echo pytest passed"),
-    ("test:  ## Run", "test: lint  ## Run"),               # a target it needs that runs no tests
-])
-def test_a_makefile_whose_test_target_splits_is_split(project, set_limits, old: str, new: str) -> None:
-    set_limits({"validate.test_workers": 6})
-    root, python = project(CI)
-    assert validator.parallel_args(root, python) == []
-    assert old in MAKEFILE
-    (root / "Makefile").write_text(MAKEFILE.replace(old, new) if old else MAKEFILE, encoding="utf-8")
-    assert validator.parallel_args(root, python) == ["-n", "6"]  # our count, not the repo's
-
-
-@pytest.mark.parametrize("old,new", [
-    ("?= 4", "?= 0"),
-    ("-n $(TEST_WORKERS)", "-n 0"),
-    ("-n $(TEST_WORKERS)", ""),
-    ("-n $(TEST_WORKERS)", " # -n $(TEST_WORKERS)"),
-    ("\t" + COMMAND, "\t# " + COMMAND + "\n\t$(UV) run pytest"),
-    ("TEST_WORKERS ?= 4", "# TEST_WORKERS ?= 4"),
-    ("TEST_WORKERS ?= 4", ""),                             # set nowhere in the file
-    ("TEST_WORKERS ?= 4", "TEST_WORKERS ?= $(shell nproc)"),
-    ("TEST_WORKERS ?= 4", "TEST_WORKERS != nproc"),
-    ("TEST_WORKERS ?= 4", "TEST_WORKERS ?= $(CORES)"),
-    ("TEST_WORKERS ?= 4", "ifdef CI\nTEST_WORKERS = 4\nendif"),
-    ("TEST_WORKERS ?= 4", "TEST_WORKERS ?= 0\nTEST_WORKERS ?= 4"),    # the first default holds
-    ("TEST_WORKERS ?= 4", "TEST_WORKERS ?= 4\ntest: TEST_WORKERS = 0"),
-    ("TEST_WORKERS ?= 4", "define TEST_WORKERS\n4\nendef"),
-    ("test:  ## Run", "test-fast:  ## Run"),                # another target's recipe
-    ("clean:  ##", "test:\n\tpytest -q\n\nclean:  ##"),     # make runs the last recipe
-    (COMMAND, COMMAND + "\n\tpytest -q -m serial"),        # some of its tests can't share the machine
-    ("\t" + COMMAND, "ifdef CI\n\t" + COMMAND + "\nelse\n\tpytest -q\nendif"),
-    (COMMAND, "@echo " + COMMAND),
-    (COMMAND, "$(MAKE) unit"),
-    (COMMAND, COMMAND + "\n\t$(MAKE) test-serial"),          # what that make runs isn't in this recipe
-    (COMMAND, "cd web && " + COMMAND),                       # another suite's
-    (COMMAND, "(cd web; " + COMMAND + ")"),
-    ("test:  ## Run", "unit:\n\tpytest -q -m serial\n\ntest: unit  ## Run"),       # a target it needs runs first
-    ("test:  ## Run", "test::\n\tpytest -q -m serial\n\ntest::  ## Run"),        # make runs every `test::`
-    ("test:  ## Run", "test: " + " ".join(f"t{n}" for n in range(20)) + "  ## Run"),  # more than we follow
-])
-def test_a_makefile_that_does_not_settle_it_is_no_split(project, set_limits, old: str, new: str) -> None:
-    set_limits({"validate.test_workers": 6})
-    root, python = project(CI)
-    assert old in MAKEFILE
-    (root / "Makefile").write_text(MAKEFILE.replace(old, new), encoding="utf-8")
-    assert validator.parallel_args(root, python) == []
-
-
-def test_a_makefile_is_read_bounded_as_a_plain_file_and_never_run(project, set_limits, monkeypatch) -> None:
-    import os
-    import time
-
-    set_limits({"validate.test_workers": 6})
-    root, python = project(CI)
-    ran = root / "ran"
-    monkeypatch.setattr(validator, "proc_run", lambda *a, **k: pytest.fail("a command ran"))
-    make = root / "Makefile"
-    make.write_text(f"X := $(shell touch {ran})\n" + MAKEFILE, encoding="utf-8")
-    assert validator.parallel_args(root, python) == ["-n", "6"] and not ran.exists()
-
-    make.write_text(MAKEFILE + "#" * validator.MAKEFILE_MAX_BYTES, encoding="utf-8")
-    assert validator.parallel_args(root, python) == []
-
-    make.rename(root / "elsewhere")
-    (root / "elsewhere").write_text(MAKEFILE, encoding="utf-8")
-    make.symlink_to(root / "elsewhere")
-    assert validator.parallel_args(root, python) == []
-    make.unlink()
-    os.mkfifo(make)  # opened without O_NONBLOCK, this waits for a writer for ever
-    assert validator.parallel_args(root, python) == []
-    make.unlink()
-    make.mkdir()
-    fds = len(os.listdir("/proc/self/fd"))
-    assert validator.parallel_args(root, python) == []
-    assert len(os.listdir("/proc/self/fd")) == fds
-    make.rmdir()
-
-    fill = validator.MAKEFILE_MAX_BYTES - 200
-    for text in ("export " * (fill // 7), "a" * fill, "test:\n\t" + "pytest -n " * (fill // 10),
-                 f"A = {'x' * 100}\ntest:\n" + ("\t" + "$(A)" * 900 + "\n") * (fill // 3602), "test:" * (fill // 5),
-                 "test:\n\t" + "$(" * (fill // 2), "a " * (fill // 2) + ":"):
-        make.write_text(text, encoding="utf-8")
-        t0 = time.monotonic()
-        assert validator.parallel_args(root, python) == []
-        assert time.monotonic() - t0 < 2, text[:40]
-
-
-# ── `test-workers` passed to a reusable workflow ────────────────────────────────────────────────────────────
-
-CALLER = """name: CI
-on: [push]
-jobs:
-  python:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1.5.0
-    with:
-      test-extras: dev
-      test-workers: 4
-"""
-
-
-def _workflow(root: Path, text: str) -> None:
-    (root / ".github" / "workflows" / "tests.yml").write_text(text, encoding="utf-8")
-
-
-@pytest.mark.parametrize("old,new", [("", ""), ("workers: 4", "workers: '4'  # a runner has 4 cores"),
-                                     ("@v1.5.0", "@v1.5.0  # pinned"), ("smk762/argus-ci/", "./"),
-                                     ("test-workers: 4\n", "test-workers: 1\n    secrets: inherit\n")])
-def test_test_workers_passed_to_a_reusable_workflow_is_a_split(project, set_limits, old: str, new: str) -> None:
-    set_limits({"validate.test_workers": 6})
-    root, python = project(CI)
-    _workflow(root, CALLER.replace(old, new) if old else CALLER)
-    assert validator.parallel_args(root, python) == ["-n", "6"]
-
-
-@pytest.mark.parametrize("text", [
-    CALLER.replace("workers: 4", "workers: 0"),
-    CALLER.replace("test-workers", "# test-workers"),
-    CALLER.replace("workers: 4", "workers: ${{ vars.WORKERS }}"),
-    CALLER.replace("    with:", "    env:"),
-    # the reusable workflow itself: it declares the input, and its own default is off
-    "on:\n  workflow_call:\n    inputs:\n      test-workers:\n        type: number\n        default: 0\n"
-    "jobs:\n  t:\n    steps:\n      - run: uv run pytest \"$@\"\n",
-    # a step's input to an action, not a job's to a workflow
-    "jobs:\n  t:\n    steps:\n      - uses: actions/some-action@v1\n        with:\n          test-workers: 4\n",
-])
-def test_test_workers_of_zero_or_passed_to_no_workflow_is_no_split(project, set_limits, text: str) -> None:
-    set_limits({"validate.test_workers": 6})
-    root, python = project(CI)
-    _workflow(root, text)
-    assert validator.parallel_args(root, python) == []
 
 
 # ── a failure that comes from the split alone ───────────────────────────────────────────────────────────────
@@ -467,6 +322,16 @@ def test_workers_that_collect_different_tests_fall_back_to_one_process(tmp_path:
     assert not res.passed and f"new failures from this patch: {A}::test_w[main]" in res.raw_output
     res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": test.format(1)}, {"test_a.py": test.format(1)})
     assert res.passed and res.tests["passed"] == 1 and seen == [("patched", [], True), ("patched", [], False)]
+
+
+def test_workers_that_disagree_where_a_module_is_missing_are_an_env_gap(tmp_path: Path, monkeypatch) -> None:
+    """In one process that file stops the run, and the project gets lint only. Run on past it, the patch passed."""
+    files = {"test_a.py": "import a_module_the_env_lacks\n",
+             "test_b.py": "import os, pytest\n\n@pytest.mark.parametrize('w', [os.environ.get('PYTEST_XDIST_WORKER')])\n"
+                          "def test_w(w): pass\n"}
+    for name, args in (("split", ["-n", "2"]), ("one", [])):
+        res, seen = _judge(tmp_path / name, monkeypatch, args, files, files)
+        assert res.tool == "lint_only" and len(seen) == 1, res.raw_output
 
 
 def test_a_run_in_one_process_is_one_where_the_repos_own_pytest_options_split(tmp_path: Path, monkeypatch) -> None:

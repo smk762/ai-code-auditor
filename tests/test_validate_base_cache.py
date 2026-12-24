@@ -91,6 +91,7 @@ def test_any_change_in_commit_project_selection_env_isolation_or_validator_is_an
     runs = _runs(tmp_path)
     key = runs.key(project=".", only=None, python=Path("py"), plan=PLAN)
     assert key and key == _runs(tmp_path).key(project=".", only=None, python=Path("py"), plan=PLAN)
+    assert key == runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=[])  # as before splits had a key
     others = {
         "commit": _runs(tmp_path, "b" * 40).key(project=".", only=None, python=Path("py"), plan=PLAN),
         "repo": BaseRuns(tmp_path, "other", SHA).key(project=".", only=None, python=Path("py"), plan=PLAN),
