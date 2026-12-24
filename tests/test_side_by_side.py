@@ -459,6 +459,7 @@ def command(monkeypatch, set_limits, tmp_path):
 
 def test_only_assign_and_the_night_run_sessions_at_once(command) -> None:
     def shape(kw: dict[str, Any]) -> tuple[Any, ...]:
+        assert (kw["stopping"] is not None) == (kw["parallel"] > 1)  # Ctrl-C can't reach a session in a thread
         return kw["assign"], kw["model"], kw["parallel"], kw["per_provider"], kw["limit"], bool(kw.get("by_lane"))
 
     assert shape(command("--assign", f"{LUNA}=p1", "--assign", f"{KIMI}=p2", *(

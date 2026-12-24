@@ -163,7 +163,8 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
     assert sorted(kw["ids"]) == sorted(p for ids in doc["arms"].values() for p in ids if p != worked)
     assert kw["ids"][:2] == [doc["arms"][HAIKU][1], doc["arms"][SONNET][0]]
     assert kw["budget_usd"] == 10.0  # capped by Anthropic's night budget
-    assert not kw.get("locked") and kw["by_lane"] and set(kw["provider_budgets"]) == {"anthropic"}
+    assert not kw.get("locked") and kw["by_lane"]
+    assert kw["provider_budgets"]["xai"] == 5  # no lane tonight, but the CI passes still fix its PRs
     assert kw["per_severity"] == {"anthropic": 20, "xai": 20, "gemini": 20, "openai": 20, "openrouter": 20}
     assert got["arms"][HAIKU]["attempted"] == 1 and got["spent"] == {"anthropic": 1.25}
     # the nightly loop now has that much less tonight; a run from yesterday doesn't count

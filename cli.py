@@ -1752,8 +1752,9 @@ def _run_pack_loop(args, out: str) -> None:
 
         night_start.mark_worked(out)  # past its checks: tonight's start holds the night (auditor/night_start.py)
     # the nightly loop has sessions running beside it: an interrupt lets them finish and ends the run as a success, so
-    # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
-    with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
+    # the unit isn't reported as failed. --assign's run in threads too, where Ctrl-C can't reach them. One at a time by
+    # hand, Ctrl-C reaches the session too, and stops both as before
+    with stop_on_interrupt() if (args.nightly or assign) and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                             hand_over_room=hand_over_room, below_high_usd=below_high,
                             below_high_session_usd=_limits.number("spend.pack_loop_below_high_session_usd"),

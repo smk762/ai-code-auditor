@@ -423,7 +423,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     try:
         rep = (runner or loop.run)(
             out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
-            provider_budgets={v["provider"]: budgets.get(v["provider"]) for v in by_lane.values()},
+            provider_budgets=budgets,  # every provider's: the CI passes also fix PRs of models with no lane tonight
             budget_usd=float(budgets["anthropic"] or 0.0), per_pack_usd=limits.number("spend.pack_loop_session_usd"),
             deadline=deadline, ids=_in_turns([v["ids"] for v in by_lane.values()]), report=rep, by_lane=True,
             parallel=at_once, per_provider=at_once, ci=ci or loop.ci_pass, **loop_kw)
