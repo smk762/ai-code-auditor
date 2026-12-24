@@ -2324,8 +2324,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
                           and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or "")))):
-                        said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:")
-                        outside = (f"{', '.join(on_dev)} fails on dev too"[:300]
+                        said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
+                        outside = (f"{', '.join(on_dev)[:250]} fails on dev too"  # no turns: the loop wrote the line
                                    + (f". The session's own words: {said}" if said else ""))[:800]
                     if outside or r.result_line.startswith("RESULT: blocked_by_dev"):
                         if parked_it := dev_blocked.park(url, Path(str(p.get("checkout"))), outside, label=_gh_labels):

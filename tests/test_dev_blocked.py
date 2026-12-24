@@ -274,7 +274,7 @@ def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monk
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
 
     def fixer(r, p, v, **_kw):
-        r.action, r.result_line = "fix", "RESULT: cant_fix the test is flaky"
+        r.action, r.turns, r.result_line = "fix", 3, "RESULT: cant_fix the test is flaky"
         return r
 
     pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: RED,

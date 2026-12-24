@@ -59,6 +59,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -198,6 +199,9 @@ WRITE_TOOLS = [
         ["path", "content"]),
     _fn("replace_in_file", "Replace one exact piece of text in a file. old must occur exactly once.",
         {"path": _PATH, "old": {"type": "string"}, "new": {"type": "string"}}, ["path", "old", "new"]),
+    _fn("restore_file", "Put a file back exactly as it was before your edits. Use it, never your memory, to bring back "
+        "text you removed.", {"path": _PATH, "side": {"type": "string", "enum": ["ours", "theirs"], "description":
+        "only while resolving a merge: the PR's version (ours, the default) or dev's (theirs)"}}, ["path"]),
 ]
 DIFF_TOOL = _fn("read_diff", "Read what the PR changes in one file, from a line of that diff on.",
                 {"path": _PATH, "start": {"type": "integer", "description": "first line of the diff to show, from 1"}},
@@ -374,6 +378,25 @@ class Worktree(RepoReader):
         if n != 1:
             raise ToolError(f"old occurs {n} times in {rel}: it must occur exactly once (give more of the text)")
         return self._write(rel, target, text.replace(old, new))
+
+    def restore_file(self, path: str, side: Any = None) -> str:
+        """*path* as the branch has it, or in a started merge as *side* has it, byte for byte. A credential in it was
+        never shown to the model, and isn't now: the bytes go from git to the file."""
+        if side not in (None, "", "ours", "theirs"):
+            raise ToolError("side must be ours or theirs")
+        rel, target = self._target(path)
+        ref = "MERGE_HEAD" if side == "theirs" else "HEAD"
+        try:
+            data = lost_tests.Tree(self.root, ref, _commit_env()).read(rel)
+        except subprocess.CalledProcessError as exc:
+            raise ToolError("no merge is under way, so there is no other side" if side == "theirs" else
+                            "git couldn't read the branch's commit") from exc
+        if data is None:
+            raise ToolError(f"{rel} was not there before, so there is nothing to restore")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        self.refresh()
+        return f"restored {rel} ({len(data)} bytes)"
 
     def _was_clean(self, rel: str, clean: Sequence[str], base: str) -> bool:
         """Was *rel* clean by *clean* (ruff args) at *base*? For a file added since: its directory's other Python
@@ -681,6 +704,11 @@ def _text(args: dict[str, Any], name: str) -> str:
     return value
 
 
+def _shown(text: str, limit: int = 200) -> str:
+    """A name from the repo on one line, with bytes that are no text replaced (a request couldn't carry them)."""
+    return _one_line(text.encode("utf-8", "replace").decode(), limit)
+
+
 def _tidied_note(paths: Sequence[str]) -> str:
     """Told to the model when the loop rewrote files it will edit again: its view of them is stale."""
     if not paths:
@@ -690,7 +718,7 @@ def _tidied_note(paths: Sequence[str]) -> str:
 
 
 def _file_handlers(wt: Worktree) -> dict[str, Handler]:
-    """The file tools every session gets, the two that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
+    """The file tools every session gets, those that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
     and a review session edit files too."""
     return {
         "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
@@ -698,6 +726,7 @@ def _file_handlers(wt: Worktree) -> dict[str, Handler]:
         "read_file": lambda a: wt.read_once(_text(a, "path"), a.get("start"), a.get("end")),
         "write_file": lambda a: wt.write_file(_text(a, "path"), _text(a, "content")),
         "replace_in_file": lambda a: wt.replace_in_file(_text(a, "path"), _text(a, "old"), _text(a, "new")),
+        "restore_file": lambda a: wt.restore_file(_text(a, "path"), a.get("side")),
     }
 
 
@@ -708,18 +737,22 @@ def _edited(chat: Chat) -> bool:
     return any(r.get("tool") in WRITE_NAMES and not r.get("error") for r in chat.trace)
 
 
-def _keep_tests(wt: Worktree, way_out: str, *, merging: str = "") -> None:
+def _keep_tests(wt: Worktree, way_out: str, *, merging: str = "", note: str = "") -> None:
     """Refuse a session's work while a test it started with is gone (:mod:`auditor.lost_tests`)."""
     try:
-        gone = lost_tests.in_worktree(wt.root, merging=merging)
+        gone = lost_tests.in_worktree(wt.root, merging=merging, env=_commit_env())
     except (subprocess.SubprocessError, OSError) as exc:
         raise ToolError(f"couldn't check that every test is still there ({type(exc).__name__}): try again, or "
                         f"{way_out}") from exc
     if gone:
-        shown = "\n".join(f"{p}: {_one_line(n, 200)}" for p, n in gone[:20])
-        raise ToolError(f"{len(gone)} test(s) that were there are gone. Put them back as they were, under the same "
-                        f"names; if one really has to go or be renamed, {way_out}: a person decides that.\n"
-                        + untrusted.block(shown))
+        # by file, every file named: the names past the first 20 come back with the file they were in
+        files = ", ".join(f"{_shown(p)} ({n})" for p, n in Counter(p for p, _ in gone).items())
+        shown = "\n".join(f"{_shown(p)}: {_shown(n)}" for p, n in gone[:20])
+        more = f"\n(and {len(gone) - 20} more)" if len(gone) > 20 else ""
+        raise ToolError(f"{len(gone)} test(s) that were there are gone. Don't rewrite them from memory: call "
+                        "restore_file on each file below, then make your change again without removing a test. If one "
+                        f"really has to go or be renamed, {way_out}: a person decides that.\n{note}"
+                        + untrusted.block(f"{files[:2000]}\n\n{shown}{more}"))
 
 
 def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
@@ -975,7 +1008,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
-        _keep_tests(wt, "call give_up and say which")
+        _keep_tests(wt, "call give_up and say which", note=_tidied_note(tidied))
         if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1

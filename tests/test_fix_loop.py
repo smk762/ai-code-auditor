@@ -286,7 +286,8 @@ def test_no_secret_reaches_the_model_or_the_trace(tree: Path, tmp_path: Path, ke
     assert not any(secret in kept for secret in (KEY, SHARED, made["token"]))
     assert all(b["url"] == fix_loop.ENDPOINTS["xai"] for b in provider.bodies)
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
-    assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "validate", "give_up"}
+    assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "restore_file", "validate",
+                     "give_up"}
 
 
 def test_a_repo_that_has_not_opted_in_gets_no_session(tree: Path, tmp_path: Path, keys) -> None:
@@ -1167,9 +1168,37 @@ def test_a_ci_fix_that_lost_a_test_is_refused_until_it_is_back(tree: Path, tmp_p
     provider = Provider([_call("write_file", path="tests/test_p.py", content=GUTTED)], done,
                         [_call("write_file", path="tests/test_p.py", content=KEPT)], done)
     res = _ci(tree, tmp_path, provider, "red")
-    assert "tests/test_p.py: test_two" in provider.bodies[2]["body"] and "Put them back" in provider.bodies[2]["body"]
+    assert "tests/test_p.py: test_two" in provider.bodies[2]["body"] and "from memory" in provider.bodies[2]["body"]
     assert res["result"].startswith("RESULT: pushed") and _git(tree, "show", "HEAD:tests/test_p.py") == KEPT
     assert _git(tree, "rev-list", "--count", f"{head}..origin/fix/pack-loop-p1").strip() == "1"
+
+
+def test_a_file_is_restored_from_git_never_from_memory(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    """The refusal alone left the model to retype tests it could no longer read."""
+    _with_tests(tree)
+    done = [_call("done", summary="Formatted.")]
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=GUTTED)], done,
+                        [_call("restore_file", path="tests/test_p.py")],
+                        [_call("replace_in_file", path="tests/test_p.py", old="assert 1", new="assert True")], done)
+    res = _ci(tree, tmp_path, provider, "red")
+    assert "restore_file" in provider.bodies[2]["body"] and "from memory" in provider.bodies[2]["body"]
+    assert res["result"].startswith("RESULT: pushed")
+    assert _git(tree, "show", "HEAD:tests/test_p.py") == TESTS.replace("assert 1", "assert True")
+
+
+def test_restore_file_writes_only_what_git_holds_and_only_where_a_write_may_go(tree: Path) -> None:
+    (tree / "pkg" / "crlf.py").write_bytes(b"a = 1\r\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "x")
+    wt = fix_loop.Worktree(tree, harness_paths=("*config/prompts.yaml",))
+    wt.write_file("pkg/crlf.py", "gone\n")
+    wt.restore_file("pkg/crlf.py")
+    assert (tree / "pkg" / "crlf.py").read_bytes() == b"a = 1\r\n" and wt.changed() == []
+    for path, side, why in (("pkg/new.py", None, "nothing to restore"), ("pkg/m.py", "theirs", "no merge"),
+                            ("pkg/m.py", "HEAD~1", "ours or theirs"), ("config/prompts.yaml", None, "needs a person"),
+                            ("../x", None, "refus")):
+        with pytest.raises(ToolError, match=why):
+            wt.restore_file(path, side)
 
 
 def test_a_session_that_never_puts_the_test_back_pushes_nothing(tree: Path, tmp_path: Path, keys,
@@ -1218,9 +1247,12 @@ def test_a_resolved_conflict_that_lost_devs_test_is_refused(tree: Path, tmp_path
     _git(tree, "checkout", "-q", "fix/pack-loop-p1")
     done = [_call("done", summary="Kept both.")]
     provider = Provider([_call("write_file", path="tests/test_p.py", content=TESTS + ours)], done,
+                        [_call("restore_file", path="tests/test_p.py", side="theirs")],
+                        [_call("read_file", path="tests/test_p.py")],
                         [_call("write_file", path="tests/test_p.py", content=TESTS + ours + theirs)], done)
     res = _ci(tree, tmp_path, provider, "conflict")
     assert "tests/test_p.py: test_theirs" in provider.bodies[2]["body"]
+    assert "assert 4" not in provider.bodies[2]["body"] and "assert 4" in provider.bodies[4]["body"]
     assert res["result"].startswith("RESULT: pushed") and path.read_text() == TESTS + ours + theirs
 
 
