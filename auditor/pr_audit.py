@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 from argus_cortex.timestamps import utc_now_iso
@@ -138,7 +139,10 @@ def facts(repo: str, pr: int) -> Facts:
     hub = GitHubHub()
 
     def get(p: str) -> Any:
-        return hub._call("GET", p)
+        try:
+            return hub._call("GET", p)
+        except HTTPError as exc:  # diff_size falls back to its per-file estimate on a refused compare
+            raise LookupError(f"GitHub HTTP {exc.code}") from exc
 
     head = str(((get(f"/repos/{slug}/pulls/{pr}") or {}).get("head") or {}).get("sha") or "")
     if not opened_prs._SHA.match(head):
@@ -187,7 +191,10 @@ def audit(output_dir: str | Path, repo: str, pr: int, *, parent_head: str = "", 
     # A change with no unit to review (docs, config a scanner reads) is not blind: the size rule already chose the PR.
     if result.units_analyzed and (blind := blind_reason(result, mirror)):
         raise RuntimeError(blind)
-    return {"head": head, "units": len(result.units_analyzed), "findings": _kept(result, diff_text, mirror)}
+    # "<tool>: <why>": the why is the tool's own words, so only the name is kept
+    failed = sorted({f.split(":", 1)[0].strip() for f in result.static_failures})
+    return {"head": head, "units": len(result.units_analyzed), "findings": _kept(result, diff_text, mirror),
+            "scanners_failed": failed}
 
 
 def _kept(result: Any, diff_text: str, mirror: Path) -> list[dict[str, Any]]:
@@ -353,7 +360,9 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
     left = [f for f in findings if not f["answer"]]
     if not left:
         what = "found nothing at MEDIUM or above on the lines it adds" if not findings else "has all its answers"
-        return f"The pre-merge audit of PR {name} {what}. There is nothing to do."
+        gap = ", ".join((st.done or {}).get("scanners_failed") or [])
+        return (f"The pre-merge audit of PR {name} {what}. There is nothing to do."
+                + (f" It isn't complete: these scanners failed: {gap}." if gap else ""))
     head = str((st.done or {}).get("head") or "")
     out = [
         f"The pre-merge audit of PR {name} at {head[:12]} has {len(left)} finding(s) to answer, on lines the PR adds. "
