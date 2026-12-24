@@ -59,6 +59,7 @@ import fcntl
 import functools
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -525,6 +526,8 @@ def rotate(sha_prefix: str, *, grace_hours: float | None = None, now: datetime |
     if len(sha_prefix) < 8:
         raise ValueError("a sha256 prefix needs at least 8 characters (from `list`)")
     grace = limits.number("tokens.rotate_grace_hours") if grace_hours is None else float(grace_hours)
+    if not math.isfinite(grace):
+        raise ValueError("grace_hours must be a finite number")
     if grace < 0:
         raise ValueError("grace_hours can't be negative")
     now = now or datetime.now(UTC)
