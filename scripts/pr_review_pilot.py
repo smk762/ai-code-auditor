@@ -53,8 +53,13 @@ PROMPT = (
 
 
 def is_feature_pr(body: str | None) -> bool:
-    """A PR no audit pack produced: no ``Pack:`` trailer and no "Audit packs" section."""
-    return not re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE)
+    """A PR no audit pack produced: no ``Pack:`` trailer and no "Audit packs" heading.
+
+    The heading is a Markdown ATX line (``## Audit packs`` or ``### Audit packs``), the
+    form ``auditor.github_schema`` and ``auditor.trailers.summary_markdown`` write into a
+    PR body. A prose mention of the phrase is not a section and does not classify the PR.
+    """
+    return not re.search(r"^Pack:|^#+\s*Audit packs\s*$", body or "", re.MULTILINE)
 
 
 def _git_unquote(path: str) -> str:

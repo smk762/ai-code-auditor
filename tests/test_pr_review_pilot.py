@@ -14,6 +14,10 @@ def test_a_pack_pr_is_not_a_feature_pr():
     assert pilot.is_feature_pr(None)
     assert not pilot.is_feature_pr("Fix\n\nPack: pack-ai-code-auditor-abc\nAgent: claude")
     assert not pilot.is_feature_pr("## Audit packs\n- pack-x")
+    # A prose mention of "Audit packs" is not a section and still counts as a feature PR;
+    # only an ATX heading line classifies the PR as produced by an audit pack.
+    assert pilot.is_feature_pr("Change how Audit packs are selected\n\nCloses #1")
+    assert not pilot.is_feature_pr("### Audit packs\nPack: pack-ai-code-auditor-abc")
 
 
 def test_added_lines_are_numbered_in_the_new_file():
