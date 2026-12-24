@@ -76,10 +76,10 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
     it on a redirect to the same one. ValueError for a URL that isn't http(s): urllib also opens ``file:`` and
     ``ftp:``, and :func:`check` judges plain http only. :class:`CredentialRefused` for one that can't be read."""
     try:
-        scheme = urlsplit(url).scheme
+        urlsplit(url)
     except ValueError:
         raise UnreadableURL("no request is made to a URL whose host can't be read") from None
-    if scheme not in ("http", "https"):
+    if urlsplit(url).scheme not in ("http", "https"):  # written out: argus-ci's urllib-scheme-allowlist reads this form
         raise ValueError("only http(s) URLs are requested")
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     name, value = credential or ("Authorization", f"Bearer {bearer}" if bearer else "")

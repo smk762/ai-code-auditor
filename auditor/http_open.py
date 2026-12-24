@@ -22,21 +22,27 @@ SCHEMES = ("http", "https")
 _PORTS = {"http": 80, "https": 443}
 
 
-def _origin(url: str) -> tuple[str, str, int | None]:
-    parts = urlsplit(url)
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """Scheme, host and port of *url*; None when they can't be read, which is no origin's."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     scheme = parts.scheme.lower()
-    return scheme, (parts.hostname or "").lower().rstrip("."), parts.port or _PORTS.get(scheme)
+    return scheme, (parts.hostname or "").lower().rstrip("."), _PORTS.get(scheme) if port is None else port
 
 
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     """Follows a redirect as urllib does, and gives the new request the first one's ``same_origin_headers`` when
-    it goes to the same scheme, host and port. A URL whose port can't be read is no origin's: ValueError."""
+    it goes to the same scheme, host and port. A URL whose host or port can't be read is no origin's."""
 
     def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
                          newurl: str) -> urllib.request.Request | None:
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         kept = getattr(req, "same_origin_headers", None)
-        if new is not None and kept and _origin(newurl) == _origin(req.full_url):
+        origin = _origin(newurl)
+        if new is not None and kept and origin is not None and origin == _origin(req.full_url):
             for name, value in kept.items():
                 new.add_unredirected_header(name, value)
             setattr(new, "same_origin_headers", kept)

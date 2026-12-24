@@ -251,6 +251,9 @@ def test_a_redirect_carries_the_credential_to_the_same_origin_only() -> None:
     ("https://api.github.com/a", "http://api.github.com/b", False),
     ("https://api.github.com/a", "https://api.github.com:8443/b", False),
     ("https://api.github.com/a", "https://api.github.com.evil.test/b", False),
+    ("https://api.github.com/a", "https://api.github.com:0/b", False),
+    ("https://api.github.com/a", "https://api.github.com:port/b", False),
+    ("https://api.github.com/a", "https://api.github.com:99999/b", False),
     ("https://api.github.com/a", "https://user@evil.test/b", False),
 ))
 def test_the_same_origin_is_the_same_scheme_host_and_port(first: str, then: str, same: bool) -> None:

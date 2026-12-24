@@ -455,8 +455,8 @@ class AgentApi:
 
     def __init__(self, base: str, token: str, session: str, timeout: float = 60):
         self.base, self.token, self.timeout = base.rstrip("/"), token, timeout
-        # the token is added per request (http_credential.request): over https or to this machine only, and never
-        # on a redirect
+        # the token is added per request (http_credential.request): over https or to this machine only, and on a
+        # redirect only to the same origin
         self.headers = {"Content-Type": "application/json", **action_log.origin_headers("pack-loop", session)}
 
     MAX_RESPONSE_BYTES = 16 * 1024 * 1024
