@@ -320,8 +320,6 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
             if isinstance(step, dict) and "bombadil-action" in str(step.get("uses") or ""):
                 step_with = _as_dict(step.get("with"))
                 spec_raw = _literal(step_with.get("specification"))
-                if not workdir:
-                    workdir = _safe_rel(_literal(run_defaults.get("working-directory")))
                 origin = _literal(step_with.get("origin")) or DEFAULT_ORIGIN
                 time_limit = _literal(step_with.get("time-limit"))
                 break
