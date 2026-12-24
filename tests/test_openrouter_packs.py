@@ -16,6 +16,7 @@ from auditor import (
     action_record,
     agent_tokens,
     autonomy,
+    comparisons,
     fix_loop,
     limits,
     merge_trust,
@@ -85,6 +86,31 @@ def test_a_night_deals_openrouter_nothing_and_every_other_pack_as_before(tmp_pat
         assert night.ran and not night.by("openrouter")
         seen.append((night.ran, night.skipped(), [r["providers"] for r in night.room()], rep.stopped))
     assert seen[0] == seen[1] == seen[2]
+
+
+def test_a_broken_comparisons_config_still_lets_the_packs_no_comparison_is_asked_about_run(
+        tmp_path: Path, monkeypatch, keys, set_comparisons) -> None:
+    set_comparisons("comparisons: nonsense\n")
+    night = Night(tmp_path, monkeypatch)
+    with pytest.raises(comparisons.ComparisonsError):  # at the first pack to route, as with no OpenRouter budget
+        night.run([_e("crit", severity="CRITICAL", title=PLAIN), _e("med", severity="MEDIUM", title=PLAIN)],
+                  provider_budgets={"openrouter": 5})
+    assert night.ran == [("crit", OPUS)]
+
+
+@pytest.mark.parametrize(("stop", "named"), [("", True), (", stop: 2026-01-01", False)])
+def test_a_stopped_openrouter_arm_leaves_the_night_as_if_none_named_it(
+        tmp_path: Path, monkeypatch, keys, set_comparisons, stop, named) -> None:
+    set_comparisons(f"""{SPLIT}  - name: router-low
+    tier: LOW
+    arms:
+      - {{agent: "{AGENTS[LUNA]}", model: {LUNA}, share_pct: 1{stop}}}
+""")
+    night = Night(tmp_path, monkeypatch)
+    night.says["gemini"] = NO_CREDIT
+    night.run(_packs(_dealt(NEON, 2)), provider_budgets={"xai": 50, "gemini": 50, "openrouter": 5},
+              per_severity={"anthropic": 20, "xai": 20, "gemini": 20, "openrouter": 20}, hand_over_room=2)
+    assert [("openrouter" in r["providers"]) for r in night.room()] == [named]
 
 
 def test_each_openrouter_model_is_credited_as_itself_from_the_pack_to_its_prs_ci(

@@ -184,9 +184,10 @@ def litellm_key(model: str) -> dict[str, str]:
 
 
 def outside_key_vars() -> frozenset[str]:
-    """The outside providers' key variables, shared and own: a Claude session never needs them, so it never gets
-    them (``pack_loop.session_env``). Anthropic's and the hosted platforms' stay: Claude Code may bill through them."""
-    return frozenset(v for p in PROVIDERS if p.own_key for v in (p.key_env, p.own_env))
+    """The key variables, shared and own, of the outside providers the pack loop runs sessions on (OpenRouter too): a
+    Claude session never needs them, so it never gets them (``pack_loop.session_env``). Anthropic's and the cloud
+    platforms' stay: Claude Code may bill through them."""
+    return frozenset(v for p in PACK_LOOP if p.id != "anthropic" for v in (p.key_env, p.own_env) if v)
 
 
 def key_set(provider: str) -> bool:
