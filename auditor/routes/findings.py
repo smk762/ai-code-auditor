@@ -12,6 +12,7 @@ from auditor.api_models.findings import (
     FindingDetail,
     FindingsList,
     FindingsTrends,
+    WontfixFindings,
 )
 from auditor.routes import UI_TAG, output_dir
 
@@ -52,6 +53,20 @@ def get_findings_trends_json(
     from auditor.ui_findings import findings_trends
 
     out = findings_trends(run_id, output_dir=out_dir)
+    if out is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
+    return JSONResponse(out)
+
+
+@router.get("/audit/findings/wontfix.json", responses=answers(WontfixFindings))
+def get_findings_wontfix_json(
+    run_id: str = Query(default="", description="default: the newest finished run with findings stored"),
+    out_dir: str = Depends(output_dir),
+) -> JSONResponse:
+    """The wontfix findings counted after a run (each repo at its latest audit, as in the trends), and why each is."""
+    from auditor.ui_findings import findings_wontfix
+
+    out = findings_wontfix(run_id, output_dir=out_dir)
     if out is None:
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     return JSONResponse(out)

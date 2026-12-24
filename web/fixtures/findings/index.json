@@ -7,5 +7,6 @@
   "detail-102.json": "/audit/findings/102/detail.json",
   "detail-103.json": "/audit/findings/103/detail.json",
   "detail-2.json": "/audit/findings/2/detail.json",
-  "dropped.json": "/audit/dropped-findings.json"
+  "dropped.json": "/audit/dropped-findings.json",
+  "wontfix.json": "/audit/findings/wontfix.json"
 }

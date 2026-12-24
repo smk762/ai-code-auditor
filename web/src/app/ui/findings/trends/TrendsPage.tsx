@@ -9,12 +9,13 @@ import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
 import { ago, int, plural, SEVERITIES, when } from "@/lib/format";
 import { useKept } from "@/lib/kept";
-import { findingsUrl, runUrl } from "@/lib/links";
+import { findingsUrl, NOT_WONTFIX, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { css, neutral, series as seriesToken, severity as severityToken, type Token, token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { PackBar } from "../parts";
 import { FindingFlow } from "./FindingFlow";
+import { Wontfix } from "./Wontfix";
 import { change, leftToDo, packWork, type Point, series } from "./series";
 
 const FILTERS = { run_id: "", repo: "", by: "" };
@@ -152,7 +153,7 @@ export function TrendsPage() {
   // One repo's columns have nothing to split by repo.
   const by: By = f.by === "repo" && !f.repo ? "repo" : "severity";
   const layers = useMemo(() => (by === "repo" ? repoLayers(repos, points) : SEVERITY_LAYERS), [by, repos, points]);
-  const listUrl = useCallback((p: Point) => findingsUrl({ run_id: p.run_id, ...(f.repo ? { repo: f.repo } : {}) }), [f.repo]);
+  const listUrl = useCallback((p: Point) => findingsUrl({ run_id: p.run_id, pack_status: NOT_WONTFIX, ...(f.repo ? { repo: f.repo } : {}) }), [f.repo]);
   const make = useCallback(() => chartOf(points, layers, by === "severity" ? work.resolved : {}, (p) => { window.location.assign(listUrl(p)); }),
     [points, layers, by, work, listUrl]);
   if (!data) return <><PageHead title="Findings over time" /><Waiting error={answer.error} /></>;
@@ -185,7 +186,7 @@ export function TrendsPage() {
       <StaleNote error={answer.error} />
       {!last ? <Empty>No history yet.</Empty> : (
         <Card title={`Open findings · ${scope}`}
-          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. The columns are every finding a run reported; the number above them leaves out the newest run&apos;s whose pack is already closed, which a scan goes on reporting. Click a column to open that run&apos;s findings.</>}>
+          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. A finding whose pack is closed as wontfix today is left out of every column, whenever that was decided; the table below lists them with the reason. The number above the columns also leaves out the newest run&apos;s findings whose pack is already resolved. Click a column to open that run&apos;s findings.</>}>
           <div className="headline">
             <span className="big">{int(todo.left)}</span>
             <span>left to do <span className="muted">of {int(last.total)} reported{!!closed.length && ` (${closed.join(", ")})`}</span></span>
@@ -208,11 +209,12 @@ export function TrendsPage() {
           <div className="chart-foot">
             <div>Click a column to open that run&apos;s findings.</div>
             <ViewData id="runs" title="Run by run" columns={columns} rows={points.map((p, i) => ({ p, q: points[i - 1] })).reverse()} keyOf={({ p }) => p.run_id}
-              note={`${scope}, the newest run first`} />
+              note={`${scope}, without wontfix, the newest run first`} />
           </div>
-          <PackBar counts={s} of="the newest run's findings" />
+          <PackBar counts={{ ...s, wontfix: 0 }} of="the newest run's findings, without wontfix" />
         </Card>
       )}
+      <Wontfix runId={f.run_id} repo={f.repo} />
       <FindingFlow />
     </div>
   );

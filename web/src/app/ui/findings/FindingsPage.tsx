@@ -10,7 +10,7 @@ import { Empty, FoldCard, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waitin
 import { useApi } from "@/lib/api";
 import { ago, int, plural, SEVERITIES, severityLevel, words } from "@/lib/format";
 import { useKept } from "@/lib/kept";
-import { findingUrl, packUrl, runUrl } from "@/lib/links";
+import { findingUrl, NOT_WONTFIX, packUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { PackStatus, STATUSES } from "../packs/parts";
 import { FindingDetail } from "./FindingDetail";
@@ -127,7 +127,7 @@ export function FindingsPage() {
             names={{ ...Object.fromEntries(SEVERITIES.map((s) => [s, s.toLowerCase()])), [severity]: severity.toLowerCase().replace(",", " + ") }} />
           <Pick label="Source" value={f.source} onChange={(source) => filter({ source })} options={none(facets.sources)} />
           <Pick label="Type" value={f.type} onChange={(type) => filter({ type })} options={none(facets.types)} />
-          <Pick label="Pack" value={f.pack_status} onChange={(pack_status) => filter({ pack_status })} options={none(PACK_STATUSES)} names={{ none: "no pack" }} />
+          <Pick label="Pack" value={f.pack_status} onChange={(pack_status) => filter({ pack_status })} options={none(PACK_STATUSES)} names={{ none: "no pack", [NOT_WONTFIX]: "all but wontfix" }} />
           {filtered && <button type="button" className="secondary" onClick={() => filter({ repo: "", severity: "", source: "", type: "", q: "", pack_status: "", change: "" })}>Clear filters</button>}
         </div>
         <p className="hint" role="status">{plural(data.filtered_total, "finding")} {WHAT[change]} match, most severe first.</p>

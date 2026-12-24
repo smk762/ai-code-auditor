@@ -5,6 +5,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,24 @@ def pytest_xdist_make_scheduler(config: pytest.Config, log):
     from xdist.scheduler import WorkStealingScheduling
 
     return WorkStealingScheduling(config, log) if config.getvalue("dist") == "load" else None
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``TEST_SHARD=K/N`` runs the Kth of N parts of the suite: CI splits it over N runners. By test and not by file,
+    so a slow file is shared out. By a hash of the test's id and not by its position: a PR that adds a test must not
+    move the others to another shard, since ``auditor.dev_blocked`` compares a PR's red checks with dev's by name."""
+    if not (shard := os.environ.get("TEST_SHARD")):
+        return
+    k, n = (int(part) for part in shard.split("/"))
+    if not 0 <= k < n:
+        raise pytest.UsageError(f"TEST_SHARD={shard}: K/N, with K from 0 to N-1")
+    mine: list[pytest.Item] = []
+    others: list[pytest.Item] = []
+    for item in items:
+        (mine if zlib.crc32(item.nodeid.encode()) % n == k else others).append(item)
+    config.hook.pytest_deselected(items=others)
+    items[:] = mine
 
 
 @pytest.fixture(autouse=True)
