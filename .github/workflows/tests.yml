@@ -17,6 +17,10 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own failures
+      matrix:
+        shard: [0, 1, 2]  # the count is SHARDS below
     env:
       DATABASE_URL: sqlite:///./audit.db
       REDIS_LOCK_REQUIRED: "false"
@@ -37,4 +41,15 @@ jobs:
           scripts/install_locked.sh --editable dev
 
       - name: Run tests
-        run: pytest -q -n auto
+        # Every test file lands in exactly one shard: its line number in the sorted list, modulo SHARDS. A new file
+        # is picked up by itself. The list is what pytest collects by default (test_*.py and *_test.py, anywhere).
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 3
+        run: |
+          set -euo pipefail
+          git ls-files | grep -E '(^|/)(test_[^/]*|[^/]*_test)\.py$' | LC_ALL=C sort \
+            | awk -v n="$SHARDS" -v k="$SHARD" 'NR % n == k' > "$RUNNER_TEMP/shard"
+          echo "shard $SHARD of $SHARDS: $(wc -l < "$RUNNER_TEMP/shard") files"
+          mapfile -t files < "$RUNNER_TEMP/shard"
+          pytest -q -n auto "${files[@]}"
