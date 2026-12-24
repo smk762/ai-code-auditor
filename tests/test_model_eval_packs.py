@@ -438,3 +438,34 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
         assert sr.has_file(bad_path) is False
     assert sr.has_file("ok.py") is True
 
+
+
+def test_retention_audit_trail_keeps_identifiers_when_the_payload_repeats_them(tmp_path: Path, monkeypatch) -> None:
+    """A review or match payload carrying run, arm, unit or pack must not replace those fields in
+    raw_retention.jsonl / matches_retention.jsonl: the retention join reads them."""
+    import json
+
+    from auditor import prompt_retention
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    inc, cand = me.Arm("v2", "m", "low", "v2"), me.Arm("v3", "m", "low", "v3")
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    known = prompt_retention.Known(pack="p1", repo="r", severity="MEDIUM", title="t", description="d",
+                                   rel_path="u1.py", line=2, symbol="f", base_sha="abc")
+    spoof = {"run": 9, "arm": "spoofed-arm", "unit": "spoofed-unit", "pack": "spoofed-pack"}
+
+    def fake_call_many(client, phase, jobs, concurrency=6):
+        if phase.endswith("-review"):
+            return {j.key: {"text": "[]", "stop_reason": "end_turn", "cost": 0.001, **spoof} for j in jobs}
+        return {j.key: {"text": json.dumps({"missed_issues": [], "findings": []}), "cost": 0.001, **spoof}
+                for j in jobs}
+
+    monkeypatch.setattr(me, "call_many", fake_call_many)
+    me.run_retention(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [(known, unit)],
+                     {("v2", "u1"): "p", ("v3", "u1"): "p"}, {"u1": "ctx"}, tmp_path, 1)
+    raw = [json.loads(line) for line in (tmp_path / "raw_retention.jsonl").read_text().splitlines()]
+    assert {(r["run"], r["arm"], r["unit"], r["pack"]) for r in raw} == {(1, "v2", "u1", "p1"), (1, "v3", "u1", "p1")}
+    matches = [json.loads(line) for line in (tmp_path / "matches_retention.jsonl").read_text().splitlines()]
+    assert [(r["run"], r["unit"], r["pack"]) for r in matches] == [(1, "u1", "p1")]

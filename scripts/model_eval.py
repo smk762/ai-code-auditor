@@ -944,12 +944,13 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
             redo = prompt_gate.disagreements(rows(), *compare)
     with (out / "raw_retention.jsonl").open("w") as fh:
         for (run, name, uid), r in sorted(reviews.items()):
-            fh.write(json.dumps({"run": run, "arm": name, "unit": uid, "pack": known[uid].pack,
-                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+            # the identifying fields come last: a payload key of the same name must not replace them
+            fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
+                                 "run": run, "arm": name, "unit": uid, "pack": known[uid].pack}) + "\n")
     with (out / "matches_retention.jsonl").open("w") as fh:
         for (run, uid), r in sorted(matches.items()):
-            fh.write(json.dumps({"run": run, "unit": uid, "pack": known[uid].pack,
-                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+            fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
+                                 "run": run, "unit": uid, "pack": known[uid].pack}) + "\n")
     cost = sum(r.get("cost", 0.0) for r in reviews.values()) + sum(r.get("cost", 0.0) for r in matches.values())
     return rows(), cost, len(redo)
 
