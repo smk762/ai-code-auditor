@@ -215,14 +215,15 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     out = Path(output_dir)
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
+    merge_sha = str(listed.get("merge_sha") or "").lower()
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     message, later, pr = "", None, None
     if path and _SHA_RE.fullmatch(sha):
         message = (_git(path, *_SHOW, "-s", "--format=%B", sha, "--") or "").strip()
         raw_later = _git(path, *_SHOW, "--format=", "--patch", sha, "--")
         later = split_files(raw_later) if raw_later is not None else None
-    if path and listed.get("merge_sha"):
-        raw_pr = merged_diff(path, str(listed["merge_sha"]))
+    if path and _SHA_RE.fullmatch(merge_sha):
+        raw_pr = merged_diff(path, merge_sha)
         pr = split_files(raw_pr) if raw_pr is not None else None
     shared = {f for f, _ in pr or ()} & {f for f, _ in later or ()}
 
