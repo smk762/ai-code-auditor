@@ -364,6 +364,16 @@ def test_a_failed_visibility_lookup_refuses_and_is_asked_again(repos, visibility
     assert asked == [OPEN, OPEN]
 
 
+def test_a_profiles_repo_is_never_public_by_the_suite_owners_repo_of_that_name(repos, visibility, monkeypatch) -> None:
+    from auditor import profile
+
+    seen, asked = visibility
+    seen[OPEN] = "public"
+    monkeypatch.setattr(profile, "active", lambda: object())
+    assert "public repos only" in (model_scope.refusal(OPEN, "openrouter/openai/gpt-5.6-luna") or "")
+    assert asked == []
+
+
 def test_a_comparison_arm_on_openrouter_is_held_on_a_private_repo(repos, visibility, set_limits) -> None:
     from auditor import pack_loop
 

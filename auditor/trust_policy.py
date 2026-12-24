@@ -286,7 +286,7 @@ def _limits_files() -> str:
 
 
 def _model_tiers() -> dict[str, Any]:
-    from auditor import agent_tokens, comparisons, limits, pack_loop
+    from auditor import agent_tokens, comparisons, limits, model_scope, pack_loop
 
     def row(when: str, models: tuple[str, ...], tier: str, source: str) -> dict[str, Any]:
         agents = [pack_loop.session_agent(m) for m in models]
@@ -309,6 +309,8 @@ def _model_tiers() -> dict[str, Any]:
                 f"{c.name}, {c.rule_text()}" + (f", from {c.start}" if c.start else "")
                 + (". An outside model's arm is held for the next comparison when the repo hasn't set "
                    "allow_outside_models, or the provider's key or night budget is missing"
+                   + (", or GitHub doesn't report the repo public (OpenRouter)"
+                      if any(pack_loop.provider_of(a.model) in model_scope.PUBLIC_ONLY for a in c.arms) else "")
                    if any(a["outside"] for a in d["arms"]) else ""),
                 tuple(a.model for a in c.arms), "compare", "arm_hold; auditor/comparisons.py: walk, deal")
         r["source"] = f"{d['source']}; {r['source']}"

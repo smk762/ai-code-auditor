@@ -64,7 +64,12 @@ def _public_only(provider_or_model: str, endpoint: str) -> bool:
 
 
 def public(repo: str) -> bool:
-    """Whether GitHub says *repo* is public. A failed lookup is not remembered, and counts as not public."""
+    """Whether GitHub says *repo* is public. A failed lookup is not remembered, and counts as not public. In an audit
+    profile, never: the lookup asks about the suite owner's repo of that name, which may be another repo."""
+    from auditor import profile
+
+    if profile.active() is not None:
+        return False
     if repo not in _VISIBILITY:
         seen = _github_visibility(repo) if repo else None
         if seen is None:

@@ -442,3 +442,12 @@ def test_the_config_digest_covers_the_sample_and_survives_a_missing_file(tmp_pat
     assert comparisons.digest() == "" and comparisons.walk("p", "LOW").config == ""
     monkeypatch.setenv(comparisons.ENV, str(path))
     assert comparisons.digest() == second
+
+
+def test_a_routers_model_is_priced_by_its_own_name() -> None:
+    """``openrouter/<maker>/<model>`` has two prefixes: the dry run must price it before the arm has any session."""
+    from auditor import cost_efficiency
+
+    ran = [{"model": "claude-haiku-5-5", "billing": "api", "cost_usd": 0.03}] * cost_efficiency.MIN_ESTIMATE_N
+    est = comparison_report.session_estimate("openrouter/openai/gpt-5.6-luna", ran)
+    assert est["usd"] and "scaled" in est["basis"]

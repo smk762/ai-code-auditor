@@ -10,6 +10,7 @@ OWNER = "smk762"
 
 def github_visibility(repo: str, token: str = "") -> str | None:
     """'public' / 'private' from the GitHub API; None if the lookup fails (treated as private)."""
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -23,6 +24,7 @@ def github_visibility(repo: str, token: str = "") -> str | None:
             raw = resp.read(1 * 1024 * 1024 + 1)
         if len(raw) > 1 * 1024 * 1024:
             return None
-        return json.loads(raw.decode("utf-8")).get("visibility")
-    except (urllib.error.URLError, OSError, ValueError):
+        said = json.loads(raw.decode("utf-8"))
+        return said.get("visibility") if isinstance(said, dict) else None
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):  # HTTPException: a reply cut short
         return None

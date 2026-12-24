@@ -653,7 +653,9 @@ def load_report(output_dir: str | Path) -> dict[str, Any] | None:
 # ── a fixed sample, priced without spending ──────────────────────────────────
 
 def _price_key(model: str) -> str:
-    return model.split("/", 1)[-1]
+    from auditor.providers import model_name_of
+
+    return model_name_of(model)  # a router's id has two prefixes: openrouter/<maker>/<model>
 
 
 def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, Any]:
