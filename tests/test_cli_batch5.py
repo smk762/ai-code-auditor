@@ -413,3 +413,19 @@ def test_a_waiver_is_refused_in_an_agent_session_however_the_gate_is_run(monkeyp
     with pytest.raises(SystemExit, match="prompt-gate --waive: an agent session"):
         prompt_gate.main([str(tmp_path), "--waive", "u::i=a reason of twenty characters"])
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_cli_refuses_an_agent_session_a_gate_decided_again_without_a_waiver(monkeypatch, tmp_path: Path) -> None:
+    # Without --waive the command is not on cli.PERSON_ONLY: main() lets it through, and prompt_gate.main refuses it.
+    # The cases above mock prompt_gate.main, so only this one sees the CLI still hand the run to it.
+    from auditor import prompt_gate
+
+    _auth_off(monkeypatch, tmp_path)
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(prompt_gate, "decide", lambda *a, **k: (_ for _ in ()).throw(AssertionError("decided")))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "prompt-gate", str(run)])
+    with pytest.raises(SystemExit, match="ai-audit prompt-gate: an agent session"):
+        cli.main()
+    assert list(run.iterdir()) == []
