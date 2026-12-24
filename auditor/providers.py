@@ -200,9 +200,11 @@ def free_tier(provider: str) -> bool:
 
 
 def is_free_variant(model: str) -> bool:
-    """Whether *model* carries a router's ``:free`` variant tag (``openrouter/<maker>/<model>:free``): its host may
-    keep or train on what it is sent, so only :mod:`auditor.model_taste` (public repos, chat only) may run it."""
-    return "free" in model_name_of(model).lower().split(":")[1:]
+    """Whether *model* carries a router's ``:free`` variant tag (``openrouter/<maker>/<model>:free``), or is the router
+    that picks among them (``openrouter/openrouter/free``): its host may keep or train on what it is sent, so only
+    :mod:`auditor.model_taste` (public repos, chat only) may run it."""
+    name, *tags = model_name_of(model).lower().split(":")
+    return name == "free" or "free" in tags
 
 
 _warned: set[str] = set()

@@ -189,12 +189,12 @@ def test_each_openrouter_model_is_credited_as_itself_from_the_pack_to_its_prs_ci
     assert sorted(sent) == [("fix/p1", LUNA, AGENTS[LUNA], 1), ("fix/p2", KIMI, AGENTS[KIMI], 1)]
 
 
+@pytest.mark.parametrize("free", ["openrouter/z-ai/glm-5.3:free", "openrouter/openrouter/free"])  # and the free router
 def test_a_free_openrouter_variant_is_refused_outside_model_taste(
-        tmp_path: Path, checkout: Path, monkeypatch, keys) -> None:
+        tmp_path: Path, checkout: Path, monkeypatch, keys, free) -> None:
     import cli
     from auditor import pr_scanner
 
-    free = "openrouter/z-ai/glm-5.3:free"
     out = tmp_path / "out"
     monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
     _index(out, [_e("p1", severity="LOW", title=PLAIN, file_path="pkg/m.py")])
