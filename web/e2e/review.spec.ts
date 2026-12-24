@@ -448,6 +448,26 @@ test.describe("Agent PRs", () => {
     await expect(opened.getByLabel("Full instructions")).toHaveValue(/does not change merge trust/);
   });
 
+  test("the pre-merge audit trial: both groups, a verdict that admits chance, and the line that fetches a PR's findings", async ({ page, api }) => {
+    await page.goto("/ui/prs/agents");
+    const trial = card(page, "Audit before merging");
+    await expect(trial).toContainText("Audited before merging");
+    await expect(trial).toContainText("2.34");
+    await expect(trial).toContainText("between -62% and +31%. That could still be chance.");
+    await expect(trial).toContainText("27 fixed, 11 dismissed, 6 not answered");
+    await trial.getByLabel("Repo").fill("lantern");
+    await trial.getByLabel("PR number").fill("210");
+    await trial.getByRole("button", { name: "Copy the instruction" }).click();
+    await expect(trial.getByLabel("Agent instruction")).toHaveValue(/prs\/audit\/handoff.*format=text/);
+    const early = fixture<{ enabled: boolean; change: number | null; change_low: number | null; change_high: number | null; arms: { per_1000_lines: number | null }[] }>("review/pr-audit.json");
+    Object.assign(early, { enabled: false, change: null, change_low: null, change_high: null });
+    early.arms.forEach((a) => { a.per_1000_lines = null; });
+    api.answer("/audit/prs/audit.json", { json: early });
+    await page.reload();
+    await expect(trial).toContainText("Too few merged PRs in both groups to compare yet.");
+    await expect(trial).toContainText("The trial is off");
+  });
+
   test("a tab of Pull requests: the open queue doesn't read them, and a failed read says why", async ({ page, api }) => {
     api.answer("/audit/trust/activity.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/prs");

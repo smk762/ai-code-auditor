@@ -134,6 +134,7 @@ def test_this_module_never_imports_the_api() -> None:
     ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
     ("unblock_claim", {"repo": "argus-cortex", "pr": 7}),
     ("cleanup_run", {"bot": "red_ci_bot"}),
+    ("pr_audit_answer", {"repo": "argus-cortex", "pr": 7, "answers": [{"id": "f1", "answer": "fixed"}]}),
 ])
 def test_every_write_tool_needs_the_token(mcp, monkeypatch, name: str, args: dict) -> None:
     assert mcp_server.TOOLS[name] == "write"

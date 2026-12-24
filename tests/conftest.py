@@ -140,6 +140,12 @@ def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_pr_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Registering a PR queues no pre-merge audit (a forge read, a fetch and model calls); its own tests turn it on."""
+    monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_action_log(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never append test requests to the real API action log (#269)."""
     monkeypatch.setenv("AI_AUDIT_ACTION_LOG", str(tmp_path_factory.mktemp("actions") / "api_actions.jsonl"))

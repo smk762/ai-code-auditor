@@ -1078,6 +1078,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/audit.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pr Audit Trial
+         * @description The pre-merge audit trial (#617, ``auditor/pr_audit.py``): each arm's PRs and the MEDIUM+ findings the
+         *     post-merge audit credits to them per 1,000 added lines, and what became of the findings handed over. Counts only.
+         */
+        get: operations["get_pr_audit_trial_audit_prs_audit_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/audit/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pr Audit Handoff
+         * @description One PR's pre-merge audit for the session that wrote it: its state, the findings, and how to answer them.
+         *
+         *     Read-only, no auth. The answers (``POST /audit/prs/audit/answers``) take the agent's own token.
+         */
+        get: operations["get_pr_audit_handoff_audit_prs_audit_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/prs/fixes.json": {
         parameters: {
             query?: never;
@@ -7452,6 +7495,109 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** PrAuditArm */
+        PrAuditArm: {
+            /**
+             * Arm
+             * @enum {string}
+             */
+            arm: "audited" | "control";
+            /** Dealt */
+            dealt: number;
+            /** Findings */
+            findings: number;
+            /** Lines */
+            lines: number;
+            /** Merged */
+            merged: number;
+            /** Per 1000 Lines */
+            per_1000_lines: number | null;
+        };
+        /** PrAuditFinding */
+        PrAuditFinding: {
+            /** Answer */
+            answer: string;
+            /** Description */
+            description: string;
+            /** File */
+            file: string;
+            /** Id */
+            id: string;
+            /** Line */
+            line: number;
+            /** Reason */
+            reason: string;
+            /** Recommendation */
+            recommendation: string;
+            /** Severity */
+            severity: string;
+            /** Source */
+            source: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * PrAuditHandoff
+         * @description One PR's pre-merge audit (#617, ``auditor/pr_audit.py``), as its author's session reads it.
+         */
+        PrAuditHandoff: {
+            /** Findings */
+            findings: components["schemas"]["PrAuditFinding"][];
+            /** Head */
+            head: string;
+            /** Instruction */
+            instruction: string;
+            /** Pr */
+            pr: number;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "control" | "small" | "running" | "done" | "failed" | "unknown";
+            /** Url */
+            url: string;
+        };
+        /** PrAuditTotals */
+        PrAuditTotals: {
+            /** Dismissed */
+            dismissed: number;
+            /** Done */
+            done: number;
+            /** Failed */
+            failed: number;
+            /** Findings */
+            findings: number;
+            /** Fixed */
+            fixed: number;
+            /** Unanswered */
+            unanswered: number;
+            /** Usd */
+            usd: number;
+        };
+        /** PrAuditTrial */
+        PrAuditTrial: {
+            /** Arms */
+            arms: components["schemas"]["PrAuditArm"][];
+            audits: components["schemas"]["PrAuditTotals"];
+            /** Change */
+            change: number | null;
+            /** Change High */
+            change_high: number | null;
+            /** Change Low */
+            change_low: number | null;
+            /** Enabled */
+            enabled: boolean;
+            /** Min Added Lines */
+            min_added_lines: number;
+            /** Share Pct */
+            share_pct: number;
+            /** Since */
+            since: string | null;
+        };
         /** PrBlocker */
         PrBlocker: {
             /** Detail */
@@ -13421,6 +13567,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrReport"];
+                };
+            };
+        };
+    };
+    get_pr_audit_trial_audit_prs_audit_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrAuditTrial"];
+                };
+            };
+        };
+    };
+    get_pr_audit_handoff_audit_prs_audit_handoff_get: {
+        parameters: {
+            query: {
+                repo: string;
+                pr: number;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrAuditHandoff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

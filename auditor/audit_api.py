@@ -118,6 +118,9 @@ GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and wh
 GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standing, last pass and what each left
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
+GET  /audit/prs/audit.json             The pre-merge audit trial (#617): both arms' introduced findings per 1,000 lines
+GET  /audit/prs/audit/handoff         A PR's pre-merge audit for its author: state, findings, how to answer (?repo=&pr=[&format=text])
+POST /audit/prs/audit/answers         Answer a pre-merge audit's findings: fixed, or dismissed with a reason (info only)
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
 GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
@@ -4064,7 +4067,8 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
 
     The PR must exist on the forge and be open against ``dev``. The first record stands; a later call appends an
     attempt and changes nothing. Information only: decide, the merge route and grants do not read it. The server
-    then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did."""
+    then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did.
+    ``pr_audit`` says whether the pre-merge audit trial (``auditor/pr_audit.py``, #617) is reading it, and what to do next."""
     from auditor import opened_prs
 
     agent = action_log.agent()
@@ -4101,7 +4105,54 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [], card_changed=bool(card.get("changed")))
-    return JSONResponse({**saved, "labels": labels, "card": card, "attribution": _attribution()})
+    audit = _audit_registered(repo, body.pr, saved)
+    return JSONResponse({**saved, "labels": labels, "card": card, "pr_audit": audit, "attribution": _attribution()})
+
+
+class _PrAuditAnswer(BaseModel):
+    model_config = {"extra": "forbid"}
+    id: str = Field(min_length=1, max_length=20)
+    answer: Literal["fixed", "dismissed"]
+    reason: str = Field(default="", max_length=2000)
+
+
+class _PrAuditAnswersBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+    answers: list[_PrAuditAnswer] = Field(min_length=1, max_length=500)
+
+
+@app.post("/audit/prs/audit/answers", dependencies=[Depends(_require_mutating_auth)])
+def post_pr_audit_answers(body: _PrAuditAnswersBody) -> JSONResponse:
+    """Answer a pre-merge audit's findings (#617): ``fixed``, or ``dismissed`` with a reason. The agent is this
+    request's token. All or none are recorded; a later answer replaces an earlier one. Information only: decide, the
+    merge route and merge trust do not read them."""
+    from auditor import opened_prs, pr_audit
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_audit" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/audit/answers takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
+    try:
+        saved = pr_audit.answer(_output_dir(), repo, body.pr, agent=agent, answers=[a.model_dump() for a in body.answers])
+    except LookupError as exc:
+        action_log.refuse("no_pr_audit")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("bad_answer")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"])
+    return JSONResponse({**saved, "attribution": _attribution()})
 
 
 class _ReviewedPrBody(BaseModel):
@@ -4155,6 +4206,19 @@ def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], outcome=saved["record"]["outcome"])
     return JSONResponse({**saved, "attribution": _attribution()})
+
+
+def _audit_registered(repo: str, pr: int, saved: dict[str, Any]) -> dict[str, Any]:
+    """Deal the PR into the pre-merge audit trial (#617) and queue its audit. Best effort, as the labels are."""
+    from auditor import pr_audit
+    from conductor.publish import agent_api_base
+
+    try:
+        return pr_audit.start(_output_dir(), repo, pr, agent=saved["agent"], pack_backed=saved["pack_backed"],
+                              base_url=agent_api_base())
+    except Exception as exc:  # reported in the answer; the registration stands
+        logger.warning("pre-merge audit of %s#%s not queued", repo, pr, exc_info=True)
+        return {"state": "error", "problem": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _label_registered(repo: str, pr: int) -> dict[str, Any]:

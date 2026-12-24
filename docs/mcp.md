@@ -74,6 +74,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
 
+### `pr_audit(repo, pr)`
+
+**Read-only.** The pre-merge audit of a PR you opened: its state, its findings on the lines the PR adds, and in `prompt` what to do with them. Advice: it doesn't hold up the merge. Answer each finding with pr_audit_answer.
+
 ### `pr_summary(packs, evidence, waiver, agent)`
 
 **Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
@@ -122,9 +126,13 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
 
+### `pr_audit_answer(repo, pr, answers)`
+
+**Changes state (needs the token).** Answer your PR's pre-merge audit findings: each {id, answer: "fixed" or "dismissed", reason}. A dismissal needs its reason. A later answer replaces an earlier one. Information only: merge trust does not read it.
+
 ### `pr_opened(repo, pr)`
 
-**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust. When the answer's pr_audit has a `next`, the server is auditing the lines your PR adds: follow it (pr_audit).
 
 ### `tag_repo(repo, level)`
 
