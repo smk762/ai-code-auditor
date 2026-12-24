@@ -20,9 +20,9 @@ then the rest; within each, a merge's introduced findings first, then the most r
 
 **Exclusive work first** (:func:`exclusive_first`, owner's rule, 2026-12-24): of its packs of one severity, a provider
 works those only it may do (:func:`exclusive`: CRITICAL, security, a repo that hasn't opted in, one an outside model
-already failed) before those another provider's model could also take, so a night that ends early leaves work the others
-can cover. The packs only trade the places their provider already had in the order, so no pack changes model and every
-other provider's packs keep their places. A forced run, a chosen sample and a compare lane keep their own order.
+already failed) before those another provider's model could also take, so a night that ends early leaves shared
+work. Another provider takes that only while its own model is down (below); else it waits for the next night. The packs only trade the places their provider already had in the order, so no pack changes model and every
+other provider's packs keep their places: an exclusive LOW pack never takes a MEDIUM pack's place. A forced run, a chosen sample and a compare lane keep their own order.
 
 **Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
@@ -2764,7 +2764,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
     if not (ids or model or order or ci_only):
-        rep.picks = exclusive_first(rep.picks)
+        try:
+            rep.picks = exclusive_first(rep.picks)
+        except (ValueError, OSError, yaml.YAMLError):  # a broken config: the clean-up and the CI pass still run
+            logger.exception("pack-loop: couldn't put the exclusive packs first; the queue stays in work order")
     if dry_run:
         rep.stopped = "dry run"
         return rep

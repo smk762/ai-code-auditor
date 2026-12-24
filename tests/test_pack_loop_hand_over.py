@@ -179,8 +179,8 @@ def test_nothing_but_claudes_own_packs_trades_places(night, monkeypatch):
     assert sorted(p.id for p in before) == sorted(p.id for p in after)
 
 
-def test_an_exclusive_low_pack_never_passes_a_medium_one(night, set_comparisons):
-    """Below HIGH the work order goes by recency, not severity: an exclusive pack passes only its own severity."""
+def test_an_exclusive_low_pack_never_takes_a_medium_packs_place(night, set_comparisons):
+    """Below HIGH the work order goes by recency, not severity: an exclusive pack moves only among the places of its own."""
     set_comparisons(SPLIT + f"""  - name: split-low
     tier: LOW
     arms:
@@ -218,6 +218,22 @@ def test_a_chosen_sample_a_forced_run_and_a_lane_keep_their_order(night):
     queue = ["crit", *[e["id"] for e in entries if e["id"] != "crit"]]
     for kw in ({"model": OPUS}, {"order": iter}):
         assert [p.id for p in night.run(dry_run=True, **kw).picks] == queue
+
+
+def test_a_broken_comparisons_config_still_lets_the_first_ci_pass_run(night, monkeypatch, caplog):
+    entries, *_ = _mixed_high()
+    ci: list[int] = []
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise comparisons.ComparisonsError("no such arm")
+
+    monkeypatch.setattr(comparisons, "walk", broken)
+    queue = ["crit", *[e["id"] for e in entries if e["id"] != "crit"]]
+    assert [p.id for p in night.run(entries, dry_run=True).picks] == queue
+    assert "the queue stays in work order" in caplog.text
+    with pytest.raises(comparisons.ComparisonsError):  # where it always failed: at the first pack to route
+        night.run(ci=lambda *_a, **_k: ci.append(1) or [])
+    assert ci == [1]
 
 
 # ── who takes a pack ─────────────────────────────────────────────────────────
