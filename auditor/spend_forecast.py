@@ -89,6 +89,7 @@ UNSCHEDULED: dict[str, str] = {
     "recurrence": "the recurrence judge, retired by #415",
     "harm_council": "`ai-audit harm-council run`, run by hand",
     "ask": "the wiki's ask box, per question",
+    "taste": "`ai-audit model-taste`, run by hand",
 }
 
 
