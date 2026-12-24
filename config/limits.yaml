@@ -90,6 +90,15 @@ spend:
   compare_night_usd: 5
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
+  # USD one night of `ai-audit pack-loop --nightly` may spend on Claude sessions on Claude's own MEDIUM and LOW packs, on
+  # top of pack_loop_night_usd.anthropic, once that has no room for the next session: HIGH packs take nearly all of it.
+  # Never HIGH, CI or handed-over sessions; what is left doesn't carry over. null: nothing on top. Default null.
+  # Owner's decision of 2026-12-24, until the end of December: to be scaled back in January (#501), by setting it to null.
+  pack_loop_below_high_night_usd: 5
+  # USD cap of one of those sessions. Of 165 API-billed Claude sessions on MEDIUM and LOW packs up to 2026-12-24 one cost
+  # more ($1.98, a PR but no resolve); the dearest that resolved its pack cost $1.38. No session starts that could pass the $5, so the
+  # $3 cap above would leave up to $3 of it unspent, this one up to $1.50. Default 1.5.
+  pack_loop_below_high_session_usd: 1.5
   # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 5
   # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;
   # it starts none that doesn't fit. Priced from 2026-12-11..17's CI sessions (reports/pack_loop/ci-*.jsonl): $8.33
