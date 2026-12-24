@@ -29,8 +29,7 @@
 #   note     optional free text, shown in the report.
 #
 # Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
-# one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, an
-# OpenRouter model in a repo GitHub doesn't report public, its
+# one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its
 # key or night budget missing, or a fix-loop session already failed on the pack), goes on to the next. A pack no
 # comparison deals goes to the tier's model: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. Spend caps (config/limits.yaml) still bind: an arm whose
 # provider is down for the night (credit spent, key refused, failing; never our own caps) hands its packs to the tier's other
@@ -71,7 +70,7 @@ comparisons:
   # The cheap OpenRouter models on LOW (owner's go, 2026-12-24, after the model taste of #1818: all three worked 5 of 5
   # replayed packs at under a cent a session). A fixed sample beside Haiku, as low-flash-1. OpenRouter sees public
   # repos only (model_scope.PUBLIC_ONLY), so the draw leaves the private ones out for every arm. Its sessions come out
-  # of OpenRouter's own night budget and month cap (config/limits.yaml). Third, so the earlier samples keep their packs.
+  # of OpenRouter's own night budget and month cap ($10 of credit). Third, so the earlier samples keep their packs.
   - name: low-openrouter-1
     tier: LOW
     start: 2026-12-24  # UTC: the nightly of 2026-12-25 00:30 AWST

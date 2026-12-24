@@ -36,7 +36,7 @@ alembic upgrade head
 Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`. `subpath` limits the scan to one folder.
 
 `allow_outside_models: true` lets a model that is neither Anthropic nor local (OpenAI, xAI, Gemini) see that
-repo's code and findings. OpenRouter, which passes each call to a host it picks, also needs the repo to be public on GitHub. It is off by default. With it off, an outside scan provider, conductor model, remote
+repo's code and findings. It is off by default. With it off, an outside scan provider, conductor model, remote
 embedder, outside judge or fix-loop session (Grok, Gemini in the pack loop) refuses the repo. A call that covers no single repo is allowed only when every
 enabled repo has opted in. Ollama, and an OpenAI-compatible server on a loopback or private address, count as local.
 
