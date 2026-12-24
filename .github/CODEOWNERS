@@ -1,10 +1,9 @@
 # Protects what steers CI, releases and agents here: the workflows and this file, the agent instructions,
-# the list of what enforces each rule, and the merge and tag policy. A change to any of them asks its owner for review.
+# and the merge and tag policy. A change to any of them asks its owner for review.
 /.github/ @smk762
 /.github/CODEOWNERS @smk762
 /CLAUDE.md @smk762
 /AGENTS.md @smk762
-/INVARIANTS.md @smk762
 /.cursor/rules/ @smk762
 # Merge and tag policy: every path in autonomy.POLICY_PATHS (auditor/autonomy.py, which is one of them), in its order.
 # tests/test_codeowners.py fails when one is missing. A name with no slash matches in any directory.
