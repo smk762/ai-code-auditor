@@ -70,8 +70,9 @@ def _base_url() -> str | None:
 
 
 def _decode_reply(raw: bytes) -> dict[str, Any]:
+    text = raw.decode("utf-8")  # a bad byte is a ValueError, which every caller reports
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(text)
         json.dumps(data, allow_nan=False)  # NaN or Infinity is no figure, and would fail the route that passes it on
     except RecursionError as exc:
         raise ValueError("argus-tally answered JSON nested too deeply") from exc
