@@ -180,9 +180,15 @@ def test_a_requests_agent_never_reaches_what_autonomy_reads(tmp_path: Path, monk
     """Autonomy scores agents from commit trailers; trust metrics read status-history notes. A self-reported
     ``agent`` lands on the attempt only (#231), and the attempts never reach those modules (the test above)."""
     client, out = _endpoint(tmp_path, monkeypatch)
-    body = client.post("/audit/validate_patch", json={"repo": "mono", "patch": "", "pack_id": "pack-a",
-                                                      "agent": "spoofed-agent:model-x"}).json()
+    r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": "", "pack_id": "pack-a",
+                                                   "agent": "spoofed-agent:model-x"})
+    assert r.status_code == 200, r.text
+    body = r.json()
     pack = load_pack(out, "pack-a")
+    # positive control: the request was recorded, so the negatives below mean confinement, not a no-op
+    attempts = pack["verification"].get("attempts") or []
+    assert attempts, pack["verification"]
+    assert attempts[-1]["agent"] == "spoofed-agent:model-x", attempts[-1]
     assert "spoofed-agent" not in str(pack.get("status_history")) and "spoofed-agent" not in str(body)
     assert "spoofed-agent" not in str({k: v for k, v in pack["verification"].items() if k != "attempts"})
 
