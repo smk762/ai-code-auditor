@@ -12,6 +12,7 @@ from typing import Any
 
 REPORT_NAME = "watchdog.json"  # what anyone may read: the open routes serve it (public_rows)
 DETAIL_NAME = "watchdog_detail.json"  # every row in full: for a person (read_report(detail=True)) and the next run
+PUBLIC_KEYS = ("ran_at",)
 # which protection is failing is not for a reader without login; the words it gets instead
 PRIVATE_FAMILIES = {"box": "the agent box check"}
 
@@ -55,7 +56,7 @@ def read_report(output_dir: str | Path, *, detail: bool = False) -> dict[str, An
     if not isinstance(rep, dict) or not isinstance(rep.get("checks"), list):
         raise ValueError(f"{REPORT_NAME} is not a watchdog report")
     if not detail:
-        return {**rep, "checks": public_rows(rep["checks"])}
+        return {**{k: rep[k] for k in PUBLIC_KEYS if k in rep}, "checks": public_rows(rep["checks"])}
     try:
         full = json.loads((out / DETAIL_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
