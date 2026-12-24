@@ -2934,6 +2934,7 @@ export interface components {
             /** Model */
             model: string;
             outcomes: components["schemas"]["ArmOutcomes"];
+            refused_not_counted?: components["schemas"]["NotCounted"] | null;
             /** Resolve Interval */
             resolve_interval: number[] | null;
             /** Resolve Rate */

@@ -1595,6 +1595,16 @@
           "outcomes": {
             "$ref": "#/components/schemas/ArmOutcomes"
           },
+          "refused_not_counted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotCounted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "resolve_interval": {
             "anyOf": [
               {
