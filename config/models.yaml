@@ -25,6 +25,19 @@ prices:
   # Outside models (auditor/outside_models.py), standard paid-tier list prices. A provider in
   # AI_AUDIT_FREE_TIER_PROVIDERS is charged $0 instead (auditor/providers.py).
   gemini-2.5-flash-lite: {input: 0.10, output: 0.40}
+  # OpenRouter's free variants (openrouter/<maker>/<model>:free), read 2026-12-24: $0, rate-limited, and the host may
+  # keep what it is sent, so they see public repos only (auditor/model_taste.py).
+  "glm-5.3:free": {input: 0, output: 0}
+  "particle-1:free": {input: 0, output: 0}
+  "nemotron-3-ultra-550b-a55b:free": {input: 0, output: 0}
+  # OpenRouter list prices, read 2026-12-24, for the paid taste (openrouter/<maker>/<model>).
+  deepseek-v4.1-flash: {input: 0.13, output: 0.59}
+  particle-1: {input: 0.07, output: 0.50}
+  gpt-5.6-luna: {input: 0.20, output: 1.20}
+  glm-5.3: {input: 0.08, output: 1.55}
+  deepseek-v4-pro: {input: 0.89, output: 1.50}
+  kimi-k3.1-pro: {input: 0.30, output: 8.00}
+  gpt-5.6-terra: {input: 2.00, output: 12.00}
   gemini-2.5-flash: {input: 0.30, output: 2.50}
   gemini-2.5-pro: {input: 1.25, output: 10.00}
   # xAI, from its /v1/language-models listing on 2026-11-29 (price units / 10,000 = $ per 1M).
@@ -50,6 +63,14 @@ prices:
 # What a cache read costs as a share of the input price, above 0 and at most 1. A model not listed reads at 0.1x,
 # which is Anthropic's default and would undercharge another provider's model.
 cache_read:
+  # OpenRouter, read 2026-12-24: its input_cache_read price over its prompt price, per model.
+  deepseek-v4.1-flash: 0.015
+  particle-1: 0.43
+  gpt-5.6-luna: 0.1
+  glm-5.3: 0.95
+  deepseek-v4-pro: 0.225
+  kimi-k3.1-pro: 0.5
+  gpt-5.6-terra: 0.1
   claude-sonnet-5-6: 0.05
   claude-sonnet-5-5: 0.05
   claude-opus-5-6: 0.05
