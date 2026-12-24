@@ -234,22 +234,16 @@ def scan(output_dir: str | Path, who: Bot, *, binary: str, day_usd: float, per_s
 
 def _outside_refusal(repo: str, model: str) -> str:
     """Why no session on outside *model* may start on *repo*, found before it would cost the PR an attempt."""
-    from auditor.spend_ledger import get_ledger
-
     if providers.is_free_variant(model):
         return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
-    if not providers.api_key(provider):
-        return f"{providers.key_var(provider)} is not set, so {model} can't run"
     try:
         model_scope.check(repo, model)
     except model_scope.OutsideModelRefused as exc:
         return str(exc)[:300]
-    if (left := get_ledger().remaining(LANE, model)) < pack_loop.OUTSIDE_MIN_SESSION_USD:
-        return f"{provider} has ${max(left, 0):.2f} left of its month cap, under one session's minimum"
-    return ""
+    return pack_loop.unfunded(model, LANE)
 
 
 CLONES = Path.home() / ".cache" / "ai-audit" / "pr-checkouts"
