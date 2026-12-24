@@ -91,6 +91,10 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     # one night of the batch review's outside models (a mix, auditor/review_arms.py), per provider; None: it reviews nothing
     **{f"spend.finder_night_usd.{p.id}": (USD, None) for p in MAKERS if p.id in OUTSIDE_PROVIDERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
+    # the most one night's Claude sessions on MEDIUM and LOW packs may spend on top of spend.pack_loop_night_usd.anthropic
+    # (auditor/pack_loop.py), and the cap of each; None: nothing on top
+    "spend.pack_loop_below_high_night_usd": (USD, None),
+    "spend.pack_loop_below_high_session_usd": (Kind(False, 0.0, lo_open=True), 1.5),
     # the most one day of the PR scanner (auditor/pr_scanner.py) may spend, every provider's sessions together; None: no session
     "spend.pr_scanner_day_usd": (USD, 10.0),
     # the most one run of issues_audit_bot (auditor/issues_audit.py) may spend; None: it reads no issue

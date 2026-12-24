@@ -24,6 +24,14 @@ already failed) before those another provider's model could also take, so a nigh
 can cover. The packs only trade the places their provider already had in the order, so no pack changes model and every
 other provider's packs keep their places. A forced run, a chosen sample and a compare lane keep their own order.
 
+**Claude's money below HIGH** (``spend.pack_loop_below_high_night_usd``, owner's decision, 2026-12-24): HIGH packs take
+nearly all of Claude's night budget, so the nightly run has a second one that only Claude's own MEDIUM and LOW packs may
+use, each session under ``spend.pack_loop_below_high_session_usd``. Such a pack is paid from the night budget while that
+has room, as before, and from the second one after that. HIGH and CRITICAL packs, packs handed over from another model
+and CI sessions never use it, and nothing is taken off the night budget for it. It is spent inside the same run, so the
+run lock, the deadline, the order, the per-severity cap (one count for both), the month's lane and the sessions at once
+bind it as they do everything else. Such a session's line has ``below_high`` set.
+
 **Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
 with no merged PR naming it). A pick that fails is skipped without a session: its line in the run log has
@@ -275,6 +283,7 @@ OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in compariso
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 URGENT = risk.SEVERITIES["HIGH"]  # CRITICAL and HIGH: worked before anything else
+BELOW_HIGH = ("MEDIUM", "LOW")  # what spend.pack_loop_below_high_night_usd may pay for
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
@@ -651,6 +660,7 @@ class Outcome:
     started: bool = False  # a model was asked: not so when the hand-off, the claim, the worktree or a token failed first
     ended_at: str = ""
     released_stale: bool = False
+    below_high: bool = False  # paid from spend.pack_loop_below_high_night_usd, not from Claude's night budget
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -2663,6 +2673,7 @@ class _Flight:
     agent: str
     usd: float
     room: bool = False  # it is one of the provider's *hand_over_room* packs, not of its per-severity cap's
+    below: bool = False  # paid from *below_high_usd*, not from the provider's night budget
 
 
 _SKIP, _STOP = "skip", "stop"
@@ -2715,7 +2726,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         report: Report | None = None, locked: bool = False,
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
         sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1,
-        stopping: Callable[[], bool] | None = None, hand_over_room: int = 0) -> Report:
+        stopping: Callable[[], bool] | None = None, hand_over_room: int = 0,
+        below_high_usd: float = 0.0, below_high_session_usd: float | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -2729,6 +2741,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     :data:`OUTSIDE_MIN_SESSION_USD` is left and never passes its budget. A provider that reaches its budget, or has
     *max_misses* sessions in a row end without a decision, runs no more sessions in this run; the others go on,
     and take the packs of one that is down (the module's docstring).
+
+    *below_high_usd* is Claude's too, apart from *budget_usd*: only its own MEDIUM and LOW packs may use it, once
+    *budget_usd* has no room for the next session, each capped at *below_high_session_usd* (*per_pack_usd* when None).
 
     *holds* (pack id, status) says why a pick's finding can't hold on dev any more, or "" to run its session:
     :class:`pack_preflight.Preflight` on the configured mirrors unless given.
@@ -2787,13 +2802,21 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         budgets[ANTHROPIC] = budget_usd
 
         def spent_by(provider: str) -> float:
-            return round(sum(o.cost_usd for o in rep.outcomes if provider_of(o.model or MODEL) == provider)
+            """What *provider* spent of its night budget: not what *below_high_usd* paid for."""
+            return round(sum(o.cost_usd for o in rep.outcomes
+                             if provider_of(o.model or MODEL) == provider and not o.below_high)
                          + sum(c.cost_usd for c in rep.ci if provider_of(c.model or MODEL) == provider), 4)
 
         def left(provider: str = ANTHROPIC) -> float:
             """What *provider* may still spend tonight; for Anthropic, the month's pack_loop lane if tighter."""
             room = budgets.get(provider, 0.0) - spent_by(provider)
             return min(room, month_left()) if provider == ANTHROPIC else room
+
+        below_cap = per_pack_usd if below_high_session_usd is None else below_high_session_usd
+
+        def below_left() -> float:
+            """What is left of *below_high_usd*, the running sessions' caps not taken off."""
+            return round(below_high_usd - sum(o.cost_usd for o in rep.outcomes if o.below_high), 4)
 
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
@@ -2810,6 +2833,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         handing: dict[str, Route] = {}    # those, with their own route
         secure: list[Pick] | None = None  # the run's own security packs, once a handed-over one could go before them
         early: set[str] = set()           # those of them worked ahead of their place
+        main_out = ""                     # why Claude's night budget has no room, once *below_high_usd* goes on alone
         plan_limited = False
         night = rep.started_at[:10]  # rule holds (auditor/rule_hold.py) last this night
         check = holds if holds is not None else pack_preflight.Preflight(out, night=night)
@@ -2866,7 +2890,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def open_room(key: str) -> None:
             """Say in the run's report that *key*, which is down, opened the others' extra room."""
             to = sorted(p for p in budgets if p not in ended and (per_severity or {}).get(p)
-                        and not (p == ANTHROPIC and API_BILLED in ended))
+                        and not (p == ANTHROPIC and (API_BILLED in ended or main_out)))
             if not hand_over_room or model or not to:
                 return
             rep.room.append({"at": datetime.now(UTC).isoformat(timespec="seconds"), "down": key, "code": ended[key].code,
@@ -2949,6 +2973,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         def admit(pick: Pick, r: Route | None) -> _Flight | _Wait | _No | str:
             """Whether the model of *r* may have *pick* now: every check a session passes before it starts."""
+            nonlocal main_out
             slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
             provider = slot[0]
             if no := ended_no(model or (r.model if r else MODEL), pick):
@@ -2976,7 +3001,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if held_back:
                 return _Wait(provider)
             # a running session may still spend its whole cap: that much isn't there for another
-            held = sum(f.usd for f in mine)
+            held = sum(f.usd for f in mine if not f.below)
             spent = spent_by(provider)
             session_usd = per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider) - held)
             if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
@@ -2984,16 +3009,27 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     return _Wait(provider)
                 return end(provider, _No("night_budget", f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less "
                                          f"than the ${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left"))
+            below = False
             if spent + held + session_usd > budgets[provider]:
-                if held:
+                why = f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass ${budgets[provider]:.2f}"
+                may_below = provider == ANTHROPIC and pick.severity in BELOW_HIGH and not (r and r.handed)
+                held_below = sum(f.usd for f in mine if f.below)
+                if may_below and below_left() - held_below >= below_cap:
+                    below, session_usd = True, below_cap
+                elif held or (may_below and held_below):
                     return _Wait(provider)
-                return end(provider, _No("night_budget", f"budget: ${spent:.2f} spent, the next session's "
-                                         f"${session_usd:.2f} cap would pass ${budgets[provider]:.2f}"))
-            if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
+                elif provider == ANTHROPIC and below_left() >= below_cap:
+                    main_out = why
+                    return _No("night_budget", why)  # this pack waits; Claude's night goes on below HIGH
+                else:
+                    if provider == ANTHROPIC and below_high_usd:
+                        why += f"; below HIGH: ${below_high_usd - below_left():.2f} spent of ${below_high_usd:.2f}"
+                    return end(provider, _No("night_budget", why))
+            if provider == ANTHROPIC and (month := month_left()) < session_usd:
                 if flying:
                     return _Wait(provider)  # what the running sessions reserve in the month's lane comes back when they end
                 return end(provider, _No("month_budget", f"budget: the {LANE} lane has ${month:.2f} left this month, "
-                                         f"under the next session's ${per_pack_usd:.2f} cap"))
+                                         f"under the next session's ${session_usd:.2f} cap"))
             if over():
                 return _STOP
             if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
@@ -3013,7 +3049,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # nothing spent: not a session, not a miss
             if stopping and stopping() and over():  # asked during the pre-flight
                 return _STOP
-            return _Flight(pick, r, slot, agent, session_usd, room)
+            return _Flight(pick, r, slot, agent, session_usd, room, below)
 
         def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
             """Book a session that ended: its outcome, its provider's spend and misses."""
@@ -3034,6 +3070,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     passed_over(pick, f.route, no.code, no.why)
                 return
             o.model = o.model or (f.route.model if f.route else model) or MODEL  # as its slot: spent_by charges it there
+            o.below_high = f.below
             stop = book(o, provider)
             own = None if model else handing.get(pick.id) or f.route
             moves = (o.outage in model_outage.AT_ONCE and untouched(o) and may_move(pick, own))
@@ -3205,7 +3242,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
         _append_skips(out, rep.started_at, list(skips.values()), rep.room)
         if not rep.stopped:
-            whys = [ended[ANTHROPIC].why] if ANTHROPIC in ended else []
+            whys = [ended[ANTHROPIC].why] if ANTHROPIC in ended else [main_out] if main_out else []
             whys += [f"{p}: {ended[p].why}" for p in sorted(ended) if p in budgets and p != ANTHROPIC]
             rep.stopped = ("CI pass only" if ci_only else "; ".join(whys) if whys else
                            f"per-severity limit reached ({', '.join(sorted(capped))})" if capped else
@@ -3328,6 +3365,8 @@ def render(rep: Report, *, show: int = 15) -> str:
     lines += [f"Opened {room_line(r)}" for r in rep.room]
     if rep.outcomes:
         lines.append(f"Worked {len(rep.outcomes)}, hits {sum(o.hit for o in rep.outcomes)}, spent ${rep.spent:.2f}")
+        if below := [o.cost_usd for o in rep.outcomes if o.below_high]:
+            lines.append(f"  of these {len(below)} for ${sum(below):.2f} on Claude's budget below HIGH")
         for o in rep.outcomes:
             lines.append(f"  {o.pick.severity:8} {o.pick.id} [{o.model or MODEL}]: ${o.cost_usd:.2f} · {o.turns} turns · "
                          f"{o.duration_s / 60:.0f} min · {o.status_after or '?'} {o.pr_url} {o.error[:80]}")
