@@ -18,7 +18,7 @@ from auditor.llm_client import LLMClient
 from auditor.profile import config_path
 from auditor.repo_auditor import run_repo_audit
 from auditor.spend_ledger import get_ledger
-from tests.test_model_outage import DEAD, unreached  # noqa: F401 - a fixture
+from tests.test_model_outage import DEAD, refused_connection
 
 PLAN = "batch_review"
 REPLY = '[{"title": "found it", "severity": "LOW", "description": "d", "line": 1}]'
@@ -981,8 +981,14 @@ def test_one_model_alone_reads_the_batches_it_can(world, monkeypatch) -> None:
     assert stats.cached_new == 50 and stats.candidates == 0 and len(world.w.sent) == 120
 
 
+@pytest.fixture
+def unreached() -> Exception:
+    """The error the installed SDK really raises. Asked for before *world*, which replaces the SDK."""
+    return refused_connection()
+
+
 def test_when_anthropic_cannot_be_reached_its_units_go_to_the_others_the_same_night(unreached, world) -> None:
-    """With the error the installed SDK really raises (made before *world* replaces the SDK), and batches left from the night before."""
+    """With the real SDK's error, and batches left from the night before."""
     left = _leave_claude_running(world)
     before = len(world.w.sent)
     exc = unreached

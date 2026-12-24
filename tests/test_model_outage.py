@@ -98,8 +98,7 @@ def _raised(client: Any) -> Exception:
     return got.value
 
 
-@pytest.fixture
-def unreached() -> Exception:
+def refused_connection() -> Exception:
     """The error of a real send to a port nobody listens on."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))  # bound and not listening: refused, and nobody else can take the port
@@ -141,8 +140,8 @@ def server() -> Iterator[Callable[[bool], tuple[int, list[bytes]]]]:
         t.join(5)
 
 
-def test_a_refused_connection_of_the_real_sdk_was_never_sent(unreached) -> None:
-    exc = unreached
+def test_a_refused_connection_of_the_real_sdk_was_never_sent() -> None:
+    exc = refused_connection()
     assert mo.not_connected(exc) and mo.never_sent(exc) and not mo.unclear(exc)
     assert mo.out(exc) == "offline"
 
@@ -155,15 +154,17 @@ def test_a_request_the_real_sdk_lost_after_sending_may_have_been_taken_and_goes_
     assert len(got) == 1 and got[0].startswith(b"POST ")
 
 
-def test_a_batch_send_is_tried_again_only_while_nothing_was_sent(unreached, server, monkeypatch) -> None:
+def test_a_batch_send_is_tried_again_only_while_nothing_was_sent(server, monkeypatch) -> None:
     waits: list[float] = []
     monkeypatch.setattr("auditor.retry.time.sleep", waits.append)
-    exc, calls = unreached, []
+    exc, calls = refused_connection(), []
 
     class Batches:
-        with_options = lambda self, **kw: self  # noqa: E731
         messages = property(lambda self: self)
         batches = property(lambda self: self)
+
+        def with_options(self, **kw: Any) -> Any:
+            return self
 
         def create(self, **kw: Any) -> Any:
             calls.append(kw)
