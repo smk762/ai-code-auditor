@@ -59,10 +59,11 @@ test.describe("Overview", () => {
     await expect(page.getByRole("tooltip").filter({ hasText: "other work waits on it" })).toBeVisible();
   });
 
+  // the newest run reported 60, 6 of them wontfix: the trends page, this chart and a repo's page all leave those out
   test("findings and open packs each show how they moved, with the numbers behind View data", async ({ page }) => {
     await page.goto("/");
     const findings = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Findings by severity" }) });
-    await expect(findings.getByRole("img", { name: /^Findings per run, over the last 10 runs: 106 at the first/ })).toBeVisible();
+    await expect(findings.getByRole("img", { name: /^Findings per run, over the last 10 runs: 106 at the first, 54 at the newest/ })).toBeVisible();
     await findings.getByRole("button", { name: "View data" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading", { name: "Findings per run" })).toBeVisible();
@@ -203,7 +204,7 @@ test.describe("Repos", () => {
 
   test("a repo's page shows how its findings and open packs moved, and how long a pull request has sat", async ({ page }) => {
     await page.goto("/ui/repos/forge");
-    await expect(page.getByRole("img", { name: /^Findings in forge per run by severity, over the last 10 runs: 37 at the first/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^Findings in forge per run by severity, over the last 10 runs: 37 at the first, 14 at the newest/ })).toBeVisible();
     await expect(page.getByRole("img", { name: /^Open packs in forge per night, over the last 30 nights/ })).toBeVisible();
     const nights = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Open packs per night" }) });
     await nights.getByRole("button", { name: "View data" }).click();
