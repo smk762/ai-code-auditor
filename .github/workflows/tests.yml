@@ -42,5 +42,5 @@ jobs:
 
       - name: Run tests
         env:
-          TEST_SHARD: ${{ matrix.shard }}/3  # every third test, from this offset (tests/conftest.py)
+          TEST_SHARD: ${{ matrix.shard }}/3  # one third of the tests, by a hash of their ids (tests/conftest.py)
         run: pytest -q -n auto
