@@ -1194,11 +1194,10 @@ def test_restore_file_writes_only_what_git_holds_and_only_where_a_write_may_go(t
     wt.write_file("pkg/crlf.py", "gone\n")
     wt.restore_file("pkg/crlf.py")
     assert (tree / "pkg" / "crlf.py").read_bytes() == b"a = 1\r\n" and wt.changed() == []
-    for path, side, why in (("pkg/new.py", None, "nothing to restore"), ("pkg/m.py", "theirs", "no merge"),
-                            ("pkg/m.py", "HEAD~1", "ours or theirs"), ("config/prompts.yaml", None, "needs a person"),
-                            ("../x", None, "refus")):
+    for path, why in (("pkg/new.py", "nothing to restore"), ("config/prompts.yaml", "needs a person"),
+                      ("../x", "refus")):
         with pytest.raises(ToolError, match=why):
-            wt.restore_file(path, side)
+            wt.restore_file(path)
 
 
 def test_a_session_that_never_puts_the_test_back_pushes_nothing(tree: Path, tmp_path: Path, keys,
@@ -1232,8 +1231,8 @@ def test_a_reviews_fix_that_lost_a_test_is_refused(tree: Path, tmp_path: Path, k
     assert res["result"].startswith("RESULT: cant_fix")
 
 
-def test_a_resolved_conflict_that_lost_devs_test_is_refused(tree: Path, tmp_path: Path, keys,
-                                                            outside_models_allowed) -> None:
+def test_a_resolved_conflict_that_lost_devs_test_goes_to_a_person(tree: Path, tmp_path: Path, keys,
+                                                                    outside_models_allowed) -> None:
     _with_tests(tree)
     path = tree / "tests" / "test_p.py"
     ours, theirs = "\n\ndef test_ours():\n    assert 3\n", "\n\ndef test_theirs():\n    assert 4\n"
@@ -1245,15 +1244,27 @@ def test_a_resolved_conflict_that_lost_devs_test_is_refused(tree: Path, tmp_path
     _git(tree, "commit", "-q", "-am", "theirs")
     _git(tree, "push", "-q", "origin", "HEAD:refs/heads/dev")
     _git(tree, "checkout", "-q", "fix/pack-loop-p1")
-    done = [_call("done", summary="Kept both.")]
-    provider = Provider([_call("write_file", path="tests/test_p.py", content=TESTS + ours)], done,
-                        [_call("restore_file", path="tests/test_p.py", side="theirs")],
-                        [_call("read_file", path="tests/test_p.py")],
-                        [_call("write_file", path="tests/test_p.py", content=TESTS + ours + theirs)], done)
+    head = _git(tree, "rev-parse", "HEAD").strip()
+    provider = Provider([_call("write_file", path="tests/test_p.py", content=TESTS + ours)],
+                        [_call("done", summary="Kept both.")])
     res = _ci(tree, tmp_path, provider, "conflict")
-    assert "tests/test_p.py: test_theirs" in provider.bodies[2]["body"]
-    assert "assert 4" not in provider.bodies[2]["body"] and "assert 4" in provider.bodies[4]["body"]
-    assert res["result"].startswith("RESULT: pushed") and path.read_text() == TESTS + ours + theirs
+    assert res["result"].startswith("RESULT: cant_fix resolving the conflict with dev lost 1 test(s), the first "
+                                    "test_theirs in tests/test_p.py") and not res["is_error"]
+    assert len(provider.bodies) == 2  # no try at retyping it
+    assert "restore_file" not in {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
+    assert _git(tree, "rev-parse", "HEAD").strip() == _git(tree, "rev-parse", "origin/fix/pack-loop-p1").strip() == head
+    assert not _git(tree, "status", "--porcelain").strip()
+
+
+def test_nothing_is_restored_in_a_started_merge(tree: Path) -> None:
+    """HEAD's file would silently undo what dev changed in it and git merged cleanly."""
+    _conflicting(tree)
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(tree, "merge", "-q", "origin/dev")
+    before = (tree / "pkg" / "m.py").read_bytes()
+    with pytest.raises(ToolError, match="a merge is under way"):
+        fix_loop.Worktree(tree).restore_file("pkg/m.py")
+    assert (tree / "pkg" / "m.py").read_bytes() == before
 
 
 def test_a_review_is_recorded_only_once_the_whole_diff_was_read_and_nothing_above_low_is_left(

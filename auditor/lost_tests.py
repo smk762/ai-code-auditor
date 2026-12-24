@@ -10,7 +10,8 @@ Rust ``#[test]``, a Solidity ``test*``/``invariant*`` function. One that turns u
 has moved and isn't lost. A renamed one is: from here a rename and a deletion with a new test beside it look the same,
 and a person can tell them apart.
 
-A merge has two sides. A test both have, or one side added, must be in the result; one that a side deleted may go.
+A merge has two sides. A test both have, or one side added, must be in the result; one that a side deleted may go. Two
+different tests of one name that each side added to the same file count as the same test.
 
 It reads names, not bodies: a test emptied, weakened, commented out in a block or skipped under its own name is not
 seen here (JavaScript's ``it.skip`` and ``it.todo`` are: they count as gone).
@@ -68,7 +69,8 @@ def _python(text: str) -> list[str]:
 
 def _past(text: str, at: int) -> int:
     """Where the bracket or template string that opens at *at* has closed, or -1 when it doesn't within reach."""
-    closes, stack, i = {"(": ")", "[": "]", "{": "}"}, [], at
+    closes, i = {"(": ")", "[": "]", "{": "}"}, at
+    stack: list[str] = []
     end = min(len(text), at + _JS_SCAN)
     while i < end:
         c = text[i]

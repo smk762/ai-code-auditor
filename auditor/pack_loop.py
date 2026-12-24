@@ -2146,8 +2146,9 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
 
 
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
-    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before the parking label comes off. An
-    agent found the cause outside the PR and its wait ended: no try was used up."""
+    """:func:`needs_human` for ``dev_blocked.release`` and ``pr_scanner`` (a PR parked for another PR): its label must
+    go on before the parking label comes off. No try was used up: the cause was found outside the PR, and its wait
+    ended."""
     needs_human(url, cwd, why, reason=pr_labels.AGENT_CANT_FIX, must_label=True)
 
 
