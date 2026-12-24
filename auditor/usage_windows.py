@@ -121,9 +121,15 @@ def history_path(ledger_path: str | Path | None = None) -> Path:
 
 
 def _num(v: Any) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError("not a number")
-    return float(v)
+    try:
+        value = float(v)
+    except OverflowError as exc:  # an integer past what a float holds
+        raise ValueError("not a number") from exc
+    if not math.isfinite(value):
+        raise ValueError("not a number")
+    return value
 
 
 def _time(v: Any) -> float:
