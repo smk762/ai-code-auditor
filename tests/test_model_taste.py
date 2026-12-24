@@ -170,20 +170,29 @@ def test_brief_omits_resolved_status_and_earlier_attempts(tmp_path):
                           "evidence": "repro", "tool": "pytest",
                           "reason": "tests/test_m.py::test_exact_solution_name"}],
         },
-        "repair": {"draft_pr_url": "https://github.com/o/r/pull/99"},
+        "repair": {"draft_pr_url": "https://github.com/o/r/pull/99",
+                   "pack_url": "http://10.0.0.5:8765/audit/packs/pack-r-small"},
     }))
     text = model_taste.brief(tmp_path, "pack-r-small")
     assert "- **status:** open" in text
     assert "Earlier attempts" not in text
     assert "test_exact_solution_name" not in text
     assert "test_secret_repro" not in text
+    assert "10.0.0.5" not in text
+    assert "Full pack:" not in text
 
 
 def test_replay_and_run_do_not_save_refused_or_unsent_sessions(env, monkeypatch, tmp_path):
     picked = model_taste.cases(["r"], env)
     out = tmp_path / "out"
     res = model_taste.replay(picked[0], MODEL, output_dir=out, mirror=env, post=Router(429))
-    assert res["refused"] is True
+    assert res["refused"] is True and res["turns"] == 0
+    assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
+
+    # 404 (unknown model) fails on turn 1 after chat.turns incremented; must not save and must stop the model
+    got_404 = model_taste.run([MODEL], picked * 2, output_dir=out, mirror=env, post=Router(404))
+    assert got_404["stopped"] and MODEL in got_404["stopped"]
+    assert len(got_404["done"][MODEL]) == 1
     assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
@@ -191,3 +200,15 @@ def test_replay_and_run_do_not_save_refused_or_unsent_sessions(env, monkeypatch,
     assert got["stopped"] and MODEL in got["stopped"]
     assert len(got["done"][MODEL]) == 1
     assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
+
+
+def test_budget_exceeded_in_hold_is_not_saved_and_stops_the_model(env, set_limits, tmp_path):
+    """Remaining provider cap > 0 (passes check) but < turn-1 worst_case (fails hold) must not save a bogus result."""
+    set_limits({"spend.providers.openrouter_usd": 0.001})
+    paid = "openrouter/openai/gpt-5.6-terra"
+    picked = model_taste.cases(["r"], env)
+    out = tmp_path / "out"
+    got = model_taste.run([paid], picked * 2, output_dir=out, mirror=env, post=Router())
+    assert got["stopped"] and paid in got["stopped"]
+    assert len(got["done"][paid]) == 1
+    assert not model_taste.result_path(out, paid, picked[0].pack_id).exists()

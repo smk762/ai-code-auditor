@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from auditor import fix_loop, model_scope
+from auditor import fix_loop, model_outage, model_scope
 from auditor.agent_pack import AgentCodingPack, load_pack
 from auditor.fsutil import atomic_write_text
 from auditor.textio import read_text_lenient
@@ -44,6 +44,13 @@ LANE = "taste"
 MAX_ADDED = 80
 BUDGET_USD = 0.50  # a session's own cap; a :free model is priced at $0, so this binds only a model priced by mistake
 _PACK = re.compile(r"(?im)^Pack:\s*(\S+)\s*$")
+_STOP_OUTAGES = frozenset({
+    model_outage.KEY,
+    model_outage.NO_CREDIT,
+    model_outage.RATE_LIMIT,
+    model_outage.UNKNOWN_MODEL,
+    model_outage.OUR_BUDGET,
+})
 
 
 @dataclass(frozen=True)
@@ -150,7 +157,7 @@ def brief(output_dir: str | Path, pack_id: str) -> str:
     if isinstance(clean.get("verification"), dict):
         clean["verification"] = {k: v for k, v in clean["verification"].items() if k not in ("attempts", "evidence")}
     if isinstance(clean.get("repair"), dict):
-        clean["repair"] = {k: v for k, v in clean["repair"].items() if k != "draft_pr_url"}
+        clean["repair"] = {k: v for k, v in clean["repair"].items() if k not in ("draft_pr_url", "pack_url")}
     return AgentCodingPack.from_dict(clean, fallback_id=pack_id).to_brief_md()
 
 
@@ -189,14 +196,15 @@ def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[
                                 {**fix_loop.file_handlers(wt), "validate": validate, "give_up": give_up})
         patch = wt.patch()
         mine, theirs = set(_files(patch)), set(_files(reference))
+    answered = sum(1 for r in chat.trace if "in" in r)
     res = {"case": asdict(case), "model": model, "outcome": end.outcome, "detail": end.detail[:300],
-           "refused": chat.refused, "turns": chat.turns, "usd": round(chat.spent, 6),
+           "refused": chat.refused, "outage": chat.outage, "turns": answered, "usd": round(chat.spent, 6),
            "tokens": {"in": chat.tokens_in, "cached": chat.tokens_cached, "out": chat.tokens_out},
            "served": chat.served, "tools": [r.get("tool") for r in chat.trace if r.get("tool")],
            "errors": sum(1 for r in chat.trace if r.get("error")), "said": said,
            "files": {"model": sorted(mine), "fix": sorted(theirs), "both": sorted(mine & theirs)},
            "patch": patch, "reference": reference}
-    if not chat.refused and chat.turns > 0:
+    if not chat.refused and answered > 0 and chat.outage not in _STOP_OUTAGES:
         path = result_path(output_dir, model, case.pack_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, json.dumps(res, indent=1))
@@ -223,7 +231,7 @@ def run(models: list[str], picked: list[Case], *, output_dir: str | Path, mirror
                 logger.warning("taste: %s on %s skipped: %s", case.pack_id, model, exc)
                 continue
             done.setdefault(model, []).append(f"{case.pack_id}: {res['outcome']}")
-            if res["refused"] or res["turns"] == 0:
+            if res["refused"] or res["turns"] == 0 or res.get("outage") in _STOP_OUTAGES:
                 # nothing was learnt about the model: no result is kept so the next run tries it again
                 stopped[model] = res["detail"]
                 break
