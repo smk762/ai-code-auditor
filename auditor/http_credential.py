@@ -27,12 +27,19 @@ CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "x-api-t
 
 
 class CredentialRefused(ValueError):
-    """The URL is plain http to a host that is neither this machine nor listed: no credential is sent there."""
+    """The URL is plain http to a host that is neither this machine nor listed, or its host can't be read: no
+    credential is sent there."""
 
 
 def check(url: str, *, what: str = "a credential") -> str:
-    """*url*, or :class:`CredentialRefused` when *what* would cross the network in the clear on its way there."""
-    host = plaintext_credential_host(url)
+    """*url*, or :class:`CredentialRefused` when *what* would cross the network in the clear on its way there, or
+    when the URL has no host that can be judged."""
+    try:
+        host = plaintext_credential_host(url)
+    except ValueError:
+        # urlsplit refuses the URL (an unclosed "[", a bracketed host that is no address): nothing to judge, so no
+        # credential, and one error type for every caller. Its message can quote the netloc, so it isn't repeated.
+        raise CredentialRefused(f"{what} is not sent to a URL whose host can't be read") from None
     if host is not None:
         raise CredentialRefused(f"{what} is not sent over plain http to {host}: use an https URL, or list "
                                 f"{host} in {PLAIN_HTTP_KEY_HOSTS_VAR} (the suite file) if that network is trusted")

@@ -4200,6 +4200,8 @@ def main() -> None:
         if args.schedule:
             import urllib.error
 
+            from auditor import http_credential
+
             try:
                 body = _post_merge_refresh(
                     args.api_base,
@@ -4215,6 +4217,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: {exc.code} {exc.read().decode('utf-8', 'replace')}") from exc
             except urllib.error.URLError as exc:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
+            except http_credential.CredentialRefused as exc:  # a plain-http base: nothing was sent
+                raise SystemExit(f"schedule failed: {exc}") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
             from auditor import pack_gc

@@ -85,6 +85,47 @@ def test_rag_chat_and_the_webhooks_keep_their_token_from_a_plain_http_host(nothi
     assert nothing_sent == []
 
 
+def test_a_url_that_cant_be_read_is_a_refusal_where_the_call_site_never_raises(nothing_sent: list[str],
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """``notify_extra_targets`` never raises and ``notify_mithrandir`` is non-fatal; ``search`` raises RuntimeError
+    for anything but an empty query. An unclosed ``[`` in the URL is still one target's result, its token kept back."""
+    from auditor import rag_client
+    from conductor import webhook
+
+    bad = "http://[::1/hook"
+    monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, "t0ken")
+    out = webhook.notify_mithrandir(webhook_url=bad, status={})
+    assert (out["sent"], out["skipped"]) == (False, True) and "t0ken" not in str(out)
+    monkeypatch.setenv("SCOUT_TOKEN", "t0ken")
+    (out,) = webhook.notify_extra_targets(status={}, targets=[
+        webhook.WebhookTarget(name="scout", url=bad, token_env="SCOUT_TOKEN")])
+    assert (out["name"], out["sent"]) == ("scout", False) and "t0ken" not in str(out)
+    monkeypatch.setenv("RAG_CHAT_API_KEY", "t0ken")
+    with pytest.raises(RuntimeError, match="rag-chat not asked"):
+        rag_client.search("anything", url=bad)
+    assert nothing_sent == []
+
+
+def test_the_scan_learns_at_its_health_check_that_its_key_is_not_sent(nothing_sent: list[str],
+                                                                     monkeypatch: pytest.MonkeyPatch,
+                                                                     outside_models_allowed: None) -> None:
+    """``generate`` never raises, so a refused key would be one swallowed error per unit under a health check that
+    passed ("key present"); and a key that isn't sent says nothing about the backend, so the breaker stays shut."""
+    from auditor import llm_client
+    from auditor.config import ModelProviderConfig
+
+    monkeypatch.setenv("LAN_LLM_KEY", "t0ken")
+    monkeypatch.setenv("AI_AUDIT_LLM_BREAKER_FAILURES", "1")
+    client = llm_client.LLMClient(provider_config=ModelProviderConfig(
+        provider="openai-compatible", model="m", endpoint="http://192.0.2.10:8000/v1/chat/completions",
+        api_key_env="LAN_LLM_KEY"))
+    ok, why = client.health_check()
+    assert not ok and "192.0.2.10:8000" in why and "t0ken" not in why
+    assert client.generate("hi") == "" and client._failures == 1
+    assert not client.breaker.is_open
+    assert nothing_sent == []
+
+
 @pytest.fixture
 def redirecting() -> Iterator[tuple[str, list[tuple[str, bool]]]]:
     """A server on this machine that sends every path to ``/second``: its base URL, and for each request it got,

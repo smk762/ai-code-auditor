@@ -168,6 +168,20 @@ def test_a_listed_host_gets_it_and_no_credential_means_no_judgement(monkeypatch:
         http_credential.with_bearer(PLAIN[1], "t0ken")
 
 
+@pytest.mark.parametrize("url", ("http://[::1/x", "https://[::1/x", "http://[not-an-address]/x",
+                                 "http://user:s3cret@[::1/x"))
+def test_a_url_whose_host_cant_be_read_gets_no_credential_and_the_same_refusal(url: str) -> None:
+    """``urlsplit`` raises a bare ValueError on these, and its message can quote the netloc: a caller that turns a
+    refusal into a result (the webhooks never raise) must get the refusal, without the URL's own secret in it."""
+    for build in (lambda: http_credential.with_bearer(url, "t0ken"),
+                  lambda: http_credential.with_header(url, "X-API-Token", "t0ken"),
+                  lambda: http_credential.check(url)):
+        with pytest.raises(http_credential.CredentialRefused) as refused:
+            build()
+        assert "t0ken" not in str(refused.value) and "s3cret" not in str(refused.value)
+    assert http_credential.with_bearer(url, "", {"Accept": "j"}) == {"Accept": "j"}  # no credential, nothing to judge
+
+
 def test_a_redirect_is_followed_without_the_credential() -> None:
     seen: list[tuple[str, str | None, str | None]] = []
 
