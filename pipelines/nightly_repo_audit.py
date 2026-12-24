@@ -201,6 +201,11 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.trust_metrics import refresh_quietly as refresh_trust
 
     logger.info("pack gc: %s", pack_gc(cfg.output_dir))
+    # The repos' own nightly Bombadil runs, as findings on the run just recorded and packs for tonight's loop
+    # (auditor/bombadil_nightly.py). Bounded in time; no model call.
+    from auditor.bombadil_nightly import run_quietly as ingest_bombadil
+
+    logger.info("bombadil: %s", ingest_bombadil(cfg.output_dir))
     # Classes onto new packs (#53): only re-asks packs whose text changed; the classes lane caps it.
     from auditor.pack_classes import run_quietly as classify_packs
 

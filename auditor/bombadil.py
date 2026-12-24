@@ -15,7 +15,10 @@ with the run's options), the artifact URL, and how to build and serve the static
 Findings are stored on the newest finished repo-audit run, which is what ``/ui/findings`` shows, and
 replaced per workflow the next time that workflow is ingested. A green night drops that workflow's
 findings without touching sibling workflows in the same repo. Packs are left open: a later green run
-does not prove a property-test failure is gone.
+does not prove a property-test failure is gone. A property whose pack resolved in the last
+``RESOLVED_HOLD_DAYS`` keeps its finding and gets no new pack: its fix may still wait to be merged.
+
+The nightly repo audit runs this for every repo (``auditor/bombadil_nightly.py``).
 
 Replaying a trace to decide ``validate_patch`` is a separate, opt-in check. It is not part of this
 ingest and not part of the default validation path: a replay takes minutes, needs Chromium, and a
@@ -37,6 +40,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote, urlsplit
@@ -695,6 +699,8 @@ def mirrors_from_config(mirrors_path: str | Path | None = None, repos: list[str]
 
 
 _WORKFLOW_MAP_KEY = "bombadil_workflows"
+# After a pack resolves, its property gets no new one for this long: time for the fix to be reviewed and merged.
+RESOLVED_HOLD_DAYS = 3
 
 
 def _workflow_map(meta: dict[str, Any]) -> dict[str, dict[str, list[int]]]:
@@ -827,13 +833,91 @@ def _attach(
         return run_id
 
 
+def carry_forward(keep: Callable[[str, str], bool]) -> int:
+    """Copy the previous repo-audit run's Bombadil findings onto the newest one, for each ``(repo, workflow)`` that
+    *keep* accepts. Nothing when the newest run already has some. Returns how many were copied."""
+    from sqlalchemy import select
+
+    from auditor.db import AuditRun, FindingRecord
+    from auditor.run_views import SUCCESS_STATUSES
+    from auditor.ui import _db_session
+
+    with _db_session() as session:
+        runs = session.execute(
+            select(AuditRun).where(AuditRun.pipeline == "repo-audit", AuditRun.status.in_(SUCCESS_STATUSES))
+            .order_by(AuditRun.started_at.desc()).limit(2)
+        ).scalars().all()
+        if len(runs) < 2 or _workflow_map(runs[0].metadata_json or {}):
+            return 0
+        new, old = runs
+        kept: dict[str, dict[str, list[int]]] = {}
+        copied = 0
+        for repo, workflows in _workflow_map(old.metadata_json or {}).items():
+            for workflow, ids in workflows.items():
+                if not keep(repo, workflow):
+                    continue
+                rows = session.execute(select(FindingRecord).where(
+                    FindingRecord.run_id == old.run_id, FindingRecord.source == SOURCE, FindingRecord.repo == repo,
+                    FindingRecord.id.in_(ids))).scalars().all()
+                copies = [FindingRecord(run_id=new.run_id, repo=r.repo, file_path=r.file_path, line=r.line,
+                                        finding_type=r.finding_type, severity=r.severity, title=r.title,
+                                        source=r.source, created_at=r.created_at) for r in rows]
+                session.add_all(copies)
+                session.flush()
+                if copies:
+                    kept.setdefault(repo, {})[workflow] = [c.id for c in copies]
+                    copied += len(copies)
+        if kept:
+            new.metadata_json = {**(new.metadata_json or {}), _WORKFLOW_MAP_KEY: kept}
+        return copied
+
+
+def _past_packs(output_dir: Path) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    """This source's packs in the index, by ``(repo, file, property)``."""
+    from auditor.agent_pack import list_packs
+
+    past: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for e in list_packs(output_dir, kind=KIND, limit=1_000_000):
+        past[(str(e.get("repo") or ""), str(e.get("file_path") or ""), str(e.get("title") or ""))].append(e)
+    return past
+
+
+def _held(past: list[dict[str, Any]], run_id: str) -> str:
+    """Why a property that failed gets no pack this time, or empty.
+
+    The emit never merges two findings of one run, nor merges into a resolved pack. So without this a run read twice,
+    or a property that goes on failing while its fix waits to be merged, would be a new pack (and a paid session)
+    every night."""
+    if any(e.get("run_id") == run_id for e in past):
+        return "this run already has its pack"
+    if any(e.get("status") in ("open", "claimed", "in_progress", "unverified") for e in past):
+        return ""  # the emit reports it again on that pack
+    resolved = [e for e in past if e.get("status") == "resolved"]
+    since = datetime.now(UTC) - timedelta(days=RESOLVED_HOLD_DAYS)
+    for e in resolved:
+        try:
+            at = datetime.fromisoformat(str(e.get("status_updated_at") or ""))
+        except ValueError:
+            continue
+        if (at if at.tzinfo else at.replace(tzinfo=UTC)) > since:
+            return f"its pack was resolved in the last {RESOLVED_HOLD_DAYS} days: the fix may not be merged yet"
+    return ""
+
+
 def _emit(findings: list[Finding], *, output_dir: Path, run_ids: dict[int, str],
-          mirrors: dict[str, Path], public_base_url: str) -> list[str]:
-    """Packs for *findings*. *run_ids* maps each finding (by id()) to its GitHub run, so nights stay distinct."""
+          mirrors: dict[str, Path], public_base_url: str,
+          errors: list[dict[str, str]]) -> tuple[list[str], list[dict[str, str]]]:
+    """Packs for *findings*, and the findings held back (:func:`_held`). *run_ids* maps each finding (by id()) to its
+    GitHub run, so nights stay distinct. A repo whose packs couldn't be written is added to *errors*."""
     from auditor.agent_pack import emit_packs_from_findings, pack_rag_ingest_enabled
 
+    past = _past_packs(output_dir)
+    held: list[dict[str, str]] = []
     groups: dict[tuple[str, str], list[Finding]] = defaultdict(list)
     for f in findings:
+        if why := _held(past.get((f.repo, f.file_path, f.title), []), f"bombadil-{f.repo}-{run_ids.get(id(f), 'local')}"):
+            held.append({"repo": f.repo, "title": f.title, "reason": why})
+            continue
         groups[(f.repo, run_ids.get(id(f), "local"))].append(f)
     ids: list[str] = []
     for (repo, gh_run), group in groups.items():
@@ -843,11 +927,12 @@ def _emit(findings: list[Finding], *, output_dir: Path, run_ids: dict[int, str],
                 repo_path=mirrors.get(repo, ""), public_base_url=public_base_url,
                 ingest_rag=pack_rag_ingest_enabled(),
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("bombadil: pack emit failed for %s", repo)
+            errors.append({"repo": repo, "error": f"packs not written: {type(exc).__name__}"})
             continue
         ids.extend(p.work_item_id for p in packs)
-    return ids
+    return ids, held
 
 
 def ingest(
@@ -928,12 +1013,13 @@ def ingest(
     cleared = sorted({repo for repo, _ in cleared_wfs})
     stored_run = ""
     pack_ids: list[str] = []
+    held: list[dict[str, str]] = []
     if not dry_run and (findings or drop_wfs or clear_untagged_repos):
         stored_run = _attach(findings, finding_workflows, drop_wfs, clear_untagged_repos)
         if findings:
-            pack_ids = _emit(
+            pack_ids, held = _emit(
                 findings, output_dir=Path(output_dir), run_ids=run_ids,
-                mirrors=mirror_paths, public_base_url=public_base_url,
+                mirrors=mirror_paths, public_base_url=public_base_url, errors=errors,
             )
     return {
         "run_id": stored_run,
@@ -944,6 +1030,7 @@ def ingest(
             for f in findings
         ],
         "packs": pack_ids,
+        "held": held,
         "cleared": cleared,
         "cleared_workflows": [{"repo": repo, "workflow": wf} for repo, wf in sorted(set(cleared_wfs))],
         "skipped": skipped,

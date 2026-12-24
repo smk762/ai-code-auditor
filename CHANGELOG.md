@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
+  failed scheduled run became no finding. It runs before the pack loop starts, at most 5 minutes a repo and 15 in all,
+  with no model call. Findings stay on the page when a newer audit run is recorded, a property gets no new pack for 3
+  days after its pack resolves, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
+  step stopped running.
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
   refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.

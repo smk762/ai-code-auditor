@@ -56,6 +56,9 @@ each only logged a warning. So these checks look for a signal that should be the
   and files, the Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a
   failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
   fails is a person's to read (``auditor/watchdog_report.py``).
+- ``bombadil``: the nightly ingest of the repos' scheduled Bombadil runs (``auditor/bombadil_nightly.py``). A failure
+  for each repo it couldn't ingest, and once it hasn't run for ``bombadil_nightly.STALE_H`` hours; a notice for a run
+  that failed on GitHub and gave no finding.
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -92,7 +95,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals", "interactive", "box")
+          "refusals", "interactive", "box", "bombadil")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -1125,6 +1128,13 @@ def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]
     return [Check(**c) for c in agent_box_probe.checks(report)]
 
 
+def check_bombadil(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
+    from auditor import bombadil_nightly
+
+    return [Check(**c) for c in bombadil_nightly.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                                                        now=now)]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -1146,6 +1156,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "refusals": check_refusals,
     "interactive": check_interactive,
     "box": check_box,
+    "bombadil": check_bombadil,
 }
 
 
