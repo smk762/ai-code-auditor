@@ -291,6 +291,18 @@ def test_a_line_that_cannot_be_read_is_skipped_not_guessed(path) -> None:
     assert _row(path)["used_pct"] == 30.0
 
 
+@pytest.mark.parametrize("field", ["at", "used_pct", "resets_at"])
+def test_an_int_too_large_for_a_float_only_spoils_its_own_line(path, field: str) -> None:
+    """A huge JSON integer must be rejected as ValueError, not crash the load with OverflowError."""
+    record([_read(0, 30.0)], path=path, now=AT)
+    bad = {"at": AT, "provider": "x", "group": "g", "window": "weekly", "used_pct": 5.0, "resets_at": None}
+    bad[field] = 10**400
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [r.used_pct for r in uw.load(path)] == [30.0]
+    assert _row(path)["used_pct"] == 30.0
+
+
 def test_each_antigravity_read_adds_to_the_history(tmp_path, monkeypatch) -> None:
     store = UsageStore(tmp_path / "ledger.db")
     agy = tmp_path / "agy"
