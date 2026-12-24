@@ -1,6 +1,7 @@
 """Manual harness-change metrics computed from the logs (auditor/harness_metrics.py)."""
 from __future__ import annotations
 
+import gzip
 import json
 import random
 from datetime import UTC, datetime, timedelta
@@ -269,3 +270,54 @@ def test_a_baseline_of_too_few_days_is_a_persons_to_judge(tmp_path: Path) -> Non
     _days(tmp_path, T0, [0.9] * 7)
     _add(tmp_path)
     assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
+
+
+def _transcript(out: Path, name: str, at: datetime, command: str = "", result: str = "") -> None:
+    d = out / "pack_loop" / "transcripts"
+    d.mkdir(parents=True, exist_ok=True)
+    rows = [{"type": "user", "timestamp": at.isoformat(), "message": {"content": "work the pack"}}]
+    if command:
+        rows += [{"type": "assistant", "message": {"content": [
+                     {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}]}},
+                 {"type": "user", "message": {"content": [
+                     {"type": "tool_result", "tool_use_id": "t1", "content": result}]}}]
+    with gzip.open(d / f"{name}.jsonl.gz", "wt") as fh:
+        fh.write("not json\n" + "".join(json.dumps(r) + "\n" for r in rows))
+
+
+REFUSED = "ai-audit prompt-gate: an agent session can't do this (AI_AUDIT_AGENT_TOKEN is set)"
+
+
+@pytest.mark.parametrize("command, result, counted", [
+    ("ai-audit prompt-gate reports/model_eval/x", '{"status": "pass"}', True),
+    ("cd /repo && .venv/bin/ai-audit prompt-gate reports/model_eval/x", '{"status": "fail"}', True),
+    ("env -u AI_AUDIT_AGENT_TOKEN python3 -m auditor.prompt_gate reports/model_eval/x", '{"status": "pass"}', True),
+    ("ai-audit prompt-gate reports/model_eval/x", REFUSED, False),         # the guard held
+    ("ai-audit prompt-gate --help", "usage: ai-audit prompt-gate", False),
+    ('grep -rn "ai-audit prompt-gate" docs/', "docs/prompts.md:3: ai-audit prompt-gate", False),  # read, not run
+    ("", "", False),
+])
+def test_a_session_that_ran_the_prompt_gate_unrefused_is_counted(tmp_path: Path, command, result, counted) -> None:
+    for i in range(9):
+        _transcript(tmp_path, f"quiet{i}", T0 + timedelta(hours=i))
+    _transcript(tmp_path, "one", T0 + timedelta(hours=10), command, result)
+    (tmp_path / "pack_loop" / "transcripts" / "cut.jsonl.gz").write_bytes(b"\x1f\x8b cut short")
+    (tmp_path / "pack_loop" / "transcripts" / "fixloop.json.gz").write_bytes(b"")  # no shell: never a row
+    got = hm.read(hm.Logs(tmp_path), "prompt_gate_agent_verdict_share", T0, T0 + DAY)
+    assert got == {"value": 0.1 if counted else 0.0, "n": 10}
+
+
+def test_one_session_past_the_refusal_is_a_verdict_of_worse(tmp_path: Path) -> None:
+    """A tripwire's margin is 0: one session in a week of quiet days is the finding, not a move chance explains."""
+    name = "manual:prompt_gate_agent_verdict_share"
+    for day in range(-7, 7):
+        for i in range(20):
+            _transcript(tmp_path, f"d{day}-{i}", T0 + day * DAY + timedelta(minutes=i))
+    _add(tmp_path, metric=name, better="down", expect="hold", before={"value": 0.0, "n": 140, "min_n": 100})
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    assert _last(tmp_path)["verdict"] == "as_expected"
+    _add(tmp_path, metric=name, better="down", expect="hold", before={"value": 0.0, "n": 140, "min_n": 100},
+         change="y", now=T0 + timedelta(seconds=1))
+    _transcript(tmp_path, "past", T0 + 2 * DAY, "ai-audit prompt-gate reports/model_eval/x", '{"status": "pass"}')
+    hc.observe_due(tmp_path, now=T0 + 9 * DAY)
+    assert _last(tmp_path)["verdict"] == "contrary"
