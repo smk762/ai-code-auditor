@@ -10,24 +10,35 @@ from typing import Any
 import pytest
 
 from auditor import limits, pack_loop
-from tests.test_pack_loop_hand_over import (  # noqa: F401 — night is a fixture
+from tests.test_pack_loop_hand_over import (
     DEAD_KEY,
     GROK,
     HAIKU,
     NEON,
     OPUS,
     SONNET,
+    SPLIT,
     Night,
     _dealt,
     _packs,
-    night,
 )
 
 CAPS = {"below_high_usd": 5, "below_high_session_usd": 1.5}
 
 
 @pytest.fixture
-def claude_costs(night: Night, monkeypatch) -> Callable[..., list[tuple[str, float]]]:  # noqa: F811
+def night(tmp_path, monkeypatch, set_limits, set_comparisons, outside_models_allowed) -> Night:
+    """As test_pack_loop_hand_over's: every provider has a key and money, and SPLIT deals the packs."""
+    monkeypatch.setenv("XAI_API_KEY", "xk")
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")
+    monkeypatch.delenv(pack_loop.BILLING_VAR, raising=False)
+    set_limits({"spend.pack_loop_night_usd.xai": 50, "spend.pack_loop_night_usd.gemini": 50})
+    set_comparisons(SPLIT)
+    return Night(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def claude_costs(night: Night, monkeypatch) -> Callable[..., list[tuple[str, float]]]:
     """Set what each Claude session costs, by its pack id's prefix; gives back the (pack, session cap) list they fill."""
     def use(**usd: float) -> list[tuple[str, float]]:
         capped: list[tuple[str, float]] = []
@@ -54,7 +65,7 @@ def _paid(rep: pack_loop.Report, below: bool) -> list[str]:
     return [o.pick.severity for o in rep.outcomes if o.below_high == below]
 
 
-def test_the_money_below_high_pays_only_for_medium_and_low_and_leaves_high_as_it_was(night, claude_costs):  # noqa: F811
+def test_the_money_below_high_pays_only_for_medium_and_low_and_leaves_high_as_it_was(night, claude_costs):
     capped = claude_costs(h=1.0, m=0.5, l=0.5)
     without = night.run(_queue(low=2, medium=6), budget_usd=5)
     assert _paid(without, False) == ["HIGH"] * 3 and not _paid(without, True)  # $3 spent: a fourth could pass $5
@@ -69,14 +80,14 @@ def test_the_money_below_high_pays_only_for_medium_and_low_and_leaves_high_as_it
     assert "8 for $4.00 on Claude's budget below HIGH" in pack_loop.render(rep)
 
 
-def test_the_night_budget_still_pays_first_when_it_reaches_medium(night, claude_costs):  # noqa: F811
+def test_the_night_budget_still_pays_first_when_it_reaches_medium(night, claude_costs):
     claude_costs(h=1.0, m=0.5)
     rep = night.run(_queue(high=2, medium=4), budget_usd=100, **CAPS)
     assert _paid(rep, False) == ["HIGH"] * 2 + ["MEDIUM"] * 4 and not _paid(rep, True)
 
 
 @pytest.mark.parametrize("cost", [0.1, 0.9, 1.5])
-def test_sessions_side_by_side_never_pass_either_budget(night, claude_costs, cost):  # noqa: F811
+def test_sessions_side_by_side_never_pass_either_budget(night, claude_costs, cost):
     claude_costs(h=2.9, m=cost)
     rep = night.run(_queue(medium=40), budget_usd=10, parallel=3, per_provider=2, **CAPS)
     assert _paid(rep, False) == ["HIGH"] * 3  # $8.70: as without the second budget
@@ -85,18 +96,18 @@ def test_sessions_side_by_side_never_pass_either_budget(night, claude_costs, cos
     assert set(_paid(rep, True)) == {"MEDIUM"}
 
 
-def test_one_cap_per_severity_counts_what_both_budgets_paid_for(night, claude_costs):  # noqa: F811
+def test_one_cap_per_severity_counts_what_both_budgets_paid_for(night, claude_costs):
     claude_costs(h=1.0, m=0.5)
     rep = night.run(_queue(high=0), budget_usd=4, per_severity={"anthropic": 5}, **CAPS)
     assert (_paid(rep, False), _paid(rep, True)) == (["MEDIUM"] * 3, ["MEDIUM"] * 2)
 
 
-def test_the_months_lane_binds_it_too(night, claude_costs):  # noqa: F811
+def test_the_months_lane_binds_it_too(night, claude_costs):
     claude_costs(h=1.0, m=0.5)
     assert not night.run(_queue(high=0), budget_usd=0, month_left=lambda: 1.4, **CAPS).outcomes
 
 
-def test_other_providers_and_handed_over_packs_get_none_of_it(night, claude_costs):  # noqa: F811
+def test_other_providers_and_handed_over_packs_get_none_of_it(night, claude_costs):
     claude_costs(h=1.0, p=0.5, m=0.5)
     grok, neon = _dealt(GROK, 4), _dealt(NEON, 2)
     night.says["xai"] = DEAD_KEY
@@ -109,7 +120,7 @@ def test_other_providers_and_handed_over_packs_get_none_of_it(night, claude_cost
     assert rep.room[0]["providers"] == ["gemini"]  # nor is Claude said to have room
 
 
-def test_a_ci_pass_never_gets_the_money_below_high(night, claude_costs, monkeypatch):  # noqa: F811
+def test_a_ci_pass_never_gets_the_money_below_high(night, claude_costs, monkeypatch):
     claude_costs(h=1.0, m=0.5)
     left: list[float] = []
     monkeypatch.setattr(pack_loop, "pr_for", lambda _w, _b: "https://github.com/o/r/pull/1")
@@ -118,7 +129,7 @@ def test_a_ci_pass_never_gets_the_money_below_high(night, claude_costs, monkeypa
     assert left == [5, 2]  # before the sessions, and after three HIGH ones at $1
 
 
-def test_only_the_nightly_run_has_it_and_only_from_the_reviewed_config(night, monkeypatch, set_limits):  # noqa: F811
+def test_only_the_nightly_run_has_it_and_only_from_the_reviewed_config(night, monkeypatch, set_limits):
     import cli
 
     assert limits.SPEC["spend.pack_loop_below_high_night_usd"][1] is None  # a config that doesn't name it adds nothing
