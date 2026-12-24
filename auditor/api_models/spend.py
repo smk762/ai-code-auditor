@@ -171,7 +171,7 @@ class UsageModels(UsageSection):
     models: list[ModelSpend]
 
 
-# ── Google's own figures (auditor/provider_usage.py) ─────────────────────────
+# ── Google's own figures (argus-tally via auditor/tally_client.py) ───────────
 
 class UsageSource(Shape):
     id: str
@@ -259,7 +259,7 @@ class GoogleUsage(Shape):
     quotas: list[AgentQuota]
 
 
-# ── plan windows: burn rate against the reset (auditor/usage_windows.py) ─────
+# ── plan windows: burn rate against the reset (argus-tally) ─────────────────
 
 class WindowReading(Shape):
     used_pct: float | None  # as read; null when the provider didn't say

@@ -84,16 +84,16 @@ def _build_parser() -> argparse.ArgumentParser:
     credit_sub.add_parser("show", help="Budget left, credit left (or unknown) and run-out per provider")
 
     pusage = sub.add_parser("provider-usage", help="What Google says was billed and used, and Antigravity's quotas "
-                                                   "(auditor/google_collectors.py): read them now, or show them")
+                                                   "via argus-tally (auditor/tally_client.py): read them now, or show them")
     pusage_sub = pusage.add_subparsers(dest="provider_usage_command", required=True)
-    psync = pusage_sub.add_parser("sync", help="Read each configured source that is due; exits 1 when one fails")
+    psync = pusage_sub.add_parser("sync", help="Ask argus-tally to read each configured source that is due; exits 1 when one fails")
     psync.add_argument("--source", action="append", choices=["billing", "monitoring", "antigravity"],
                        help="Only this source (repeatable)")
     psync.add_argument("--force", action="store_true", help="Read it even if it isn't due yet")
     pshow = pusage_sub.add_parser("show", help="The bill, balance left, live usage and quotas last read")
     pshow.add_argument("--json", action="store_true", help="Machine-readable output")
     pread = pusage_sub.add_parser("reading", help="Record what a provider's own page says of a plan window, taken "
-                                                  "now: its used share and reset time (auditor/usage_windows.py)")
+                                                  "now: its used share and reset time via argus-tally (auditor/tally_client.py)")
     pread.add_argument("provider", choices=["anthropic", "xai", "gemini", "openai"])
     pread.add_argument("window", choices=["5h", "weekly", "monthly"])
     pread.add_argument("--used-pct", type=float, required=True, help="The share of the window used, 0 to 100")
@@ -3764,27 +3764,32 @@ def _credit(args: argparse.Namespace) -> None:
 
 
 def _provider_usage(args: argparse.Namespace) -> None:
-    from auditor import provider_usage
+    from argus_cortex.wire import VersionError
+
+    from auditor import tally_client
 
     if args.provider_usage_command == "show":
-        rep = provider_usage.report()
-        print(json.dumps(rep, indent=2) if args.json else "\n".join(provider_usage.lines(rep)))
+        rep = tally_client.google_usage()
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(tally_client.google_lines(rep)))
         return
-    if args.provider_usage_command in {"reading", "windows"}:
-        from auditor import usage_windows
-
-        if args.provider_usage_command == "reading":
-            try:
-                usage_windows.record_person(args.provider, args.window, args.used_pct, args.resets_at,
-                                            group=args.group, note=args.note)
-            except ValueError as exc:
-                raise SystemExit(f"provider-usage reading: {exc}") from exc
-        rep = usage_windows.report()
-        print(json.dumps(rep, indent=2) if getattr(args, "json", False) else "\n".join(usage_windows.lines(rep)))
+    if args.provider_usage_command == "reading":
+        try:
+            rep = tally_client.record_window_reading(
+                args.provider, args.window, args.used_pct, args.resets_at,
+                group=args.group, note=args.note,
+            )
+        except (ValueError, TypeError, OSError, VersionError) as exc:
+            raise SystemExit(f"provider-usage reading: {exc}") from exc
+        print(json.dumps(rep, indent=2) if getattr(args, "json", False) else "\n".join(tally_client.window_lines(rep)))
         return
-    from auditor import google_collectors
-
-    done = google_collectors.sync(args.source, force=args.force)
+    if args.provider_usage_command == "windows":
+        rep = tally_client.plan_windows()
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(tally_client.window_lines(rep)))
+        return
+    try:
+        done = tally_client.sync(args.source, force=args.force)
+    except (ValueError, TypeError, OSError, VersionError) as exc:
+        raise SystemExit(f"provider-usage sync: {exc}") from exc
     for source, r in done.items():
         print(f"{source}: {r['status'].replace('_', ' ')}" + (f" ({r['detail']})" if r["detail"] else ""))
     if any(r["status"] == "error" for r in done.values()):

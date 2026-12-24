@@ -1,12 +1,12 @@
 [Unit]
-Description=AI Code Auditor — read Google's bill, live API usage and Antigravity's quotas (#1019)
-Documentation=https://github.com/smk762/ai-code-auditor/issues/1019
+Description=AI Code Auditor — ask argus-tally to sync Google's bill, live API usage and Antigravity's quotas (#1019, #1837)
+Documentation=https://github.com/smk762/ai-code-auditor/issues/1837
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
-# Asks no model. Each source is off until it is configured (.env.example), and is read only when it is due.
+# Asks no model. Delegates collection to argus-tally (ARGUS_TALLY_URL, .env.example).
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit provider-usage sync
 
 [Install]

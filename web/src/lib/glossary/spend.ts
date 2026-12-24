@@ -17,10 +17,10 @@ export const SPEND = {
   // auditor/spend_forecast.py
   expected_cost: "What a scheduled run is expected to cost: the most its own recent finished runs spent, plus a margin. The most, not the average, because a run refused part-way spent less than it needed. No finished run means no history, never a guess.",
   short_of: "A cap or a credit reading that will not cover the run once the runs due before it have drawn on it.",
-  // auditor/provider_usage.py
+  // auditor/tally_client.py (argus-tally)
   net_bill: "What the provider itself says is owed: the cost of every service on the billing account, less the credits it applied. It also holds use the spend ledger cannot see.",
   quota_window: "A rolling allowance of use that refills when its window starts again. What was left before a reset says nothing about now, so it is shown as unknown.",
-  // auditor/usage_windows.py
+  // auditor/tally_client.py (argus-tally)
   plan_window: "An allowance in a provider's plan that starts again on its own clock, such as a weekly limit. It is counted as a share used, not in dollars. A window nobody has read is unknown, never unused.",
   recent_rate: "The share of the window used per hour between the first and last of its recent readings. Too few readings, or readings too close together, give no rate.",
   so_far_rate: "The share used divided by the hours since the window began, up to the last reading. One reading is enough for it, but a burst and a steady pace look the same.",

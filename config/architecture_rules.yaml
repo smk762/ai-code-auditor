@@ -87,7 +87,7 @@ service_roles:
   # the maintainers' release broadcaster (its own loopback UI), not a UI over a worker
   - name: argus-herald
     role: tooling
-  # a local collector (polls billing APIs and model servers into its own SQLite file); it serves nothing
+  # collects provider billing, live usage, quotas and plan windows into SQLite and serves read/sync routes over HTTP
   - name: argus-tally
     role: tooling
   - name: argus-handbook
@@ -225,6 +225,9 @@ call_graph_rules:
     - from: ai-code-auditor
       to: argus-iris
       note: "ollama:<model> leases for the nightly scan (auditor/gpu_lease.py, cortex broker)"
+    - from: ai-code-auditor
+      to: argus-tally
+      note: "Reads provider billing, live usage, quotas and plan windows (ARGUS_TALLY_URL)"
     - from: argus-realms
       to: argus-iris
       note: "Bake runner checks GET /health and warms comfyui (POST /services/comfyui/warm; IRIS_URL, curl)"

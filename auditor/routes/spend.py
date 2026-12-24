@@ -62,21 +62,22 @@ def get_usage_models(range: UsageRange = "month") -> JSONResponse:
 
 @router.get("/audit/usage/google.json", responses=answers(GoogleUsage))
 def get_usage_google() -> JSONResponse:
-    """What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last
-    read them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing."""
-    from auditor.provider_usage import report
+    """What Google says was billed and used, and Antigravity's quota windows, read from ``argus-tally``
+    (``auditor/tally_client.py``), with each source's state. Read-only: it asks Google nothing."""
+    from auditor.tally_client import google_usage
 
-    return JSONResponse(report())
+    return JSONResponse(google_usage())
 
 
 @router.get("/audit/usage/windows.json", responses=answers(PlanWindows))
 def get_usage_windows() -> JSONResponse:
     """Each provider plan window's burn rate against its time to reset: used and left, the rate so far and over the
     recent readings, the projection to the reset (spare, or running out and when) with what it was worked out from,
-    or why there is none (``auditor/usage_windows.py``). Read-only: it asks no provider anything."""
-    from auditor.usage_windows import report
+    or why there is none, read from ``argus-tally`` (``auditor/tally_client.py``). Read-only: it asks no provider
+    anything."""
+    from auditor.tally_client import plan_windows
 
-    return JSONResponse(report())
+    return JSONResponse(plan_windows())
 
 
 @router.get("/audit/usage/forecast.json", responses=answers(Forecast))
