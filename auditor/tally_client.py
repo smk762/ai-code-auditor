@@ -189,7 +189,10 @@ def google_usage(ledger: SpendLedger | None = None, *, now: datetime | None = No
 
     ledger = ledger or get_ledger()
     today = now.date() if now is not None else datetime.fromtimestamp(at).date()
-    params: dict[str, str] = {"month_start": budget_month_start(today).isoformat()}
+    start = budget_month_start(today)
+    # Local midnight with its offset, as the ledger counts: argus-tally reads a bare date as midnight UTC.
+    since = datetime(start.year, start.month, start.day).astimezone()
+    params: dict[str, str] = {"month_start": since.isoformat()}
     for account in ACCOUNTS:
         reading = ledger.latest_credit(account)
         if reading is not None:

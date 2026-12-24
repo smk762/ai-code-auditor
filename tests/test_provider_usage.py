@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import urllib.error
 from datetime import UTC, datetime
 from pathlib import Path
@@ -171,7 +172,8 @@ def test_google_usage_sends_readings_strips_version_and_overlays_ledger(
     parsed = urlparse(seen[0])
     assert parsed.path == "/v1/google/usage"
     qs = parse_qs(parsed.query)
-    assert qs["month_start"] == [budget_month_start(NOW.date()).isoformat()]
+    start = budget_month_start(NOW.date())
+    assert qs["month_start"] == [datetime(start.year, start.month, start.day).astimezone().isoformat()]
     assert qs["gemini_reading"] == ["100.0"]
     assert "gemini_read_at" in qs
     assert qs["vertex_reading"] == ["50.0"]
@@ -183,6 +185,29 @@ def test_google_usage_sends_readings_strips_version_and_overlays_ledger(
     assert rep["billing"]["ledger_gemini"] == expected_gemini
     # Validate strictly against GoogleUsage(Shape) (extra="forbid")
     GoogleUsage.model_validate(rep)
+
+
+def test_the_bill_starts_when_the_ledger_month_does(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """East of UTC a bare date would leave the month's first hours off the bill but in ``ledger_gemini`` beside it."""
+    sent: list[str] = []
+
+    def get(url: str, **_: object) -> dict:
+        sent.append(parse_qs(urlparse(url).query)["month_start"][0])
+        return {"billing": None}
+
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "_get_json", get)
+    ledger = _ledger_with_credits(tmp_path)
+    monkeypatch.setenv("TZ", "Australia/Perth")
+    time.tzset()
+    try:
+        tally_client.google_usage(ledger)
+        ledger_since = ledger._since()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert sent[0].endswith("T00:00:00+08:00")
+    assert datetime.fromisoformat(sent[0]).timestamp() == ledger_since
 
 
 @pytest.mark.parametrize("url_val", [None, "off"])
