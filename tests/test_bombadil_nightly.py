@@ -1,6 +1,7 @@
 """The nightly run of the Bombadil ingest (auditor/bombadil_nightly.py)."""
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -99,6 +100,34 @@ def test_a_deleted_workflows_findings_are_not_carried(memdb, tmp_path: Path) -> 
     assert _on_page(memdb, "night-2") == set()
 
 
+def test_findings_are_kept_when_no_repo_can_be_read(memdb, tmp_path: Path) -> None:
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    _audit_run(memdb, "night-1", NOW - timedelta(days=2))
+    bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, _GitHub(_zip(TRACE))))
+    _audit_run(memdb, "night-2", NOW - timedelta(days=1))
+    gone = Mirror(mirror.repo, mirror.slug, tmp_path / "nowhere")
+    bombadil_nightly.run_quietly(out, mirrors=[gone], runner=lambda repo, timeout_s: {})
+    assert _on_page(memdb, "night-2") == PROPERTIES
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_a_workflow_that_does_not_parse_is_a_failure_and_keeps_its_findings(memdb, tmp_path: Path, sibling: bool) -> None:
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    _audit_run(memdb, "night-1", NOW - timedelta(days=2))
+    bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, _GitHub(_zip(TRACE))))
+    wf = mirror.path / ".github" / "workflows" / WF
+    if sibling:
+        wf.with_name("second-nightly.yml").write_text(wf.read_text())
+    wf.write_text("on: [unclosed\n")
+    wf.with_name("other.yml").write_text("on: [unclosed\n")  # not a Bombadil workflow: no failure of this step
+    _audit_run(memdb, "night-2", NOW - timedelta(days=1))
+    got = bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=lambda repo, timeout_s: {})
+    assert got["failed"] == ["argus-studio"] and got["repos"] == 1
+    [seen] = watchdog.check_bombadil(output_dir=out)
+    assert seen.status == "fail" and WF in seen.detail and "other.yml" not in seen.detail
+    assert _on_page(memdb, "night-2") == PROPERTIES
+
+
 # ── one bad repo, one bad night ──────────────────────────────────────────────
 
 def _named(tmp_path: Path, name: str) -> Mirror:
@@ -160,6 +189,38 @@ def test_a_hung_ingest_is_killed_and_a_crash_has_no_result(tmp_path: Path, monke
     assert bombadil_nightly.ingest_repo("r", 30) == {"argv": ["bombadil", "--repo", "r", "--json"]}
 
 
+def test_the_nights_child_is_the_real_command(tmp_path: Path, monkeypatch) -> None:
+    """``ai-audit bombadil`` itself, in a process of its own, with GitHub and the mirror set faked: its arguments, its
+    login check, its log lines kept out of the JSON, and what it stores and writes."""
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    (tmp_path / "trace.zip").write_bytes(_zip(TRACE))
+    root = Path(bombadil_nightly.__file__).resolve().parents[1]
+    script = tmp_path / "cli.py"
+    script.write_text(f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(root)!r})
+import cli
+from auditor import bombadil
+from auditor.db import Base, engine
+from tests.test_bombadil import _GitHub
+Base.metadata.create_all(engine)
+bombadil.mirrors_from_config = lambda *a, repos=None, **k: [
+    m for m in [bombadil.Mirror({mirror.repo!r}, {mirror.slug!r}, Path({str(mirror.path)!r}))] if m.repo in repos]
+forge = _GitHub(Path({str(tmp_path / "trace.zip")!r}).read_bytes())
+real = bombadil.GitHub
+bombadil.GitHub = lambda token="": real(token, opener=forge)
+cli.main()
+""")
+    monkeypatch.setattr(bombadil_nightly, "CLI", script)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'audit.db'}")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    got = bombadil_nightly.run(out, mirrors=[mirror])
+    [row] = got["repos"]
+    assert row["status"] == "ok", row
+    assert row["findings"] == row["packs"] == len(list_packs(out, kind="bombadil")) >= len(PROPERTIES)
+
+
 def test_nothing_it_does_fails_the_night(tmp_path: Path, monkeypatch) -> None:
     def boom():
         raise ValueError("mirrors must be a list of mappings")
@@ -181,6 +242,24 @@ def test_an_ingest_that_stopped_running_fails_the_watchdog(tmp_path: Path) -> No
     (tmp_path / bombadil_nightly.REPORT_NAME).write_text("[]")
     [bad] = watchdog.check_bombadil(output_dir=tmp_path)
     assert bad.status == "fail"
+
+
+def test_a_stale_report_does_not_read_as_a_repos_failure_clearing(tmp_path: Path) -> None:
+    def crash(repo: str, timeout_s: float):
+        raise RuntimeError("no result")
+
+    def alert(now: datetime) -> dict[str, list[str]]:
+        return watchdog.alert(watchdog.check_bombadil(output_dir=tmp_path, now=now), tmp_path,
+                              notify=lambda status: None, now=now.timestamp())
+
+    mirrors = [_named(tmp_path, "crash")]
+    bombadil_nightly.run_quietly(tmp_path, mirrors=mirrors, runner=crash)
+    now = datetime.now(UTC)
+    late = now + timedelta(hours=bombadil_nightly.STALE_H + 1)
+    assert alert(now)["sent"] == ["bombadil:crash"]
+    assert alert(late) == {"sent": ["bombadil"], "recovered": [], "notices": []}
+    bombadil_nightly.run_quietly(tmp_path, mirrors=mirrors, runner=lambda repo, timeout_s: {})
+    assert alert(datetime.now(UTC))["recovered"] == ["bombadil", "bombadil:crash"]
 
 
 # ── one pack per property ────────────────────────────────────────────────────
@@ -214,6 +293,53 @@ def test_a_property_that_fails_every_night_is_one_pack_also_after_it_resolves(me
     [again] = night(5)["packs"]
     assert again != pack
     assert night(6)["packs"] == [again]
+
+
+def test_a_run_from_before_the_fix_could_merge_makes_no_pack_however_late_it_is_read(memdb, tmp_path: Path) -> None:
+    """The schedule stopped after a failing run, or the audit read it hours later: the date of the run decides. A pack
+    here would be work on a fixed bug, and count against the fix as the property coming back."""
+    class Dated(_GitHub):
+        created_at = ""
+
+        def __call__(self, path: str) -> bytes:
+            got = super().__call__(path)
+            if "/workflows/" in path:
+                got = json.dumps({"workflow_runs": [{**json.loads(got)["workflow_runs"][0],
+                                                     "created_at": self.created_at}]}).encode()
+            return got
+
+    _audit_run(memdb, "night-1", NOW)
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    gh = Dated(_zip('{"url":"http://127.0.0.1:4173/","violations":[{"name":"noResourceLeak","violation":{}}]}'))
+    hold = timedelta(days=bombadil.RESOLVED_HOLD_DAYS)
+
+    def night(run_id: int, at: datetime) -> dict:
+        gh.run_id, gh.created_at = run_id, at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+
+    [pack] = night(1, NOW - timedelta(days=11))["packs"]
+    update_pack_status(out, pack, "resolved", override_reason="the fix is validated and its PR is open")
+    index = out / "agent_packs" / "INDEX.json"
+    resolved = NOW - timedelta(days=10)
+    index.write_text(index.read_text().replace(list_packs(out, kind="bombadil")[0]["status_updated_at"],
+                                               resolved.isoformat()))
+    got = night(2, resolved + hold - timedelta(hours=1))
+    assert got["packs"] == [] and len(got["held"]) == 1 and len(got["findings"]) == 1
+    [again] = night(3, resolved + hold + timedelta(hours=1))["packs"]
+    assert again != pack
+
+
+@pytest.mark.parametrize("name", ["ok", "without"])
+def test_a_property_whose_name_has_no_word_to_match_is_one_pack_too(memdb, tmp_path: Path, name: str) -> None:
+    _audit_run(memdb, "night-1", NOW)
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    gh = _GitHub(_zip('{"url":"http://127.0.0.1:4173/","violations":[{"name":"%s","violation":{}}]}' % name))
+    made = []
+    for run_id in (1, 2, 3):
+        gh.run_id = run_id
+        made += ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")["packs"]
+    [pack] = list_packs(out, kind="bombadil")
+    assert made == [pack["id"]] * 3 and pack["run_id"] == "bombadil-argus-studio-3"
 
 
 def test_packs_that_could_not_be_written_are_an_error(memdb, tmp_path: Path, monkeypatch) -> None:

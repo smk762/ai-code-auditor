@@ -69,6 +69,10 @@ def _row(repo: str, result: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _unreadable(files: list[str]) -> str:
+    return f"workflows unreadable: {', '.join(files)}"[:300]
+
+
 def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: Runner | None = None,
         clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """Ingest every configured repo with a nightly Bombadil workflow, and write the report."""
@@ -77,24 +81,30 @@ def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: 
     rows: list[dict[str, Any]] = []
     missing: list[str] = []
     workflows: dict[str, set[str]] = {}
+    broken: dict[str, list[str]] = {}
     for m in mirrors_from_config() if mirrors is None else mirrors:
         if not m.path.is_dir():
             missing.append(m.repo)
             continue
+        bad: list[str] = []
         try:
-            found = {wf.filename for wf in discover(m.path)}
+            found = {wf.filename for wf in discover(m.path, bad)}
         except Exception as exc:  # one repo's workflow file is that repo's failure
             logger.warning("bombadil: %s's workflows are unreadable: %s", m.repo, exc, exc_info=True)
             rows.append({"repo": m.repo, "status": "failed", "detail": f"workflows unreadable: {type(exc).__name__}"})
             continue
+        if bad:
+            broken[m.repo] = bad
         if found:
             workflows[m.repo] = found
+        elif bad:
+            rows.append({"repo": m.repo, "status": "failed", "detail": _unreadable(bad)})
     unreadable = {r["repo"] for r in rows} | set(missing)
     report: dict[str, Any] = {"ran_at": datetime.now(UTC).isoformat(timespec="seconds"), "missing_mirrors": missing}
-    if workflows:
+    if workflows or unreadable:
         try:
             report["carried"] = carry_forward(
-                lambda repo, wf: repo in unreadable or wf in workflows.get(repo, set()))
+                lambda repo, wf: repo in unreadable or wf in workflows.get(repo, set()) or wf in broken.get(repo, []))
         except Exception as exc:  # the ingest can still store and pack what it reads
             logger.exception("bombadil: findings not carried forward")
             report["carry_error"] = type(exc).__name__
@@ -111,6 +121,10 @@ def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: 
         except Exception as exc:  # reported, and the next repo goes on
             logger.warning("bombadil: %s failed: %s", repo, exc, exc_info=True)
             rows.append({"repo": repo, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"[:300]})
+    for row in rows:  # a repo with one good workflow and one broken one was ingested only in part
+        if row["repo"] in workflows and row["repo"] in broken:
+            detail = "; ".join(filter(None, [_unreadable(broken[row["repo"]]), row.get("detail")]))
+            row.update(status="failed", detail=detail[:300])
     report["repos"] = rows
     atomic_write_text(Path(output_dir) / REPORT_NAME, json.dumps(report, indent=1))
     return report

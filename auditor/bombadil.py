@@ -16,7 +16,8 @@ Findings are stored on the newest finished repo-audit run, which is what ``/ui/f
 replaced per workflow the next time that workflow is ingested. A green night drops that workflow's
 findings without touching sibling workflows in the same repo. Packs are left open: a later green run
 does not prove a property-test failure is gone. A property whose pack resolved in the last
-``RESOLVED_HOLD_DAYS`` keeps its finding and gets no new pack: its fix may still wait to be merged.
+``RESOLVED_HOLD_DAYS`` before the failing run keeps its finding and gets no new pack: its fix may still wait to be
+merged. The run's date counts, not the ingest's: a run from before the merge says nothing about the fix.
 
 The nightly repo audit runs this for every repo (``auditor/bombadil_nightly.py``).
 
@@ -115,6 +116,7 @@ class RunOutcome:
 
     run_id: int
     conclusion: str
+    created_at: str = ""  # when the schedule fired: no code merged later is in it, also when it is re-run
     artifact_url: str = ""
     trace: str = ""
     leak_failed: bool = False
@@ -394,8 +396,16 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     )
 
 
-def discover(mirror: Path) -> list[Workflow]:
-    """Scheduled Bombadil workflows under *mirror*/.github/workflows."""
+def _names_bombadil(path: Path) -> bool:
+    try:
+        return "bombadil" in f"{path.name}\n{path.read_text(encoding='utf-8', errors='replace')}".lower()
+    except OSError:
+        return "bombadil" in path.name.lower()
+
+
+def discover(mirror: Path, unreadable: list[str] | None = None) -> list[Workflow]:
+    """Scheduled Bombadil workflows under *mirror*/.github/workflows. The name of each file that names Bombadil and
+    can't be read or parsed is added to *unreadable*."""
     root = mirror / ".github" / "workflows"
     if not root.is_dir():
         return []
@@ -407,6 +417,8 @@ def discover(mirror: Path) -> list[Workflow]:
             wf = parse_workflow(path.read_text(encoding="utf-8", errors="replace"), path.name)
         except (OSError, yamlio.yaml.YAMLError) as exc:
             logger.warning("bombadil: skip %s: %s", path, exc)
+            if unreadable is not None and _names_bombadil(path):
+                unreadable.append(path.name)
             continue
         if wf is not None:
             found.append(wf)
@@ -641,7 +653,7 @@ def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
         return None
     run_id = int(run["id"])
     conclusion = str(run.get("conclusion") or "")
-    outcome = RunOutcome(run_id=run_id, conclusion=conclusion)
+    outcome = RunOutcome(run_id=run_id, conclusion=conclusion, created_at=str(run.get("created_at") or ""))
     if conclusion not in {"failure", "timed_out"}:
         return outcome
     jobs = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100")
@@ -699,7 +711,8 @@ def mirrors_from_config(mirrors_path: str | Path | None = None, repos: list[str]
 
 
 _WORKFLOW_MAP_KEY = "bombadil_workflows"
-# After a pack resolves, its property gets no new one for this long: time for the fix to be reviewed and merged.
+# A run from within this long after a pack resolved makes no new one for its property: time for the fix to be reviewed
+# and merged.
 RESOLVED_HOLD_DAYS = 3
 
 
@@ -882,42 +895,54 @@ def _past_packs(output_dir: Path) -> dict[tuple[str, str, str], list[dict[str, A
     return past
 
 
-def _held(past: list[dict[str, Any]], run_id: str) -> str:
+def _utc(raw: str) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _held(past: list[dict[str, Any]], run_id: str, ran_at: str = "") -> str:
     """Why a property that failed gets no pack this time, or empty.
 
     The emit never merges two findings of one run, nor merges into a resolved pack. So without this a run read twice,
     or a property that goes on failing while its fix waits to be merged, would be a new pack (and a paid session)
-    every night."""
+    every night. *ran_at* is when the failing GitHub run was made (now, when unknown): a run older than the fix's merge
+    must not read as the property coming back, however late it is ingested."""
     if any(e.get("run_id") == run_id for e in past):
         return "this run already has its pack"
     if any(e.get("status") in ("open", "claimed", "in_progress", "unverified") for e in past):
         return ""  # the emit reports it again on that pack
     resolved = [e for e in past if e.get("status") == "resolved"]
-    since = datetime.now(UTC) - timedelta(days=RESOLVED_HOLD_DAYS)
+    since = min(_utc(ran_at) or datetime.now(UTC), datetime.now(UTC)) - timedelta(days=RESOLVED_HOLD_DAYS)
     for e in resolved:
-        try:
-            at = datetime.fromisoformat(str(e.get("status_updated_at") or ""))
-        except ValueError:
-            continue
-        if (at if at.tzinfo else at.replace(tzinfo=UTC)) > since:
-            return f"its pack was resolved in the last {RESOLVED_HOLD_DAYS} days: the fix may not be merged yet"
+        if (at := _utc(str(e.get("status_updated_at") or ""))) and at > since:
+            return (f"its pack was resolved less than {RESOLVED_HOLD_DAYS} days before this run, or after it: the run "
+                    "may not have had the fix")
     return ""
 
 
 def _emit(findings: list[Finding], *, output_dir: Path, run_ids: dict[int, str],
-          mirrors: dict[str, Path], public_base_url: str,
+          ran_at: dict[int, str], mirrors: dict[str, Path], public_base_url: str,
           errors: list[dict[str, str]]) -> tuple[list[str], list[dict[str, str]]]:
     """Packs for *findings*, and the findings held back (:func:`_held`). *run_ids* maps each finding (by id()) to its
-    GitHub run, so nights stay distinct. A repo whose packs couldn't be written is added to *errors*."""
+    GitHub run, so nights stay distinct, and *ran_at* to when that run was made. A repo whose packs couldn't be
+    written is added to *errors*."""
     from auditor.agent_pack import emit_packs_from_findings, pack_rag_ingest_enabled
+    from auditor.finding_match import title_tokens
 
     past = _past_packs(output_dir)
     held: list[dict[str, str]] = []
     groups: dict[tuple[str, str], list[Finding]] = defaultdict(list)
     for f in findings:
-        if why := _held(past.get((f.repo, f.file_path, f.title), []), f"bombadil-{f.repo}-{run_ids.get(id(f), 'local')}"):
+        mine = past.get((f.repo, f.file_path, f.title), [])
+        if why := _held(mine, f"bombadil-{f.repo}-{run_ids.get(id(f), 'local')}", ran_at.get(id(f), "")):
             held.append({"repo": f.repo, "title": f.title, "reason": why})
             continue
+        if not title_tokens(f.title):
+            # a name with no word to match by (`ok`, `without`): the emit would make a new pack every night
+            f.id = next((str(e["id"]) for e in mine if e.get("status") != "resolved" and not e.get("duplicate_of")), "")
         groups[(f.repo, run_ids.get(id(f), "local"))].append(f)
     ids: list[str] = []
     for (repo, gh_run), group in groups.items():
@@ -957,6 +982,7 @@ def ingest(
         public_base_url = base()
     findings: list[Finding] = []
     run_ids: dict[int, str] = {}
+    ran_at: dict[int, str] = {}
     finding_workflows: dict[int, str] = {}
     mirror_paths = {m.repo: m.path for m in mirrors}
     errors: list[dict[str, str]] = []
@@ -1004,6 +1030,7 @@ def ingest(
                 continue
             for f in found:
                 run_ids[id(f)] = str(outcome.run_id)
+                ran_at[id(f)] = outcome.created_at
                 finding_workflows[id(f)] = wf.filename
             findings.extend(found)
             replace_wfs.append((mirror.repo, wf.filename))
@@ -1018,7 +1045,7 @@ def ingest(
         stored_run = _attach(findings, finding_workflows, drop_wfs, clear_untagged_repos)
         if findings:
             pack_ids, held = _emit(
-                findings, output_dir=Path(output_dir), run_ids=run_ids,
+                findings, output_dir=Path(output_dir), run_ids=run_ids, ran_at=ran_at,
                 mirrors=mirror_paths, public_base_url=public_base_url, errors=errors,
             )
     return {
