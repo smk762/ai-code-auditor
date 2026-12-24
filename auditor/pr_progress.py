@@ -4,7 +4,7 @@
 before the PR is made a draft, and comes off after it is ready again, so a session that dies part-way leaves the label:
 :mod:`auditor.unblock` reads a labelled draft as the PR it was, and the PR scanner takes the mark off one no lease
 holds (:func:`finish`). Only a ready PR is marked, so a marked draft is always one this module drafted. A PR with a
-``touches-*`` label is left a draft when the session ends, for a person to mark ready.
+``touches-*`` label, or ``human-only``, is left a draft when the session ends, for a person to mark ready.
 
 Marking never stops a session, which the lease already guards: a failure is logged.
 """
@@ -63,7 +63,7 @@ def start(url: str, cwd: Path, state: str) -> None:
 
 
 def finish(url: str, cwd: Path, view: Callable[[str], dict[str, Any]]) -> None:
-    """Mark PR *url* ready, unless it touches something sensitive, then take its in-progress label off. The labels are
+    """Mark PR *url* ready, unless it touches something sensitive or a person has taken it, then take its in-progress label off. The labels are
     read now: the session, or a person, may have added one. A step that fails keeps the label, so a later pass tries
     again."""
     m = _PR.match(url)
@@ -74,7 +74,7 @@ def finish(url: str, cwd: Path, view: Callable[[str], dict[str, Any]]) -> None:
         have = names(now)
         if not have & pr_labels.IN_PROGRESS:  # never marked, or unmarked since: a draft now isn't ours to undo
             return
-        if str(now.get("state") or "OPEN").upper() == "OPEN" and not have & pr_labels.TOUCHES:
+        if str(now.get("state") or "OPEN").upper() == "OPEN" and not have & (pr_labels.TOUCHES | {pr_labels.HUMAN_ONLY}):
             _gh(cwd, "pr", "ready", url)
         for label in sorted(have & pr_labels.IN_PROGRESS):
             _gh(cwd, "api", "--method", "DELETE", f"repos/{m.group(1)}/issues/{m.group(2)}/labels/{label}")
