@@ -195,6 +195,7 @@ from auditor import (
     pr_labels,
     pr_lease,
     pre_merge_review,
+    providers,
     review_findings,
     risk,
     rule_hold,
@@ -2299,6 +2300,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
+            elif is_outside(want) and (why := unfunded(want, _LANE.get())):
+                # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
+                r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
             else:
                 try:
                     lease = pr_lease.claim(out, url, author)
@@ -2394,6 +2398,20 @@ def recorded_author(p: dict[str, Any]) -> str:
     except ValueError:
         logger.warning("%s PR on %s records a model that names no agent", p.get("repo"), p.get("branch"))
         return ""
+
+
+def unfunded(model: str, lane: str) -> str:
+    """Why outside *model*'s provider can't pay for a session in *lane* now, whatever its night budget says: its key
+    isn't set, or its month cap (or the lane's) has no room for one; "" when it can. Asked before a PR's attempt is
+    counted: the session would end at $0 with nothing tried."""
+    from auditor.spend_ledger import get_ledger
+
+    provider = provider_of(model)
+    if not providers.api_key(provider):
+        return f"{key_var(provider)} is not set, so {model} can't run"
+    if (left := get_ledger().remaining(lane, model)) < OUTSIDE_MIN_SESSION_USD:
+        return f"{provider} has ${max(left, 0):.2f} left of its month cap, under one session's minimum"
+    return ""
 
 
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
