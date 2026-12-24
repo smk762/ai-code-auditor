@@ -12,6 +12,7 @@ from auditor.config import ModelProviderConfig, RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_client import LLMClient, prompt_blocks
 from auditor.spend_ledger import SpendLedger, cost_usd
+from tests.fake_sdk import FakeSDK
 
 
 def _unit(repo: str = "r", path: str = "r/a.py", sym: str = "f", text: str = "def f():\n    return 1\n") -> CodeUnit:
@@ -142,8 +143,7 @@ def test_batch_prefetch_submits_1h_breakpoints_grouped_by_repo(
         def results(self, batch_id: str) -> list[Any]:
             return []
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(
-        messages=SimpleNamespace(batches=Batches())))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=Batches())))
     br.prefetch_reviews([RepoConfig(name="r1", path="/tmp/r1"), RepoConfig(name="r2", path="/tmp/r2")])
 
     every = [u for r in units.values() for u in r]

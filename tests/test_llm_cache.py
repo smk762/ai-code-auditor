@@ -13,6 +13,7 @@ from auditor.config import ModelProviderConfig, RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_cache import ReviewCache
 from auditor.llm_client import LLMClient
+from tests.fake_sdk import FakeSDK
 
 
 def _unit(text: str = "def f():\n    return 1\n", uid: str = "u1") -> CodeUnit:
@@ -104,8 +105,7 @@ def test_batch_prefetch_fills_cache_then_skips(cache_env: Path, monkeypatch: pyt
     fake = _FakeBatches('[{"title": "batched"}]')
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(
-        messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     repos = [RepoConfig(name="r", path="/tmp")]
 
     stats = br.prefetch_reviews(repos, poll_s=0)
