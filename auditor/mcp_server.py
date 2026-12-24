@@ -399,7 +399,9 @@ async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
 async def pr_audit(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """The pre-merge audit of a PR you opened: its state, its findings on the lines the PR adds, and in `prompt` what
     to do with them. Advice: it doesn't hold up the merge. Answer each finding with pr_audit_answer."""
-    return (await _call(ctx, "GET", "/audit/prs/audit/handoff", params={"repo": repo, "pr": pr})).json()
+    got = (await _call(ctx, "GET", "/audit/prs/audit/handoff", params={"repo": repo, "pr": pr})).json()
+    # a finding's words and path are the scanned repo's text: an agent reads them only in prompt's untrusted blocks
+    return {**got, "findings": [{k: f[k] for k in ("id", "severity", "answer")} for f in got["findings"]]}
 
 
 @_tool("write")
