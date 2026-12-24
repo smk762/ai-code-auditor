@@ -34,8 +34,8 @@ spend:
     vertex_usd: 0       # Google Vertex AI
     bedrock_usd: 0      # AWS Bedrock
     azure_usd: 0        # Microsoft Azure
-    openrouter_usd: 10  # OpenRouter: from 2026-12-24 for the model taste (auditor/model_taste.py), the $10 of credit
-                        # bought that day; the key's own credit limit is $10 too
+    openrouter_usd: 25  # OpenRouter: from 2026-12-24, for the model taste (auditor/model_taste.py), low-openrouter-1
+                        # and hand runs on real packs; $25 of credit bought that day, and the key's own limit is $25
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
     pack_loop_usd: 950      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
