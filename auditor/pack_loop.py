@@ -213,6 +213,7 @@ from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
     BY_ID,
     OUTSIDE_TOOL,
+    is_free_variant,
     is_outside,
     key_var,
     outside_key_vars,
@@ -483,6 +484,8 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
         return "failed", "a fix-loop session already failed to resolve it"
     if provider not in fix_loop.ENDPOINTS:
         return "endpoint", f"the fix loop has no endpoint for {provider}"
+    if is_free_variant(model):
+        return "opt_in", f"{model} is a :free variant (public model-taste only, never pack-loop)"
     if not model_scope.opted_in(pick.repo):
         return "opt_in", f"{pick.repo} hasn't set allow_outside_models"
     if runtime and not key_set(provider):
@@ -2782,6 +2785,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *stopping*: whether the run was asked to stop. Once it answers True no session starts, the ones running finish and
     are booked, the last CI pass is left to the next run, and the run ends as any other does, saying so."""
     out = Path(output_dir)
+    if model and is_free_variant(model):
+        raise ValueError(f"{model} is a :free variant whose host may keep prompts: only model-taste "
+                         "(public repos, chat only) may run it, never pack-loop")
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"

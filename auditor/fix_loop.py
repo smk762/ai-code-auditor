@@ -73,7 +73,7 @@ from auditor import (action_log, agent_tokens, http_open, lost_tests, model_scop
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, is_free_variant, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -969,7 +969,11 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
 
 def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
     """(*agent*'s session token, a new session id) for *model* on *repo*, or the error that stops the session
-    before anything is sent: the repo hasn't opted in, or the agent can't be given a token."""
+    before anything is sent: a ``:free`` variant, a repo that hasn't opted in, or an agent that can't be given a token."""
+    if is_free_variant(model):
+        raise model_scope.OutsideModelRefused(
+            f"{model} is a :free variant whose host may keep prompts: only model_taste (public repos, chat only) "
+            "may run it, never real packs or PRs")
     model_scope.check(repo, model)  # OutsideModelRefused: this repo's code may not go to this model
     return agent_tokens.session_token(agent), f"fl-{uuid.uuid4().hex[:16]}"
 

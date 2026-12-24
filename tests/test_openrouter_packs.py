@@ -189,6 +189,40 @@ def test_each_openrouter_model_is_credited_as_itself_from_the_pack_to_its_prs_ci
     assert sorted(sent) == [("fix/p1", LUNA, AGENTS[LUNA], 1), ("fix/p2", KIMI, AGENTS[KIMI], 1)]
 
 
+def test_a_free_openrouter_variant_is_refused_outside_model_taste(
+        tmp_path: Path, checkout: Path, monkeypatch, keys) -> None:
+    import cli
+    from auditor import pr_scanner
+
+    free = "openrouter/z-ai/glm-5.3:free"
+    out = tmp_path / "out"
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
+    _index(out, [_e("p1", severity="LOW", title=PLAIN, file_path="pkg/m.py")])
+    [pick], _ = pack_loop.select(out)
+    assert pack_loop.arm_hold_code(free, pick, runtime=False)[0] == "opt_in"
+    assert ":free" in pr_scanner._outside_refusal("r", free)
+    with pytest.raises(ValueError, match=":free"):
+        pack_loop.run(out, api=Api(), binary="claude", limit=1, budget_usd=1, per_pack_usd=1, model=free)
+    with pytest.raises(SystemExit, match=":free"):
+        cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", "--budget-usd", "1", "--model", free]),
+                           str(out))
+    minted: list[str] = []
+    monkeypatch.setattr(agent_tokens, "session_token", lambda a: minted.append(a) or "tok")
+    monkeypatch.setattr(requests, "post", lambda *_a, **_k: pytest.fail("a :free session sent a request"))
+    res = fix_loop.run_pack(repo="r", pack_id="p1", title=PLAIN, finding_class="", worktree=checkout, branch="dev",
+                            model=free, agent=pack_loop.session_agent(free), lane="pack_loop", budget_usd=1.0,
+                            api_base="http://audit.invalid", output_dir=out, api=Api())
+    assert res["is_error"] and "OutsideModelRefused" in res["result"] and not minted
+    res = fix_loop.run_ci_fix(repo="r", pack_id="p1", worktree=checkout, branch="dev",
+                              pr_url="https://github.com/o/r/pull/1", state="red", detail="red", model=free,
+                              agent=pack_loop.session_agent(free), lane="pack_loop", budget_usd=1.0, output_dir=out)
+    assert res["is_error"] and "OutsideModelRefused" in res["result"] and not minted
+    res = fix_loop.run_review(repo="r", pack_id="p1", worktree=checkout, branch="dev",
+                              pr_url="https://github.com/o/r/pull/1", model=free,
+                              agent=pack_loop.session_agent(free), lane="pack_loop", budget_usd=1.0, output_dir=out)
+    assert res["is_error"] and "OutsideModelRefused" in res["result"] and not minted
+
+
 # ── an error in the body of a 200 ────────────────────────────────────────────
 
 SECRET = "sk-or-v1-" + "0123456789abcdef" * 4
