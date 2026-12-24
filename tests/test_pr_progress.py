@@ -86,6 +86,11 @@ def test_a_sensitive_pr_stays_a_draft(gh) -> None:
     assert not _readied(gh) and _unlabelled(gh)
 
 
+def test_a_pr_a_person_took_mid_session_stays_a_draft(gh) -> None:
+    pr_progress.finish(_url(1), Path("."), lambda _u: _marked(pr_labels.HUMAN_ONLY))
+    assert not _readied(gh) and _unlabelled(gh)
+
+
 def test_a_draft_from_before_the_session_is_left_alone(gh) -> None:
     with pr_progress.working(_url(1), Path("."), "conflict", {**READY, "isDraft": True}, lambda _u: _marked()):
         pass
