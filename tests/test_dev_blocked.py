@@ -80,6 +80,23 @@ def test_one_still_blocked_after_the_wait_goes_to_a_person() -> None:
     assert dev_blocked.verdict(SLUG, "h1", api, failed + dev_blocked.WAIT)[0] == "person"
 
 
+def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
+    """Check-run records from the forge can omit a parseable completed_at. The first red run still starts the streak
+    (started_at stands in), and a later red run must not move that time or leave it unset."""
+    first = {**_run("bake", "failure", "06:00"), "completed_at": "not-a-time"}
+    later = _run("bake", "failure", "08:10")
+    # dev went green after the first failure started, but before the later red run finished
+    assert dev_blocked.verdict(SLUG, "h1", _api([first, later], [_run("bake", "success", "07:00")]), NOW)[0] == "merge"
+
+    undated = {"name": "bake", "status": "completed", "conclusion": "failure",
+               "started_at": None, "completed_at": None}
+    # no time on the first red run: a later one's stamp must not become the start, or dev passing after it would merge
+    assert dev_blocked.verdict(SLUG, "h1", _api([undated, later], [_run("bake", "success", "09:00")]), NOW)[0] == "wait"
+
+    old = {**_run("bake", "failure", "06:46"), "completed_at": None, "started_at": "2026-12-19T06:46:00Z"}
+    assert dev_blocked.verdict(SLUG, "h1", _api([old], []), NOW)[0] == "person"
+
+
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
@@ -94,7 +111,7 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     did: list[str] = []
 
     def unlabel(url: str) -> None:
-        assert did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        assert "person" in did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
     got = dev_blocked.release(out, unblock.selection(
@@ -218,6 +235,46 @@ def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypa
     entry = json.loads((out / "pack_loop" / "prs.json").read_text())[URL]
     assert parked == ["bake: argus-lens 0.20.0 changed the fixture"]
     assert entry["fixes"] == fixes and not entry["needs_human"]
+
+
+@pytest.mark.parametrize(("pr", "dev", "want"), [
+    (FAILED, [_run("bake", "failure", "05:00")], ["bake"]),
+    (FAILED, [_run("bake", "failure", "05:00"), _run("bake", "success", "06:00")], []),  # dev's newest run counts
+    ([*FAILED, _run("lint", "failure", "06:46")], [_run("bake", "failure", "05:00")], []),  # lint is the PR's own
+    (FAILED, [], []),
+    ([_run("bake", "success", "06:46")], [_run("bake", "failure", "05:00")], []),
+])
+def test_a_cause_is_outside_only_when_every_red_check_is_red_on_dev(pr, dev, want) -> None:
+    assert dev_blocked.red_on_dev(URL, "h1", api=_api(pr, dev)) == want
+
+
+def test_an_unreadable_forge_shows_no_cause_outside() -> None:
+    def down(*_a):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    assert dev_blocked.red_on_dev(URL, "h1", api=down) == [] and dev_blocked.red_on_dev("u/1", "h1", api=_never) == []
+
+
+@pytest.mark.parametrize(("on_dev", "labelled", "fixes", "handed"), [
+    (["bake"], True, 0, []), (["bake"], False, 1, ["agent-cant-fix"]), ([], True, 1, ["agent-cant-fix"])])
+def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monkeypatch, on_dev, labelled, fixes,
+                                                                handed) -> None:
+    """2026-12-22: #1709's session couldn't fix a flaky test that failed on dev as well, and a person got the PR."""
+    parked: list[str] = []
+    gave: list[str] = []
+    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: on_dev)
+    monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why, **_k: parked.append(why) or labelled)
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
+
+    def fixer(r, p, v, **_kw):
+        r.action, r.result_line = "fix", "RESULT: cant_fix the test is flaky"
+        return r
+
+    pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: RED,
+                      fixer=fixer, sync=lambda _r: "")
+    entry = json.loads((out / "pack_loop" / "prs.json").read_text())[URL]
+    assert gave == handed and entry["fixes"] == fixes and bool(entry["needs_human"]) == bool(handed)
+    assert parked == (["bake fails on dev too"] if on_dev else [])
 
 
 def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monkeypatch) -> None:

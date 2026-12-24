@@ -188,6 +188,32 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     assert static_tools.semgrep_rule_paths(tmp_path / "gone.yaml") == {}
 
 
+def test_absolute_semgrep_paths_are_kept_for_relative_targets_when_there_is_no_root(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Semgrep's JSON names files by absolute path. A named scan of relative targets with no root cannot
+    place one against the other; dropping the hit reports zero findings and no error."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    _semgrep_reports(monkeypatch, [
+        ("py.rule", "/repo/src/app.py"),
+        ("py.other", "src/other.py"),
+        ("py.abs-other", "/repo/src/other.py"),
+        ("py.rel", "src/app.py"),
+    ])
+
+    def paths(file_paths: list[str]) -> set[str]:
+        found = static_tools.run_static_checks_on_files("demo", file_paths, root=None)
+        return {f.file_path for f in found if f.source == "semgrep"}
+
+    # absolute semgrep output, relative targets, no root: kept, including a path we cannot prove is another file
+    relative = paths(["src/app.py"])
+    assert "/repo/src/app.py" in relative and "/repo/src/other.py" in relative
+    assert "src/app.py" in relative and "src/other.py" not in relative
+    # a relative path cannot be placed against absolute targets without a root: kept; a different absolute is not
+    absolute = paths(["/repo/src/app.py"])
+    assert {"/repo/src/app.py", "src/app.py", "src/other.py"} <= absolute
+    assert "/repo/src/other.py" not in absolute
+
+
 def test_non_literal_import_is_excluded_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """#653: 0 of the rule's 23 packs was an import of a name from outside, in 7 repos."""
     monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +24,17 @@ from auditor.config import ModelProviderConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_client import LLMClient
 from conductor import draft_pr
-from tests.test_secret_screen import AWS_ID, DECOYS, GITHUB, ORDINARY, PEM, SECRETS_FILE, SLACK, STRIPE
+from tests.test_secret_screen import (
+    AWS_ID,
+    DECOYS,
+    GITHUB,
+    GITHUB_PAT,
+    ORDINARY,
+    PEM,
+    SECRETS_FILE,
+    SLACK,
+    STRIPE,
+)
 from tests.test_suspension_issues import SLUG, FakeGitHub, _red
 from tests.test_wiki import FakeClient, responder
 from tests.test_wiki_public import VIS
@@ -300,7 +311,7 @@ def test_the_public_export_screens_markdown_before_rendering_it(wiki: Path) -> N
     assert "&lt;secret:url-password&gt;" in html and 'href="secret:' not in html  # text, not an autolink
 
 
-@pytest.mark.parametrize("bad", [b"token=ghp_1234567890abcdef1234567890abcdef1234", bytearray(b"secret"), 123, None])
+@pytest.mark.parametrize("bad", [f"token={GITHUB}".encode(), bytearray(b"secret"), 123, None])
 def test_redact_fails_closed_on_non_string_input(bad: Any) -> None:
     """pack-ai-code-auditor-1fd60d11d9: non-str input must raise ScreenUnavailable rather than pass through unscreened."""
     with pytest.raises(secret_screen.ScreenUnavailable):
@@ -310,7 +321,7 @@ def test_redact_fails_closed_on_non_string_input(bad: Any) -> None:
 
 def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    tok = "ghp_1234567890abcdef1234567890abcdef1234"
+    tok = GITHUB
     record = {"note": {"diff": f"leaked {tok}", tok: f"val {tok}"}}
     screened, _ = secret_screen.screen_stored(record, where="t")
     assert tok not in str(screened)
@@ -318,3 +329,29 @@ def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys(caplo
     prose_rec, _ = secret_screen.screen_stored({"diff": f"leaked {tok}", tok: f"val {tok}"}, where="t", prose=True)
     assert tok not in str(prose_rec)
     assert tok not in caplog.text
+
+
+def test_no_test_file_holds_a_whole_github_token() -> None:
+    """pack-ai-code-auditor-1a1dd132e0: a decoy is split or imported from ``tests/test_secret_screen.py``, never whole."""
+    # Match the token shapes scanners flag, including inside a URL. secret_screen.find merges an overlapping
+    # url-password over the GitHub hit, so filtering its kinds would miss that form.
+    classic = re.compile(r"gh[pousr]_[A-Za-z0-9_]{36}")
+    github_pat = dict(secret_screen.BUILTIN)["github-pat"]
+
+    def holds(text: str) -> bool:
+        return bool(classic.search(text) or github_pat.search(text))
+
+    assert holds(GITHUB) and holds(GITHUB_PAT)
+    assert holds(f"https://x-access-token:{GITHUB}@github.com/o/r.git")
+    root = Path(__file__).resolve().parent
+    hits: list[str] = []
+    scanned = 0
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        scanned += 1
+        hits.extend(f"{path.relative_to(root)}:{n}" for n, line in enumerate(text.splitlines(), 1) if holds(line))
+    assert scanned, "no test file was read"
+    assert hits == [], "build the decoy by concatenation, or import it from tests/test_secret_screen.py"

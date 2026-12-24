@@ -790,6 +790,7 @@ def test_a_packs_validated_patch_and_its_commit_are_the_tidied_fix(tree: Path, t
     provider = Provider([_call("write_file", path="pkg/m.py", content=UNTIDY)], VALIDATE, VALIDATE)
     res, prs = _run(tree, provider, api, tmp_path)
     assert res["result"].startswith("RESULT: resolved") and len(prs) == 1
+    assert api.validated
     assert all("+    return -(-n // size)" in body["patch"] and "import os" not in body["patch"] for body in api.validated)
     assert _git(tree, "show", "HEAD:pkg/m.py") == TIDY
     # the model is told its view of the file is stale

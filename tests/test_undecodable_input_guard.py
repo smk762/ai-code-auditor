@@ -251,9 +251,11 @@ def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
     out = []
     for c in nodes:
         if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _SUBPROCESS
-                and strict_decode(c) and c.args):
+                and strict_decode(c)):
             continue
-        cmd = c.args[0]
+        cmd = c.args[0] if c.args else _kw(c, "args")
+        if cmd is None:
+            continue
         if (isinstance(cmd, ast.Name) and cmd.id in params) or any(_prints_content(e) for e in _commands(cmd, lists)):
             out.append(c)
     return out
@@ -410,6 +412,28 @@ def test_source_the_scan_must_not_trip_on(tmp_path: Path) -> None:
     src = tmp_path / "odd.py"
     src.write_text('import subprocess\nSEP = "a\u2028b"\nsubprocess.run(["git", f"", "log"], text=True)\n', encoding="utf-8")
     assert [(line, code) for line, code, _ in hits(src)] == [(3, "UDI003")]
+
+
+def test_keyword_args_subprocess_calls_are_flagged(tmp_path: Path) -> None:
+    src = tmp_path / "kw_subprocess.py"
+    src.write_text(
+        "import subprocess\n"
+        "\n"
+        "def run_git(cmd):\n"
+        "    subprocess.run(args=cmd, text=True)\n"
+        "    subprocess.Popen(args=[\"git\", \"log\"], text=True)\n"
+        "    subprocess.check_output(args=[\"git\", \"diff\"], text=True)\n"
+        "    subprocess.run(args=[\"git\", \"rev-parse\", \"HEAD\"], text=True)\n"
+        "    local = [\"git\", \"status\"]\n"
+        "    subprocess.run(args=local, text=True)\n",
+        encoding="utf-8",
+    )
+    assert [(line, code) for line, code, _ in hits(src)] == [
+        (4, "UDI003"),
+        (5, "UDI003"),
+        (6, "UDI003"),
+        (9, "UDI003"),
+    ]
 
 
 def test_the_helper_replaces_instead_of_raising(tmp_path: Path) -> None:
