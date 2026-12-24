@@ -161,10 +161,12 @@ def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]
 
 UNKNOWN_RETRIES = 2
 UNKNOWN_WAIT_S = 3.0
-_APP_READ = {"checks": "read", "statuses": "read", "pull_requests": "read", "contents": "read", "metadata": "read"}
+# actions: a private repo's workflow runs, without which a replaced cancelled run reads as red (check_runs)
+_APP_READ = {"checks": "read", "statuses": "read", "actions": "read", "pull_requests": "read", "contents": "read",
+             "metadata": "read"}
 
 
-def _app_read_token(url: str) -> str:
+def app_read_token(url: str) -> str:
     """A read-only agent-App token for PR *url*'s repo, "" where the App isn't set up here or doesn't cover it."""
     from auditor import agent_box, merge_app
 
@@ -188,7 +190,7 @@ def _read_view(url: str) -> dict[str, Any]:
             return _graphql_view(url, github_graphql(token))
         except RuntimeError as exc:
             # a fine-grained token reads no check runs of a private repo; the agent App may
-            if "not accessible by" not in str(exc) or not (app := _app_read_token(url)):
+            if "not accessible by" not in str(exc) or not (app := app_read_token(url)):
                 raise
             return _graphql_view(url, github_graphql(app))
     out = subprocess.run(["gh", "pr", "view", url, "--json", _FIELDS], capture_output=True, encoding="utf-8",
@@ -200,12 +202,17 @@ def gh_view(url: str) -> dict[str, Any]:
     """One PR as ``gh pr view --json`` :data:`_FIELDS` gives it. GitHub works out ``mergeable`` only once asked, so an
     open PR it doesn't know yet is read again: a pass an hour apart would otherwise miss its conflict. Through the GitHub API with the process's token
     (the API's image has no ``gh``), else through ``gh`` (a host with no token in its env but a gh login)."""
-    view = _read_view(url)
+    return settled(url, _read_view)
+
+
+def settled(url: str, read: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    """*read* of PR *url*, again while GitHub hasn't worked out whether the open PR merges."""
+    view = read(url)
     for _ in range(UNKNOWN_RETRIES):
         if not _merge_unknown(view):
             break
         time.sleep(UNKNOWN_WAIT_S)
-        view = _read_view(url)
+        view = read(url)
     return view
 
 
@@ -279,7 +286,8 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
 
     if "error" in v:
         # same keys as a read row: a consumer of branch, fork or agents must not KeyError on a failed lookup
-        return {"state": "unknown", "branch": "", "head": "", "fork": False, "agents": [], "error": v["error"]}
+        return {"state": "unknown", "branch": "", "head": "", "fork": False, "agents": [], "marked": False,
+                "merge_unknown": False, "error": v["error"]}
     branch = str(v.get("headRefName") or "")
     named: list[str] = []
     for c in v.get("commits") or []:

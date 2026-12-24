@@ -356,7 +356,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         url = item["url"]
         if item.get("lease"):
             rep.leased.append(url)
-        elif not (want := pr_lease.unattended_model(item))[0] \
+        elif not (want := pr_lease.unattended_model(item))[0] and url in followed \
                 and str(item.get("author")).startswith(f"{pack_loop.OUTSIDE_TOOL}:"):
             label_only.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
         elif not want[0]:

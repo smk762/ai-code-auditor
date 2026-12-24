@@ -2,12 +2,24 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from auditor import agent_box, merge_app, opened_prs, pr_fixes, pr_labels, pr_lease, pr_progress, pr_scanner, unblock
+from auditor import (
+    agent_box,
+    merge_app,
+    opened_prs,
+    pack_loop,
+    pr_fixes,
+    pr_labels,
+    pr_lease,
+    pr_progress,
+    pr_scanner,
+    unblock,
+)
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)  # inside the standing agent's term
 SLUG = "o/demo"
@@ -77,6 +89,39 @@ def test_a_draft_from_before_the_session_is_left_alone(gh) -> None:
     with pr_progress.working(_url(1), Path("."), "conflict", {**READY, "isDraft": True}, lambda _u: _marked()):
         pass
     assert gh == []
+
+
+def test_a_pr_drafted_since_the_pass_read_it_is_left_alone(gh) -> None:
+    with pr_progress.working(_url(1), Path("."), "conflict", READY, lambda _u: {**READY, "isDraft": True}):
+        pass
+    assert gh == []
+
+
+def test_an_unmarked_draft_is_never_made_ready(gh) -> None:
+    pr_progress.finish(_url(1), Path("."), lambda _u: {**READY, "isDraft": True})
+    assert gh == []
+
+
+def test_the_crew_timers_are_hourly_and_apart() -> None:
+    units = Path(__file__).resolve().parents[1] / "contrib" / "systemd" / "user"
+    at = {"conflict-resolution": "05", "red-ci": "20", "review": "35", "merge": "50"}
+    for name, minute in at.items():
+        timer = (units / f"ai-audit-{name}-bot.timer").read_text(encoding="utf-8")
+        assert f"OnCalendar=*-*-* *:{minute}:00" in timer and "OnUnitActiveSec" not in timer, name
+
+
+def test_the_ci_pass_reads_a_pr_the_host_token_cant_with_the_app(monkeypatch) -> None:
+    answers = ["UNKNOWN", "CONFLICTING"]
+
+    def run(cmd, **kw):
+        if (kw.get("env") or {}).get("GH_TOKEN") != "app":
+            raise subprocess.CalledProcessError(1, cmd, stderr="Resource not accessible by personal access token")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "OPEN", "mergeable": answers.pop(0)}))
+
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    monkeypatch.setattr(unblock, "app_read_token", lambda _u: "app")
+    monkeypatch.setattr(unblock.time, "sleep", lambda _s: None)
+    assert pack_loop.gh_view(_url(1))["mergeable"] == "CONFLICTING"
 
 
 def test_a_marked_draft_is_still_the_blocked_pr_it_was() -> None:

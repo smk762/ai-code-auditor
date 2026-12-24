@@ -33,6 +33,15 @@ def marked(view: Mapping[str, Any]) -> bool:
     return bool(names(view) & pr_labels.IN_PROGRESS)
 
 
+def _drafted(view: Mapping[str, Any]) -> bool:
+    """Whether the PR is a draft for a reason of its own, not one a session made."""
+    return bool(view.get("isDraft")) and not marked(view)
+
+
+# what a view that couldn't be read raises
+_UNREADABLE = (subprocess.SubprocessError, OSError, ValueError, RuntimeError, LookupError)
+
+
 def _gh(cwd: Path, *args: str) -> None:
     subprocess.run(["gh", *args], cwd=cwd, capture_output=True, timeout=60, check=True)
 
@@ -63,20 +72,29 @@ def finish(url: str, cwd: Path, view: Callable[[str], dict[str, Any]]) -> None:
     try:
         now = view(url)
         have = names(now)
+        if not have & pr_labels.IN_PROGRESS:  # never marked, or unmarked since: a draft now isn't ours to undo
+            return
         if str(now.get("state") or "OPEN").upper() == "OPEN" and not have & pr_labels.TOUCHES:
             _gh(cwd, "pr", "ready", url)
         for label in sorted(have & pr_labels.IN_PROGRESS):
             _gh(cwd, "api", "--method", "DELETE", f"repos/{m.group(1)}/issues/{m.group(2)}/labels/{label}")
-    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError, LookupError) as exc:
+    except _UNREADABLE as exc:
         logger.warning("couldn't unmark %s: %s", url, type(exc).__name__)
 
 
 @contextmanager
 def working(url: str, cwd: Path, state: str, before: Mapping[str, Any],
             view: Callable[[str], dict[str, Any]]) -> Iterator[None]:
-    """Mark PR *url* while the block runs. *before* is its view from before the session: one already a draft and not
-    marked waits on something of its own, so it is neither marked nor made ready."""
-    if before.get("isDraft") and not marked(before):
+    """Mark PR *url* while the block runs. One already a draft and not marked waits on something of its own, so it
+    is neither marked nor made ready. *before* is the pass's view of it, which may be hours old by this session, so it
+    is read again; one that can't be read isn't marked."""
+    now: Mapping[str, Any] | None = None
+    if not _drafted(before):
+        try:
+            now = view(url)
+        except _UNREADABLE as exc:
+            logger.warning("couldn't read %s, so it isn't marked: %s", url, type(exc).__name__)
+    if now is None or _drafted(now):
         yield
         return
     start(url, cwd, state)

@@ -2,8 +2,8 @@
 Description=Cleanup crew red-ci-bot hourly (opt-in: install_overnight_timers.sh --cleanup-crew)
 
 [Timer]
-OnBootSec=6min
-OnUnitActiveSec=5min
+# hourly, the crew a quarter of an hour apart so their passes don't run into each other
+OnCalendar=*-*-* *:20:00
 Persistent=false
 
 [Install]
