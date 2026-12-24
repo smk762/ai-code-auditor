@@ -281,8 +281,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     from auditor import agent_tokens
 
-    if args.waive:  # accepting a loss is a reviewer's, however the gate is run (cli.PERSON_ONLY)
-        agent_tokens.refuse_agent_session("prompt-gate --waive")
+    # Deciding again reads the gate file and the outcomes beside it, and nothing here can tell a line a session wrote
+    # into either from the run's own: an agent session gets no verdict from them, with a waiver or without, however
+    # the gate is run. Accepting a loss is a reviewer's besides (cli.PERSON_ONLY).
+    agent_tokens.refuse_agent_session("prompt-gate --waive" if args.waive else "prompt-gate")
     d = Path(args.eval_dir)
     try:
         prev = json.loads((d / GATE_NAME).read_text(encoding="utf-8"))
@@ -292,8 +294,6 @@ def main(argv: list[str] | None = None) -> int:
         retention = read_retention(d)
         waivers = dict(prev.get("waivers") or {})
         kept = sorted(waivers)  # nothing here can tell who wrote these: every run says which it applied (below)
-        if kept:  # so an agent session, which could have written them, never gets a verdict that rests on one
-            agent_tokens.refuse_agent_session(f"prompt-gate on {d / GATE_NAME}, which holds waivers")
         for w in args.waive:
             key, sep, why = w.partition("=")
             if not sep:
