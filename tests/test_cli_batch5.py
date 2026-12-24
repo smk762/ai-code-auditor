@@ -429,3 +429,116 @@ def test_the_cli_refuses_an_agent_session_a_gate_decided_again_without_a_waiver(
     with pytest.raises(SystemExit, match="ai-audit prompt-gate: an agent session"):
         cli.main()
     assert list(run.iterdir()) == []
+
+
+@pytest.mark.parametrize("argv", [["merge-refresh", "--repo", "r", "--schedule"],
+                                  ["merge-poll", "--schedule", "--no-pr-intel"]], ids=["merge_refresh", "merge_poll"])
+def test_schedule_sends_the_api_the_credentials_the_cli_accepted(monkeypatch, tmp_path: Path, argv) -> None:
+    """With no API or job token, the login the CLI just checked is the only credential: the API's own check of
+    ``POST /audit/merge`` must get it, not a request with none (401)."""
+    import io
+    import time
+
+    import jwt
+    from fastapi.testclient import TestClient
+
+    import auditor.merge_poll
+    from auditor import audit_api, http_open
+    from auditor.merge_hook import MergeEvent
+    from auditor.settings import get_settings
+
+    for var in ("AI_AUDIT_API_TOKEN", "AI_AUDIT_JOB_TOKEN", "AI_AUDIT_AGENT_TOKEN", "AI_AUDIT_AUTH_CODE_INPUT",
+                "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_OPEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "agent-tokens.json"))
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    monkeypatch.setenv("JWT_SECRET", "j" * 40)
+    s = get_settings()
+    token = jwt.encode({"sub": "me", "roles": ["admin"], "iss": s.jwt_issuer, "aud": s.jwt_audience,
+                        "exp": int(time.time()) + 600}, s.jwt_secret, algorithm=s.jwt_algorithm)
+    monkeypatch.setenv("AI_AUDIT_AUTH_TOKEN", token)
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "true")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "the-code")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE_INPUT", "the-code")
+
+    queued: list = []
+    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+        enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
+    monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
+        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+    api = TestClient(audit_api.app)
+    sent: list = []
+
+    def urlopen(req, *, timeout):
+        sent.append(req)
+        assert req.unredirected_hdrs.get("Authorization") == f"Bearer {token}"
+        assert req.unredirected_hdrs.get("X-auth-code") == "the-code"
+        assert "X-api-token" not in req.unredirected_hdrs
+        assert not {"X-api-token", "X-auth-code", "Authorization"} & set(req.headers)  # these would follow a redirect
+        r = api.post("/audit/merge", content=req.data, headers=dict(req.header_items()))
+        assert r.status_code == 202, r.text
+        return io.BytesIO(r.content)
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
+    cli.main()
+    assert queued == ["r"] and len(sent) == 1
+
+
+@pytest.mark.parametrize("argv, token_env, token_value", [
+    (["merge-refresh", "--repo", "r", "--schedule"], "AI_AUDIT_API_TOKEN", "shared-token-value"),
+    (["merge-poll", "--schedule", "--no-pr-intel"], "AI_AUDIT_JOB_TOKEN", "job-token-value"),
+], ids=["merge_refresh", "merge_poll"])
+def test_schedule_keeps_the_api_token_off_a_redirect(monkeypatch, tmp_path: Path, argv, token_env, token_value) -> None:
+    """When the shared or job token is set, the schedule POST still sends it, and still keeps it off a redirect."""
+    import io
+    import time
+
+    import jwt
+    from fastapi.testclient import TestClient
+
+    import auditor.merge_poll
+    from auditor import audit_api, http_open
+    from auditor.merge_hook import MergeEvent
+    from auditor.settings import get_settings
+
+    for var in ("AI_AUDIT_API_TOKEN", "AI_AUDIT_JOB_TOKEN", "AI_AUDIT_AGENT_TOKEN", "AI_AUDIT_AUTH_CODE_INPUT",
+                "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_OPEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKENS", str(tmp_path / "agent-tokens.json"))
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    monkeypatch.setenv("JWT_SECRET", "j" * 40)
+    s = get_settings()
+    token = jwt.encode({"sub": "me", "roles": ["admin"], "iss": s.jwt_issuer, "aud": s.jwt_audience,
+                        "exp": int(time.time()) + 600}, s.jwt_secret, algorithm=s.jwt_algorithm)
+    monkeypatch.setenv("AI_AUDIT_AUTH_TOKEN", token)
+    monkeypatch.setenv("AI_AUDIT_AUTH_MODE", "true")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE", "the-code")
+    monkeypatch.setenv("AI_AUDIT_AUTH_CODE_INPUT", "the-code")
+    monkeypatch.setenv(token_env, token_value)
+
+    queued: list = []
+    monkeypatch.setattr(audit_api, "merge_scheduler", lambda: SimpleNamespace(
+        enqueue=lambda event: queued.append(event.repo) or {"accepted": True}))
+    monkeypatch.setattr(auditor.merge_poll, "poll_dev_tips", lambda **kw: SimpleNamespace(
+        queued=[], retried=[], to_dict=lambda: kw["dispatch"](MergeEvent(repo="r", before="a", after="b"))))
+    api = TestClient(audit_api.app)
+    sent: list = []
+
+    def urlopen(req, *, timeout):
+        sent.append(req)
+        assert req.unredirected_hdrs.get("X-api-token") == token_value
+        assert req.unredirected_hdrs.get("Authorization") == f"Bearer {token}"
+        assert req.unredirected_hdrs.get("X-auth-code") == "the-code"
+        assert not {"X-api-token", "X-auth-code", "Authorization"} & set(req.headers)
+        r = api.post("/audit/merge", content=req.data, headers=dict(req.header_items()))
+        assert r.status_code == 202, r.text
+        return io.BytesIO(r.content)
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", *argv])
+    cli.main()
+    assert queued == ["r"] and len(sent) == 1
+

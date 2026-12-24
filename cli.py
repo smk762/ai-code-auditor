@@ -3648,9 +3648,13 @@ def _run_diff_audit(
                 print(f"    {f.description[:120]}")
 
 
-def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> dict:
+def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth_code: str = "",
+                        auth_token: str = "") -> dict:
     """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint, with the host jobs' token when
     *job* (merge-poll's timer, #310), else the shared one (a person's ``merge-refresh``).
+
+    *auth_code* and *auth_token* are the auth code and admin JWT the CLI accepted: the API checks auth again, and
+    takes them where neither token is set or it doesn't know the one sent.
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
@@ -3667,14 +3671,19 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> d
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if tok:
-        headers["X-API-Token"] = tok
     req = urllib.request.Request(
         f"{base}/audit/merge",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
     )
+    # Unredirected: urllib copies ordinary headers to wherever a redirect points, another host included.
+    if tok:
+        req.add_unredirected_header("X-API-Token", tok)
+    if auth_code:
+        req.add_unredirected_header("X-Auth-Code", auth_code)
+    if auth_token:
+        req.add_unredirected_header("Authorization", f"Bearer {auth_token}")
     from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
@@ -4206,6 +4215,8 @@ def main() -> None:
                         "force": False,
                         "sync_mirror": not args.no_sync,
                     },
+                    auth_code=provided_auth,
+                    auth_token=token,
                 )
             except urllib.error.HTTPError as exc:
                 raise SystemExit(f"schedule failed: {exc.code} {exc.read().decode('utf-8', 'replace')}") from exc
@@ -4260,7 +4271,7 @@ def main() -> None:
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
         if args.schedule:
-            def dispatch(event):  # closure over args.api_base
+            def dispatch(event):  # closure over args.api_base and the accepted login
                 return _post_merge_refresh(
                     args.api_base,
                     {
@@ -4271,6 +4282,8 @@ def main() -> None:
                         "sync_mirror": True,
                     },
                     job=True,
+                    auth_code=provided_auth,
+                    auth_token=token,
                 )
 
         result = poll_dev_tips(
