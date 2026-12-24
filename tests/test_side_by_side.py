@@ -345,25 +345,25 @@ def _answer(calls: list[dict[str, Any]]) -> Any:
 def test_a_worktree_is_tried_again_when_another_git_step_held_the_checkouts_config(checkout: Path, monkeypatch) -> None:
     """Why the lock covers the push: ``push -u`` and ``worktree add`` both write ``.git/config``, and git doesn't wait
     for it. A push that isn't the loop's takes no lock of ours, so the add is tried once more."""
-    held, drops, real = checkout / ".git" / "config.lock", [], pack_loop._drop_empty_branch
-    let_go_after = 99
+    held, waits, real = checkout / ".git" / "config.lock", [], pack_loop.time.sleep
+    lets_go = False
 
-    def drop(*args: Any) -> None:  # once before the first try, then after each try that failed
-        real(*args)
-        drops.append(args)
-        if len(drops) == let_go_after:
+    def sleep(s: float) -> None:
+        if s != pack_loop.CONFIG_LOCK_WAIT_S:  # subprocess sleeps too, while it waits for git
+            return real(s)
+        waits.append(s)
+        if lets_go:
             held.unlink()
 
-    monkeypatch.setattr(pack_loop, "_drop_empty_branch", drop)
-    monkeypatch.setattr(pack_loop, "CONFIG_LOCK_WAIT_S", 0)
+    monkeypatch.setattr(pack_loop, "CONFIG_LOCK_WAIT_S", 0.4321)
+    monkeypatch.setattr(pack_loop.time, "sleep", sleep)
     held.touch()
     with pytest.raises(subprocess.CalledProcessError):  # held for good: git's own refusal, twice
         pack_loop.make_worktree(checkout, "pack-x")
-    assert len(drops) == 3
-    drops.clear()
-    let_go_after = 2
+    assert len(waits) == 1
+    lets_go = True
     wt, branch = pack_loop.make_worktree(checkout, "pack-x")
-    assert wt.is_dir() and _git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip() == branch
+    assert len(waits) == 2 and wt.is_dir() and _git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip() == branch
 
 
 def test_three_sessions_fetch_commit_push_and_clean_up_in_one_checkout_at_once(tmp_path: Path, checkout: Path, monkeypatch, keys) -> None:

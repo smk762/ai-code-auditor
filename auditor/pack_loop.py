@@ -2904,9 +2904,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
-    found = {p.id for p in rep.picks} | {str(x.get("id")) for x in rep.skipped}
-    rep.skipped += [{"id": pid, "repo": "", "why": "not a pack to work: unknown, closed, or an agent or a PR holds it"}
-                    for pid in assign if pid not in found]
+    if assign:
+        found = {p.id for p in rep.picks} | {x["id"] for x in rep.skipped}
+        rep.skipped += [{"id": pid, "repo": "", "why": "not a pack to work: unknown, closed, or an agent or a PR holds it"}
+                        for pid in assign if pid not in found]
     if not (ids or model or order or ci_only):
         try:
             rep.picks = exclusive_first(rep.picks)
