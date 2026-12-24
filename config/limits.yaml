@@ -125,7 +125,8 @@ pack_loop:
   night_packs_per_severity:
     anthropic: 20   # Claude: every pack-loop session today
     xai: 20         # xAI (Grok)
-    gemini: 20      # Google Gemini
+    gemini: 40      # Google Gemini; was 20, raised 2026-12-24 to take Grok's LOW packs (low-after-grok-1 in
+                    # comparisons.yaml). It lets Gemini do more MEDIUM too; its night budget above still binds
     openai: 20      # OpenAI
     openrouter: 0   # OpenRouter: the nightly loop works none on it; a run by hand (--model) has no such cap
   # Packs of each severity a provider may work on top of that cap on a night another provider or model is really down,
