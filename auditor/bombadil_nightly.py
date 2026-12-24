@@ -12,7 +12,7 @@ replaces them.
 Each repo is one ``ai-audit bombadil --repo`` process, killed after :data:`REPO_TIMEOUT_S`, and the whole step stops
 at :data:`NIGHT_TIMEOUT_S`: a hung download or a bad artifact costs its own repo. Nothing here raises. What happened
 goes to :data:`REPORT_NAME`, and the watchdog's ``bombadil`` check (:func:`checks`) fails on a repo that couldn't be
-ingested and on a report that stopped being written. No model call.
+ingested, on a step that raised, on an empty mirror set and on a report that stopped being written. No model call.
 """
 from __future__ import annotations
 
@@ -62,6 +62,9 @@ def _row(repo: str, result: dict[str, Any]) -> dict[str, Any]:
     # a workflow that ended without success and gave no finding. One that has not run yet is not news
     unread = [str(s.get("reason") or "") for s in result.get("skipped") or []
               if s.get("workflow") and not str(s.get("reason") or "").startswith("no completed run")]
+    # it is only asked about a repo where this process found a workflow
+    if any(not s.get("workflow") for s in result.get("skipped") or []):
+        errors.append("the ingest found no nightly Bombadil workflow, where this step had found one")
     if errors:
         row.update(status="failed", detail="; ".join(errors)[:300])
     elif unread:
@@ -70,7 +73,7 @@ def _row(repo: str, result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _unreadable(files: list[str]) -> str:
-    return f"workflows unreadable: {', '.join(files)}"[:300]
+    return f"workflows unreadable, or with no Bombadil command found: {', '.join(files)}"[:300]
 
 
 def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: Runner | None = None,
@@ -82,7 +85,8 @@ def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: 
     missing: list[str] = []
     workflows: dict[str, set[str]] = {}
     broken: dict[str, list[str]] = {}
-    for m in mirrors_from_config() if mirrors is None else mirrors:
+    mirrors = mirrors_from_config() if mirrors is None else mirrors
+    for m in mirrors:
         if not m.path.is_dir():
             missing.append(m.repo)
             continue
@@ -100,11 +104,13 @@ def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: 
         elif bad:
             rows.append({"repo": m.repo, "status": "failed", "detail": _unreadable(bad)})
     unreadable = {r["repo"] for r in rows} | set(missing)
-    report: dict[str, Any] = {"ran_at": datetime.now(UTC).isoformat(timespec="seconds"), "missing_mirrors": missing}
-    if workflows or unreadable:
+    report: dict[str, Any] = {"ran_at": datetime.now(UTC).isoformat(timespec="seconds"), "mirrors": len(mirrors),
+                              "missing_mirrors": missing}
+    if workflows or unreadable or not mirrors:  # with no mirror to look in, no workflow is known to be gone
         try:
             report["carried"] = carry_forward(
-                lambda repo, wf: repo in unreadable or wf in workflows.get(repo, set()) or wf in broken.get(repo, []))
+                lambda repo, wf: (not mirrors or repo in unreadable or wf in workflows.get(repo, set())
+                                  or wf in broken.get(repo, [])))
         except Exception as exc:  # the ingest can still store and pack what it reads
             logger.exception("bombadil: findings not carried forward")
             report["carry_error"] = type(exc).__name__
@@ -131,12 +137,18 @@ def run(output_dir: str | Path, *, mirrors: list[Mirror] | None = None, runner: 
 
 
 def run_quietly(output_dir: str | Path, **kw: Any) -> dict[str, Any]:
-    """The nightly pipeline's step: never raises. A run that couldn't write its report leaves the old one, which the
-    watchdog fails on once it is stale."""
+    """The nightly pipeline's step: never raises. A run that raised is the report, so the watchdog fails on it, also
+    when no run ever ended. If that can't be written either, the old report stays, and fails once it is stale."""
     try:
         report = run(output_dir, **kw)
     except Exception as exc:  # reported, not fatal
         logger.warning("bombadil ingest failed: %s", exc, exc_info=True)
+        # the type alone: the watchdog's report is served without login
+        raised = {"ran_at": datetime.now(UTC).isoformat(timespec="seconds"), "error": type(exc).__name__, "repos": []}
+        try:
+            atomic_write_text(Path(output_dir) / REPORT_NAME, json.dumps(raised, indent=1))
+        except OSError:
+            logger.exception("bombadil: the failure is in no report")
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
     rows = report["repos"]
     return {"repos": len(rows), "failed": [r["repo"] for r in rows if r["status"] == "failed"],
@@ -166,6 +178,15 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
                  "detail": f"the nightly Bombadil ingest last ran at {report['ran_at']}: a failed nightly in a repo "
                            "becomes no finding meanwhile",
                  "next_step": "See why the batch review didn't reach it", "commands": [journal]}]
+    if report.get("error"):
+        return [{"name": "bombadil", "status": "fail", "alert_key": "raised",
+                 "detail": f"the nightly Bombadil ingest ended in an error ({report['error']}) at {report['ran_at']}: "
+                           "what it read, if anything, is not recorded",
+                 "next_step": "See the error in the batch review's journal", "commands": [journal]}]
+    if report.get("mirrors") == 0:
+        return [{"name": "bombadil", "status": "fail", "alert_key": "no-mirrors",
+                 "detail": "the nightly Bombadil ingest had no mirror to look in: no repo's nightly was read",
+                 "next_step": "Check the mirror set (repo_mirrors.yaml): it is missing, or lists no GitHub repo"}]
     out: list[dict[str, Any]] = []
     for r in rows:
         if r["status"] == "failed":
