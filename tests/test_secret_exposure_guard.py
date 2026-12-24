@@ -58,7 +58,6 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "conductor/llm.py": (2, _NOT_MOVED),
     "scripts/check_pack_awareness.py": (1, _NOT_MOVED),
     "semantic/embedding_index.py": (1, _NOT_MOVED),
-    "wiki/public.py": (1, _NOT_MOVED),
 }
 
 
