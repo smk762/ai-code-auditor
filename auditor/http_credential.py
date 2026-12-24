@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import urllib.request
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from argus_cortex.net import PLAIN_HTTP_KEY_HOSTS_VAR, plaintext_credential_host
 
@@ -66,7 +67,10 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
             headers: Mapping[str, str] | None = None, data: bytes | None = None, method: str | None = None,
             what: str = "") -> urllib.request.Request:
     """A ``urllib`` request to *url* carrying *bearer* (a token) or *credential* (a header's name and value), neither
-    of which follows a redirect. Open it with ``auditor.http_open.urlopen``."""
+    of which follows a redirect. Open it with ``auditor.http_open.urlopen``. ValueError for a URL that isn't http(s):
+    urllib also opens ``file:`` and ``ftp:``, and :func:`check` judges plain http only."""
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("only http(s) URLs are requested")
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     name, value = credential or ("Authorization", f"Bearer {bearer}" if bearer else "")
     if value:

@@ -182,6 +182,15 @@ def test_a_url_whose_host_cant_be_read_gets_no_credential_and_the_same_refusal(u
     assert http_credential.with_bearer(url, "", {"Accept": "j"}) == {"Accept": "j"}  # no credential, nothing to judge
 
 
+@pytest.mark.parametrize("url", ("file:///etc/passwd", "ftp://example.test/x", "example.test/x", ""))
+def test_a_request_is_built_for_http_and_https_only(url: str) -> None:
+    """urllib's opener also opens ``file:`` and ``ftp:``, and the plain-http rule passes both. argus-ci's
+    ``urllib-scheme-allowlist`` wants the check in the function that builds the Request, so it is here."""
+    for build in (lambda: http_credential.request(url), lambda: http_credential.request(url, bearer="t0ken")):
+        with pytest.raises(ValueError, match="only http"):
+            build()
+
+
 def test_a_redirect_is_followed_without_the_credential() -> None:
     seen: list[tuple[str, str | None, str | None]] = []
 
