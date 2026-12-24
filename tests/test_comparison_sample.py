@@ -154,8 +154,8 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
 
     def runner(out, **kw):
         calls.append(kw)
-        o = SimpleNamespace(model=pack_loop.SONNET, agent="", cost_usd=1.25)
-        return SimpleNamespace(outcomes=[o], ci=[], stopped="no packs left to try")
+        kw["report"].outcomes.append(pack_loop.Outcome(_pick("x", "big"), "", model=pack_loop.SONNET, cost_usd=1.25))
+        return kw["report"]
 
     got = comparison_sample.run(tmp_path, NAME, budget_usd=20.0, runner=runner, now=NOW,
                                 recover_map={}, ci=lambda *a, **k: [])
@@ -163,7 +163,7 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
     assert sorted(kw["ids"]) == sorted(p for ids in doc["arms"].values() for p in ids if p != worked)
     assert kw["ids"][:2] == [doc["arms"][HAIKU][1], doc["arms"][SONNET][0]]
     assert kw["budget_usd"] == 10.0  # capped by Anthropic's night budget
-    assert kw["locked"] and kw["provider_budgets"] == {}
+    assert not kw.get("locked") and kw["by_lane"] and set(kw["provider_budgets"]) == {"anthropic"}
     assert kw["per_severity"] == {"anthropic": 20, "xai": 20, "gemini": 20, "openai": 20, "openrouter": 20}
     assert got["arms"][HAIKU]["attempted"] == 1 and got["spent"] == {"anthropic": 1.25}
     # the nightly loop now has that much less tonight; a run from yesterday doesn't count
@@ -180,7 +180,7 @@ def test_run_that_raises_still_records_what_its_sessions_spent(tmp_path, monkeyp
     _write_sample(set_comparisons, comparison_sample.draw(tmp_path, NAME, 3, now=NOW))
 
     def runner(out, **kw):
-        kw["report"].outcomes.append(SimpleNamespace(model=pack_loop.SONNET, agent="", cost_usd=2.5))
+        kw["report"].outcomes.append(pack_loop.Outcome(_pick("x", "big"), "", model=pack_loop.SONNET, cost_usd=2.5))
         raise RuntimeError("provider went away")
 
     with pytest.raises(RuntimeError, match="provider went away"):

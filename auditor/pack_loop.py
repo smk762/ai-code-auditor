@@ -54,7 +54,8 @@ tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today the outsid
 shares of HIGH, MEDIUM and LOW, and Opus 5.6's 20% of each, so agents can be compared on like work; what no comparison deals goes to the tier's model
 (:data:`TIER_MODEL`: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW). Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
-model that opened it. ``--model`` overrides.
+model that opened it. ``--model`` overrides, and ``--assign <model>=<pack id>`` works the packs it names, each on its
+model, side by side (:func:`run`'s *assign*).
 
 **Outside models** (an arm whose model is xAI's or Google's, :func:`arm_hold`): held for the next comparison (and so
 for Claude) in a repo that hasn't set ``allow_outside_models``, when the provider's key or night budget is missing,
@@ -730,6 +731,7 @@ class Report:
     # each time a provider or model that is down opened room for its packs: {"at", "down", "code", "why",
     # "packs_per_severity", "providers"} (those that may use it)
     room: list[dict[str, Any]] = field(default_factory=list)
+    ended: dict[str, str] = field(default_factory=dict)  # a provider, or one model → why it ran no more sessions
 
     @property
     def spent(self) -> float:
@@ -1217,15 +1219,17 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
 
 
 WORKTREE_LEFT = "worktree_left"  # the pre-flight reason's code
+CONFIG_LOCK_WAIT_S = 0.5
 GIT_LOCK_DIR = Path.home() / ".cache" / "ai-audit" / "git-locks"
 
 
 @contextmanager
 def repo_git_lock(key: str | Path) -> Iterator[None]:
     """Hold one repo's git setup lock across processes, for one short git step (a fetch, a worktree add or
-    remove, a branch delete), never for a session. *key* is a checkout path or a mirror's name. The PR scanner
+    remove, a branch delete, the fix loop's push of a new branch), never for a session. *key* is a checkout path or a mirror's name. The PR scanner
     runs beside the nightly and day loops and shares no run lock with them, and two git processes updating one
-    repo's refs at once fail on a ref or index lock, which would spend one of a PR's fix attempts on an error."""
+    repo's refs at once fail on a ref or index lock, which would spend one of a PR's fix attempts on an error.
+    ``push -u`` and ``worktree add`` also both write the shared ``.git/config``, whose lock git never waits for."""
     name = hashlib.sha256(str(Path(key).expanduser().resolve() if isinstance(key, Path) else key).encode()).hexdigest()
     GIT_LOCK_DIR.mkdir(parents=True, exist_ok=True)
     with (GIT_LOCK_DIR / f"{name[:24]}.lock").open("a") as fh:
@@ -1276,11 +1280,17 @@ def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
     # branch behind, and every later attempt on this pack fails on "already exists". A branch with no commits
     # past origin/dev holds nothing: drop one left like that, and the one a failed add here just made.
     _drop_empty_branch(checkout, branch)
-    try:
-        _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, "origin/dev")
-    except subprocess.SubprocessError:
-        _drop_empty_branch(checkout, branch)
-        raise
+    for tries_left in (1, 0):
+        try:
+            _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, "origin/dev")
+            break
+        except subprocess.SubprocessError:
+            _drop_empty_branch(checkout, branch)
+            if not tries_left or os.path.lexists(path):
+                raise
+            # it writes the branch's upstream to .git/config, and git doesn't wait for that file's lock. A push by
+            # someone who doesn't take ours (a person, a session outside the box) holds it for a moment
+            time.sleep(CONFIG_LOCK_WAIT_S)
     return path, branch
 
 
@@ -1785,7 +1795,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                                     worktree=wt, branch=branch, model=o.model,
                                     agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
-                                    output_dir=output_dir)
+                                    output_dir=output_dir, push_lock=repo_git_lock(Path(pick.checkout)))
         else:
             prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
@@ -2627,7 +2637,7 @@ def _append_skips(output_dir: Path, run_started: str, skips: list[dict[str, Any]
                   room: list[dict[str, Any]] | None = None) -> None:
     """One line per run to ``skips-<date>.jsonl``: per comparison, arm and reason, the picks a comparison dealt that
     the run passed over (``n``, and up to :data:`MAX_SKIP_IDS` of their ids), with the reason (``no_budget``, ``night_budget``, ``month_budget``, ``severity_cap``, ``provider_failing``,
-    ``no_credit``, ``offline``, ``model_failing``, ``plan_limited``, ``suspended``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
+    ``no_credit``, ``offline``, ``model_failing``, ``model_undecided``, ``raised``, ``plan_limited``, ``suspended``, ``not_reached``). Read by ``auditor/comparison_report.py``. Its own file, so the session
     tallies of ``<date>.jsonl`` don't change. *room*: ``Report.room``, on the same line when a model that is down
     opened some."""
     if not skips and not room:
@@ -2702,6 +2712,20 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
             return worker(pick, budget_usd=budget_usd, model=model, **kw)
 
     return work
+
+
+ANOTHER_RUN = "another pack loop is running"
+
+
+def lane_of(model: str) -> str:
+    """The lane a compare run works *model*'s packs in, one session at a time: its provider's, or its own when the
+    provider is a router (``Provider.hosted``), whose models are different makers' and share only the account."""
+    provider = provider_of(model)
+    return model if _is_router(provider) else provider
+
+
+def _is_router(provider: str) -> bool:
+    return provider in BY_ID and BY_ID[provider].hosted
 
 
 def premint(agents: list[str]) -> None:
@@ -2781,7 +2805,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
         sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1,
         stopping: Callable[[], bool] | None = None, hand_over_room: int = 0,
-        below_high_usd: float = 0.0, below_high_session_usd: float | None = None) -> Report:
+        below_high_usd: float = 0.0, below_high_session_usd: float | None = None,
+        assign: dict[str, str] | None = None, by_lane: bool = False,
+        hold: Callable[[float], Any] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -2804,10 +2830,22 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
     *report*: the caller's own :class:`Report` to fill, so what was spent before a raise is still in its hands.
 
-    A compare run's **lane** (``auditor/comparison_sample.py``) is one of several runs at once in one process:
     *locked* says the caller holds :func:`run_lock` and has recovered (this run does neither), *order* hands the
-    picks out (it is asked for the next only once the last is done, and may hold one back while another lane works
-    its repo), and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
+    picks out, and *latest* False leaves ``LATEST.json`` to the caller. A *worker* may raise :class:`NotStarted`.
+
+    **Models side by side**: *assign* (pack id → model; ``pack-loop --assign``) works those packs only, each on the
+    model named, as *model* does for one; *by_lane* (a compare run, ``auditor/comparison_sample.py``) works one session
+    at a time in each lane (:func:`lane_of`), each lane's packs strictly in order. Either way *parallel* bounds the
+    sessions in all, every count and budget below is one for the whole run, and three things differ from the night's:
+
+    * an outside session's cap is its share of what its provider has left, between the sessions that may run beside it
+      (never under :data:`OUTSIDE_MIN_SESSION_USD`): with the whole of it, as alone, the first would leave the others none;
+    * on a router, *max_misses* sessions in a row without a decision end that **model**. They end the provider only
+      when every model of it that still has packs is among those that missed: what they share is then what is failing.
+      Counted per provider alone, a good model's decisions would hide a failing one, whose packs have one session each;
+    * a session that raises ends its model's night, and the error is raised once the others are done.
+
+    *hold* reserves a Claude session's cap (:func:`reserving`; the ledger's unless given).
 
     *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
     there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no pack session this run, and each of
@@ -2817,20 +2855,41 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *parallel* sessions run at once, at most *per_provider* of them one provider's (so Grok and Gemini work side by
     side) and never two on one file of a repo. Only the sessions run in threads: every choice, budget and count is made
     here, between them, and a running session's whole cap counts as spent until it ends. Two sessions may share a
-    repo: each has its own worktree, and the loop's own git steps on the shared checkout hold :func:`repo_git_lock`
-    (a session's commit and push don't). The CI passes run alone, before and after.
+    repo: each has its own worktree, and the loop's own git steps on the shared checkout hold :func:`repo_git_lock`,
+    the fix loop's push included (a commit, and a push by a Claude session outside the box, don't). The CI passes run
+    alone, before and after.
 
     *stopping*: whether the run was asked to stop. Once it answers True no session starts, the ones running finish and
     are booked, the last CI pass is left to the next run, and the run ends as any other does, saying so."""
     out = Path(output_dir)
-    if model and is_free_variant(model):
-        raise ValueError(f"{model} is a :free variant whose host may keep prompts: only model-taste "
+    assign = assign or {}
+    if assign and (model or ids):
+        raise ValueError("assign names each pack's model: it goes with neither model nor ids")
+    if free := next((m for m in (model, *assign.values()) if m and is_free_variant(m)), None):
+        raise ValueError(f"{free} is a :free variant whose host may keep prompts: only model-taste "
                          "(public repos, chat only) may run it, never pack-loop")
+    ids = list(assign) or ids
+    abreast = bool(assign) or by_lane  # models side by side: the three differences above
+
+    def forced(pick: Pick) -> str | None:
+        """The model a person named for *pick*, if one did: no route is asked then."""
+        return model or assign.get(pick.id)
+
+    models: dict[str, str] = {}  # model_for()'s answers: *abreast* asks for every pick left at each choice
+
+    def model_for(pick: Pick) -> str:
+        if pick.id not in models:
+            models[pick.id] = forced(pick) or route(pick).model
+        return models[pick.id]
+
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
+    found = {p.id for p in rep.picks} | {str(x.get("id")) for x in rep.skipped}
+    rep.skipped += [{"id": pid, "repo": "", "why": "not a pack to work: unknown, closed, or an agent or a PR holds it"}
+                    for pid in assign if pid not in found]
     if not (ids or model or order or ci_only):
         try:
             rep.picks = exclusive_first(rep.picks)
@@ -2841,7 +2900,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return rep
     with run_lock(out) if not locked else _already_locked() as got:
         if not got:
-            rep.stopped = "another pack loop is running"
+            rep.stopped = ANOTHER_RUN
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
@@ -2889,6 +2948,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         faults: Counter[str] = Counter()  # how many of those ended on a server error of the provider's
         ended: dict[str, _No] = {}        # provider, or one model → why it runs no more sessions tonight
         failing: Counter[str] = Counter()  # sessions in a row of one model that its provider's server failed
+        model_misses: Counter[str] = Counter()  # *abreast*, on a router: *misses*, per model
+        missed: dict[str, set[str]] = {}   # and the models behind its provider's misses in a row
+        raised: list[Exception] = []       # *abreast*: what sessions raised, for the end of the run
         spare: list[Pick] = []            # packs whose model is down, for the others once they have done their own
         handing: dict[str, Route] = {}    # those, with their own route
         secure: list[Pick] | None = None  # the run's own security packs, once a handed-over one could go before them
@@ -2919,7 +2981,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # and a comparison that hasn't started deal nothing, so they name none; a fixed sample names its arm only while
         # one of this run's packs is in it, dealt to that arm (a finished sample deals nothing more).
         picks = [] if ci_only else rep.picks
-        no_packs = set() if model or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted}
+        no_packs = set() if model or assign or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted}
         if no_packs:
             try:
                 today = datetime.now(UTC).date()
@@ -3028,7 +3090,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             down, or _SKIP (passed over), a _Wait (only a running session holds it back) or _STOP (the run stops here)."""
             if stopping and stopping() and over():
                 return _STOP
-            r = None if model else handing.get(pick.id) or route(pick)
+            r = None if forced(pick) else handing.get(pick.id) or route(pick)
             reached.add(pick.id)
             got = admit(pick, r)
             if isinstance(got, _No) and got.down and r is not None and may_move(pick, r):
@@ -3038,23 +3100,37 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     return _SKIP
                 got = hand_over(pick, r, got)
             if isinstance(got, _No):
-                own = provider_of(model or (r.model if r else MODEL))
+                own = provider_of(forced(pick) or (r.model if r else MODEL))
                 if got.code == "provider_failing" and not got.down and in_flight(own):
                     return _Wait(own)  # one still running may say outright that the provider is down
                 passed_over(pick, r, got.code, got.why)
+                if assign:  # a person asked for this one by name
+                    rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": got.why})
                 return _SKIP
             return got
+
+        def to_do(provider: str) -> list[Pick]:
+            """The picks of *provider* no session has had yet, and that aren't passed over: held back, or not reached."""
+            held_back = {p.id for p, _ in waiting}
+            return [p for p in picks if (p.id in held_back or p.id not in reached) and provider_of(model_for(p)) == provider]
+
+        def beside(pick: Pick, provider: str) -> int:
+            """How many sessions of *provider* may run at once from here, *pick*'s and the running ones included."""
+            mine = [f.pick for f in in_flight(provider)]
+            todo = {p.id: p for p in (*mine, pick, *to_do(provider)) if ended_no(model_for(p), p) is None or p in mine}
+            return min(parallel, per_provider, len({lane_of(model_for(p)) for p in todo.values()} if by_lane else todo))
 
         def admit(pick: Pick, r: Route | None) -> _Flight | _Wait | _No | str:
             """Whether the model of *r* may have *pick* now: every check a session passes before it starts."""
             nonlocal main_out
-            slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
+            on = forced(pick) or (r.model if r else MODEL)
+            slot = (provider_of(on), pick.severity)
             provider = slot[0]
-            if no := ended_no(model or (r.model if r else MODEL), pick):
+            if no := ended_no(on, pick):
                 return no
             if provider not in budgets:
                 return _No("no_budget", f"no night budget for {provider}")
-            agent = session_agent(model or (r.model if r else MODEL))
+            agent = session_agent(on)
             if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
                 # a suspension of this repo, class or agent: autonomy.decide answers report for its scope
                 logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
@@ -3078,6 +3154,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             held = sum(f.usd for f in mine if not f.below)
             spent = spent_by(provider)
             session_usd = per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider) - held)
+            if abreast and provider != ANTHROPIC and session_usd >= OUTSIDE_MIN_SESSION_USD:
+                share = (left(provider) - held) / max(1, beside(pick, provider) - len(mine))
+                # whole cents, down: the shares together never pass what is left
+                session_usd = min(session_usd, max(OUTSIDE_MIN_SESSION_USD, int(share * 100) / 100))
             if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
                 if held:
                     return _Wait(provider)
@@ -3114,7 +3194,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
-            boxed = harness_for(model or (r.model if r else MODEL)) != OUTSIDE_TOOL and agent_box.wanted()
+            boxed = harness_for(on) != OUTSIDE_TOOL and agent_box.wanted()
             if not boxed and (why := worktree_left(pick.checkout, pick.id)):  # a box has a clone of its own
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss
@@ -3143,10 +3223,19 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 else:
                     passed_over(pick, f.route, no.code, no.why)
                 return
-            o.model = o.model or (f.route.model if f.route else model) or MODEL  # as its slot: spent_by charges it there
+            except Exception as exc:
+                if not abreast:
+                    raise
+                logger.exception("pack-loop: the session on %s raised", pick.id)
+                raised.append(exc)
+                why = f"raised {type(exc).__name__}: {exc}"[:300]
+                end(model_for(pick), _No("raised", why))
+                passed_over(pick, f.route, "raised", why)
+                return
+            o.model = o.model or (f.route.model if f.route else forced(pick)) or MODEL  # as its slot: spent_by charges it there
             o.below_high = f.below
             stop = book(o, provider)
-            own = None if model else handing.get(pick.id) or f.route
+            own = None if forced(pick) else handing.get(pick.id) or f.route
             moves = (o.outage in model_outage.AT_ONCE and untouched(o) and may_move(pick, own))
             if moves:
                 o.comparison = ""  # not a session of the arm's: the pack is the next model's, or a skip in its log
@@ -3180,13 +3269,20 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if o.decided:
                 for c in (misses, faults, ours):
                     c[provider] = 0
+                model_misses[o.model] = 0
+                missed.pop(provider, None)
             else:
                 misses[provider] += 1
+                model_misses[o.model] += 1
+                missed.setdefault(provider, set()).add(o.model)
                 faults[provider] += o.outage == model_outage.UNAVAILABLE
                 ours[provider] += o.outage == model_outage.OUR_BUDGET
             failing[o.model] = failing[o.model] + 1 if o.outage == model_outage.UNAVAILABLE else 0
             n = misses[provider]
-            if n >= max_misses:
+            alone = abreast and _is_router(provider)  # its models fail apart
+            if n >= max_misses and not (alone and {
+                    m for p in (*to_do(provider), *(f.pick for f in in_flight(provider)))
+                    if (m := model_for(p)) not in ended} - missed[provider]):
                 why = f"{n} sessions in a row ended without a decision"
                 if ours[provider]:
                     return provider, _No("month_budget", f"{why}, {ours[provider]} of them for our own budget")
@@ -3195,9 +3291,21 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 down = faults[provider] >= n
                 return provider, _No("provider_failing", why + (", on the provider's errors" if down else ""),
                                      model_outage.UNAVAILABLE if down else "")
+            def apart() -> None:
+                """Its model ends alone: its misses say nothing of the router's others, which start their count anew."""
+                for c in (misses, faults, ours):
+                    c[provider] = 0
+                missed.pop(provider, None)
+
             if failing[o.model] >= max_misses:  # while its provider's other models are answered
+                if alone:
+                    apart()
                 return o.model, _No("model_failing", f"{o.model}: {failing[o.model]} sessions in a row ended on the "
                                     "provider's errors", model_outage.UNAVAILABLE)
+            if alone and model_misses[o.model] >= max_misses:
+                apart()
+                return o.model, _No("model_undecided", f"{o.model}: {model_misses[o.model]} sessions in a row ended "
+                                    "without a decision")
             return None
 
         def land(futures: Iterable[Future[Outcome]]) -> None:
@@ -3230,6 +3338,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             """Start the first pick that can run now, the held-back ones first. False: none can (or *halt*)."""
             nonlocal halt
             i = 0
+            busy = {lane_of(model_for(f.pick)) for f in flying.values()} if by_lane else set()
             while True:
                 held_back = i < len(waiting)
                 if held_back:
@@ -3242,7 +3351,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     if nxt is None:
                         return False
                     pick = nxt
-                    provider = provider_of(model or route(pick).model) if flying else ""
+                    provider = provider_of(model_for(pick)) if flying else ""
+                if by_lane and lane_of(model_for(pick)) in busy:  # its lane has a session, or an earlier pack waiting
+                    if not held_back:
+                        waiting.append((pick, provider))
+                    i += 1
+                    continue
                 full = limit is not None and len(rep.outcomes) + len(flying) >= limit
                 got: _Flight | _Wait | str = _Wait(provider)
                 if full and not flying:
@@ -3262,6 +3376,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         halt = True
                     if got == _STOP or full:
                         return False
+                    if by_lane:
+                        busy.add(lane_of(model_for(pick)))
                     i += 1
                     continue
                 if held_back:
@@ -3270,7 +3386,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                     continue
                 logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
                 start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
-                                stale_days=stale_days, model=model,
+                                stale_days=stale_days, model=forced(pick),
                                 **({"handed": got.route} if got.route and got.route.handed else {}))
                 if pool is None:
                     settle(got, start)
@@ -3282,7 +3398,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         session = worker
         pool = None
         if parallel > 1:
-            session = reserving(worker)  # a Claude session's cap, held in the month's lane
+            # a Claude session's cap, held in the month's lane
+            session = reserving(worker, hold) if hold else reserving(worker)
             pool = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="pack-loop")
         try:
             while True:
@@ -3312,17 +3429,25 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if no := ended_no(own.model, pick):
                 passed_over(pick, own, no.code, no.why)
         for pick in (p for p in picks if p.id not in reached):
-            if not model:
+            if assign:
+                rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": f"the run stopped first: {stop}"})
+            elif not model:
                 passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
         _append_skips(out, rep.started_at, list(skips.values()), rep.room)
+        rep.ended = {k: no.why for k, no in ended.items()}
+        for p in sorted({c.split()[0] for c in capped} - set(rep.ended)):
+            rep.ended[p] = f"per-severity limit reached ({', '.join(sorted(c for c in capped if c.split()[0] == p))})"
         if not rep.stopped:
             whys = [ended[ANTHROPIC].why] if ANTHROPIC in ended else [main_out] if main_out else []
             whys += [f"{p}: {ended[p].why}" for p in sorted(ended) if p in budgets and p != ANTHROPIC]
             rep.stopped = ("CI pass only" if ci_only else "; ".join(whys) if whys else
                            f"per-severity limit reached ({', '.join(sorted(capped))})" if capped else
                            "no packs left to try")
-            if aside := [ended[k].why for k in sorted(ended) if k not in budgets]:  # a model, or one billing: not why
-                rep.stopped += f"; down meanwhile: {'; '.join(aside)}"
+            aside = [k for k in sorted(ended) if k not in budgets]  # a model, or one billing: not why
+            for what, keys in (("down meanwhile", [k for k in aside if ended[k].down]),
+                               ("ended early", [k for k in aside if not ended[k].down])):
+                if keys:
+                    rep.stopped += f"; {what}: {'; '.join(ended[k].why for k in keys)}"
             if suspended:
                 rep.stopped += f"; passed over under autonomy suspension ({', '.join(sorted(suspended))})"
         if not halted and not (stopping and stopping()) and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
@@ -3335,6 +3460,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     if latest:
         write_latest(out, rep)
         publish_mirror_sync(out, rep)
+    if raised:
+        raise raised[0]
     return rep
 
 
@@ -3427,7 +3554,10 @@ def room_line(r: dict[str, Any]) -> str:
             f"from {r['down']}, which is down ({r['why']})")
 
 
-def render(rep: Report, *, show: int = 15) -> str:
+def render(rep: Report, *, show: int = 15, assign: dict[str, str] | None = None) -> str:
+    """*rep* in words. *assign*: the run's, whose packs are listed with the model a person named and, if one had no
+    session, why."""
+    assign = assign or {}
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
         lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, its "
@@ -3456,9 +3586,10 @@ def render(rep: Report, *, show: int = 15) -> str:
                 lines.append(f"  {c.state:8} {c.url}: {c.action}{f' [{c.model}]' if c.model else ''} ${c.cost_usd:.2f} "
                              f"{c.result_line[:80]} {c.error[:80]}")
                 lines += [f"      breach: {b}" for b in c.breaches]
+    lines += [f"  no session for {s['id']} [{assign[s['id']]}]: {s['why']}" for s in rep.skipped if s["id"] in assign]
     if not rep.outcomes:
         for p in rep.picks[:show]:
-            r = route(p)
+            r = Route(m, "forced", "--assign") if (m := assign.get(p.id)) else route(p)
             lines.append(f"  {p.severity:8} {p.repo:18} {p.id}{' (stale claim)' if p.stale_claim else ''} "
                          f"→ {r.model} ({r.why[:40]}) — {p.title[:70]}")
         if len(rep.picks) > show:

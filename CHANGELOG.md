@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
+  pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
+  as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
+  a repo, so a sample no longer waits for one session at a time. A provider's sessions share its night budget, each
+  capped at its part of what is left. Three sessions in a row without a decision end that model on a router, and the
+  router only when all its models miss. The fix loop's push now takes the repo's git lock, and a worktree that another
+  push kept from being made is tried once more, in every pack loop.
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
   refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.

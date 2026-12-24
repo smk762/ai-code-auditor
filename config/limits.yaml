@@ -73,7 +73,8 @@ spend:
     openai: null    # no OpenAI model takes packs
     openrouter: 3   # OpenRouter, every model it serves together (owner, 2026-12-24): the nightly loop deals it only
                     # low-openrouter-1's sample (config/comparisons.yaml), about $0.02 a session; a run by hand
-                    # (`pack-loop --model openrouter/…`) has it whole, with the CI and review sessions of those PRs.
+                    # (`pack-loop --model openrouter/…`, or --assign) has it whole, with the CI and review sessions of
+                    # those PRs. Sessions side by side share it: each one's cap is its part of what is left.
                     # The month cap above binds both.
   # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
   # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
@@ -130,7 +131,7 @@ pack_loop:
                     # comparisons.yaml). It lets Gemini do more MEDIUM too; its night budget above still binds
     openai: 20      # OpenAI
     openrouter: 40  # OpenRouter: only low-openrouter-1's sample reaches it nightly, 120 sessions in about three nights;
-                    # a run by hand (--model) has no such cap
+                    # a run by hand (--model, --assign) has no such cap
   # Packs of each severity a provider may work on top of that cap on a night another provider or model is really down,
   # and only packs handed over from it. Down is what the provider says outright: its credit is spent or its key refused
   # (the first time), or server errors (5xx) in three sessions in a row. Rate limits, sessions that got no answer (it may
@@ -154,11 +155,13 @@ pack_loop:
   # may start sessions in; its --until (08:00) is still the hard stop. A late start shortens the nightly loop's
   # share, not the test's. Default 150.
   compare_window_minutes: 150
-  # Sessions the nightly loop runs at once, so Grok and Gemini work side by side. Default 1. 3, from the record to 2026-12-19: no model provider ever answered 429 (Gemini peaked at
+  # Sessions the nightly loop runs at once, so Grok and Gemini work side by side; `compare run` (its lanes together) and
+  # `pack-loop --assign` stay under it too. Default 1. 3, from the record to 2026-12-19: no model provider ever answered 429 (Gemini peaked at
   # a third of its tokens a minute), but every session validates on this host, and ai-code-auditor's validation took
   # 9 min (median) with up to 3 running and 14 to 16 with 4 or 5. Keep it well under validate.max_concurrent.
   night_sessions: 3
-  # The most of those sessions one provider may have. Default 1.
+  # The most of the nightly loop's sessions one provider may have. `compare run` has one a lane, `--assign` no such cap.
+  # Default 1.
   night_sessions_per_provider: 2
 
 validate:
