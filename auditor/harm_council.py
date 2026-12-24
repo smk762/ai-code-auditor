@@ -256,8 +256,9 @@ def seated(answers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """One candidate's answers from its council's latest seats, or {} while one of them is still empty: a lone answer
     is not the council's. An answer from a model that no longer sits (the mix changed) is its own, not the council's."""
     last = max(answers.values(), key=lambda a: str(a.get("at") or ""), default={})
-    who = [str(m) for m in last.get("seats") or answers]
-    return {m: answers[m] for m in who} if all(m in answers for m in who) else {}
+    raw_seats = last.get("seats")
+    who = [str(m) for m in (answers if raw_seats is None else raw_seats)]
+    return {m: answers[m] for m in who} if who and all(m in answers for m in who) else {}
 
 
 def first_labels(output_dir: str | Path | None = None) -> dict[str, str]:
