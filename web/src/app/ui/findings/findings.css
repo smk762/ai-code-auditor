@@ -76,3 +76,10 @@
 @media (max-width: 900px) { .findings > .grid > .kpi { grid-column: span 6 !important; } }
 .findings .nowrap { white-space: nowrap; }
 .findings .card .hint + .toolbar { margin-top: 10px; }
+
+/* why a finding is wontfix: long notes fold after their first words */
+.findings .why { overflow-wrap: anywhere; white-space: pre-line; min-width: 280px; font-size: 13px; }
+.findings .why summary { color: inherit; font-size: inherit; list-style: none; }
+.findings .why summary::-webkit-details-marker { display: none; }
+.findings .why .more { color: var(--link); }
+.findings .why[open] .more { display: none; }

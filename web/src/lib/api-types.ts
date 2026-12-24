@@ -728,6 +728,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/findings/wontfix.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Findings Wontfix Json
+         * @description The wontfix findings counted after a run (each repo at its latest audit, as in the trends), and why each is.
+         */
+        get: operations["get_findings_wontfix_json_audit_findings_wontfix_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/findings/{finding_id}/detail.json": {
         parameters: {
             query?: never;
@@ -11367,6 +11387,49 @@ export interface components {
             /** Started At */
             started_at: string;
         };
+        /**
+         * WontfixFinding
+         * @description ``note`` closed the pack; ``feedback`` is what an agent reported, where the note is empty or points at it.
+         */
+        WontfixFinding: {
+            /** Decided At */
+            decided_at: string | null;
+            /** Feedback */
+            feedback: string;
+            /** Id */
+            id: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "false_positive" | "fixed" | "bulk" | "other" | "none";
+            /** Line */
+            line: number;
+            /** Note */
+            note: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Source */
+            source: string;
+            /** Title */
+            title: string;
+        };
+        /** WontfixFindings */
+        WontfixFindings: {
+            /** By Kind */
+            by_kind: {
+                [key: string]: number;
+            };
+            /** Findings */
+            findings: components["schemas"]["WontfixFinding"][];
+            run: components["schemas"]["RunRef"] | null;
+        };
         /** WorkHistory */
         WorkHistory: {
             /** Backlog */
@@ -11806,6 +11869,12 @@ export interface components {
             /** Unreviewed */
             unreviewed: {
                 [key: string]: number;
+            };
+            /** Wontfix */
+            wontfix: {
+                [key: string]: {
+                    [key: string]: number;
+                };
             };
         };
         /** PackRef */
@@ -13058,6 +13127,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingsTrends"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_findings_wontfix_json_audit_findings_wontfix_json_get: {
+        parameters: {
+            query?: {
+                /** @description default: the newest finished run with findings stored */
+                run_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WontfixFindings"];
                 };
             };
             /** @description Validation Error */
