@@ -38,7 +38,8 @@
      "LOW": 7,
      "INFO": 7
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0009",
@@ -73,7 +74,8 @@
      "LOW": 6,
      "INFO": 5
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0008",
@@ -108,7 +110,8 @@
      "LOW": 6,
      "INFO": 4
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0007",
@@ -143,7 +146,8 @@
      "LOW": 6,
      "INFO": 3
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0006",
@@ -178,7 +182,8 @@
      "LOW": 5,
      "INFO": 1
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0005",
@@ -211,7 +216,8 @@
      "LOW": 5,
      "INFO": 5
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0004",
@@ -248,7 +254,8 @@
      "LOW": 5,
      "INFO": 4
     }
-   }
+   },
+   "wontfix": {}
   },
   {
    "run_id": "repo-audit-0003",
@@ -283,6 +290,18 @@
      "LOW": 4,
      "INFO": 2
     }
+   },
+   "wontfix": {
+    "forge": {
+     "HIGH": 1,
+     "MEDIUM": 1,
+     "LOW": 1
+    },
+    "lantern": {
+     "MEDIUM": 1,
+     "LOW": 1,
+     "INFO": 1
+    }
    }
   },
   {
@@ -316,6 +335,18 @@
      "HIGH": 2,
      "MEDIUM": 7,
      "LOW": 4,
+     "INFO": 1
+    }
+   },
+   "wontfix": {
+    "forge": {
+     "HIGH": 1,
+     "MEDIUM": 1,
+     "LOW": 1
+    },
+    "lantern": {
+     "MEDIUM": 1,
+     "LOW": 1,
      "INFO": 1
     }
    }
@@ -361,6 +392,18 @@
      "HIGH": 3,
      "MEDIUM": 5,
      "LOW": 5,
+     "INFO": 1
+    }
+   },
+   "wontfix": {
+    "forge": {
+     "HIGH": 1,
+     "MEDIUM": 1,
+     "LOW": 1
+    },
+    "lantern": {
+     "MEDIUM": 1,
+     "LOW": 1,
      "INFO": 1
     }
    }

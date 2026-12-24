@@ -158,7 +158,7 @@ function Findings({ d, trends }: { d: Data; trends?: Trends }) {
       {f?.total ? <StackBar parts={SEVERITY_PARTS} counts={f.by_severity} legend /> : <Empty>No findings to show.</Empty>}
       {runs.length > 1 && (
         <>
-          <h3>All findings, over the last {int(runs.length)} runs<InfoTip label="About findings over the runs">Every repo&apos;s count at each run, added up: a repo a run left out keeps its last count, so this can differ from the newest run&apos;s own total above. The split by severity is behind “View data” and on the trends page.</InfoTip></h3>
+          <h3>All findings, over the last {int(runs.length)} runs<InfoTip label="About findings over the runs">Every repo&apos;s count at each run, added up: a repo a run left out keeps its last count, so this can differ from the newest run&apos;s own total above. The split by severity is behind “View data”. The trends page counts less: it leaves out findings whose pack is closed as wontfix.</InfoTip></h3>
           <Chart height={180} label={`Findings per run, over the last ${runs.length} runs: ${int(runs[0]?.total)} at the first, ${int(runs.at(-1)?.total)} at the newest. The same numbers are in the table behind “View data”.`}
             spec={timeSeries({ labels: runs.map((r) => (r.started_at ? day(r.started_at) : r.run_id)), series: [{ label: "Findings", values: runs.map((r) => r.total) }], area: true })} />
           <div className="chart-foot">
