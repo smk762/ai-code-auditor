@@ -3507,7 +3507,12 @@ def _run_repair(
     }
 
     # Only the rag-chat key goes over the wire; the ai-audit JWT is not a rag-chat credential.
-    headers = {"Authorization": f"Bearer {rag_key}"} if rag_key else {}
+    from auditor import http_credential
+
+    try:
+        headers = http_credential.with_bearer(f"{base_url}/api/repair/run", rag_key, what="RAG_CHAT_API_KEY")
+    except http_credential.CredentialRefused as exc:
+        raise SystemExit(f"repair not run: {exc}") from exc
     try:
         with _req.post(
             f"{base_url}/api/repair/run",
@@ -3678,8 +3683,6 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
-    import urllib.request
-
     base = (
         api_base
         or os.getenv("AI_AUDIT_PUBLIC_BASE_URL")
@@ -3691,20 +3694,18 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
     # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    req = urllib.request.Request(
+    from auditor import http_credential, http_open
+
+    # Each goes to the API only (https, this machine or a listed host), and on a redirect only to the same origin.
+    req = http_credential.request(
         f"{base}/audit/merge",
+        credentials=(("X-API-Token", tok), ("X-Auth-Code", auth_code)),
+        bearer=auth_token,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
+        what="the audit API token",
     )
-    # Unredirected: urllib copies ordinary headers to wherever a redirect points, another host included.
-    if tok:
-        req.add_unredirected_header("X-API-Token", tok)
-    if auth_code:
-        req.add_unredirected_header("X-Auth-Code", auth_code)
-    if auth_token:
-        req.add_unredirected_header("Authorization", f"Bearer {auth_token}")
-    from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
     max_bytes = 10 * 1024 * 1024
@@ -4225,6 +4226,8 @@ def main() -> None:
         if args.schedule:
             import urllib.error
 
+            from auditor import http_credential
+
             try:
                 body = _post_merge_refresh(
                     args.api_base,
@@ -4242,6 +4245,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: {exc.code} {exc.read().decode('utf-8', 'replace')}") from exc
             except urllib.error.URLError as exc:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
+            except http_credential.CredentialRefused as exc:  # a plain-http base: nothing was sent
+                raise SystemExit(f"schedule failed: {exc}") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
             from auditor import pack_gc

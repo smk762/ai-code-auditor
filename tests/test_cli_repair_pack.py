@@ -42,12 +42,12 @@ def test_pack_id_only_builds_payload(monkeypatch, capsys) -> None:
     seen = _capture(monkeypatch)
     cli._run_repair(
         repo_name="",
-        repair_api_url="http://rag.test",
+        repair_api_url="https://rag.test",
         pack_id="ext-1",
         audit_api_base="http://audit.test:8765",
     )
     payload = seen["payload"]
-    assert seen["url"] == "http://rag.test/api/repair/run"
+    assert seen["url"] == "https://rag.test/api/repair/run"
     assert payload["pack_id"] == "ext-1"
     assert payload["audit_api_base"] == "http://audit.test:8765"
     assert payload["repo"] == ""
@@ -60,7 +60,7 @@ def test_without_pack_id_payload_unchanged(monkeypatch, tmp_path) -> None:
     seen = _capture(monkeypatch)
     diff = tmp_path / "x.diff"
     diff.write_text("--- a\n+++ b\n", encoding="utf-8")
-    cli._run_repair(repo_name="argus-cortex", repair_diff_file=str(diff), repair_api_url="http://rag.test")
+    cli._run_repair(repo_name="argus-cortex", repair_diff_file=str(diff), repair_api_url="https://rag.test")
     assert "pack_id" not in seen["payload"]
     assert "audit_api_base" not in seen["payload"]
     assert seen["payload"]["diff"].startswith("--- a")
@@ -89,7 +89,7 @@ def test_write_run_without_rag_key_fails_before_request(monkeypatch, flags) -> N
     seen = _capture(monkeypatch)
     with pytest.raises(SystemExit, match="RAG_CHAT_API_KEY"):
         cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev",
-                        repair_api_url="http://rag.test", **flags)
+                        repair_api_url="https://rag.test", **flags)
     assert "url" not in seen  # nothing sent
 
 
@@ -97,7 +97,7 @@ def test_write_run_sends_rag_key_not_jwt(monkeypatch) -> None:
     seen = _capture(monkeypatch)
     monkeypatch.setattr(cli, "enforce_role", lambda token, role, ctx: None)
     monkeypatch.setenv("RAG_CHAT_API_KEY", "rk-env")
-    cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="http://rag.test",
+    cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="https://rag.test",
                     apply=True, commit=True, auth_token="ai-audit-jwt")
     assert seen["headers"] == {"Authorization": "Bearer rk-env"}
     assert seen["payload"]["apply"] is True and seen["payload"]["git_ops"]["enabled"] is True
@@ -106,7 +106,7 @@ def test_write_run_sends_rag_key_not_jwt(monkeypatch) -> None:
 def test_flag_overrides_env_key(monkeypatch) -> None:
     seen = _capture(monkeypatch)
     monkeypatch.setenv("RAG_CHAT_API_KEY", "rk-env")
-    cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="http://rag.test",
+    cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="https://rag.test",
                     apply=True, rag_chat_api_key="rk-flag")
     assert seen["headers"] == {"Authorization": "Bearer rk-flag"}
 
@@ -114,7 +114,7 @@ def test_flag_overrides_env_key(monkeypatch) -> None:
 def test_read_only_run_needs_no_key_and_never_forwards_jwt(monkeypatch) -> None:
     seen = _capture(monkeypatch)
     monkeypatch.setattr(cli, "enforce_role", lambda token, role, ctx: None)
-    cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="ext-1", mode="review",
+    cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1", mode="review",
                     auth_token="ai-audit-jwt")
     assert seen["headers"] == {}
 
@@ -124,7 +124,7 @@ def test_401_from_rag_chat_is_explained(monkeypatch) -> None:
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: _DeniedResp())
     with pytest.raises(SystemExit) as exc:
-        cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="http://rag.test",
+        cli._run_repair(repo_name="argus-cortex", repair_compare_branch="dev", repair_api_url="https://rag.test",
                         apply=True, rag_chat_api_key="rk-bad")
     msg = str(exc.value)
     assert "401" in msg and "Invalid API key" in msg and "rk-bad" not in msg
@@ -142,7 +142,7 @@ def test_disallowed_audit_base_explains_the_422(monkeypatch) -> None:
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: _Refused())
     with pytest.raises(SystemExit) as exc:
-        cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="ext-1",
+        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="ext-1",
                         audit_api_base="http://192.0.2.10:8765")
     msg = str(exc.value)
     assert "422" in msg and "192.0.2.10:8765" in msg and "AUDIT_API_ALLOWED_HOSTS" in msg
@@ -157,7 +157,7 @@ def test_write_run_without_jwt_is_refused_when_auth_is_on(monkeypatch) -> None:
                         lambda: SimpleNamespace(auth_mode=True, auth_code_env="X"))
     monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
     with pytest.raises(PermissionError, match="admin JWT"):
-        cli._run_repair(repo_name="r", repair_api_url="http://rag.test", pack_id="ext-1",
+        cli._run_repair(repo_name="r", repair_api_url="https://rag.test", pack_id="ext-1",
                         apply=True, rag_chat_api_key="k")
     assert "payload" not in seen  # nothing was sent
 
@@ -169,7 +169,7 @@ def test_write_run_without_jwt_still_works_with_auth_off(monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(cli, "load_ecosystem_config",
                         lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", output_dir="/nonexistent"))
-    cli._run_repair(repo_name="r", repair_api_url="http://rag.test", pack_id="ext-1",
+    cli._run_repair(repo_name="r", repair_api_url="https://rag.test", pack_id="ext-1",
                     apply=True, rag_chat_api_key="k")
     assert seen["payload"]["pack_id"] == "ext-1"
 
@@ -190,10 +190,10 @@ def test_push_without_a_pack_still_asks_the_autonomy_gate(monkeypatch, tmp_path)
     diff = tmp_path / "fix.diff"
     diff.write_text("--- a/x\n+++ b/x\n")
     with pytest.raises(SystemExit, match="not pushing"):
-        cli._run_repair(repo_name="r", repair_api_url="http://rag.test", repair_diff_file=str(diff),
+        cli._run_repair(repo_name="r", repair_api_url="https://rag.test", repair_diff_file=str(diff),
                         apply=True, push=True, rag_chat_api_key="k")
     assert asked == [("r", "")] and "payload" not in seen
-    cli._run_repair(repo_name="r", repair_api_url="http://rag.test", repair_diff_file=str(diff),
+    cli._run_repair(repo_name="r", repair_api_url="https://rag.test", repair_diff_file=str(diff),
                     apply=True, push=True, rag_chat_api_key="k", override_autonomy="a person checked this one")
     assert seen["payload"]["repo"] == "r"
 
@@ -212,7 +212,7 @@ def test_push_with_a_pack_this_host_lacks_is_refused_before_the_gate(monkeypatch
     monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw: asked.append((repo, cls)) or
                         autonomy.Decision("auto_merge", "earned", f"{repo}/*/unknown"))
     with pytest.raises(SystemExit, match="not found"):
-        cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="pack-typo",
+        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="pack-typo",
                         apply=True, push=True, rag_chat_api_key="k")
     assert asked == [] and "payload" not in seen
 
@@ -249,11 +249,11 @@ def test_push_refuses_when_the_remote_pack_differs_from_the_gated_one(monkeypatc
 
     monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get(remote))
     with pytest.raises(SystemExit, match="differs"):
-        cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1",
+        cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="p1",
                         audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
     assert "payload" not in seen
     monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get(dict(local)))
-    cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1",
+    cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="p1",
                     audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
     assert seen["payload"]["audit_api_base"] == "http://other.test"
 
@@ -285,7 +285,7 @@ def test_push_with_a_remote_pack_keeps_the_git_remote(monkeypatch, tmp_path) -> 
             return dict(local)
 
     monkeypatch.setattr(requests, "get", lambda url, timeout=None: _Get())
-    cli._run_repair(repo_name="", repair_api_url="http://rag.test", pack_id="p1", remote="upstream",
+    cli._run_repair(repo_name="", repair_api_url="https://rag.test", pack_id="p1", remote="upstream",
                     audit_api_base="http://other.test", apply=True, push=True, rag_chat_api_key="k")
     assert seen["payload"]["git_ops"]["remote"] == "upstream"
 
@@ -306,7 +306,7 @@ def test_a_pushed_pack_run_names_the_audit_api_its_pack_was_checked_against(monk
     monkeypatch.setattr(autonomy, "decide", lambda repo, cls="", **kw: autonomy.Decision("ready_pr", "ok", f"{repo}/x"))
 
     def push() -> None:
-        cli._run_repair(repo_name="r", repair_api_url="http://rag.test", pack_id="ext-1", audit_api_base=base,
+        cli._run_repair(repo_name="r", repair_api_url="https://rag.test", pack_id="ext-1", audit_api_base=base,
                         apply=True, push=True, rag_chat_api_key="k", override_autonomy="a person checked this one")
 
     if base:

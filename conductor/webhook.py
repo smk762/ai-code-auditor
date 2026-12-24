@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from auditor import http_credential
 from conductor.publish import latest_urls, public_base_url
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,15 @@ def _post(url: str, payload: dict[str, Any], *, headers: dict[str, str] | None, 
         return {"sent": False, "skipped": False, "error": error, "url": shown}
 
 
+def _refused(url: str, exc: Exception) -> dict[str, Any]:
+    """The result of a target that would have got its token over plain http, or whose URL can't be read: nothing
+    was sent."""
+    error = _redact_text(str(exc), url)
+    logger.warning("status webhook %s not sent: %s", redact_url(url), error)
+    reason = "unreadable_url" if isinstance(exc, http_credential.UnreadableURL) else "plain_http_token"
+    return {"sent": False, "skipped": True, "reason": reason, "error": error, "url": redact_url(url)}
+
+
 def notify_mithrandir(
     *,
     artifact_url: str | None = None,
@@ -178,7 +188,10 @@ def notify_mithrandir(
         logger.info("mithrandir webhook not sent: %s is unset", MITHRANDIR_WEBHOOK_ENV)
         return {"sent": False, "skipped": True, "reason": "webhook_unset"}
     token = os.environ.get(MITHRANDIR_TOKEN_ENV, "").strip()
-    headers = {"Authorization": f"Bearer {token}"} if token else None
+    try:
+        headers = http_credential.with_bearer(url, token, what=MITHRANDIR_TOKEN_ENV) or None
+    except http_credential.CredentialRefused as exc:
+        return _refused(url, exc)
     return _post(url, build_payload(status, artifact_url), headers=headers, timeout_s=timeout_s)
 
 
@@ -212,7 +225,11 @@ def notify_extra_targets(
                     {"name": target.name, "sent": False, "skipped": True, "reason": "token_unset", "url": redact_url(target.url)}
                 )
                 continue
-            headers = {"Authorization": f"Bearer {token}"}
+            try:
+                headers = http_credential.with_bearer(target.url, token, what=target.token_env)
+            except http_credential.CredentialRefused as exc:
+                results.append({"name": target.name, **_refused(target.url, exc)})
+                continue
         result = _post(target.url, payload, headers=headers, timeout_s=timeout_s)
         results.append({"name": target.name, **result})
     return results

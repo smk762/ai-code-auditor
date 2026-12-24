@@ -191,6 +191,26 @@ def test_a_webhook_the_sender_would_skip_is_down(monkeypatch) -> None:
     assert "not JSON" in whys()["webhook-settings-0"]
 
 
+def test_a_webhook_whose_token_the_sender_keeps_back_is_down_without_a_probe(monkeypatch) -> None:
+    """The sender skips a target whose token would cross plain http to another host (``plain_http_token``): its route
+    answering says nothing then, so the check reports the skip instead of asking the route."""
+    monkeypatch.setattr(requests, "get", lambda *a, **k: pytest.fail("probed a webhook the sender skips"))
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setenv("SCOUT_TOKEN", "t0ken")
+    monkeypatch.setenv("AI_AUDIT_MITHRANDIR_WEBHOOK_URL", "http://192.0.2.11:8400/api/companion/events")
+    monkeypatch.setenv("AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN", "t0ken")
+    monkeypatch.setenv("AI_AUDIT_STATUS_WEBHOOKS",
+                       '[{"name": "scout", "url": "http://192.0.2.10:8402/x", "token_env": "SCOUT_TOKEN"}]')
+    whys = {d.id: d.probe() for d in service_checks.dependencies() if d.id.startswith("webhook-")}
+    assert "SCOUT_TOKEN is not sent over plain http to 192.0.2.10:8402" in whys["webhook-scout"]
+    assert "not sent over plain http to 192.0.2.11:8400" in whys["webhook-mithrandir"]
+    assert "t0ken" not in str(whys) and all("nothing is sent" in why for why in whys.values())
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "192.0.2.10:8402,192.0.2.11:8400")  # listed: probed as before
+    monkeypatch.setattr(requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("refused")))
+    whys = {d.id: d.probe() for d in service_checks.dependencies() if d.id.startswith("webhook-")}
+    assert all("ConnectionError" in why for why in whys.values()) and set(whys) == {"webhook-scout", "webhook-mithrandir"}
+
+
 def test_a_bad_embedder_setting_is_its_own_failure_and_the_rest_are_still_probed(monkeypatch) -> None:
     """A bad embedder setting fails only that probe. Services registered before it (the database) and after it
     (a webhook the sender would skip) are still probed, and their results are not the embedder's."""

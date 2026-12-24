@@ -153,6 +153,20 @@ def _rag_search() -> str:
     return ""
 
 
+def _token_kept_back(url: str, token_env: str) -> str:
+    """Why a webhook's sender keeps *token_env*'s token from *url* and so sends nothing (plain http to a host that is
+    neither this machine nor listed, ``auditor/http_credential.py``), or "" when it would send."""
+    from auditor import http_credential
+
+    if not (token_env and os.getenv(token_env, "").strip()):
+        return ""
+    try:
+        http_credential.check(url.strip(), what=token_env)
+    except http_credential.CredentialRefused as exc:
+        return f"{exc}: until then nothing is sent to it"
+    return ""
+
+
 def _configured_rag() -> bool:
     return any(os.getenv(k, "").strip() for k in ("RAG_CHAT_URL", "AI_AUDIT_RAG_INGEST_URL", "RAG_INGEST_URL"))
 
@@ -168,7 +182,11 @@ def dependencies() -> list[Dependency]:
     from auditor.providers import BY_ID, key_set, key_var
     from auditor.settings import get_settings
     from conductor.publish import public_base_url
-    from conductor.webhook import extra_webhook_targets, mithrandir_webhook_url
+    from conductor.webhook import (
+        MITHRANDIR_TOKEN_ENV,
+        extra_webhook_targets,
+        mithrandir_webhook_url,
+    )
 
     cfg = get_settings()
     out = [Dependency("database", "Audit database", _database, ("batch-review", "docker-ecosystem", "this site"),
@@ -211,7 +229,7 @@ def dependencies() -> list[Dependency]:
         if key_set(pid) and budgets.get(pid) is not None:
             out.append(Dependency(f"provider-{pid}", f"{BY_ID[pid].label} API", partial(probe_provider_key, pid), PACK_LOOPS[:1],
                                   f"Check the provider's status page, then the key in {key_var(pid)}"))
-    hooks = [("mithrandir", mithrandir_webhook_url())] if active() is None else []
+    hooks = [("mithrandir", mithrandir_webhook_url(), MITHRANDIR_TOKEN_ENV)] if active() is None else []
     targets, errors = extra_webhook_targets()
     for i, error in enumerate(errors):  # a target the sender skips with only a log line
         out.append(Dependency(f"webhook-settings-{i}", "Status webhook settings", partial(str, error),
@@ -222,9 +240,14 @@ def dependencies() -> list[Dependency]:
                                   partial(str, f"{t.token_env} is unset, so nothing is sent to it"),
                                   ("alerts and night reports sent there",), f"Set {t.token_env} in .env"))
         else:
-            hooks.append((t.name, t.url))
-    for name, url in hooks:
-        if url:
+            hooks.append((t.name, t.url, t.token_env))
+    for name, url, token_env in hooks:
+        if url and (kept := _token_kept_back(url, token_env)):  # the sender skips it with only a log line
+            out.append(Dependency(f"webhook-{name}", f"Status webhook {name}", partial(str, kept),
+                                  ("alerts and night reports sent there",),
+                                  "Give it an https URL in .env, or list its host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS "
+                                  "(the suite file)"))
+        elif url:
             out.append(Dependency(f"webhook-{name}", f"Status webhook {name}",
                                   partial(http_problem, url, any_answer=True), ("alerts and night reports sent there",),
                                   f"Start {name}, or fix its URL in .env: until then its alerts show only on this site"))
