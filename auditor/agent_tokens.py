@@ -475,6 +475,7 @@ def revoke_matching(*, agent: str = "", sha_prefix: str = "", label: str = "", n
     a rotated one still in its grace period included. Returns the revoked tokens' sha256 prefixes."""
     sha_prefix = sha_prefix.strip().lower()
     agent = (agent or "").strip()  # a blank agent is no filter: refused below, never "every agent"
+    label = (label or "").strip()  # a padded or blank label is no filter either, not a match on nothing
     if not (agent or label or sha_prefix):
         raise ValueError("name an agent, a label, or at least 8 characters of a token's sha256 (from `list`)")
     if sha_prefix and len(sha_prefix) < 8:
