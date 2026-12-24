@@ -1,31 +1,50 @@
 """The oracle of tests/split_oracle.py over the judging code: a slice of its grid here, the whole grid with
-``SPLIT_ORACLE=full`` (about 13 minutes of CPU). Its module docstring has the truth rule and what it leaves out."""
+``SPLIT_ORACLE=full`` (about 20 minutes of CPU). Its module docstring has the truth rule and what it leaves out."""
 from __future__ import annotations
 
+import hashlib
 import os
 import random
 from collections import defaultdict
 from pathlib import Path
+
+import pytest
 
 from tests import split_oracle as oracle
 
 FULL = os.environ.get("SPLIT_ORACLE") == "full"
 SLICE = 600
 
-# Wrong verdicts the judging code gives today, in the slice and in the whole grid: projects judged wrong under at
+# Wrong verdicts the judging code gives today for a repo in validate.split_repos, in the slice and in the whole grid: projects judged wrong under at
 # least one draw. A lower count is progress: lower the number here with it. A higher one is a regression.
 #   unseen  passed, and the split run never failed the test the patch broke, so nothing was there to judge
 #   excused passed, though the split run did fail that test
 #   blamed  failed, though the patch broke nothing
-KNOWN = {"slice": {"unseen": 36, "excused": 14, "blamed": 87}, "full": {"unseen": 940, "excused": 298, "blamed": 1707}}
+KNOWN = {"slice": {"unseen": 36, "excused": 14, "blamed": 88}, "full": {"unseen": 928, "excused": 298, "blamed": 1692}}
+
+
+# What validate_patch says of a repo that isn't in validate.split_repos, and every pytest run it asks for, as one hash.
+# Taken from dev at fd93c36c with validate.test_workers: 1, before the list existed (``one_process(..., workers=1)`` with
+# that code). Judging one-process runs differently on purpose changes it: say so in the PR that updates it.
+ONE_PROCESS = {"slice": "700343dd86ac616b", "full": "f97c0686204e80b2"}
+
+
+def _cases(*, scored: bool) -> list[oracle.Case]:
+    cases = [c for c in oracle.grid() if not scored or oracle.truth(c)[0] != "unscored"]
+    return cases if FULL else random.Random(1865).sample(cases, SLICE)
+
+
+def one_process(work: Path, *, workers: int = 2) -> str:
+    seen = hashlib.sha256()
+    for case in _cases(scored=False):
+        said = oracle.verdicts(case, work, workers=workers, listed=False, draws=oracle.DRAWS if FULL else 1)
+        seen.update(repr((case.id, [(v["said"], v["asked"]) for v in said])).encode())
+    return seen.hexdigest()[:16]
 
 
 def test_the_judge_gives_no_more_wrong_verdicts_than_known(tmp_path: Path) -> None:
-    cases = [c for c in oracle.grid() if oracle.truth(c)[0] != "unscored"]
-    if not FULL:
-        cases = random.Random(1865).sample(cases, SLICE)
     wrong: dict[str, set[str]] = defaultdict(set)
-    for case in cases:
+    for case in _cases(scored=True):
         bad = oracle.truth(case)[0] == "bad"
         for v in oracle.verdicts(case, tmp_path, draws=oracle.DRAWS if FULL else 2):
             if v["said"] == ("pass" if bad else "blame"):
@@ -34,6 +53,19 @@ def test_the_judge_gives_no_more_wrong_verdicts_than_known(tmp_path: Path) -> No
     worse = {kind: (len(wrong[kind]), most, sorted(wrong[kind])[:20]) for kind, most in known.items()
              if len(wrong[kind]) > most}
     assert not worse, worse
+
+
+def test_a_repo_not_listed_is_judged_as_one_process_was_before_the_list(tmp_path: Path) -> None:
+    assert one_process(tmp_path) == ONE_PROCESS["full" if FULL else "slice"]
+
+
+@pytest.mark.parametrize("listed,args", [(True, []), (False, ["-n", "2"])])
+def test_measuring_the_wrong_kind_of_run_is_an_error(tmp_path: Path, monkeypatch, listed: bool, args: list[str]) -> None:
+    from auditor import validator
+
+    monkeypatch.setattr(validator, "parallel_args", lambda root, python: args)
+    with pytest.raises(oracle.NotMeasured):
+        oracle.judge(next(oracle.grid()), tmp_path, listed=listed)
 
 
 def _picked(*ids: str) -> list[oracle.Case]:

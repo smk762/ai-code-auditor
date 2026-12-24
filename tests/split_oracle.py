@@ -26,11 +26,12 @@ same description what pytest prints for the arguments it is given. Which worker 
 run, so each project is judged under several seeded draws. ``--real N`` runs a sample of the projects through real
 pytest instead and compares; ``--check-truth N`` compares :func:`truth`'s one-process outcomes with real runs.
 
-    python tests/split_oracle.py --out FILE [--workers N] [--part I/K]   # the whole grid, for the code on PYTHONPATH
+    python tests/split_oracle.py --out FILE [--unlisted] [--jobs N]   # the whole grid, for the code on PYTHONPATH
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -292,6 +293,25 @@ _WORKER = "PYTEST_XDIST_WORKER"
 _RANDOM = re.compile(r"\[\d+\]")
 
 
+@dataclass(frozen=True)
+class Run:
+    """One pytest run the validator asked for: on which tree, limited to which ids, and with which options of its own."""
+    tree: str
+    ids: tuple[str, ...]
+    options: tuple[str, ...]
+
+    @classmethod
+    def of(cls, cmd: list[str], cwd: Any) -> Run:
+        args = cmd[cmd.index("pytest") + 1:]
+        at = args.index("--") if "--" in args else len(args)
+        return cls(Path(cwd).parent.name, tuple(args[at + 1:]), tuple(args[:at]))
+
+    @property
+    def workers(self) -> int:
+        """What the validator gave ``-n``, 0 for nothing. The project's own options don't count."""
+        return int(self.options[self.options.index("-n") + 1]) if "-n" in self.options else 0
+
+
 @dataclass
 class Pytest:
     """Stands in for ``validator.proc_run``. *luck* draws which worker runs which test."""
@@ -299,15 +319,14 @@ class Pytest:
     luck: random.Random
     flakes: tuple[bool, ...] = FLAKES[0]
     now: float = 0.0
-    runs: list[tuple[str, tuple[str, ...], int]] = field(default_factory=list)  # (tree, ids given, workers)
+    runs: list[Run] = field(default_factory=list)
     flaked: int = 0
     printed: list[str] = field(default_factory=list)
 
     def __call__(self, cmd: list[str], *, cwd: Any, timeout: float, **_: Any) -> subprocess.CompletedProcess:
         tree = self.trees[str(cwd)]
-        args = cmd[cmd.index("pytest") + 1:]
-        ids = args[args.index("--") + 1:] if "--" in args else []
-        args = [*tree.addopts.split(), *(args[:args.index("--")] if "--" in args else args)]
+        run = Run.of(cmd, cwd)
+        args = [*tree.addopts.split(), *run.options]
         workers = max_fail = 0
         keep_going = "--continue-on-collection-errors" in args
         for at, a in enumerate(args):
@@ -317,8 +336,8 @@ class Pytest:
                 max_fail = 1
             elif a.startswith("--maxfail="):
                 max_fail = int(a.partition("=")[2])
-        self.runs.append((Path(cwd).parent.name, tuple(ids), workers))
-        code, out, took = self._run(tree, ids, workers, max_fail, keep_going)
+        self.runs.append(run)
+        code, out, took = self._run(tree, list(run.ids), workers, max_fail, keep_going)
         self.printed.append("" if took > timeout else out)
         if took > timeout:
             self.now += timeout
@@ -473,14 +492,14 @@ def write(root: Path, tree: Tree, flakes: tuple[bool, ...], count: Path) -> None
 @dataclass
 class Verdict:
     said: str  # "pass", "blame", or "unjudged" (lint only, or skipped: the evidence bar takes neither for a test run)
-    runs: list[tuple[str, tuple[str, ...], int]]
+    runs: list[Run]
     output: str
     first: str  # what the patched tree's first run printed
 
 
 @contextmanager
-def _validator(proc_run: Any, monotonic: Any, workers: int) -> Iterator[Any]:
-    """The validator with its processes, its clock, its env builds and its worker count replaced."""
+def _validator(proc_run: Any, monotonic: Any, workers: int, listed: bool) -> Iterator[Any]:
+    """The validator with its processes, its clock, its env builds and its split settings replaced."""
     from auditor import limits, validate_base_cache, validator
 
     patches: list[tuple[Any, str, Any]] = [
@@ -489,9 +508,12 @@ def _validator(proc_run: Any, monotonic: Any, workers: int) -> Iterator[Any]:
                                                                          errors=[], raw_output="")),
         (validate_base_cache, "env_identity", lambda python: "env"),
         (limits, "count", lambda key, real=limits.count: workers if key == "validate.test_workers" else real(key)),
+        (limits, "words", lambda key, real=limits.words: (
+            (REPO if listed else "another-repo",) if key == "validate.split_repos" else real(key))),
+        (validator, "proc_run", proc_run),
     ]
-    if proc_run is not None:
-        patches += [(validator, "proc_run", proc_run), (validator, "time", SimpleNamespace(monotonic=monotonic))]
+    if monotonic is not None:
+        patches.append((validator, "time", SimpleNamespace(monotonic=monotonic)))
     saved = [(where, name, getattr(where, name)) for where, name, _ in patches]
     modes = ("AI_AUDIT_VALIDATE_NETWORK", "AI_AUDIT_VALIDATE_FS")
     env = {k: os.environ.get(k) for k in (*modes, _WORKER)}
@@ -511,9 +533,28 @@ def _validator(proc_run: Any, monotonic: Any, workers: int) -> Iterator[Any]:
                 os.environ[k] = v
 
 
-def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, kept: bool = False, real: bool = False,
-          limit_s: int = RUN_LIMIT_S) -> Verdict:
-    """What validate_patch says of *case*. *kept*: another patch was validated on this base commit before."""
+REPO = "demo"
+
+
+class NotMeasured(RuntimeError):
+    """The project wasn't split where this was to measure a split, or was where it was to measure one process."""
+
+
+def _check_measured(case: Case, runs: list[Run], split: int) -> None:
+    """The patched tree's first run must be the whole suite on *split* workers. With 0, no run may be split."""
+    first = runs[0] if runs else None
+    if (first is None or first.tree != "patched" or first.ids or first.workers != split
+            or not split and any(r.workers for r in runs)):
+        raise NotMeasured(f"{case.id}: meant to measure {f'a split on {split} workers' if split else 'one process'}, got {runs}")
+
+
+def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bool = True, kept: bool = False,
+          real: bool = False, limit_s: int = RUN_LIMIT_S) -> Verdict:
+    """What validate_patch says of *case*, in a repo named in ``validate.split_repos`` or not. *kept*: another patch was
+    validated on this base commit before. Raises :class:`NotMeasured` if the suite ran split where it shouldn't, or
+    didn't where it should."""
+    from auditor import limits
+    from auditor import validator as judging
     from auditor.config import RepoConfig
     from auditor.validate_base_cache import BaseRuns
 
@@ -529,10 +570,16 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, kept: bool
         if not where[name].exists():
             write(where[name], tree, flakes, work / f"count-{seed}")
     pytest = Pytest({str(where[n]): t for n, t in trees.items()}, luck, flakes)
-    store = BaseRuns(Path(tempfile.mkdtemp(dir=work)), "demo", "a" * 40)
-    with _validator(None if real else pytest, lambda: pytest.now, workers) as validator:
+    store = BaseRuns(Path(tempfile.mkdtemp(dir=work)), REPO, "a" * 40)
+    start = judging.proc_run
+
+    def run_real(cmd: list[str], **how: Any) -> Any:
+        pytest.runs.append(Run.of(cmd, how["cwd"]))
+        return start(cmd, **how)
+
+    with _validator(run_real if real else pytest, None if real else lambda: pytest.now, workers, listed) as validator:
         def ask(name: str, changed: list[str]) -> Any:
-            return validator.validate_patch_tree(RepoConfig(name="demo", path=str(where[name])), where[name], changed,
+            return validator.validate_patch_tree(RepoConfig(name=REPO, path=str(where[name])), where[name], changed,
                                                  timeout_s=limit_s, cache_dir=work / "venvs",
                                                  base_tree=lambda: where["base"], base_runs=store)
         if kept:
@@ -540,6 +587,8 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, kept: bool
             pytest.runs.clear()
             pytest.printed.clear()
         res = ask("patched", list(case.changed))
+    lists_repos = "validate.split_repos" in limits.SPEC  # code from before the list splits any repo whose CI does
+    _check_measured(case, pytest.runs, workers if workers > 1 and (listed or not lists_repos) else 0)
     ran = "pytest" in res.tool and "lint_only" not in res.tool
     said = ("pass" if ran else "unjudged") if res.passed else "unjudged" if res.skipped_reason else "blame"
     return Verdict(said, pytest.runs, res.raw_output, pytest.printed[0] if pytest.printed else "")
@@ -548,14 +597,16 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, kept: bool
 DRAWS = 4
 
 
-def verdicts(case: Case, work: Path, *, workers: int = 2, draws: int = DRAWS) -> list[dict[str, Any]]:
-    """*case* judged under each draw, with and without a base run kept from another patch."""
+def verdicts(case: Case, work: Path, *, workers: int = 2, listed: bool = True, draws: int = DRAWS) -> list[dict[str, Any]]:
+    """*case* judged under each draw, with and without a base run kept from another patch. ``asked`` is a hash of every
+    pytest run the validator asked for."""
     out = []
     for kept in (False, True):
         for seed in range(draws):
-            v = judge(case, work, seed=seed, workers=workers, kept=kept)
+            v = judge(case, work, seed=seed, workers=workers, listed=listed, kept=kept)
             failed = set(re.findall(r"^(?:FAILED|ERROR) ([^\s[]+)", v.first, re.MULTILINE))
-            out.append({"said": v.said, "kept": kept, "seed": seed, "runs": len(v.runs), "shown": bool(failed & broke(case))})
+            out.append({"said": v.said, "kept": kept, "seed": seed, "runs": len(v.runs), "shown": bool(failed & broke(case)),
+                        "asked": hashlib.sha256(repr(v.runs).encode()).hexdigest()[:12]})
     return out
 
 
@@ -579,8 +630,8 @@ def one_process_matches(case: Case, work: Path) -> str:
     return ""
 
 
-def _part(job: tuple[str, int, int, int, int]) -> list[dict[str, Any]]:
-    what, part, parts, workers, draws = job
+def _part(job: tuple[str, int, int, int, bool, int]) -> list[dict[str, Any]]:
+    what, part, parts, workers, listed, draws = job
     out = []
     with tempfile.TemporaryDirectory(prefix="split-oracle-") as tmp:
         for n, case in enumerate(_sampled(what)):
@@ -591,21 +642,22 @@ def _part(job: tuple[str, int, int, int, int]) -> list[dict[str, Any]]:
             if what.startswith("truth"):
                 row["wrong"] = one_process_matches(case, Path(tmp))
             elif what.startswith("real"):
-                v = judge(case, Path(tmp), seed=n, workers=workers, real=True, limit_s=8)
+                v = judge(case, Path(tmp), seed=n, workers=workers, listed=listed, real=True, limit_s=8)
                 row |= {"said": v.said, "output": v.output[:600]}
-                row["replayed"] = sorted({judge(case, Path(tmp), seed=s, workers=workers).said for s in range(1000, 1040)})
+                row["replayed"] = sorted({judge(case, Path(tmp), seed=s, workers=workers, listed=listed).said
+                                          for s in range(1000, 1040)})
             else:
-                row["verdicts"] = verdicts(case, Path(tmp), workers=workers, draws=draws)
+                row["verdicts"] = verdicts(case, Path(tmp), workers=workers, listed=listed, draws=draws)
             out.append(row)
     return out
 
 
 def _sampled(what: str) -> list[Case]:
-    if what.startswith("only:"):
-        wanted = set(Path(what[5:]).read_text(encoding="utf-8").split("\n"))
-        return [c for c in grid() if c.id in wanted]
-    kind, n, seed = (what.split(":") + ["0", "0"])[:3]
+    kind, n, seed, only = what.split(":", 3)
     cases = list(grid())
+    if only:
+        wanted = set(Path(only).read_text(encoding="utf-8").split("\n"))
+        cases = [c for c in cases if c.id in wanted]
     if kind == "real":  # the slow projects exist only on the replay's clock
         cases = [c for c in cases if c.event != "slow"]
     return cases if kind == "grid" else random.Random(int(seed)).sample(cases, int(n))
@@ -619,14 +671,16 @@ def main() -> None:
     ap.add_argument("--real", type=int, help="judge this many projects with real pytest runs, and compare")
     ap.add_argument("--check-truth", type=int, help="compare the one-process outcomes of this many with real pytest")
     ap.add_argument("--split", type=int, default=2, help="validate.test_workers; 1 is no split")
+    ap.add_argument("--unlisted", action="store_true", help="the repo isn't named in validate.split_repos")
     ap.add_argument("--draws", type=int, default=DRAWS, help="of which worker runs which test")
-    ap.add_argument("--only", type=Path, help="a file of project ids, one a line")
+    ap.add_argument("--only", type=Path, help="a file of project ids, one a line: judge, or sample from, these")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--seed", type=int, default=1865, help="of the sample")
     a = ap.parse_args()
-    what = f"real:{a.real}:{a.seed}" if a.real else f"truth:{a.check_truth}:{a.seed}" if a.check_truth else f"only:{a.only}" if a.only else "grid"
+    kind = "real" if a.real else "truth" if a.check_truth else "grid"
+    what = f"{kind}:{a.real or a.check_truth or 0}:{a.seed}:{a.only or ''}"
     with multiprocessing.Pool(a.jobs) as pool:
-        parts = pool.map(_part, [(what, i, a.jobs, a.split, a.draws) for i in range(a.jobs)])
+        parts = pool.map(_part, [(what, i, a.jobs, a.split, not a.unlisted, a.draws) for i in range(a.jobs)])
     a.out.write_text("\n".join(json.dumps(r) for p in parts for r in p) + "\n", encoding="utf-8")
 
 
