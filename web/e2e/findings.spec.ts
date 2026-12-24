@@ -205,22 +205,49 @@ test("the trend narrows to a repo and its runs open the list", async ({ page }) 
   await page.goto("/ui/findings/trends");
   await expect(page.getByRole("img", { name: /Findings per run for all repos/ })).toBeVisible();
   await expect(page.getByText("+14 from 1 repo scanned for the first time").first()).toBeVisible();
-  // 60 reported, 6 of them wontfix and 6 resolved: closed packs aren't work
-  await expect(page.locator(".headline").first()).toContainText("48left to do of 60 reported (6 wontfix, 6 resolved)");
+  // the run reported 60: 6 are wontfix and counted nowhere here, 6 are resolved and aren't work
+  await expect(page.locator(".headline").first()).toContainText("48left to do of 54 reported (6 resolved)");
   await expect(page.getByText("partial scan")).toBeVisible(); // the legend names the mark over a run that skipped files
   const runs = page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).first();
   await runs.click();
   const dialog = page.getByRole("dialog", { name: "Run by run" });
   await expect(dialog.locator("tbody tr")).toHaveCount(10);
   await expect(dialog.locator("tbody tr").nth(3).locator("td").nth(9)).toHaveText("3"); // the run that skipped three files
-  await expect(dialog.locator("tbody tr").first().locator("td")).toContainText(["10 Jan", "2", "12", "22", "20", "4", "60", "±0", "+14 from 1 repo"]);
+  await expect(dialog.locator("tbody tr").first().locator("td")).toContainText(["10 Jan", "2", "11", "20", "18", "3", "54", "±0", "+14 from 1 repo"]);
   await closeData(page);
   await pick(page, "Repo").selectOption("forge");
   await expect(page).toHaveURL(/\?repo=forge$/);
   await expect(page.getByRole("group", { name: "Stack by" })).toHaveCount(0); // one repo has nothing to split by repo
   await runs.click();
   const run = dialog.getByRole("row").nth(1).getByRole("link").first();
-  await expect(run).toHaveAttribute("href", "/ui/findings?run_id=repo-audit-0001&repo=forge");
+  await expect(run).toHaveAttribute("href", "/ui/findings?run_id=repo-audit-0001&pack_status=in_progress%2Cclaimed%2Cunverified%2Copen%2Cresolved%2Cobsolete%2Cnone&repo=forge");
+});
+
+test("wontfix findings have a table of their own, with the reason for each", async ({ page, api }) => {
+  await page.goto("/ui/findings/trends");
+  const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: /^Wontfix · / }) });
+  const lines = card.getByRole("region", { name: "Wontfix findings" }).locator("tbody tr");
+  await expect(lines).toHaveCount(6);
+  await expect(lines.nth(2)).toContainText("a cancelled order never reaches this sum"); // the note says only "see feedback"
+  await expect(lines.nth(5)).toContainText("no reason given");
+  const long = lines.nth(1).locator("details");
+  await expect(long).not.toHaveAttribute("open"); // a long reason is folded
+  await long.locator("summary").click();
+  await expect(long).toHaveAttribute("open");
+  await expect(long).toContainText("disagree with the ledger export");
+  await card.getByRole("combobox", { name: "Kind" }).selectOption("bulk");
+  await expect(lines).toHaveCount(1);
+  await expect(lines.first()).toContainText("closed in bulk");
+  await card.getByRole("combobox", { name: "Kind" }).selectOption("");
+  await pick(page, "Repo").selectOption("forge");
+  await expect(lines).toHaveCount(3);
+  await card.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog", { name: "Wontfix findings" }).locator("tbody tr")).toHaveCount(3);
+  await closeData(page);
+  api.answer("/audit/findings/wontfix.json", { status: 500, json: { detail: "bad file" } });
+  await page.reload();
+  await expect(page.getByText("Could not load this: 500 bad file")).toBeVisible();
+  await expect(page.getByRole("img", { name: /Findings per run for/ })).toBeVisible();
 });
 
 test("the trend stacks by repo on request, with a column per repo behind it", async ({ page }) => {
@@ -231,9 +258,9 @@ test("the trend stacks by repo on request, with a column per repo behind it", as
   await expect(page.locator(".legend").first()).toContainText("quarry");
   await expect(page.locator(".legend").first()).not.toContainText("resolved, waiting"); // hatching is a severity's
   await page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).first().click();
-  await expect(page.getByRole("dialog").getByRole("columnheader")).toContainText(["When", "forge", "harbour", "lantern", "quarry", "Total"]);
+  await expect(page.getByRole("dialog").getByRole("columnheader")).toContainText(["When", "harbour", "forge", "quarry", "lantern", "Total"]);
   await closeData(page);
-  await expect(page.getByRole("img", { name: "open 24, in flight 12, unverified 6, resolved 6, wontfix 6, no pack 6" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "open 24, in flight 12, unverified 6, resolved 6, no pack 6" })).toBeVisible();
 });
 
 test("dropped candidates show why, and filter", async ({ page, api }) => {
