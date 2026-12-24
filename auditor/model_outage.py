@@ -77,12 +77,20 @@ def refused(exc: BaseException) -> str:
     return OFFLINE if isinstance(exc, NoKey) else ""
 
 
+def not_connected(exc: BaseException) -> bool:
+    """Whether the Anthropic SDK's *exc* proves that no connection was made, so nothing was sent. Its cause is read by
+    name: the SDK moved from httpx to httpx2, whose errors are not httpx's, and only one of them may be installed.
+    It speaks for the SDK's last try alone: see ``batch_review.create_batch``."""
+    import anthropic
+
+    return isinstance(exc, anthropic.APIConnectionError) and any(
+        c.__module__.startswith("httpx") and c.__name__ in ("ConnectError", "ConnectTimeout", "PoolTimeout")
+        for c in type(exc.__cause__).__mro__)
+
+
 def never_sent(exc: BaseException) -> bool:
     """Whether *exc* proves the provider did not take the request: no connection, or an answer that turned it away.
     Not for a Message Batch, which a 503 may have made all the same: see ``batch_review._unanswered``."""
-    import anthropic
-    import httpx
-
     if status := _status(exc):
         return status in (401, 402, 403, 404, 429, 503, 529) or bool(refused(exc))
     if isinstance(exc, requests.exceptions.SSLError | requests.ConnectTimeout | NoKey | BudgetExceeded):
@@ -92,8 +100,7 @@ def never_sent(exc: BaseException) -> bool:
 
         cause: Any = exc.args[0] if exc.args else None
         return isinstance(getattr(cause, "reason", cause), NewConnectionError)
-    return isinstance(exc, anthropic.APIConnectionError) and isinstance(
-        exc.__cause__, httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout)
+    return not_connected(exc)
 
 
 def unclear(exc: BaseException) -> bool:

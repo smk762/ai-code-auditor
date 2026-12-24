@@ -409,6 +409,7 @@ def test_scan_audit_lane_batch() -> None:
     c = _anthropic_client(lambda **kw: pytest.fail("a queued review calls nothing now"))
     c._anthropic.messages.batches = SimpleNamespace(create=lambda requests: batches.append(requests)
                                                     or SimpleNamespace(id="msgbatch_1"))
+    c._anthropic.with_options = lambda **kw: c._anthropic
     c.cache = SimpleNamespace(add_batch=lambda *a, **k: None, get=lambda *a: None)
     c.batch_queue = BatchQueue()
     c.analyze_code(_unit(), "/m/demo")

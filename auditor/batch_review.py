@@ -65,6 +65,7 @@ from auditor.repo_resolver import resolve_scan_root
 from auditor.outside_models import GeminiBatches
 from auditor.providers import api_key
 from auditor.repo_scanner import scan_repo
+from auditor.retry import with_retries
 from auditor.review_arms import Reviewer
 from auditor.spend_ledger import PRICES, BudgetExceeded, cost_usd, get_ledger
 from auditor.textio import LENIENT_TEXT
@@ -867,8 +868,7 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
                     part = mine[i : i + MAX_REQUESTS_PER_BATCH]
                     since = time.time()
                     try:
-                        batch = client.messages.batches.create(
-                            requests=[{"custom_id": c.key, "params": _claude_params(c)} for c in part])
+                        batch = create_batch(client, [{"custom_id": c.key, "params": _claude_params(c)} for c in part])
                     except Exception as exc:
                         if not _unanswered(exc) or (batch := _find_sent(client, night.cache, len(part), since)) is None:
                             raise
@@ -1137,11 +1137,20 @@ def _unanswered(exc: Exception) -> bool:
     """Whether *exc* leaves open that the API took the batch: no answer after connecting, or a server error.
     A refusal (4xx), an overloaded answer (529) or a connection never made sent nothing."""
     import anthropic
-    import httpx
 
     if isinstance(exc, anthropic.APIConnectionError):  # APITimeoutError included
-        return not isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        return not model_outage.not_connected(exc)
     return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500 and exc.status_code != 529
+
+
+def create_batch(client: Any, requests: list[dict[str, Any]]) -> Any:
+    """Create a Message Batch, trying again only while the API certainly took none (as ``GeminiBatches.create`` does).
+    The SDK's own retries are off: they send again after a lost answer, which can make a second batch, and report only
+    the last try, so a lost answer and then a refused connection would read as never sent."""
+    once = client.with_options(max_retries=0)
+    return with_retries(lambda: once.messages.batches.create(requests=requests), retries=4, base_delay_s=5.0,
+                        what="message batch", retry_if=lambda exc: (
+                            model_outage.never_sent(exc) and not _unanswered(exc) and not model_outage.refused(exc)))
 
 
 def _find_sent(client: Any, cache: ReviewCache, n: int, since: float) -> Any:
@@ -1216,8 +1225,8 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     ledger.reserve(AUDIT_LANE, held, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
     started = time.time()
     try:
-        batch = llm.anthropic_client().messages.batches.create(
-            requests=[{"custom_id": k, "params": p} for k, p in queue.items.items()])
+        batch = create_batch(llm.anthropic_client(),
+                              [{"custom_id": k, "params": p} for k, p in queue.items.items()])
     except Exception as exc:
         if not _unanswered(exc):
             ledger.release(list(held))

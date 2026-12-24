@@ -18,7 +18,7 @@ from auditor.llm_client import LLMClient
 from auditor.profile import config_path
 from auditor.repo_auditor import run_repo_audit
 from auditor.spend_ledger import get_ledger
-from tests.test_model_outage import DEAD
+from tests.test_model_outage import DEAD, unreached  # noqa: F401 - a fixture
 
 PLAN = "batch_review"
 REPLY = '[{"title": "found it", "severity": "LOW", "description": "d", "line": 1}]'
@@ -80,6 +80,9 @@ class _World:
         self.down: dict[str, Any] = {}  # model: what every request to it gets, a status or an exception
         self.once: dict[str, list[Any]] = {}  # model: what its next requests get
         self.messages = SimpleNamespace(batches=self, create=self._no_sync)
+
+    def with_options(self, **kw: Any) -> Any:
+        return self
 
     def _no_sync(self, **kw: Any) -> Any:
         raise AssertionError("a sync Claude call")
@@ -177,10 +180,11 @@ def world(tmp_path: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_
     w = _World()
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=w.messages))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: w)
     monkeypatch.setattr(requests, "post", w.post)
     monkeypatch.setattr(requests, "get", w.get)
     monkeypatch.setattr(outside_models, "with_retries", lambda f, **kw: f())
+    monkeypatch.setattr(br, "with_retries", lambda f, **kw: f())
     config = tmp_path / "ecosystem.yaml"
     config.write_text(yaml.safe_dump({"repos": [{"name": r.name, "path": r.path, "allow_outside_models": r.name == "open"}
                                                 for r in repos]}), encoding="utf-8")
@@ -975,6 +979,26 @@ def test_one_model_alone_reads_the_batches_it_can(world, monkeypatch) -> None:
     world.w.unreadable = {}
     stats = br.prefetch_reviews(world.repos, poll_s=0)
     assert stats.cached_new == 50 and stats.candidates == 0 and len(world.w.sent) == 120
+
+
+def test_when_anthropic_cannot_be_reached_its_units_go_to_the_others_the_same_night(unreached, world) -> None:
+    """With the error the installed SDK really raises (made before *world* replaces the SDK), and batches left from the night before."""
+    left = _leave_claude_running(world)
+    before = len(world.w.sent)
+    exc = unreached
+    world.w.down, world.w.unreadable = dict.fromkeys(CLAUDE, exc), dict.fromkeys(left, exc)
+    ours = {t for t, m in _dealt(world).items() if m in CLAUDE and t.startswith("open_")}
+    (world.root / "closed" / "m0.py").write_text("closed_new = 1\n", encoding="utf-8")  # only Claude may see it
+    stats = world.night()
+    sent = {p.rsplit("```\n", 1)[-1].removesuffix("\n```").strip(): m for m, p, _ in world.w.sent[before:]}
+    assert ours and set(sent.values()) == {GROK, NEON, HELIUM} and ours <= set(sent)
+    assert len(sent) == len(world.w.sent) - before == stats.cached_new == 60
+    assert sum(stats.arms[m]["delegated"] for m in CLAUDE) == len(ours) and stats.deferred_for_budget == 1
+    _adds_up(stats)
+
+    world.w.down, world.w.unreadable = {}, {}
+    world.night()
+    assert len(world.w.sent) == before + 61 == len(_got(world))  # the closed unit, and nothing twice
 
 
 def test_outside_spend_is_recorded_at_what_each_provider_bills(world) -> None:

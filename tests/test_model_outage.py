@@ -1,6 +1,9 @@
 """When a model is out for the night, and when a failed request may be sent to another (auditor/model_outage.py)."""
 from __future__ import annotations
 
+import socket
+import threading
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import anthropic
@@ -9,7 +12,9 @@ import pytest
 import requests
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
+from auditor import batch_review as br
 from auditor import model_outage as mo
+from auditor.llm_client import anthropic_sdk_client
 from auditor.spend_ledger import BudgetExceeded
 
 # what Google and xAI answered a made-up key with on 2026-12-21 (tests/test_fix_loop.py)
@@ -79,3 +84,92 @@ def test_what_counts_as_out_and_what_was_never_sent(exc: Any, out: str, never_se
     (_sdk(400, "Your credit balance is too low"), "exhausted"), (_http(401), "offline")])
 def test_only_plain_words_say_on_one_reply_that_credit_is_spent(exc: Any, want: str) -> None:
     assert mo.refused(exc) == want
+
+
+# ── the installed SDK against real sockets: a change of its HTTP library must not change what its errors mean ─────
+
+def _real(port: int, max_retries: int = 0) -> Any:
+    return anthropic_sdk_client(api_key="k", base_url=f"http://127.0.0.1:{port}", timeout=0.5, max_retries=max_retries)
+
+
+def _raised(client: Any) -> Exception:
+    with pytest.raises(anthropic.APIConnectionError) as got:
+        br.create_batch(client, [{"custom_id": "k", "params": {}}])
+    return got.value
+
+
+@pytest.fixture
+def unreached() -> Exception:
+    """The error of a real send to a port nobody listens on."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))  # bound and not listening: refused, and nobody else can take the port
+        with pytest.raises(anthropic.APIConnectionError) as got:
+            _real(s.getsockname()[1]).messages.batches.create(requests=[])
+    return got.value
+
+
+@pytest.fixture
+def server() -> Iterator[Callable[[bool], tuple[int, list[bytes]]]]:
+    """A server that reads a request, and then hangs up or never answers. Gives its port and what it was sent."""
+    done, socks, threads = threading.Event(), [], []
+
+    def start(stall: bool) -> tuple[int, list[bytes]]:
+        listener, got = socket.create_server(("127.0.0.1", 0)), []
+        socks.append(listener)
+
+        def run() -> None:
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    got.append(conn.recv(65536))
+                    if stall:
+                        done.wait(5)
+
+        threads.append(threading.Thread(target=run, daemon=True))
+        threads[-1].start()
+        return listener.getsockname()[1], got
+
+    yield start
+    done.set()
+    for s in socks:
+        s.shutdown(socket.SHUT_RDWR)
+        s.close()
+    for t in threads:
+        t.join(5)
+
+
+def test_a_refused_connection_of_the_real_sdk_was_never_sent(unreached) -> None:
+    exc = unreached
+    assert mo.not_connected(exc) and mo.never_sent(exc) and not mo.unclear(exc)
+    assert mo.out(exc) == "offline"
+
+
+@pytest.mark.parametrize("stall", [False, True])
+def test_a_request_the_real_sdk_lost_after_sending_may_have_been_taken_and_goes_once(server, stall: bool) -> None:
+    port, got = server(stall)
+    exc = _raised(_real(port, max_retries=4))
+    assert mo.unclear(exc) and not mo.never_sent(exc) and mo.out(exc) == ""
+    assert len(got) == 1 and got[0].startswith(b"POST ")
+
+
+def test_a_batch_send_is_tried_again_only_while_nothing_was_sent(unreached, server, monkeypatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("auditor.retry.time.sleep", waits.append)
+    exc, calls = unreached, []
+
+    class Batches:
+        with_options = lambda self, **kw: self  # noqa: E731
+        messages = property(lambda self: self)
+        batches = property(lambda self: self)
+
+        def create(self, **kw: Any) -> Any:
+            calls.append(kw)
+            raise exc if len(calls) < 3 else lost
+
+    lost = _raised(_real(server(False)[0]))
+    with pytest.raises(anthropic.APIConnectionError) as got:
+        br.create_batch(Batches(), [])
+    assert got.value is lost and len(calls) == 3 and len(waits) == 2
