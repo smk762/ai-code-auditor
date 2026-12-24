@@ -16,16 +16,18 @@ spend:
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
   # this is its cap. Default 190.
-  total_usd: 700   # raised 2026-12-22 for the rest of December, with the Console limit; was 600 from 2026-12-17,
+  total_usd: 800   # raised 2026-12-24 for the rest of December; was 700 from 2026-12-22, 600 from 2026-12-17,
                    # 400, 305 before 2026-12-10; to be scaled back in January (#501)
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 150  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
-                     # 2026-12-22 for the finders mix; to be scaled back in January (#501)
-    xai_usd: 750     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+    gemini_usd: 250  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
+                     # 2026-12-22 for the finders mix, 250 from 2026-12-24 (about $16 a day); to be scaled back in
+                     # January (#501)
+    xai_usd: 850     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
                      # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
                      # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share,
-                     # 750 from 2026-12-22 for the finders mix beside the fix loop; to be scaled back in January (#501)
+                     # 750 from 2026-12-22 for the finders mix beside the fix loop, 850 from 2026-12-24 (about $36 a
+                     # day); to be scaled back in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -36,10 +38,11 @@ spend:
                         # bought that day; the key's own credit limit is $10 too
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 650      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+    pack_loop_usd: 950      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
                             # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
                             # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
-                            # 2026-12-20 so one-off Grok bursts leave the nightly its share; re-evaluated in January (#501)
+                            # 2026-12-20 so one-off Grok bursts leave the nightly its share, 950 from 2026-12-24 so it
+                            # lasts the month; re-evaluated in January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 375    # the nightly batch review. Default 100; was 200, raised 2026-12-22 for the finders mix;
                             # to be scaled back in January (#501)
@@ -51,8 +54,10 @@ spend:
     fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
     hunter_loop_usd: 25     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210); was 15,
                             # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
-    hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
-    pr_scanner_usd: 60      # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd
+    hunter_weekly_usd: 25   # the weekly bughunt (`ai-audit hunt-weekly`); was 15, raised 2026-12-24 for the last hunt of
+                            # December; to be scaled back in January (#501)
+    pr_scanner_usd: 140     # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd; was
+                            # 60, raised 2026-12-24 to last the month; to be scaled back in January (#501)
     issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     harm_council_usd: 5     # the harm council's suggestions (`ai-audit harm-council run`, auditor/harm_council.py)
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
@@ -70,10 +75,12 @@ spend:
   # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
   # it wait for their own model, security-relevant ones first in line: only a provider that is itself out hands units to
   # the others. null = that provider reviews nothing, so its units wait for as long as it is in the mix. Default null.
-  # Raised on 2026-12-22 for December (xai was 3, gemini 4); to be scaled back in January (#501).
+  # The night's units are counted at their estimate before any is sent. For Gemini that was three times the real cost on
+  # 2026-12-23, so its share must be well above what it spends.
+  # Raised for December (xai was 3, then 8 from 2026-12-22; gemini 4, then 9); to be scaled back in January (#501).
   finder_night_usd:
-    xai: 8        # xAI (Grok)
-    gemini: 9     # Google Gemini
+    xai: 12       # xAI (Grok)
+    gemini: 15    # Google Gemini
     openai: null  # no OpenAI model reviews
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it

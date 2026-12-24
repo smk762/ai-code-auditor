@@ -358,6 +358,33 @@ def test_an_image_built_from_older_box_files_is_rebuilt_unless_that_cuts_off_a_s
     assert ["rm", "-f", cfg.proxy] in d.calls  # a proxy from the old image is replaced too
 
 
+def test_a_proxy_a_running_session_uses_is_not_replaced_by_an_unattended_caller(tmp_path, monkeypatch):
+    """The allowlist changed while a box session runs: the pack loop's next session is refused, the proxy kept."""
+    d = FakeDocker(network=NET, proxy="true false stale", sessions="c1\n")
+    _old_network(tmp_path, monkeypatch, d)
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    r, p = _red(tmp_path)
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert "would cut off the box session running now" in r.error and r.box_refused and r.untried
+    assert d.proxy == "true false stale" and not [c for c in d.calls if c[0] in ("rm", "run")]
+
+
+@pytest.mark.parametrize("proxy, networks, sessions, unattended", [
+    ("true false stale", ["bridge", CFG.network], "", True),  # no session to cut off
+    ("true false stale", ["bridge", CFG.network], "c1\n", False),  # a person's `ai-audit agent-box setup`
+    ("true true stale", ["bridge", CFG.network], "c1\n", True),  # a restart loop: it serves no session
+    ("false false stale", ["bridge", CFG.network], "c1\n", True),  # stopped
+    ("true false stale", ["bridge"], "c1\n", True),  # never joined the box network
+    ("", [], "c1\n", True),  # gone
+])
+def test_a_proxy_no_session_can_be_using_is_still_replaced(tmp_path, proxy, networks, sessions, unattended):
+    d = FakeDocker(network=NET, proxy=proxy, sessions=sessions)
+    d.proxy_networks = networks
+    agent_box.ensure_infra(dataclasses.replace(CFG, root=str(tmp_path)), ["github.com"], run=d, unattended=unattended)
+    assert d.proxy.startswith("true false ") and "stale" not in d.proxy
+    assert d.proxy_networks == ["bridge", CFG.network]
+
+
 def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
     docker_dir = tmp_path / "docker"
     nested = docker_dir / "scripts" / "helper.sh"
@@ -597,9 +624,9 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None
     return o, box, calls
 
 
-def _old_network(tmp_path, monkeypatch):
-    """The real ensure_infra, over a docker whose box network gives the host an address."""
-    real, docker = agent_box.ensure_infra, FakeDocker(network={**NET, "Options": {}})
+def _old_network(tmp_path, monkeypatch, docker=None):
+    """The real ensure_infra, over *docker*: by default one whose box network gives the host an address."""
+    real, docker = agent_box.ensure_infra, docker or FakeDocker(network={**NET, "Options": {}})
     monkeypatch.setattr(agent_box, "load_config", lambda: dataclasses.replace(CFG, root=str(tmp_path / "boxes")))
     monkeypatch.setattr(agent_box, "ensure_infra", lambda *a, **k: real(*a, **{**k, "run": docker}))
     monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://audit.example.dev")

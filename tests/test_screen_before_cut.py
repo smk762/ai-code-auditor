@@ -52,7 +52,11 @@ def test_the_code_a_wiki_eval_page_cites(repo: Path) -> None:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    _clean(module.cited_code(CITED, SimpleNamespace(name="demo", path=str(repo), subpath="")))
+    shown = module.cited_code(CITED, SimpleNamespace(name="demo", path=str(repo), subpath=""))
+    _clean(shown)
+    # both ranges the page named, padded, and the line numbers still name the code after the key
+    assert "===== conf.py L97-L105 =====" in shown and "===== conf.py L200-L208 =====" in shown
+    assert "  207| def widget_total():" in shown  # line numbers hold
 
 
 def test_the_code_an_issue_names(repo: Path) -> None:

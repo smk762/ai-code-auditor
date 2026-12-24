@@ -324,7 +324,13 @@ def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-out.js"
     outside.write_text("1\n")
     (tmp_path / "web" / "escape.js").symlink_to(outside)
-    assert validate_node.node_root(tmp_path, "web/escape.js") == (tmp_path / "web").resolve()
+    try:
+        # The link's real parent is outside the tree, not under web/package.json.
+        assert validate_node.node_root(tmp_path, "web/escape.js") is None
+    finally:
+        outside.unlink(missing_ok=True)
+    # The target is gone too: a dangling symlink to a path outside the tree is still refused.
+    assert validate_node.node_root(tmp_path, "web/escape.js") is None
     # A link to a directory inside the tree is followed: the project is the real parent's, not the
     # link's lexical parent. ``tree / rel_path`` would stop on the link and miss web/package.json.
     (tmp_path / "web" / "src").mkdir()

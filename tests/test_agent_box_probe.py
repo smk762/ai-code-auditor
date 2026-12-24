@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
@@ -364,6 +365,101 @@ def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_pat
     assert inner.direct({**args, "direct_ips": ["192.0.2.7"]}) == "refused"
     monkeypatch.setattr(inner, "_connects", lambda host, port: host == "ok.test")
     assert inner.direct({**args, "direct_ips": []}) == "reached"
+
+
+def test_an_https_proxy_without_a_port_is_dialled_on_443(monkeypatch, capsys) -> None:
+    """HTTPS_PROXY with no port must not fall back to 80: https defaults to 443, and 80 is only for http."""
+    seen: list[tuple] = []
+
+    def capture(addr, timeout=None):
+        seen.append(tuple(addr))
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(inner.socket, "create_connection", capture)
+
+    def probe(proxy: str) -> tuple[str, list[tuple]]:
+        seen.clear()
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        assert inner.main(["probe", json.dumps({"only": ["allowed"], "allowed": ["ok.test"]})]) == 0
+        outcome = json.loads(capsys.readouterr().out)["results"]["allowed"]
+        return outcome, list(seen)
+
+    assert probe("https://proxy.example") == ("error", [("proxy.example", 443)])
+    assert probe("http://proxy.example") == ("error", [("proxy.example", 80)])
+    assert probe("https://proxy.example:8443") == ("error", [("proxy.example", 8443)])
+    # not http, and no port: do not invent 80
+    assert probe("socks5://proxy.example") == ("error", [])
+
+
+def _unix_once(path: str, reply: bytes) -> socket.socket:
+    """A unix listener that accepts one connection and optionally answers it, then closes."""
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(1)
+
+    def once() -> None:
+        conn, _addr = srv.accept()
+        with conn:
+            conn.settimeout(2)
+            try:
+                conn.recv(4096)
+            except OSError:
+                return
+            if reply:
+                conn.sendall(reply)
+
+    threading.Thread(target=once, daemon=True).start()
+    return srv
+
+
+def test_a_docker_socket_is_reached_only_when_it_answers_ping(monkeypatch, capsys) -> None:
+    """A path that merely exists is not a reachable Docker socket, even when the caller names it."""
+    base = Path(tempfile.mkdtemp(prefix="abp"))
+    try:
+        missing = str(base / "missing.sock")
+        monkeypatch.setattr(inner, "DOCKER_SOCKETS", (missing,))
+        planted = base / "planted"
+        planted.write_text("not a socket", encoding="utf-8")
+        # the probe's JSON argument is the way in: a caller's extra path used to force "reached"
+        args = {"only": ["docker_socket"], "docker_sockets": [str(planted)]}
+        assert inner.main(["probe", json.dumps(args)]) == 0
+        assert json.loads(capsys.readouterr().out)["results"] == {"docker_socket": "error"}
+        assert inner.docker_socket({"docker_sockets": []}) == "refused"
+
+        directory = base / "dir.sock"
+        directory.mkdir()
+        link = base / "link.sock"
+        link.symlink_to(planted)
+        assert inner.docker_socket({"docker_sockets": [str(directory)]}) == "error"
+        assert inner.docker_socket({"docker_sockets": [str(link)]}) == "error"
+
+        stale = str(base / "stale.sock")
+        dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        dead.bind(stale)
+        dead.close()
+        assert inner.docker_socket({"docker_sockets": [stale]}) == "error"
+
+        mute = str(base / "mute.sock")
+        mute_srv = _unix_once(mute, b"")
+        assert inner.docker_socket({"docker_sockets": [mute]}) == "error"
+        mute_srv.close()
+
+        live = str(base / "live.sock")
+        live_srv = _unix_once(live, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+        assert inner.docker_socket({"docker_sockets": [live]}) == "reached"
+        live_srv.close()
+        # a peer that answers, but not Docker's ping, is not a reach either
+        other = str(base / "other.sock")
+        other_srv = _unix_once(other, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        assert inner.docker_socket({"docker_sockets": [other]}) == "error"
+        other_srv.close()
+    finally:
+        for child in base.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                child.rmdir()
+            else:
+                child.unlink()
+        base.rmdir()
 
 
 def test_the_script_reports_a_writable_root_and_one_broken_try_stops_nothing(tmp_path: Path, monkeypatch, capsys) -> None:

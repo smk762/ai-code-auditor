@@ -2274,10 +2274,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         box_down = r.error or "no reason given"
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
+                    outside = ""  # why the cause is outside the PR, by the session's word or by dev's own checks
+                    parked_it = False
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
-                        if dev_blocked.park(url, Path(str(p.get("checkout"))),
-                                            r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500],
-                                            label=_gh_labels):
+                        outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
+                    elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
+                          and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or "")))):
+                        outside = f"{', '.join(on_dev)} fails on dev too"[:500]
+                    if outside or r.result_line.startswith("RESULT: blocked_by_dev"):
+                        if parked_it := dev_blocked.park(url, Path(str(p.get("checkout"))), outside, label=_gh_labels):
                             # nothing in the PR was tried, so the attempt is given back, once a head: a PR let go and
                             # parked again with nothing pushed would otherwise get paid sessions without end
                             head = str(v.get("headRefOid") or "")
@@ -2285,8 +2290,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 _give_back(out, url, p, counter)
                                 p["parked_head"] = head
                                 _update_pr(out, url, p, fields=("parked_head",))
-                    if r.result_line.startswith("RESULT: cant_fix"):
-                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
+                    if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
+                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
+                                    reason=pr_labels.AGENT_CANT_FIX)
                         p["needs_human"] = True
                         r.action = "needs_human"
         results.append(r)

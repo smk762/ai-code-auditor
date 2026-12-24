@@ -355,6 +355,36 @@ def test_the_sweeper_takes_a_held_or_test_missing_pr_once_per_commit(tmp_path):
     assert hub.label_calls[-1] == (7, [], [ae.LABEL, "test-missing", ae.SWEEP_FAILED]) and hub.ready == []
 
 
+def test_an_env_retry_on_a_new_commit_does_not_keep_the_old_handoff(tmp_path):
+    """A handoff's result belongs to that head. An env retry after a new commit must not carry it forward,
+    or the record pairs the new head with a verdict it never earned and a later night can skip it."""
+    url = _pr()["url"]
+    hub = FakeHub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: WEAK)
+    assert rep["counts"] == {"weak": 1} and rep["prs"][url]["result"] == "weak"
+
+    # the blocker labels are gone, so the same commit is tried again and times out: that handoff stays
+    hub.prs = [_pr(labels=(ae.LABEL,))]
+    rep = _run(tmp_path, hub, lambda b: TIMED_OUT)
+    assert rep["counts"] == {"env": 1}
+    assert rep["prs"][url]["head"] == HEAD and rep["prs"][url]["result"] == "weak"
+    assert rep["prs"][url]["env_failures"] == 1
+
+    new = "c" * 40
+    hub.prs = [_pr(head=new, labels=(ae.LABEL, "test-missing", ae.SWEEP_FAILED))]
+    sent: list[int] = []
+    rep = _run(tmp_path, hub, lambda b: sent.append(1) or TIMED_OUT)
+    assert sent == [1] and rep["counts"] == {"env": 1}
+    saved = rep["prs"][url]
+    assert saved["head"] == new and saved["env_failures"] == 1 and "result" not in saved
+
+    sent.clear()
+    rep = _run(tmp_path, hub, lambda b: sent.append(1) or TIMED_OUT)
+    assert sent == [1] and rep["counts"] == {"env": 1}  # the new commit is re-validated, not skipped
+    assert rep["prs"][url]["head"] == new and "result" not in rep["prs"][url]
+    assert rep["prs"][url]["env_failures"] == 2
+
+
 def test_a_run_stopped_half_way_keeps_what_it_handed_over(tmp_path):
     """The record alone says a commit was given up on: lost, the next night posts the same handoff again."""
     first, second = _pr(labels=(ae.LABEL, "test-missing")), {**_pr(), "number": 8, "url": "u/8"}
@@ -383,10 +413,28 @@ def test_a_proven_pr_still_on_hold_says_a_person_takes_the_label_off(tmp_path, d
 
 
 @pytest.mark.parametrize("labels", [
-    ("human-only",), (ae.NEEDS_HUMAN, "touches-auth", "fix-attempts-exhausted"),
+    ("human-only",), ("human-only", ae.NEEDS_HUMAN, "agent-cant-fix"), (ae.NEEDS_HUMAN,),
+    (ae.NEEDS_HUMAN, "agent-cant-fix", "agent-unavailable"),
     (ae.NEEDS_HUMAN, ae.SWEEP_FAILED, "agent-unavailable"), ("human-only", ae.SWEEP_FAILED)])
 def test_the_sweeper_leaves_what_a_person_holds(labels):
     assert not ae.selected(_pr(labels=(ae.LABEL, *labels)), {})
+
+
+@pytest.mark.parametrize("why", ["agent-cant-fix", "fix-attempts-exhausted"])
+def test_a_pr_an_agent_gave_up_on_still_gets_its_evidence_and_keeps_its_hold(tmp_path, why):
+    """2026-12-24: ai-code-auditor #1522, #1592 and #1675 were handed over for CI, their evidence went stale, and the
+    sweeper passed them by, so a person had nothing current to merge on."""
+    pr = {**_pr(labels=(ae.LABEL, ae.NEEDS_HUMAN, "touches-secrets", why)), "draft": False}
+    hub = FakeHub([pr])
+    assert _run(tmp_path, hub, lambda b: _passed(PACK))["counts"] == {"proven": 1} and hub.ready == []
+    assert all(n not in removed for _num, _add, removed in hub.label_calls for n in (ae.NEEDS_HUMAN, why))
+
+
+def test_a_given_up_pr_takes_a_place_only_after_the_others(tmp_path):
+    held = {**_pr(labels=(ae.LABEL, ae.NEEDS_HUMAN, "agent-cant-fix")), "url": "https://github.com/o/r/pull/1"}
+    free = {**_pr(), "url": "https://github.com/o/r/pull/2"}
+    rep = ae.run(tmp_path, hub=FakeHub([held, free]), post=lambda b: _passed(PACK), repos={free["repo"]}, limit=1)
+    assert [o["url"] for o in rep["outcomes"]] == [free["url"]]
 
 
 def test_a_verdict_nobody_saw_is_tried_again(tmp_path):
@@ -465,9 +513,15 @@ def test_a_retryable_client_error_leaves_the_pr_for_the_next_night(tmp_path, cod
     assert rep["prs"] == {}
 
 
-def test_packs_come_from_trailers_and_the_body_in_order_once():
-    pr = {"messages": [f"x\n\nPack: {PACK}\n"], "body": f"| `{PACK}` |\nalso pack-ai-code-auditor-aaaaaaaaaa"}
-    assert ae.pack_ids(pr) == [PACK, "pack-ai-code-auditor-aaaaaaaaaa"]
+def test_packs_come_from_trailers_and_the_table_and_from_prose_only_without_them():
+    """argus-ci #177 said another pack "is not in this PR"; the sweeper demanded its proof and handed the PR over."""
+    other, third = "pack-ai-code-auditor-aaaaaaaaaa", "pack-ai-code-auditor-bbbbbbbbbb"
+    prose = f"`{other}` is not in this PR: it is `wontfix`."
+    trailer = [f"x\n\nPack: {PACK}\n"]
+    assert ae.pack_ids({"messages": trailer, "body": prose}) == [PACK]
+    assert ae.pack_ids({"messages": [], "body": f"{prose}\n\n| `{PACK}` `t` | x |\n"}) == [PACK]
+    assert ae.pack_ids({"messages": trailer, "body": f"| `{PACK}` |\n| `{third}` `t` | x |\n{prose}"}) == [PACK, third]
+    assert ae.pack_ids({"messages": ["x"], "body": f"Fixes {other}, {other}."}) == [other]  # it says nothing else
 
 
 def test_a_pack_word_in_the_body_is_not_a_pack(tmp_path):

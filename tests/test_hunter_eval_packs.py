@@ -48,6 +48,23 @@ def test_cited_code_does_not_read_a_finding_path_outside_the_repo(bad: str) -> N
     assert "not readable" in out
 
 
+def test_run_spent_does_not_count_other_runs_sharing_an_id_prefix(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-1e43195c78: run_spent must delimit the run id so r1 never includes r10 or r1a."""
+    from auditor.spend_ledger import SpendLedger
+
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    db = tmp_path / "spend.db"
+    ledger = SpendLedger(db)
+    arm_usd = ledger.record("hunter_loop", "claude-sonnet-5-5", 10000, 1000, note="hunter_eval:r1:single:t1")
+    judge_usd = ledger.record("eval", "claude-opus-5-5", 5000, 500, note="hunter_eval:r1 judge")
+    other1 = ledger.record("hunter_loop", "claude-sonnet-5-5", 50000, 5000, note="hunter_eval:r10:single:t1")
+    other2 = ledger.record("eval", "claude-opus-5-5", 20000, 2000, note="hunter_eval:r1a judge")
+    assert arm_usd > 0 and judge_usd > 0 and other1 > 0 and other2 > 0
+    assert he.run_spent(db, 0.0, "r1") == pytest.approx(arm_usd + judge_usd)
+
+
 def test_scanner_hits_raises_when_expected_sarif_files_are_missing(tmp_path: Path) -> None:
     sys.path.insert(0, str(SRC / "scripts"))
     import hunter_eval as he

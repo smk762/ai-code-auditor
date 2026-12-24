@@ -126,8 +126,6 @@ def _fold(name: str) -> str:
 def severity_for(name: str, detail: str = "") -> str:
     """HIGH for an uncaught exception or a 5xx response; MEDIUM for every other property and for leaks."""
     folded = _fold(name)
-    if "leak" in folded:
-        return "MEDIUM"
     if folded in _EXCEPTION_NAMES or "uncaughtexception" in folded or "unhandledrejection" in folded:
         return "HIGH"
     if _STATUS_5XX.search(name):
@@ -135,6 +133,8 @@ def severity_for(name: str, detail: str = "") -> str:
     # A 5xx in the detail counts only for an HTTP-status property: other details carry times and sizes.
     if any(word in folded for word in ("http", "status", "response")) and _STATUS_5XX.search(detail or ""):
         return "HIGH"
+    if "leak" in folded:
+        return "MEDIUM"
     return "MEDIUM"
 
 

@@ -142,11 +142,16 @@ def result_path(output_dir: str | Path, model: str, pack_id: str) -> Path:
 
 
 def brief(output_dir: str | Path, pack_id: str) -> str:
-    """The pack's brief as the API serves it, without earlier agents' feedback: that could quote the fix."""
+    """The pack's brief as the API serves it, without post-fix state or earlier attempts that could leak the fix."""
     data = load_pack(output_dir, pack_id)
     if data is None:
         raise LookupError(f"no pack {pack_id}")
-    return AgentCodingPack.from_dict(data, fallback_id=pack_id).to_brief_md()
+    clean = {**data, "status": "open"}
+    if isinstance(clean.get("verification"), dict):
+        clean["verification"] = {k: v for k, v in clean["verification"].items() if k not in ("attempts", "evidence")}
+    if isinstance(clean.get("repair"), dict):
+        clean["repair"] = {k: v for k, v in clean["repair"].items() if k != "draft_pr_url"}
+    return AgentCodingPack.from_dict(clean, fallback_id=pack_id).to_brief_md()
 
 
 def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[str], Path],
@@ -191,9 +196,10 @@ def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[
            "errors": sum(1 for r in chat.trace if r.get("error")), "said": said,
            "files": {"model": sorted(mine), "fix": sorted(theirs), "both": sorted(mine & theirs)},
            "patch": patch, "reference": reference}
-    path = result_path(output_dir, model, case.pack_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(res, indent=1))
+    if not chat.refused and chat.turns > 0:
+        path = result_path(output_dir, model, case.pack_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps(res, indent=1))
     return res
 
 
@@ -217,9 +223,8 @@ def run(models: list[str], picked: list[Case], *, output_dir: str | Path, mirror
                 logger.warning("taste: %s on %s skipped: %s", case.pack_id, model, exc)
                 continue
             done.setdefault(model, []).append(f"{case.pack_id}: {res['outcome']}")
-            if res["refused"]:
-                # nothing was learnt about the model: the result is dropped so the next run tries it again
-                result_path(output_dir, model, case.pack_id).unlink(missing_ok=True)
+            if res["refused"] or res["turns"] == 0:
+                # nothing was learnt about the model: no result is kept so the next run tries it again
                 stopped[model] = res["detail"]
                 break
     return {"done": done, "stopped": stopped}

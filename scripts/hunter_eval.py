@@ -188,7 +188,9 @@ def run_spent(db: Path, since: float, run: str) -> float:
     """USD this run has recorded so far (both arms and the judge)."""
     from auditor.spend_ledger import spent_matching
 
-    return spent_matching(note_prefix=f"{NOTE}:{run}", since=since, path=db) or 0.0
+    arms = spent_matching(note_prefix=f"{NOTE}:{run}:", since=since, path=db) or 0.0
+    judge = spent_matching(note_prefix=f"{NOTE}:{run} ", since=since, path=db) or 0.0
+    return arms + judge
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -345,10 +347,8 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         for tid, j in judgements.items():
             fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
-    from auditor.spend_ledger import spent_matching
-
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
-                      "spent_usd": round(spent_matching(note_prefix=f"{NOTE}:{run_id}", since=0, path=db) or 0.0, 4),
+                      "spent_usd": round(run_spent(db, 0, run_id), 4),
                       "judge_usd": round(sum(float(j.get("cost") or 0.0) for j in judgements.values()), 4),
                       "judge_errors": sum(1 for j in judgements.values()
                                           if j.get("error") or (j.get("judgement") is None and not j.get("skipped")))}
