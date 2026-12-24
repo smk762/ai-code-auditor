@@ -32,10 +32,11 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+from argus_cortex.timestamps import utc_now_iso
 
 from auditor import limits, opened_prs, untrusted
 from auditor.hash_deal import point
@@ -76,14 +77,10 @@ def deal(repo: str, pr: int) -> str:
     return AUDITED if point(SALT, f"{repo}#{pr}") < limits.number("pr_audit.share_pct") else CONTROL
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
 def _write(output_dir: str | Path, row: dict[str, Any]) -> None:
     file = path(output_dir)
     with opened_prs._locked(file):
-        opened_prs._append(file, {"at": _now(), **row})
+        opened_prs._append(file, {"at": utc_now_iso(), **row})
 
 
 @dataclass
