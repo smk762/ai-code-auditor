@@ -24,6 +24,7 @@ DECORATORS = ["@app.*", "@router.*", "@_tool", "@*.middleware", "@field_validato
 KNOWN = {
     "auditor/fixer_proxy.py:log_message": "BaseHTTPRequestHandler override",
     "auditor/fixer_proxy.py:do_POST": "BaseHTTPRequestHandler dispatches by method name",
+    "auditor/harness_metrics.py:transcripts": "Logs is read by a Metric's kind (getattr in read, covers and _days)",
     "auditor/mcp_server.py:clear_packs_prompt": "MCPServer serves it as the clear_packs prompt (@mcp.prompt)",
 }
 

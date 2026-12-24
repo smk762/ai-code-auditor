@@ -11,7 +11,8 @@ Two primary labels gate work. A PR with one always gets at least one secondary l
 * ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge._holds``).
   Its ``touches-*`` secondaries come from the diff. They match ``autonomy.sensitive_reason`` and more besides
   (workflows, the harness), because a missed sensitive change costs more than a false alarm. The others come from
-  the loops: ``fix-attempts-exhausted``, ``agent-unavailable``, and ``test-failing`` after a re-validation.
+  the loops: ``fix-attempts-exhausted`` (every try used), ``agent-cant-fix`` (one session said so),
+  ``agent-unavailable``, and ``test-failing`` after a re-validation.
 * ``needs-evidence``: nothing proves the fix on this head yet. Gardener agents look for this flag and repair the
   PR. Its secondaries (:data:`EVIDENCE_REASONS`) say what is missing. The nightly sweeper
   (``auditor/awaiting_evidence.py``) re-validates every one and takes the labels off a proven PR. One it couldn't clear
@@ -61,6 +62,7 @@ TOUCHES_MIGRATIONS = "touches-migrations"
 TOUCHES_DATA_DELETION = "touches-data-deletion"
 TOUCHES_PAYMENTS = "touches-payments"
 FIX_ATTEMPTS_EXHAUSTED = "fix-attempts-exhausted"
+AGENT_CANT_FIX = "agent-cant-fix"
 AGENT_UNAVAILABLE = "agent-unavailable"
 BLOCKED_BY_DEV = "blocked-by-dev"
 WAITING_FOR_PR = "waiting-for-pr"
@@ -88,6 +90,7 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(TOUCHES_DATA_DELETION, _PINK, "Deletes, drops, purges or wipes data", "human"),
     Label(TOUCHES_PAYMENTS, _PINK, "Changes payments, billing or checkout", "human"),
     Label(FIX_ATTEMPTS_EXHAUSTED, _PINK, "Agent sessions ran out of tries on red CI, a conflict or the review", "human"),
+    Label(AGENT_CANT_FIX, _PINK, "An agent looked and says it can't fix this; its comment on the PR says why", "human"),
     Label(AGENT_UNAVAILABLE, _PINK, "No agent that may work this PR can run unattended", "human"),
     Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
     Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
@@ -107,6 +110,8 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
 )}
 EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
+# The handoffs an agent or loop makes over CI, a conflict or a review: they say nothing about the evidence.
+LOOP_HANDOFFS = frozenset({FIX_ATTEMPTS_EXHAUSTED, AGENT_CANT_FIX})
 # A re-run can change these; test-missing and test-failing need a new commit.
 REVALIDATE = frozenset({TEST_ENV_ERROR, TEST_TIMEOUT, EVIDENCE_STALE})
 # The reasons a draft PR may give, in a ``Draft:`` line of its body: ``Draft: evidence, sensitive``.

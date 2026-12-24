@@ -806,6 +806,22 @@ def test_an_earlier_wontfix_duplicate_does_not_dismiss_a_later_rereport() -> Non
     assert (m["regressed"], m["disputed"], m["disputed_rereports"]) == (1, 0, 0)
 
 
+def test_what_came_back_on_a_pack_dated_by_its_run_is_counted_apart() -> None:
+    """A later pack whose run has no scan (a diff review, a hunt) is dated by when it ran, not by the code it read:
+    it still counts, and the report says how much of what came back rests on such a date."""
+    fixed = [("resolved", 2, PYTEST)]
+    packs = [
+        pack("a", title="Timeout missing on outbound call", status="resolved", history=fixed),
+        pack("a2", title="Timeout missing on outbound call here", detected=30, run="review-1"),  # no scan of that run
+        pack("b", title="Upload read into memory with no cap", path="/m/x/b.py", status="resolved", history=fixed),
+        pack("b2", title="Upload read into memory with no size cap", path="/m/x/b.py", detected=99, run="r2"),
+        pack("c", title="Token compared with ==", path="/m/x/c.py", status="resolved", history=fixed),
+    ]
+    m = tm.recurrence_metric(packs, [scan("r2", 30), scan("r3", 50)])
+    assert (m["observed"], m["regressed"], m["run_dated"], m["regressed_run_dated"]) == (3, 2, 1, 1)
+    assert m["rate"] == round(2 / 3, 4)  # in no rate: the run-dated return still counts
+
+
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
     fixed = [("resolved", 2, PYTEST)]

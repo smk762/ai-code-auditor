@@ -3,6 +3,7 @@ fake sessions: only the provider's side of a session, the worktree and the audit
 from __future__ import annotations
 
 import json
+import shutil
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -140,6 +141,85 @@ def _packs(ids: list[str], severity: str = "MEDIUM", **kw: Any) -> list[dict[str
     return [_e(pid, severity=severity, title=PLAIN, file_path=f"/host/r/pkg/{pid}.py", **kw) for pid in ids]
 
 
+# ── the work only one provider may do goes first ─────────────────────────────
+
+def _mixed_high() -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
+    """A HIGH queue with Gemini's packs between Claude's, whose exclusive ones (security) come last."""
+    shared, neon = _dealt(OPUS, 4, "HIGH", "h"), _dealt(NEON, 3, "HIGH", "h")
+    sec = [f"sec{i}" for i in range(3)]
+    entries = [e for pair in zip(_packs(shared, "HIGH"), _packs([*neon, "crit"], "HIGH"), strict=True) for e in pair]
+    entries[-1]["severity"] = "CRITICAL"
+    return [*entries, *[_e(s, severity="HIGH", title="Token check skipped", file_path=f"/host/r/pkg/{s}.py") for s in sec]], \
+        shared, neon, sec
+
+
+def test_claude_works_what_only_it_may_do_before_what_gemini_could_also_take(night):
+    entries, shared, neon, sec = _mixed_high()
+    night.run(entries, budget_usd=3.35)  # Claude has the money of four sessions
+    assert night.by("anthropic") == ["crit", *sec]  # none left for the shared ones, which others can cover
+    assert night.by("gemini") == neon
+    shutil.rmtree(night.out / "pack_loop")  # another first night: else Gemini's three are only Claude's now
+    night.run(budget_usd=100)
+    assert night.by("anthropic") == ["crit", *sec, *shared]  # each part in work order
+
+
+def test_nothing_but_claudes_own_packs_trades_places(night, monkeypatch):
+    """Another provider's packs keep their places in the queue, not only their order: a run that stops early, or a
+    limit on its sessions, gives them what it did before. No pack changes model."""
+    entries, *_ = _mixed_high()
+    entries += _packs([f"p{i}" for i in range(40)]) + [_e("msec", title="Token check skipped")]
+    after = night.run(entries, dry_run=True).picks
+    monkeypatch.setattr(pack_loop, "exclusive_first", lambda picks: picks)
+    before = night.run(dry_run=True).picks
+    assert before != after
+    who = [[pack_loop.provider_of(pack_loop.route(p).model) for p in picks] for picks in (before, after)]
+    assert who[0] == who[1] and set(who[0]) == {"anthropic", "gemini", "xai"}
+    assert [p for p, w in zip(before, who[0], strict=True) if w != "anthropic"] == \
+        [p for p, w in zip(after, who[1], strict=True) if w != "anthropic"]
+    assert sorted(p.id for p in before) == sorted(p.id for p in after)
+
+
+def test_an_exclusive_low_pack_never_passes_a_medium_one(night, set_comparisons):
+    """Below HIGH the work order goes by recency, not severity: an exclusive pack passes only its own severity."""
+    set_comparisons(SPLIT + f"""  - name: split-low
+    tier: LOW
+    arms:
+      - {{agent: "fix-loop:grok-4.7", model: {GROK}, share_pct: 50}}
+""")
+    own = _dealt(SONNET, 2)
+    low = _dealt(HAIKU, 1, "LOW", "l")
+    entries = [*_packs(low, "LOW"), *_packs(own), _e("msec", title="Token check skipped"),
+               _e("lsec", severity="LOW", title="Token check skipped")]
+    night.run([{**e, "detected_at": f"2026-12-20T00:00:{59 - i}+00:00"} for i, e in enumerate(entries)])
+    assert [p for p, _m in night.ran] == ["lsec", "msec", *own, *low]
+
+
+def test_a_pack_is_exclusive_by_the_rules_for_who_may_work_it(night, monkeypatch):
+    from auditor import model_scope
+
+    def alone(pick: pack_loop.Pick) -> bool:
+        return pack_loop.exclusive(pick, pack_loop.route(pick))
+
+    [high], [neon], [grok] = _dealt(OPUS, 1, "HIGH", "h"), _dealt(NEON, 1, "HIGH", "h"), _dealt(GROK, 1)
+    assert alone(_pick("x", "CRITICAL")) and alone(replace(_pick(high, "HIGH"), title="Token check skipped"))
+    assert not alone(_pick(high, "HIGH")) and not alone(_pick(neon, "HIGH")) and not alone(_pick(grok))
+    assert alone(_pick(neon, "HIGH", outside_failed=1))  # an outside model failed it: only Claude is left
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert alone(_pick(high, "HIGH")) and not alone(_pick(grok))  # MEDIUM still has Grok
+    monkeypatch.setattr(model_scope, "opted_in", lambda _repo, **_kw: False)
+    assert alone(_pick(grok))
+
+
+def test_a_chosen_sample_a_forced_run_and_a_lane_keep_their_order(night):
+    entries, shared, _neon, sec = _mixed_high()
+    ids = [shared[0], *sec, shared[1]]
+    for kw in ({"ids": ids}, {"ids": ids, "order": iter}):
+        assert [p.id for p in night.run(entries, dry_run=True, **kw).picks] == ids
+    queue = ["crit", *[e["id"] for e in entries if e["id"] != "crit"]]
+    for kw in ({"model": OPUS}, {"order": iter}):
+        assert [p.id for p in night.run(dry_run=True, **kw).picks] == queue
+
+
 # ── who takes a pack ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("said", [NO_CREDIT, DEAD_KEY])
@@ -216,8 +296,8 @@ def test_the_runs_own_security_packs_go_before_every_handed_over_one(night):
     night.run(budget_usd=100)  # and each is worked once, in its place or ahead of it (high[0] had its session)
     assert Counter(p for p, m in night.ran if m != NEON) == Counter([*high[1:], *own, "sec1", "sec2"])
     night.says = {}
-    night.run(budget_usd=100)  # with nobody down the order is the queue's
-    assert [p for p, _m in night.ran] == [*high, *own, "sec1", "sec2"]
+    night.run(budget_usd=100)  # with nobody down: the queue's order, the pack only Claude may do before its shared ones
+    assert [p for p, _m in night.ran] == [*high, "sec1", *own, "sec2"]
 
 
 def test_a_security_pack_waiting_for_a_file_keeps_its_session(night):
@@ -641,7 +721,8 @@ def test_a_pack_somebody_worked_is_never_handed_over(night):
     night.run(_packs(ids))
     assert night.ran[0] == (ids[0], SONNET) and {p for p, _m in night.ran[1:]} == set(ids[3:])
     night.run()  # the next night, Claude still down: the three handed over yesterday have had their session
-    assert night.ran == [(ids[0], SONNET)]
+    # one refusal and nothing handed over; the three an outside model had are only Claude's now, so one of them is first
+    assert [m for _p, m in night.ran] == [SONNET] and night.ran[0][0] in ids[3:]
 
 
 @pytest.mark.parametrize("outcome", ["failed", "unverified", "resolved"])

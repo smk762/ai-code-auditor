@@ -798,8 +798,16 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     found_in: dict[tuple[str, str], list[tuple[Scan, dict[str, Any]]]] = defaultdict(list)
     code_time = {(s.run_id, s.repo): s.code_time for s in scans}
 
+    run_dated: set[str] = set()  # packs dated by when their run was, for want of the code it read
+
     def pack_seen(q: PackView) -> datetime | None:
-        return code_time.get((q.run_id, q.repo)) or q.detected_at
+        """When the code *q* read was committed. A pack whose run has no scan here (a diff review, a hunt) is dated by
+        when it was detected: later than its code wherever the mirror lagged, so what rests on it is counted apart."""
+        if at := code_time.get((q.run_id, q.repo)):
+            return at
+        if q.detected_at:
+            run_dated.add(q.id)
+        return q.detected_at
 
     for s in scans:
         scans_by_repo[s.repo].append(s)
@@ -871,6 +879,7 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
 
     observed = regressed = disputed = disputed_rereports = reverted_n = 0
     estimated = estimated_regressed = 0  # dated by the file rule: no commit or PR names the pack
+    run_dated_n = run_dated_regressed = 0  # the evidence is a pack dated by its run, not by the code it read
     outcomes = outcomes if outcomes is not None else {}
     examples: list[dict[str, Any]] = []
     by_repo: dict[str, dict[str, int]] = defaultdict(lambda: {"observed": 0, "regressed": 0, "disputed": 0,
@@ -892,6 +901,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         kind = "disputed" if own or i in rereport_dismissed else "regressed"
         if kind == "regressed" and p.id in reverted and source[i][1] >= reverted[p.id]:
             kind = "reverted"
+        soft = source[i][2] in run_dated
+        run_dated_n += soft
+        run_dated_regressed += soft and kind == "regressed"
         disputed_rereports += kind == "disputed" and not own
         outcomes[p.id] = kind
         if came_back is not None:
@@ -914,6 +926,8 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         # on fixes proven to have reached dev only (a commit or PR names them), as #724's follow-up measured
         "rate_traced": _rate(regressed - estimated_regressed, observed - estimated),
         "disputed_rereports": disputed_rereports,
+        # how much of what came back rests on a later pack dated by its run (pack_seen): read-only, in no rate
+        "run_dated": run_dated_n, "regressed_run_dated": run_dated_regressed,
         "unlanded": len(unlanded),
         "unlanded_by_repo": dict(sorted(Counter(p.repo for p, _ in unlanded).items())),
         "unlanded_oldest": [{"pack_id": p.id, "repo": p.repo, "path": p.path, "resolved_at": t.isoformat()}

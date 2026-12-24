@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
 
-from argus_cortex.limits import read_response
+from argus_cortex.limits import TooLarge, read_response
 
 from auditor import http_open
 from auditor.config import _bool_env
@@ -140,8 +140,12 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
                 missing.append(cand)
                 continue
             raise RuntimeError(last_err) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"GitHub unreachable for {slug}: {exc}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise RuntimeError(f"GitHub unreachable for {slug}@{cand}: {exc}") from exc
+        except TooLarge:  # a ValueError too, but an oversized answer is told as what it is
+            raise
+        except ValueError as exc:
+            raise RuntimeError(f"Malformed GitHub response for {slug}@{cand}: {exc}") from exc
 
         # an exact ref or nothing: a list (prefix matches) or another branch's ref is this branch missing
         if not isinstance(payload, dict) or payload.get("ref", f"refs/heads/{cand}") != f"refs/heads/{cand}":

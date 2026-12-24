@@ -13,7 +13,7 @@ export const openOf = (n: Night) => n.todo + n.in_flight + n.unverified;
 
 /** The last `weeks` weeks added up. */
 export function recent(closed: readonly Week[], weeks: number) {
-  const last = closed.slice(-weeks);
+  const last = weeks > 0 ? closed.slice(-weeks) : [];
   const sum = (o: "resolved" | "wontfix" | "obsolete") => last.reduce((a, w) => a + w[o], 0);
   return { resolved: sum("resolved"), wontfix: sum("wontfix"), obsolete: sum("obsolete") };
 }

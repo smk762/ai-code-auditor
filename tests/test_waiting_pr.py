@@ -26,14 +26,21 @@ ISSUE = {"state": "open", "pr": False, "merged_at": None}
 
 
 def _api(others: dict[str, dict], *, body: str = "Waiting for #1590", red: bool = True, behind: int = 27,
-         labelled: str = "2026-12-22T01:33:44Z", in_dev: bool = True, draft: bool = False):
+         labelled: str | None = "2026-12-22T01:33:44Z", in_dev: bool = True, draft: bool = False,
+         created_at: str | None = None):
     """A forge holding *others* (``slug#N``); a PR it doesn't hold can't be read, as a 404 can't."""
     def api(path: str, _jq: str) -> list[dict]:
         rest = path.removeprefix("repos/")
         if rest == f"{SLUG}/pulls/1592":
-            return [{"body": body, "draft": draft}]
+            pr = {"body": body, "draft": draft}
+            if created_at is not None:
+                pr["created_at"] = created_at
+            return [pr]
         if rest.startswith(f"{SLUG}/issues/1592/events"):
-            return [{"name": "waiting-for-pr", "at": labelled}, {"name": "needs-human", "at": "2026-12-01T00:00:00Z"}]
+            events = [{"name": "needs-human", "at": "2026-12-01T00:00:00Z"}]
+            if labelled is not None:
+                events.insert(0, {"name": "waiting-for-pr", "at": labelled})
+            return events
         if "/issues/" in rest:
             slug, _, n = rest.partition("/issues/")
             if f"{slug}#{n}" not in others:
@@ -107,6 +114,86 @@ def test_one_that_waits_too_long_goes_to_a_person_a_mistyped_number_included(oth
     ask = functools.partial(waiting_pr.verdict, SLUG, 1592, "h1", _api(others))
     assert ask(on + waiting_pr.WAIT - timedelta(minutes=1))[0] == "wait"
     assert ask(on + waiting_pr.WAIT)[0] == "person"
+
+
+@pytest.mark.parametrize("others", [{FIX: OPEN}, {}])
+def test_missing_label_time_falls_back_to_pr_created_at_and_never_waits_forever(others, out: Path) -> None:
+    created = datetime(2026, 12, 22, 1, 33, 44, tzinfo=UTC)
+    ask = functools.partial(waiting_pr.verdict, SLUG, 1592, "h1",
+                            _api(others, labelled=None, created_at="2026-12-22T01:33:44Z"))
+    assert ask(created + waiting_pr.WAIT - timedelta(minutes=1))[0] == "wait"
+    what, why = ask(created + waiting_pr.WAIT)
+    assert what == "person" and "label time missing" in why
+    did: list[str] = []
+    waiting_pr.release(out, [{"url": URL, "head": "h1"}], now=created + waiting_pr.WAIT * 10,
+                       api=_api(others, labelled="", created_at=None),
+                       hand_over=lambda _u, reason: did.append(reason), unlabel=lambda _u: did.append("unlabel"))
+    assert len(did) == 2 and "couldn't be read" in did[0] and did[1] == "unlabel"
+    what, why = waiting_pr.verdict(SLUG, 1592, "h1", _api(others, labelled=None, created_at="not-a-date"),
+                                   created + waiting_pr.WAIT)
+    assert what == "person" and "couldn't be read" in why
+
+
+def _events_page(path: str) -> int:
+    for part in path.split("?")[-1].split("&"):
+        if part.startswith("page="):
+            return int(part.removeprefix("page="))
+    return 1
+
+
+def _paged_events(pages: list[list[dict]]):
+    """Issue events, oldest first. The reply is what the events filter prints: labeled rows, then the raw page length
+    (``n``), so a full page of other events is not mistaken for the last page."""
+    def api(path: str, jq: str) -> list[dict]:
+        if f"{SLUG}/issues/1592/events" in path:
+            page = _events_page(path)
+            raw = pages[page - 1] if 1 <= page <= len(pages) else []
+            labeled = [{"name": e.get("name"), "at": e.get("at")} for e in raw if e.get("event") == "labeled"]
+            if "length" in jq:
+                return [*labeled, {"n": len(raw)}]
+            return labeled
+        return _api({FIX: OPEN})(path, jq)
+    return api
+
+
+def test_a_relabel_past_the_first_events_page_is_when_the_wait_started(out: Path) -> None:
+    """A full first page hides a later waiting-for-pr label. That stamp, not the earlier one, is the wait."""
+    early, late = "2026-12-01T00:00:00Z", "2026-12-20T12:00:00Z"
+    filler = [{"event": "commented", "name": None, "at": "2026-12-02T00:00:00Z"}] * 99
+    relabelled = _paged_events([
+        [{"event": "labeled", "name": "waiting-for-pr", "at": early}, *filler],
+        [{"event": "labeled", "name": "waiting-for-pr", "at": late}],
+    ])
+    only_later = _paged_events([
+        [{"event": "commented", "name": None, "at": "2026-12-02T00:00:00Z"}] * 100,
+        [{"event": "labeled", "name": "waiting-for-pr", "at": early}],
+    ])
+    item = [{"url": URL, "head": "h1"}]
+    # the first page's stamp is already past WAIT; the re-label on page 2 is not, so nobody is asked yet
+    got = waiting_pr.release(out, item, now=NOW, api=relabelled, hand_over=lambda *_a: None, unlabel=lambda *_a: None)
+    assert got == {URL: "wait: #1590 hasn't merged into dev yet"}
+    # no stamp on page 1 is not "never labelled": the one on page 2 is past WAIT
+    handed: list[str] = []
+    got = waiting_pr.release(out, item, now=NOW, api=only_later,
+                             hand_over=lambda _u, why: handed.append(why), unlabel=lambda *_a: handed.append("unlabel"))
+    assert handed == ["#1590 hasn't merged into dev yet, 7 days on", "unlabel"]
+    assert got == {URL: "person: #1590 hasn't merged into dev yet, 7 days on"}
+
+
+def test_events_already_paged_by_the_api_are_not_fetched_again() -> None:
+    """``gh api --paginate`` returns every page in one reply. A short page in that reply ends the walk."""
+    seen: list[int] = []
+    early, late = "2026-12-01T00:00:00Z", "2026-12-20T12:00:00Z"
+
+    def api(path: str, _jq: str) -> list[dict]:
+        if f"{SLUG}/issues/1592/events" in path:
+            seen.append(_events_page(path))
+            return [{"name": "waiting-for-pr", "at": early}, {"n": 100},
+                    {"name": "waiting-for-pr", "at": late}, {"n": 4}]
+        return _api({FIX: OPEN})(path, _jq)
+
+    assert waiting_pr.verdict(SLUG, 1592, "h1", api, NOW)[0] == "wait"
+    assert seen == [1]
 
 
 @pytest.fixture

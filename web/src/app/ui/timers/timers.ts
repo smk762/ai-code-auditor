@@ -8,7 +8,7 @@ export const HEALTH: Record<Unit["health"], [label: string, tone: string]> = {
   ok: ["ok", "ok"], running: ["running", "warn"], warn: ["check", "warn"], fail: ["failed", "critical"], paused: ["paused", ""],
 };
 const TONE: Record<string, string> = { success: "ok", failed: "critical", running: "warn" };
-export const resultTone = (r: string) => TONE[r] ?? "";
+export const resultTone = (r: string) => (Object.hasOwn(TONE, r) ? TONE[r] : "");
 export const shortName = (unit: string) => unit.replace("ai-audit-", "");
 
 /** "in 3 h 20 min": how long until a run, finer than the shared until(), or how long ago one that has passed was. */

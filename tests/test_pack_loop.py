@@ -200,7 +200,7 @@ def test_each_provider_has_its_own_cap_per_severity(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(6)])
     grok = {"m1", "m3", "m4"}  # routed to another provider
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None,
@@ -646,8 +646,9 @@ def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypa
 def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _follow(out, {"u/1": {"fixes": 3}, "u/2": {}})
-    labelled = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, **_k: labelled.append((url, why)))
+    labelled, reasons = [], []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, reason="", **_k: (
+        labelled.append((url, why)), reasons.append(reason)))
 
     def fixer(r, p, v, **_kw):
         r.result_line = "RESULT: cant_fix the runner lacks a GPU"
@@ -656,6 +657,7 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
     assert [u for u, _ in labelled] == ["u/1", "u/2"] and "after 3 fix attempts" in labelled[0][1]
+    assert reasons == ["", "agent-cant-fix"]  # only the first ran out of tries ("" is fix-attempts-exhausted)
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert saved["u/1"]["needs_human"] and saved["u/2"]["needs_human"]
     # a PR handed to a person isn't looked at again
@@ -896,7 +898,7 @@ def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path,
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])
     grok = {"m1", "m3"}
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", "", "low-cheap" if p.id in grok else ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     worked: list[str] = []
@@ -1424,6 +1426,43 @@ def test_a_failed_worktree_add_leaves_no_branch_to_block_the_next_attempt(tmp_pa
     assert wt == blocker and branch == "fix/pack-loop-r-x" and (wt / ".git").exists()
 
 
+@pytest.mark.parametrize("left", ["worktree", "branch"])
+def test_a_pack_whose_earlier_work_is_in_the_way_is_skipped_not_failed(tmp_path, monkeypatch, left):
+    """A host crash left staged work in a pack's worktree: every later deal of that pack failed on `worktree add`."""
+    import subprocess
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True).stdout
+
+    co = _checkout(tmp_path)["r"]
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(co, "init", "-q", "-b", "dev")
+    git(co, "remote", "add", "origin", str(origin))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    wt, branch = pack_loop.make_worktree(co, "p0")
+    (wt / "fix.py").write_text("x = 1\n")
+    git(wt, "add", "fix.py")
+    if left == "branch":
+        git(wt, "commit", "-q", "-m", "work")
+        git(co, "worktree", "remove", str(wt))
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p1"]
+    assert [o.pick.id for o in rep.preflight] == ["p0"] and rep.preflight[0].preflight.startswith("worktree_left:")
+    assert "worktree_left" in pack_loop.render(rep) and not pack_feedback.for_pack(tmp_path / "out", "p0")
+    assert git(co, "rev-parse", "--verify", branch) and wt.exists() == (left == "worktree")  # the work is untouched
+
+    # a boxed session works in a clone of its own, so what is left here doesn't stop it
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: True)
+    monkeypatch.setattr(pack_loop.agent_box, "sweep", lambda *_a, **_k: [])
+    rep = _run(tmp_path, 2, worker=_worker({}, {"p0", "p1"}), sync=lambda _repo: "", holds=lambda *_a: "")
+    assert [o.pick.id for o in rep.outcomes] == ["p0", "p1"] and not rep.preflight
+
+
 def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_path):
     import subprocess
 
@@ -1924,7 +1963,7 @@ def _mixed_run(tmp_path, monkeypatch, worker, **kw):
     """Six MEDIUM packs: m1, m3 and m4 are Grok's, the rest Sonnet's."""
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title=PLAIN) for i in range(6)])
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         GROK if p.id in {"m1", "m3", "m4"} else pack_loop.SONNET, "t", ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     kw.setdefault("budget_usd", 100)

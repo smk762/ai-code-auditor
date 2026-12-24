@@ -346,6 +346,8 @@ def test_severity_and_one_finding_per_property() -> None:
     assert severity_for("noHttpErrorCodes", "status 404") == "MEDIUM"
     assert severity_for("noHorizontalScroll", "") == "MEDIUM"
     assert severity_for("noResourceLeak", "status 500") == "MEDIUM"
+    assert severity_for("memoryLeakUncaughtException", "") == "HIGH"
+    assert severity_for("memoryLeakHttpError", "status 503") == "HIGH"
     hits = properties_in_trace(TRACE)
     assert [h.name for h in hits] == [
         "noUncaughtExceptions", "noHorizontalScroll", "noHttpErrorCodes", "noResourceLeak",

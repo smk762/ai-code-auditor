@@ -361,6 +361,31 @@ def test_the_nightly_step_never_raises_and_leaves_a_profile_out(rec: Records, mo
     assert "skipped" in pr_usage.refresh_quietly(rec.out)
 
 
+def test_a_merged_fact_with_no_merge_time_does_not_fail_the_report(
+        rec: Records, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """GitHub's facts file can say merged and still lack a time. The CLI report skips it instead of crashing."""
+    import cli
+
+    rec.write(A, said("m1", o=M), *made(1))
+    rec.collect()
+    rec.facts(n1={"created_at": AT, "state": "merged", "base": "dev"},
+              n2={"created_at": AT, "merged_at": None, "state": "merged", "base": "dev"},
+              n3={"created_at": AT, "merged_at": "", "state": "merged", "base": "dev"},
+              n4={"created_at": AT, "merged_at": "not-a-time", "state": "merged", "base": "dev"},
+              n5=fact(),
+              n6={**fact(), "merged_at": "2026-11-01T00:00:00Z"})
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(rec.out))
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(rec.ledger))
+    monkeypatch.setattr(session_usage, "store_path", lambda path=None: rec.db)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-usage", "--since", "2026-12-01", "--until", "2026-12-22", "--json"])
+    cli.main()
+    out = capsys.readouterr().out
+    rep = json.loads(out[out.index("{"):])
+    assert rep["merged_in_window"] == 1 and rep["merged_without_usage"] == 1
+    row = next(p for p in rep["prs"] if p["url"].endswith("/1"))
+    assert row["state"] == "merged" and row["merged_at"] is None
+
+
 def test_the_command_prints_the_report(rec: Records, monkeypatch: pytest.MonkeyPatch,
                                        capsys: pytest.CaptureFixture[str]) -> None:
     import cli

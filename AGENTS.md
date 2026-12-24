@@ -111,15 +111,18 @@ Give up on a pack with `status: wontfix` (+ `note`). Other repos get this flow f
 `GET /audit/agent-flow?repo=<name>` serves it (`pack_awareness.render_flow`), and each repo commits only a short stub
 that fetches it, so a change to the flow is one commit here, not a PR per repo (#667). The stub comes from
 `bash scripts/install_agent_pack_awareness.sh` (idempotent `AGENTS.md` section +
-`.cursor/rules/agent-coding-packs.mdc` + the write-time guard hook in the untracked `.claude/settings.local.json`).
-It writes into the working checkouts at `~/<name>` of the scanned repos, or the `--path DIR` you give, and never into
-a scan mirror under `~/mirrors`. Flags: `--dry-run`, `--repo NAME`, `--hook-only` (just the hook), `--no-guard-hook`.
-Local files only, no git.
+`.cursor/rules/agent-coding-packs.mdc` + the write-time guard hook and the Stop hook in the untracked
+`.claude/settings.local.json`). It writes into the working checkouts at `~/<name>` of the scanned repos, or the `--path DIR` you give, and never into
+a scan mirror under `~/mirrors`. Flags: `--dry-run`, `--repo NAME`, `--hook-only` (just the two hooks),
+`--no-guard-hook` (neither hook). Local files only, no git.
 
 **Write-time guard hook.** In Claude Code, after each edit to a `.py` file the hook runs the suite's proven
 deterministic rules on it and reports hits on the lines you changed ("Guard rules flagged …"). Fix the line, or add a
 `# noqa: <code>` / `# nosemgrep: <id>` with the reason, as CI would ask. It is advice only: it never claims, resolves or
 proves a pack, so `validate_patch` is still the evidence. `ai-audit guard-check --file <path>` runs it by hand.
+
+An editor may ask before it runs either hook. The README lists both commands and what they do:
+[Why is my editor asking to run a hook?](README.md#why-is-my-editor-asking-to-run-a-hook)
 
 ### Search the wiki and packs
 

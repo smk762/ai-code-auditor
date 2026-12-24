@@ -57,7 +57,7 @@ def loop(tmp_path: Path, monkeypatch):
         picks = [pack_loop.Pick(i, "r", "MEDIUM", 1.0, "open", str(tmp_path), file_path=(files or {}).get(i, f"{i}.py"))
                  for i in ids]
         monkeypatch.setattr(pack_loop, "select", lambda *_a, **_k: (picks, []))
-        monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(MODELS[p.id[0]], "t", "", "cmp"))
+        monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(MODELS[p.id[0]], "t", "", "cmp"))
         monkeypatch.setattr(pack_loop, "premint", lambda agents: None)
         monkeypatch.setattr(pack_loop, "reserving", lambda w: w)
         # parallel is not filled in: a caller that omits it exercises run's own default (one at a time).

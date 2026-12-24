@@ -189,9 +189,11 @@ say so in its body.
 REST API: `gh pr edit --add-label` fails on these repos and changes nothing.
 
 ```bash
-gh api repos/<owner>/<repo>/issues/<pr>/labels -f 'labels[]=needs-human' -f 'labels[]=fix-attempts-exhausted'
+gh api repos/<owner>/<repo>/issues/<pr>/labels -f 'labels[]=needs-human' -f 'labels[]=agent-cant-fix'
 gh pr comment <pr> --body-file why.md
 ```
+
+After 3 failed attempts at a real failure, use `fix-attempts-exhausted` in place of `agent-cant-fix`.
 
 `why.md` names the failing check, the cause, what you tried, and the way past it: what has to change
 or who has to act (a secret, a runner, a decision, a fix in another repo).
@@ -211,11 +213,11 @@ Keep both sides' intent. Three cases need more than a textual merge:
 - **Files that change behaviour by meaning**: prompts and the like. Resolve them, then say in a PR
   comment how you combined the two sides.
 - **The merge policy**: `autonomy.yaml`, guard seeds, evidence rules. Don't resolve a conflict in
-  them: they decide whether you may merge, so add `needs-human` and `fix-attempts-exhausted` (via the REST call in §3)
+  them: they decide whether you may merge, so add `needs-human` and `agent-cant-fix` (via the REST call in §3)
   and comment with both sides. A PR that changes them waits for a person (§3).
 
 If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
-red CI you can't fix: add `needs-human` and `fix-attempts-exhausted` (via REST) and comment with the choice to be made.
+red CI you can't fix: add `needs-human` and `agent-cant-fix` (via REST) and comment with the choice to be made.
 
 ## 5. Releases: dev into main
 
@@ -279,6 +281,7 @@ Each primary label comes with at least one label that says why.
 | `touches-data-deletion` | Deletes, drops, purges or wipes data |
 | `touches-payments` | Changes payments, billing or checkout |
 | `fix-attempts-exhausted` | Agent sessions ran out of tries on red CI, a conflict or the review |
+| `agent-cant-fix` | An agent looked and says it can't fix this; its comment on the PR says why |
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
