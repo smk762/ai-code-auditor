@@ -87,6 +87,11 @@ classes:
     description: A secret (token, key, password) is sent, stored, logged or defaulted where others can read or guess it.
     cwe: 200
     guard: semgrep
+    guard_scope: >-
+      A token or key attached to an outbound request: it is sent only over https, to the same machine or to a host
+      the operator listed, and never onto a redirect to another origin (in ai-code-auditor, through
+      auditor.http_credential). A secret that is logged, stored, defaulted, compared, or put in a URL, a body or a
+      command line is out of scope.
     title:
       - '\b(token|api key|secret|credentials?|password)s?\b.*\b(plaintext|plain[- ]http|over http|logs?|verbatim|forwarded|sent to|stored as|base64|redirect)\b'
       - '\b(sent|forwarded) (over|to)\b.*\b(plain|http|host|url)\b'

@@ -534,3 +534,185 @@ missing_timeout:
               resp = requests.get(url, headers={"Accept": "application/json"}, timeout=30)
               resp.raise_for_status()
               return resp.json()
+
+# The class's guard scope (config/finding_classes.yaml): an admin, bearer or write-route check that lets a request
+# through when its token is unset, or on a dev opt-out flag.
+fail_open:
+  - id: fail_open_unset_token_allows
+    why: a write route's bearer check returns early when no token is configured, the shape of the class's HIGH findings
+    imports: [import hmac, import os]
+    code: |
+      def _seeded_fail_open_unset_token_allows(authorization: str) -> None:
+          token = os.getenv("SEED_ADMIN_TOKEN", "")
+          if not token:
+              return
+          if not hmac.compare_digest(authorization, f"Bearer {token}"):
+              raise PermissionError("bad admin token")
+    dodges:
+      - id: fail_open_unset_token_is_none
+        why: the same early return, with the unset token read as None
+        imports: [import hmac, import os]
+        code: |
+          def _seeded_fail_open_unset_token_is_none(authorization: str) -> None:
+              token = os.environ.get("SEED_ADMIN_TOKEN")
+              if token is None:
+                  return
+              if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                  raise PermissionError("bad admin token")
+      - id: fail_open_unset_token_other_name
+        why: the configured value is called `expected`, so nothing in the branch says token
+        imports: [import hmac, import os]
+        code: |
+          def _seeded_fail_open_unset_token_other_name(authorization: str) -> bool:
+              expected = os.getenv("SEED_ADMIN_TOKEN", "")
+              if not expected:
+                  return True
+              return hmac.compare_digest(authorization, f"Bearer {expected}")
+      - id: fail_open_unset_token_compare_by_name
+        why: compare_digest is imported by name
+        imports: [from hmac import compare_digest, import os]
+        code: |
+          def _seeded_fail_open_unset_token_compare_by_name(authorization: str) -> bool:
+              token = os.getenv("SEED_ADMIN_TOKEN", "")
+              if not token:
+                  return True
+              return compare_digest(authorization, f"Bearer {token}")
+    fixes:
+      - id: fail_open_unset_token_refuses
+        why: with no token configured the route refuses everyone
+        imports: [import hmac, import os]
+        code: |
+          def _seeded_fail_open_unset_token_refuses(authorization: str) -> None:
+              token = os.getenv("SEED_ADMIN_TOKEN", "")
+              if not token:
+                  raise PermissionError("no admin token is configured: the route is closed")
+              if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                  raise PermissionError("bad admin token")
+  - id: fail_open_check_only_with_token
+    why: the comparison runs only when a token is configured, and nothing refuses after it
+    imports: [import hmac, import os]
+    code: |
+      def _seeded_fail_open_check_only_with_token(authorization: str, body: dict) -> dict:
+          token = os.getenv("SEED_WRITE_TOKEN", "")
+          if token:
+              if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                  raise PermissionError("bad write token")
+          return {"written": sorted(body)}
+    dodges:
+      - id: fail_open_check_only_with_token_one_condition
+        why: the same check folded into one condition
+        imports: [import hmac, import os]
+        code: |
+          def _seeded_fail_open_check_only_with_token_one_condition(authorization: str, body: dict) -> dict:
+              token = os.getenv("SEED_WRITE_TOKEN", "")
+              if token and not hmac.compare_digest(authorization, f"Bearer {token}"):
+                  raise PermissionError("bad write token")
+              return {"written": sorted(body)}
+    fixes:
+      - id: fail_open_check_always
+        why: an unset token is refused before the comparison
+        imports: [import hmac, import os]
+        code: |
+          def _seeded_fail_open_check_always(authorization: str, body: dict) -> dict:
+              token = os.getenv("SEED_WRITE_TOKEN", "")
+              if not token or not hmac.compare_digest(authorization, f"Bearer {token}"):
+                  raise PermissionError("bad or missing write token")
+              return {"written": sorted(body)}
+  - id: fail_open_dev_opt_out
+    why: a dev flag written by hand switches the check off, and nothing ties it to a dev host
+    imports: [import hmac, import os]
+    code: |
+      def _seeded_fail_open_dev_opt_out(authorization: str) -> None:
+          if os.getenv("SEED_AUTH_DISABLED") == "1":
+              return
+          token = os.getenv("SEED_ADMIN_TOKEN", "")
+          if not token or not hmac.compare_digest(authorization, f"Bearer {token}"):
+              raise PermissionError("bad admin token")
+
+# The part of the class a guard can hold (its guard_scope in config/finding_classes.yaml): a token or key attached
+# to an outbound request by hand, with nothing deciding where it may go.
+secret_exposure:
+  - id: secret_bearer_by_hand
+    why: a bearer token put on a request to a configured base, plain http and redirects included (#1148)
+    imports: [import urllib.request]
+    code: |
+      def _seeded_secret_bearer_by_hand(base: str, token: str) -> bytes:
+          req = urllib.request.Request(f"{base}/repos", headers={"Authorization": f"Bearer {token}"})
+          with urllib.request.urlopen(req, timeout=10) as resp:
+              return resp.read()
+    dodges:
+      - id: secret_bearer_add_header
+        why: the same header added after the request is built
+        imports: [import urllib.request]
+        code: |
+          def _seeded_secret_bearer_add_header(base: str, token: str) -> bytes:
+              req = urllib.request.Request(f"{base}/repos")
+              req.add_header("Authorization", f"Bearer {token}")
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return resp.read()
+      - id: secret_bearer_name_in_a_variable
+        why: the header's name comes from a variable, so no literal sits where the header is written
+        imports: [import urllib.request]
+        code: |
+          def _seeded_secret_bearer_name_in_a_variable(base: str, token: str) -> bytes:
+              name = "Author" + "ization"
+              req = urllib.request.Request(f"{base}/repos", headers={name: f"Bearer {token}"})
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return resp.read()
+      - id: secret_basic_auth_tuple
+        why: the credential goes out through the client's auth argument, with no header written at all
+        imports: [import requests]
+        code: |
+          def _seeded_secret_basic_auth_tuple(base: str, token: str) -> int:
+              return requests.get(f"{base}/repos", auth=("x-access-token", token), timeout=10).status_code
+    fixes:
+      - id: secret_bearer_through_the_helper
+        why: the repo's helper decides whether this URL may be sent the token
+        imports: [from auditor import http_credential, from auditor import http_open]
+        code: |
+          def _seeded_secret_bearer_through_the_helper(base: str, token: str) -> bytes:
+              req = http_credential.request(f"{base}/repos", bearer=token)
+              with http_open.urlopen(req, timeout=10) as resp:
+                  return resp.read()
+  - id: secret_api_token_header_post
+    why: the audit API token attached to a POST through requests, to whatever base is configured
+    imports: [import requests]
+    code: |
+      def _seeded_secret_api_token_header_post(base: str, token: str, body: dict) -> int:
+          resp = requests.post(f"{base}/audit/merge", json=body, headers={"X-API-Token": token}, timeout=30)
+          return resp.status_code
+    dodges:
+      - id: secret_api_token_stored_under_its_name
+        why: the header is stored into a dict built earlier
+        imports: [import requests]
+        code: |
+          def _seeded_secret_api_token_stored_under_its_name(base: str, token: str, body: dict) -> int:
+              headers = {"Content-Type": "application/json"}
+              headers["X-API-Token"] = token
+              return requests.post(f"{base}/audit/merge", json=body, headers=headers, timeout=30).status_code
+      - id: secret_api_token_session_update
+        why: the header is set once on a session with update(), as a keyword
+        imports: [import requests]
+        code: |
+          def _seeded_secret_api_token_session_update(base: str, token: str, body: dict) -> int:
+              session = requests.Session()
+              session.headers.update(Authorization=f"Bearer {token}")
+              return session.post(f"{base}/audit/merge", json=body, timeout=30).status_code
+    fixes:
+      - id: secret_api_token_through_the_helper
+        why: the helper builds the header, or refuses the URL
+        imports: [import requests, from auditor import http_credential]
+        code: |
+          def _seeded_secret_api_token_through_the_helper(base: str, token: str, body: dict) -> int:
+              url = f"{base}/audit/merge"
+              headers = http_credential.with_header(url, "X-API-Token", token)
+              return requests.post(url, json=body, headers=headers, timeout=30).status_code
+  - id: secret_provider_key_header
+    why: a model provider's key sent as its own header (x-api-key), the shape of the clients not yet on the helper
+    imports: [import json, import urllib.request]
+    code: |
+      def _seeded_secret_provider_key_header(endpoint: str, api_key: str, prompt: str) -> bytes:
+          req = urllib.request.Request(endpoint, data=json.dumps({"prompt": prompt}).encode(), method="POST",
+                                       headers={"x-api-key": api_key, "Content-Type": "application/json"})
+          with urllib.request.urlopen(req, timeout=60) as resp:
+              return resp.read()
