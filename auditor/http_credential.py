@@ -91,7 +91,7 @@ def request(url: str, *, bearer: str = "", credential: tuple[str, str] | None = 
         given["Authorization"] = f"Bearer {bearer}"
     sent = {name: value for name, value in given.items() if value}
     if sent:
-        check(url, what=what or ("the bearer token" if list(sent) == ["Authorization"] and bearer
+        check(url, what=what or ("the bearer token" if bearer and len(sent) == 1
                                  else f"the {', '.join(sent)} header"))
         for name, value in sent.items():
             req.add_unredirected_header(name, value)
