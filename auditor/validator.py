@@ -1604,12 +1604,14 @@ def _makefile_text(root: Path) -> str:
         except OSError:
             return ""
         try:
-            with os.fdopen(fd, "rb") as fh:
-                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    return ""
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            with os.fdopen(fd, "rb", closefd=False) as fh:
                 data = fh.read(MAKEFILE_MAX_BYTES + 1)
-        except OSError:  # a directory of that name is refused by fdopen
+        except OSError:
             return ""
+        finally:
+            os.close(fd)
         return data.decode("utf-8", "replace") if len(data) <= MAKEFILE_MAX_BYTES else ""
     return ""
 
@@ -1751,8 +1753,9 @@ def parallel_args(root: Path, python: Path) -> list[str]:
     return ["-n", str(workers)]
 
 
-# What a run of a split suite's tests in one process is given instead (_run_project_tests).
-_IN_ONE_PROCESS = ["-n", "0", "--continue-on-collection-errors"]
+# What a run of a split suite's tests in one process is given instead (_run_project_tests). It never stops early
+# (``-x`` in the repo's own options): a test it didn't reach would read as one that passed.
+_IN_ONE_PROCESS = ["-n", "0", "--continue-on-collection-errors", "--maxfail=0"]
 
 # pytest-xdist's workers collected different tests (an id made from a set's order, a time or a random value): it
 # reports a worker as the failed test and runs none.
@@ -2461,14 +2464,15 @@ def _against_base(
 
     - a failure on both trees is set aside only if the base tree fails it in one process too: its test file, and then
       the whole suite, for a test that leans on another file always fails in its own. Else a test the split broke
-      there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once;
+      there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once.
+      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch;
     - a failure only the patch has is run again with its whole test file, for the test it may lean on;
     - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
       run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
       what passes there isn't the patch's.
 
     All these runs together get the time of two (*timeout_s* each): with the patched run that is the three a client
-    waits for (:func:`validate_client.request_timeout_s`). A run cut short settles nothing, so the failure stands."""
+    waits for (:func:`validate_client.request_timeout_s`). A run on the patched tree cut short clears nothing."""
     patched = _failed_ids(res.raw_output)
     if not patched or _reported_failures(res.raw_output) > len(_failure_lines(res.raw_output)):
         # the stored output is a tail: when pytest counts more failures than it shows lines for, the
@@ -2549,8 +2553,12 @@ def _against_base(
             duration += base_whole.duration_ms
             if outcome not in settled:
                 return res
-            whole = keep(whole_key, base_whole)
-        already &= {*whole["failed"], *whole["errored"]}
+            whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
+        if whole is not None:
+            already &= {*whole["failed"], *whole["errored"]}
+        else:
+            notes.append(f"{label}: the base suite didn't finish in one process, so {len(patched & already)} "
+                         "failure(s) on both trees were confirmed by their own test files alone")
     new = sorted(patched - already)
     flaky: list[str] = []
     if new:

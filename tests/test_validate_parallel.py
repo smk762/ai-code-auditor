@@ -215,7 +215,9 @@ def test_a_makefile_is_read_bounded_as_a_plain_file_and_never_run(project, set_l
     assert validator.parallel_args(root, python) == []
     make.unlink()
     make.mkdir()
+    fds = len(os.listdir("/proc/self/fd"))
     assert validator.parallel_args(root, python) == []
+    assert len(os.listdir("/proc/self/fd")) == fds
     make.rmdir()
 
     fill = validator.MAKEFILE_MAX_BYTES - 200
@@ -366,6 +368,49 @@ def test_a_base_failure_only_its_file_alone_shows_excuses_nothing(tmp_path: Path
     fails = {"test_a.py": "def test_x(): assert 0\n"}
     res, seen = _judge(tmp_path / "fails", monkeypatch, ["-n", "2"], fails, fails)
     assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
+
+
+@pytest.mark.parametrize("other", [A, B])
+def test_a_repo_that_stops_at_its_first_failure_hides_no_break(tmp_path: Path, monkeypatch, other: str) -> None:
+    """``-x`` in the repo's own options: the run that judges a break must get past the failure the base tree has."""
+    old, x = "def test_old(): assert 0\n", "def test_x(): assert {}\n"
+    real = validator._run_project_tests
+
+    def whole(root, python, timeout_s, only=None, *, serial=False):
+        # which failures the split runs reach before they stop is luck: here, all of them
+        ini = Path(root) / "pyproject.toml"
+        text = ini.read_text(encoding="utf-8")
+        ini.write_text(text if only or serial else text.replace("-x", ""), encoding="utf-8")
+        try:
+            return real(root, python, timeout_s, only, serial=serial)
+        finally:
+            ini.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(validator, "_run_project_tests", whole)
+    name = Path(other).name
+
+    def files(ok: int) -> dict[str, str]:
+        return {"test_a.py": old + x.format(ok)} if other == A else {"test_a.py": old, name: x.format(ok)}
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], files(0), files(1), addopts="-x")
+    assert not res.passed and f"new failures from this patch: {other}::test_x\n" in res.raw_output
+    res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "2"], files(0), files(0), addopts="-x")
+    assert res.passed and res.base_failures == {".": {"failed": sorted([f"{A}::test_old", f"{other}::test_x"])}}
+
+
+def test_a_base_suite_too_slow_for_one_process_still_sets_its_failures_aside(tmp_path: Path, monkeypatch) -> None:
+    real = validator._run_project_tests
+
+    def slow(root, python, timeout_s, only=None, *, serial=False):
+        if serial:
+            return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
+                                           raw_output="")
+        return real(root, python, timeout_s, only)
+    monkeypatch.setattr(validator, "_run_project_tests", slow)
+    x = "def test_x(): assert {}\n"
+    base = {"test_a.py": x.format(0), "test_b.py": x.format(1)}
+    res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "2"], base, base)
+    assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], {**base, "test_b.py": x.format(0)}, base)
+    assert not res.passed and f"new failures from this patch: {B}::test_x\n" in res.raw_output
 
 
 @pytest.mark.parametrize("unloadable", ["import a_module_the_env_lacks\n", "raise RuntimeError\n"])
