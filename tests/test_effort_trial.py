@@ -21,6 +21,26 @@ def _on(arm: str, trial: EffortTrial = TRIAL) -> str:
     return next(p for p in (f"pack-r-{i}" for i in range(200)) if effort_trial.deal(HELIUM, p, trial) == arm)
 
 
+def _followed(out: Path, line: dict, saved: dict | None = None) -> dict:
+    """The entry the CI pass hands a red PR's fixer, given the run-log *line* that opened it and what was *saved*."""
+    logs = out / pack_loop.REPORT_DIR
+    logs.mkdir()
+    (logs / "2026-12-25.jsonl").write_text(json.dumps(line) + "\n")
+    if saved:
+        (logs / pack_loop.PRS_NAME).write_text(json.dumps({line["pr_url"]: saved}))
+    got: list[dict] = []
+    red = {"state": "OPEN", "statusCheckRollup": [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red,
+                      sync=lambda _r: "", fixer=lambda r, p, *_a, **_k: got.append(dict(p)) or r)
+    assert got, res
+    return got[0]
+
+
+@pytest.fixture(autouse=True)
+def key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")  # without it no session on a Gemini PR starts
+
+
 @pytest.fixture
 def trial(monkeypatch):
     for mod in (effort_trial, effort_report):
@@ -39,7 +59,6 @@ def test_the_deal_is_the_salt_and_the_pack_id_alone():
 
 @pytest.mark.parametrize("effort", ["low", ""])
 def test_the_effort_reaches_every_turn_and_the_default_side_sends_none(monkeypatch, tmp_path, effort):
-    monkeypatch.setenv("GEMINI_API_KEY", "gk")
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     bodies = []
 
@@ -86,10 +105,8 @@ def test_a_ci_fix_runs_at_its_packs_effort_and_a_review_at_the_default(monkeypat
                            model=HELIUM)
     assert o.effort_arm == arm and o.effort == sent["run_pack"]["effort"] == effort_trial.sent(arm)
     # the PR's entry says how its session ran, as the run log has it
-    (tmp_path / pack_loop.REPORT_DIR).mkdir()
     o.pr_url = "u"
-    pack_loop._append(tmp_path, o)
-    entry = pack_loop._load_prs(tmp_path)["u"]
+    entry = _followed(tmp_path, dataclasses.asdict(o))
     for state, kind in (("conflict", "run_ci_fix"), ("review", "run_review")):
         r = pack_loop.fix_pr(pack_loop.CiResult(url="u", pack_id=pid, repo="r", state=state),
                              {**entry, "checkout": str(tmp_path), "fixes": 1, "reviews": 1},
@@ -109,7 +126,6 @@ def test_a_ci_fix_is_at_the_default_when_its_pr_was_dealt_no_effort_or_the_trial
     sent = {}
     monkeypatch.setattr(fix_loop, "run_ci_fix", lambda **kw: sent.update(kw) or {"result": "RESULT: blocked"})
     monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
-    monkeypatch.setattr(pack_loop, "_drop_detached", lambda *_a: None)
     r = pack_loop.fix_pr(pack_loop.CiResult(url="u", pack_id=_on("low"), repo="r", state="conflict"),
                          {"branch": "fix/x", "checkout": str(tmp_path), **entry},
                          {"headRefName": "fix/x"}, binary="claude", budget_usd=1, model=HELIUM, max_fixes=3)
@@ -162,8 +178,5 @@ def test_the_trials_first_lines_and_prs_which_name_no_salt_are_still_the_first_t
     monkeypatch.setattr(comparison_report, "load_runs", lambda _o: ([row, _row("old", "", effort_salt="")], [], []))
     monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {})
     assert sum(r["packs"] for r in effort_report.report(tmp_path)["rows"] if r["model"] == "all") == 1
-    logs = tmp_path / pack_loop.REPORT_DIR
-    logs.mkdir()
-    (logs / pack_loop.PRS_NAME).write_text(json.dumps({"u": {"pack_id": "a", "fixes": 1}}))
-    (logs / "2026-12-25.jsonl").write_text(json.dumps(row) + "\n")
-    assert pack_loop._load_prs(tmp_path)["u"] == {"pack_id": "a", "fixes": 1, "effort_arm": "low", "effort_salt": ""}
+    entry = _followed(tmp_path, row, saved={"pack_id": "a", "repo": "r", "checkout": str(tmp_path), "model": HELIUM})
+    assert (entry["effort_arm"], entry["effort_salt"]) == ("low", "")
