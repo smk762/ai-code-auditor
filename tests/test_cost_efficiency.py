@@ -306,7 +306,7 @@ def test_cost_without_outcome_lanes_are_listed() -> None:
     rows = {r["action_type"]: r for r in cost_efficiency.lanes_without_outcome(recs)}
     assert set(rows) == {"wiki", "scan"}
     assert (rows["wiki"]["calls"], rows["wiki"]["usd"], rows["wiki"]["measure"]) == (2, 2.0, "none today")
-    assert rows["scan"]["lanes"] == ["audit", "audit_batch"] and rows["scan"]["could_serve"]
+    assert rows["scan"]["lanes"] == ["audit", "audit_batch", "pr_audit"] and rows["scan"]["could_serve"]
     # every lane the ledger types, but the pack loop's own (it has outcomes), says what could measure it
     assert set(action_record.LANE_TYPES.values()) - {"session"} <= set(cost_efficiency.LANE_MEASURES)
 

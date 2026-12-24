@@ -1,0 +1,36 @@
+{
+  "enabled": true,
+  "share_pct": 50.0,
+  "min_added_lines": 100,
+  "since": "2026-12-25T02:00:00+00:00",
+  "arms": [
+    {
+      "arm": "audited",
+      "dealt": 41,
+      "merged": 36,
+      "lines": 12400,
+      "findings": 29,
+      "per_1000_lines": 2.339
+    },
+    {
+      "arm": "control",
+      "dealt": 38,
+      "merged": 35,
+      "lines": 11900,
+      "findings": 40,
+      "per_1000_lines": 3.361
+    }
+  ],
+  "change": -0.304,
+  "change_low": -0.62,
+  "change_high": 0.31,
+  "audits": {
+    "done": 39,
+    "failed": 2,
+    "findings": 44,
+    "fixed": 27,
+    "dismissed": 11,
+    "unanswered": 6,
+    "usd": 0.91
+  }
+}
