@@ -163,6 +163,57 @@ def test_claude_works_what_only_it_may_do_before_what_gemini_could_also_take(nig
     assert night.by("anthropic") == ["crit", *sec, *shared]  # each part in work order
 
 
+@pytest.mark.parametrize("pct, shared_places", [
+    (0, []), (20, [5, 10, 15, 20]), (25, [4, 8, 12, 16, 20]), (50, [2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+    (100, [*range(1, 21)]), (None, [])])  # None: a config that doesn't name it
+def test_below_high_the_reviewed_share_of_places_goes_to_shared_packs(night, set_limits, pct, shared_places):
+    """Counted for MEDIUM and LOW apart, HIGH untouched, and true of every first n places, so of a night that stops early."""
+    from auditor import limits
+
+    if pct is not None:
+        set_limits({"pack_loop.shared_share_below_high_pct": pct})
+    mine = {"HIGH": _dealt(OPUS, 22, "HIGH", "h"), "MEDIUM": _dealt(SONNET, 22)}
+    entries = []
+    for sev, own in mine.items():
+        entries += _packs(own, sev) + [_e(f"{sev}{i}", severity=sev, title="Token check skipped") for i in range(22)]
+    picks = night.run(entries, dry_run=True).picks
+    order = {sev: [p.id for p in picks if p.severity == sev] for sev in mine}
+    assert order["HIGH"] == [*[f"HIGH{i}" for i in range(22)], *mine["HIGH"]]
+    first = order["MEDIUM"][:20]
+    assert [n for n, pid in enumerate(first, 1) if pid in mine["MEDIUM"]] == shared_places
+    # each side in work order, and when one runs out the other has the rest
+    for side in (mine["MEDIUM"], [f"MEDIUM{i}" for i in range(22)]):
+        assert [pid for pid in order["MEDIUM"] if pid in side] == side
+    # no drift, at any whole percent: of the first n places, as many as the percent of n, rounded down
+    for share in range(101):
+        set_limits({"pack_loop.shared_share_below_high_pct": share})
+        got = [p.id in mine["MEDIUM"] for p in pack_loop.exclusive_first([p for p in picks if p.severity == "MEDIUM"])]
+        assert all(sum(got[:n]) == n * share // 100 for n in range(1, 23)), share
+    for bad in (-1, 101, 12.5):
+        set_limits({"pack_loop.shared_share_below_high_pct": bad})
+        with pytest.raises(limits.LimitsError):
+            limits.shared_share_below_high_pct()
+
+
+def test_a_night_that_stops_early_has_its_share_of_medium_and_low_apart(night, set_limits, set_comparisons):
+    set_comparisons(SPLIT + f"""  - name: split-low
+    tier: LOW
+    arms:
+      - {{agent: "fix-loop:grok-4.7", model: {GROK}, share_pct: 50}}
+""")
+    set_limits({"pack_loop.shared_share_below_high_pct": 20})
+    medium, low, grok = _dealt(SONNET, 6), _dealt(HAIKU, 6, "LOW", "l"), _dealt(GROK, 6)
+    # with nothing only Claude may do, its queue is as it was
+    assert [p.id for p in night.run([*_packs(medium), *_packs(grok)], dry_run=True).picks] == [*medium, *grok]
+    entries = [*_packs(medium), *_packs(low, "LOW"), *_packs(grok)]
+    entries += [_e(f"{s}{i}", severity=s, title="Token check skipped") for s in ("MEDIUM", "LOW") for i in range(6)]
+    night.run(entries, budget_usd=100, per_severity={"anthropic": 5, "xai": 20, "gemini": 20})
+    ran = night.by("anthropic")
+    assert [p for p in ran if p in medium or p.startswith("MEDIUM")] == [*[f"MEDIUM{i}" for i in range(4)], medium[0]]
+    assert [p for p in ran if p in low or p.startswith("LOW")] == [*[f"LOW{i}" for i in range(4)], low[0]]
+    assert night.by("xai") == grok
+
+
 def test_nothing_but_claudes_own_packs_trades_places(night, monkeypatch):
     """Another provider's packs keep their places in the queue, not only their order: a run that stops early, or a
     limit on its sessions, gives them what it did before. No pack changes model."""

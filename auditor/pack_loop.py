@@ -18,11 +18,15 @@ can't resolve before any money is spent:
 What is left is in work order (:func:`auditor.work.work_order`, which the hand-off uses too): CRITICAL, then HIGH,
 then the rest; within each, a merge's introduced findings first, then the most recently seen.
 
-**Exclusive work first** (:func:`exclusive_first`, owner's rule, 2026-12-24): of its packs of one severity, a provider
-works those only it may do (:func:`exclusive`: CRITICAL, security, a repo that hasn't opted in, one an outside model
-already failed) before those another provider's model could also take, so a night that ends early leaves shared
-work. Another provider takes that only while its own model is down (below); else it waits for the next night. The packs only trade the places their provider already had in the order, so no pack changes model and every
-other provider's packs keep their places: an exclusive LOW pack never takes a MEDIUM pack's place. A forced run, a chosen sample and a compare lane keep their own order.
+**Exclusive work first** (:func:`exclusive_first`, owner's rule, 2026-12-24): of its CRITICAL and of its HIGH packs, a
+provider works those only it may do (:func:`exclusive`: CRITICAL, security, a repo that hasn't opted in, one an outside
+model already failed) before those another provider's model could also take, so a night that ends early leaves shared
+work. Another provider takes that only while its own model is down (below); else it waits for the next night. Below HIGH,
+for each severity apart, ``pack_loop.shared_share_below_high_pct`` of the places go to shared packs, spread evenly (20:
+four exclusive, one shared, repeating), so the comparisons' Claude arms still get work. The count starts anew each night,
+and is of places in the queue: a pick the pre-flight skips has used its place. The packs only trade the places their
+provider already had in the order, so no pack changes model and every other provider's packs keep their places: an
+exclusive LOW pack never takes a MEDIUM pack's place. A forced run, a chosen sample and a compare lane keep their own order.
 
 **Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
@@ -151,7 +155,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from bisect import insort
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
@@ -607,7 +611,8 @@ def exclusive(pick: Pick, r: Route, hold: Callable[[str, Pick], tuple[str, str]]
 
 def exclusive_first(picks: list[Pick]) -> list[Pick]:
     """*picks* with each provider's :func:`exclusive` packs of a severity before its shared ones, both in the order they
-    were in. They trade only the places that provider had at that severity: nothing else moves."""
+    were in; below HIGH, ``limits.shared_share_below_high_pct`` of the places, spread evenly, are the shared ones'. They
+    trade only the places that provider had at that severity: nothing else moves."""
     known: dict[tuple[str, str, bool], tuple[str, str]] = {}
 
     def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
@@ -621,10 +626,13 @@ def exclusive_first(picks: list[Pick]) -> list[Pick]:
     for i, p in enumerate(picks):
         r = route(p, cfg=cfg, hold=hold)
         places.setdefault((provider_of(r.model), p.severity), []).append((i, exclusive(p, r, hold)))
-    got = list(picks)
-    for at in places.values():
-        for (i, _), (j, _) in zip(at, sorted(at, key=lambda x: not x[1]), strict=True):
-            got[i] = picks[j]
+    got, below_high = list(picks), limits.shared_share_below_high_pct()
+    for (_, severity), at in places.items():
+        pct = 0 if severity in URGENT else below_high
+        alone, shared = (deque(i for i, x in at if x is only) for only in (True, False))
+        for n, (i, _) in enumerate(at, 1):
+            due = n * pct // 100 > (n - 1) * pct // 100  # place n is one of the pct in 100 (whole numbers: no drift)
+            got[i] = picks[(shared if shared and (due or not alone) else alone).popleft()]
     return got
 
 
