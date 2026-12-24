@@ -33,6 +33,7 @@ SKIP_DIRS = {"fixtures", ".claude", "reports"}
 _BROAD = {"Exception", "BaseException"}
 
 ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("auditor/model_outage.py", "send_safely"): (1, "a retry, not a section: the last error is raised"),
     ("auditor/retry.py", "with_retries"): (1, "a retry, not a section: the last error is raised"),
     ("auditor/server_tag.py", "_read"): (1, "fail closed at the tag route: an unreadable forge refuses the tag"),
     ("auditor/ui_wiki.py", "_missing_reason"): (1, "one repo's mirror scan, isolated so the index lists the rest"),

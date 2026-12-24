@@ -176,6 +176,13 @@ def test_a_pr_a_person_could_not_be_given_stays_parked(out: Path, monkeypatch) -
     assert got[URL].startswith("wait")
 
 
+def test_a_parked_pr_handed_over_is_not_called_out_of_tries(tmp_path: Path, monkeypatch) -> None:
+    gave: list[dict] = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **kw: gave.append(kw))
+    pack_loop.hand_over_parked(tmp_path, URL, "dev has to be fixed")
+    assert gave == [{"reason": "agent-cant-fix", "must_label": True}]
+
+
 def test_the_pack_loops_own_pass_lets_a_parked_pr_go_too(out: Path, monkeypatch) -> None:
     """The conflict bot may be off, or its term over, while the loop goes on parking PRs."""
     api = _api(FAILED, [_run("bake", "success", "07:57")])
@@ -267,14 +274,14 @@ def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monk
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
 
     def fixer(r, p, v, **_kw):
-        r.action, r.result_line = "fix", "RESULT: cant_fix the test is flaky"
+        r.action, r.turns, r.result_line = "fix", 3, "RESULT: cant_fix the test is flaky"
         return r
 
     pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: RED,
                       fixer=fixer, sync=lambda _r: "")
     entry = json.loads((out / "pack_loop" / "prs.json").read_text())[URL]
     assert gave == handed and entry["fixes"] == fixes and bool(entry["needs_human"]) == bool(handed)
-    assert parked == (["bake fails on dev too"] if on_dev else [])
+    assert parked == (["bake fails on dev too. The session's own words: the test is flaky"] if on_dev else [])
 
 
 def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monkeypatch) -> None:
