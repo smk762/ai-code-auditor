@@ -1674,7 +1674,7 @@ def _pytest_worker_counts(line: str) -> list[str]:
             continue
         count = ""
         args = toks[at + 1:]
-        for tok, after in zip(args, [*args[1:], ""]):
+        for tok, after in zip(args, [*args[1:], ""], strict=False):
             if tok in ("-n", "--numprocesses"):
                 count = after
             elif tok.startswith("--numprocesses="):
