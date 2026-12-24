@@ -17,6 +17,10 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own failures
+      matrix:
+        shard: [0, 1, 2]  # TEST_SHARD below holds the count
     env:
       DATABASE_URL: sqlite:///./audit.db
       REDIS_LOCK_REQUIRED: "false"
@@ -37,4 +41,6 @@ jobs:
           scripts/install_locked.sh --editable dev
 
       - name: Run tests
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/3  # one third of the tests, by a hash of their ids (tests/conftest.py)
         run: pytest -q -n auto
