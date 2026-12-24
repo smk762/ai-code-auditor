@@ -120,9 +120,10 @@ class Outcome:
 
 
 def pack_ids(pr: dict[str, Any]) -> list[str]:
-    """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body: those in the pr-summary table,
-    and finding ids (``pack-<repo>-<10 hex>``) anywhere. Any other ``pack-`` word in prose ("pack-loop") is not an id:
-    read as one, it can never resolve, so the PR would go to a person."""
+    """The packs a PR says it fixes: its commits' ``Pack:`` trailers, then the rows of its pr-summary table. Only a PR
+    with neither is read for finding ids (``pack-<repo>-<10 hex>``) in its prose: beside them, prose names the packs a
+    PR does *not* fix ("not in this PR", "wontfix"), and one read as its own can never resolve (argus-ci #177). Any
+    other ``pack-`` word ("pack-loop") is no id."""
     from auditor.trailers import PACK_ID_RE
     from auditor.trailers import pack_ids as trailer_ids
 
@@ -130,7 +131,8 @@ def pack_ids(pr: dict[str, Any]) -> list[str]:
     for msg in pr.get("messages") or []:
         found += trailer_ids(msg)
     body = pr.get("body") or ""
-    found += _PACK_ROW_RE.findall(body) + PACK_ID_RE.findall(body)
+    found += _PACK_ROW_RE.findall(body)
+    found = found or PACK_ID_RE.findall(body)
     seen: list[str] = []
     for pid in found:
         if pid not in seen:
@@ -418,6 +420,8 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
                 found[p["url"]] = p
     prs = [p for p in found.values() if p.get("repo") in repos]
     prs = [p for p in prs if selected(p, saved)]
+    # a night's few places go first to the PRs that could merge on the answer, then to those a person has to act on
+    prs.sort(key=lambda p: bool(pr_labels.LOOP_HANDOFFS & {str(x).lower() for x in p.get("labels") or []}))
     if limit:
         prs = prs[:limit]
     outcomes: list[Outcome] = []
@@ -462,10 +466,13 @@ def _write_report(out: Path, saved: dict[str, Any], outcomes: list[Outcome], *, 
 
 def selected(pr: dict[str, Any], saved: dict[str, Any]) -> bool:
     """Whether the sweeper takes *pr* tonight. Never one a person holds: ``human-only``, or ``needs-human`` for more than
-    what the diff touches, unless this pass put it on (``sweeper-unblock-failed`` says so). One it gave up on, or with a
-    reason only a new commit clears (:data:`NOT_RERUN`), gets one try per commit."""
+    what the diff touches, unless this pass put it on (``sweeper-unblock-failed`` says so) or an agent did over CI, a
+    conflict or a review (:data:`pr_labels.LOOP_HANDOFFS`): that says nothing about the evidence, and skipped, the PR
+    comes back from the person with it stale. ``needs-human`` stays on. One it gave up on, or with a reason only a new
+    commit clears (:data:`NOT_RERUN`), gets one try per commit."""
     labels = {str(x).lower() for x in (pr.get("labels") or [])}
-    ours = SWEEP_FAILED in labels and not labels & (pr_labels.HUMAN_REASONS - pr_labels.TOUCHES)
+    reasons = labels & (pr_labels.HUMAN_REASONS - pr_labels.TOUCHES)
+    ours = reasons <= pr_labels.LOOP_HANDOFFS if reasons else SWEEP_FAILED in labels
     if pr_labels.handed_off(labels) and not ours:
         return False
     prev = saved.get(pr["url"]) or {}

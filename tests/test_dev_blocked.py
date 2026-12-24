@@ -237,6 +237,46 @@ def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypa
     assert entry["fixes"] == fixes and not entry["needs_human"]
 
 
+@pytest.mark.parametrize(("pr", "dev", "want"), [
+    (FAILED, [_run("bake", "failure", "05:00")], ["bake"]),
+    (FAILED, [_run("bake", "failure", "05:00"), _run("bake", "success", "06:00")], []),  # dev's newest run counts
+    ([*FAILED, _run("lint", "failure", "06:46")], [_run("bake", "failure", "05:00")], []),  # lint is the PR's own
+    (FAILED, [], []),
+    ([_run("bake", "success", "06:46")], [_run("bake", "failure", "05:00")], []),
+])
+def test_a_cause_is_outside_only_when_every_red_check_is_red_on_dev(pr, dev, want) -> None:
+    assert dev_blocked.red_on_dev(URL, "h1", api=_api(pr, dev)) == want
+
+
+def test_an_unreadable_forge_shows_no_cause_outside() -> None:
+    def down(*_a):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    assert dev_blocked.red_on_dev(URL, "h1", api=down) == [] and dev_blocked.red_on_dev("u/1", "h1", api=_never) == []
+
+
+@pytest.mark.parametrize(("on_dev", "labelled", "fixes", "handed"), [
+    (["bake"], True, 0, []), (["bake"], False, 1, ["agent-cant-fix"]), ([], True, 1, ["agent-cant-fix"])])
+def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monkeypatch, on_dev, labelled, fixes,
+                                                                handed) -> None:
+    """2026-12-22: #1709's session couldn't fix a flaky test that failed on dev as well, and a person got the PR."""
+    parked: list[str] = []
+    gave: list[str] = []
+    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: on_dev)
+    monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why, **_k: parked.append(why) or labelled)
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
+
+    def fixer(r, p, v, **_kw):
+        r.action, r.result_line = "fix", "RESULT: cant_fix the test is flaky"
+        return r
+
+    pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0, view=lambda _u: RED,
+                      fixer=fixer, sync=lambda _r: "")
+    entry = json.loads((out / "pack_loop" / "prs.json").read_text())[URL]
+    assert gave == handed and entry["fixes"] == fixes and bool(entry["needs_human"]) == bool(handed)
+    assert parked == (["bake fails on dev too"] if on_dev else [])
+
+
 def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monkeypatch) -> None:
     """Let go and found blocked again with nothing pushed: given back each time, the paid sessions would never end."""
     monkeypatch.setattr(dev_blocked, "park", lambda *_a, **_k: True)
