@@ -190,7 +190,25 @@ def counterpart(finding: dict[str, Any], mine: list[dict[str, Any]],
     return next(((fixed[fi], True) for ni, fi in pairs if new[ni]["id"] == finding["id"]), None)
 
 
-def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
+def _wontfix_counts(session, run_ids: list[str], packs: dict[tuple[str, str, str], dict[str, Any]],
+                    ) -> dict[str, dict[str, Counter]]:
+    """Per run, repo and severity: the findings whose pack is wontfix now (*packs* is ``_pack_lookup``'s)."""
+    out: dict[str, dict[str, Counter]] = defaultdict(lambda: defaultdict(Counter))
+    if not any(p["status"] == "wontfix" for p in packs.values()):
+        return out
+    for run_id, repo, sev, path, title, n in session.execute(
+        select(FindingRecord.run_id, FindingRecord.repo, FindingRecord.severity, FindingRecord.file_path,
+               FindingRecord.title, func.count())
+        .where(FindingRecord.run_id.in_(run_ids))
+        .group_by(FindingRecord.run_id, FindingRecord.repo, FindingRecord.severity, FindingRecord.file_path,
+                  FindingRecord.title)
+    ).all():
+        if (packs.get((repo, path, title)) or {}).get("status") == "wontfix":
+            out[run_id][repo][str(sev or "INFO").upper()] += int(n)
+    return out
+
+
+def _history(session, upto: AuditRun, packs: dict[tuple[str, str, str], dict[str, Any]]) -> list[dict[str, Any]]:
     """Findings over the last ``HISTORY_RUNS`` finished runs that stored findings, up to ``upto``.
 
     Each point is the state after that run: every repo counts with its latest audit so far, so a
@@ -202,6 +220,9 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
     a run that widens the scan set isn't read as findings appearing. ``unreviewed`` counts, per
     repo, the files the run couldn't review (over budget, cache-only miss): a drop there is a
     blind spot, not fixes.
+
+    ``wontfix`` is the part of ``by_repo`` whose pack is wontfix now, whenever that was decided: taken off every
+    point alike, a decision doesn't read as findings going away on the day it was made.
     """
     if upto.started_at is None:
         return []
@@ -224,7 +245,9 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
         .group_by(FindingRecord.run_id, FindingRecord.repo, FindingRecord.severity)
     ).all():
         counts[run_id][repo][str(sev or "INFO").upper()] += int(n)
+    declined = _wontfix_counts(session, [r.run_id for r in runs], packs)
     state: dict[str, dict[str, int]] = {}
+    wontfix: dict[str, dict[str, int]] = {}
     points = []
     seen: set[str] = set()
     for r in runs:
@@ -234,6 +257,7 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
         seen |= scanned
         for repo in scanned:
             state[repo] = dict(mine.get(repo, {}))
+            wontfix[repo] = dict(declined.get(r.run_id, {}).get(repo, {}))
         points.append({
             "run_id": r.run_id,
             "pipeline": r.pipeline,
@@ -244,6 +268,7 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
                 (((r.metadata_json or {}).get("extra") or {}).get("unreviewed_files") or {}).items()) if files},
             # A repo with findings still lists every severity (0 where it has none): a missing key is not a zero.
             "by_repo": {repo: _complete_sev(c) for repo, c in sorted(state.items()) if c},
+            "wontfix": {repo: c for repo, c in sorted(wontfix.items()) if c},
         })
     return points
 
@@ -429,7 +454,8 @@ def findings_data(
         base = _baseline(s, row)
         previous = run_to_dict(base) if base else None
         prev_findings = _findings(s, base.run_id) if base else []
-        history = _history(s, row)
+        packs = _pack_lookup(output_dir) if output_dir else {}
+        history = _history(s, row, packs)
         base_repos = set((base.metadata_json or {}).get("scanned_repos") or []) if base else set()
 
     # Repos the baseline didn't scan: their findings are all "new" only because nothing was there to compare.
@@ -465,7 +491,6 @@ def findings_data(
         rows = list(d["new"]) if d else []
     else:
         rows = current
-    packs = _pack_lookup(output_dir) if output_dir else {}
     if output_dir:
         for f in (*current, *(d["fixed"] if d else ())):
             f["pack"] = packs.get((f["repo"], f["file_path"], f["title"]))

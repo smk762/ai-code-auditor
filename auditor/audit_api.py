@@ -51,6 +51,7 @@ GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the p
 GET  /audit/findings.json             Filtered findings + severity × repo matrix for a run
 GET  /audit/findings/list.json        One page of the same, without the history (the web app's list)
 GET  /audit/findings/trends.json      Findings per repo and severity after each of the last runs
+GET  /audit/findings/wontfix.json     A run's findings closed as wontfix, each with its reason
 GET  /audit/findings/{id}/detail.json  One finding: run, pack, wiki pages, and itself in the runs before and since
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)

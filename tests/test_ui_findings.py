@@ -9,8 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from auditor import ui_runs, ui_wiki
-from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
+from auditor import pack_feedback, ui_findings, ui_runs, ui_wiki
+from auditor.agent_pack import BULK_WONTFIX_MAX, AgentCodingPack, rebuild_index, write_pack
 from auditor.db import AuditRun, FindingRecord
 
 NOW = datetime.now(timezone.utc)
@@ -28,7 +28,7 @@ def _finding(s, id_: int, run_id: str, title: str, *, repo: str = "forge", sev: 
                         title=title, source="llm", created_at=NOW))
 
 
-def _pack(out: Path, pack_id: str, title: str, *, status: str = "open") -> None:
+def _pack(out: Path, pack_id: str, title: str, *, status: str = "open", note: str = "") -> None:
     write_pack(AgentCodingPack(
         work_item_id=pack_id, kind="nightly", priority={"severity": "HIGH", "score": 0.8},
         repo={"name": "forge", "path": "", "base_branch": "dev"},
@@ -36,7 +36,8 @@ def _pack(out: Path, pack_id: str, title: str, *, status: str = "open") -> None:
         narrative={"title": title, "description": "The **file** stays open. <script>alert(1)</script>",
                    "recommendation": "Use `with`.", "acceptance_criteria": ["a"]},
         impact={"impacted_repos": ["forge"]}, verification={"suggested_test_commands": []},
-        repair={"draft_pr_url": "https://example.test/forge/pull/7"}, status=status), out)
+        repair={"draft_pr_url": "https://example.test/forge/pull/7"}, status=status, status_note=note,
+        status_updated_at=NOW.isoformat() if note else ""), out)
 
 
 @pytest.fixture
@@ -112,10 +113,60 @@ def test_trends_by_repo_lists_every_severity_including_zero(client: TestClient, 
     assert d["history"][-1]["by_repo"]["harbour"]["HIGH"] == 1
 
 
+def test_the_trend_counts_wontfix_apart_in_every_run(client: TestClient, runs: Path) -> None:
+    """Decided today, it leaves the older runs as well: no column drops on the day of the decision."""
+    assert [p["wontfix"] for p in _get(client, "/audit/findings/trends.json")["history"]] == [{}, {}, {}]
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note="false positive: one worker")
+    rebuild_index(runs)
+    d = _get(client, "/audit/findings/trends.json")
+    assert [p["wontfix"] for p in d["history"]] == [{}, {"forge": {"CRITICAL": 1}}, {"forge": {"CRITICAL": 1}}]
+    assert d["history"][-1]["by_repo"]["forge"]["CRITICAL"] == 1  # by_repo still counts every finding
+
+
+def test_a_wontfix_finding_comes_with_its_reason(client: TestClient, runs: Path) -> None:
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note="False positive: one worker runs")
+    _pack(runs, "pack-handle", "File handle left open after the early return", status="wontfix", note="wrong; see feedback")
+    _pack(runs, "pack-unused", "Unused branch", status="wontfix")
+    pack_feedback.record(runs, "pack-handle", category="cant_reproduce", message="The handle is closed by the caller.")
+    pack_feedback.record(runs, "pack-claim", category="other", message="Not shown: the note says why.")
+    rebuild_index(runs)
+    d = _get(client, "/audit/findings/wontfix.json?run_id=run-2")
+    assert [(r["id"], r["kind"], r["note"], r["feedback"]) for r in d["findings"]] == [
+        (4, "false_positive", "False positive: one worker runs", ""),
+        (3, "other", "wrong; see feedback", "The handle is closed by the caller."),
+        (5, "none", "", ""),
+    ]
+    assert d["by_kind"] == {"false_positive": 1, "other": 1, "none": 1}
+    assert client.get("/audit/findings/wontfix.json?run_id=nope").status_code == 404
+
+
+@pytest.mark.parametrize(("note", "kind"), [
+    ("manual override: false_positive, checked by hand", "false_positive"),
+    ("Finding is wrong: or binds tighter", "false_positive"), ("Already fixed on dev", "fixed"),
+    ("fixed by 89df0aa", "fixed"), ("The fixed list is a constant", "other"), ("", "none"),
+])
+def test_the_kind_is_read_from_how_the_note_opens(note: str, kind: str) -> None:
+    assert ui_findings.why_kind(note, NOW.isoformat(), None, {}) == kind
+
+
+def test_a_note_that_closed_many_packs_at_once_is_a_bulk_close(client: TestClient, runs: Path) -> None:
+    """Whatever the note says: nobody checked this finding on its own."""
+    note = "false positive: closed with the rest"
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note=note)
+    for n in range(BULK_WONTFIX_MAX - 1):
+        _pack(runs, f"pack-other-{n}", f"Another finding {n}", status="wontfix", note=note)
+    rebuild_index(runs)
+    assert _get(client, "/audit/findings/wontfix.json")["by_kind"] == {"false_positive": 1}
+    _pack(runs, "pack-one-more", "One more finding", status="wontfix", note=note)
+    rebuild_index(runs)
+    assert _get(client, "/audit/findings/wontfix.json")["by_kind"] == {"bulk": 1}
+
+
 def test_before_the_first_run_the_pages_get_an_empty_answer(client: TestClient, memdb) -> None:
     d = _get(client, "/audit/findings/list.json")
     assert d["run"] is None and d["findings"] == [] and d["packs"]["open_ids"] == []
     assert _get(client, "/audit/findings/trends.json") == {"run": None, "history": [], "pack_matrix": {}}
+    assert _get(client, "/audit/findings/wontfix.json") == {"run": None, "findings": [], "by_kind": {}}
 
 
 def test_a_finding_knows_its_wording_in_the_run_before_and_that_it_is_gone(client: TestClient, runs: Path) -> None:

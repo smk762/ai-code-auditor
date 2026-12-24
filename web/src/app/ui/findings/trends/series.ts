@@ -11,10 +11,16 @@ export type Point = Trends["history"][number] & {
 };
 const sum = (o: Record<string, number> | undefined) => Object.values(o ?? {}).reduce((a, b) => a + b, 0);
 
-/** Totals per run, for one repo or (repo = "") all of them. */
+/** `counts` without `less`, severity by severity. */
+const minus = (counts: Record<string, number>, less: Record<string, number> = {}) =>
+  Object.fromEntries(Object.entries(counts).map(([s, n]) => [s, Math.max(0, n - (less[s] ?? 0))]));
+
+/** Totals per run, for one repo or (repo = "") all of them, without the findings whose pack is wontfix now: every scan
+ *  reports those again, and they are no work. They have a table of their own (Wontfix.tsx). */
 export function series(history: Trends["history"], repo: string): Point[] {
   const mine = (r: string) => !repo || r === repo;
-  return history.map((p) => {
+  return history.map((h) => {
+    const p = { ...h, by_repo: Object.fromEntries(Object.entries(h.by_repo).map(([r, c]) => [r, minus(c, h.wontfix[r])])) };
     const sev: Record<string, number> = Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
     for (const [r, c] of Object.entries(p.by_repo)) if (mine(r)) for (const [s, n] of Object.entries(c)) sev[s] = (sev[s] ?? 0) + n;
     const fresh = p.new_repos.filter(mine);
@@ -39,9 +45,10 @@ export function packWork(matrix: Trends["pack_matrix"], repo: string) {
   return { status, resolved };
 }
 
-/** How many of the last run's `total` findings are left to do: a pack an agent resolved, or one closed as wontfix or
- *  obsolete, is reported again by every scan until the code changes, but is no work. A finding with no pack is left. */
+/** How many of the last run's `total` findings (`series`' total, so none is wontfix) are left to do: a pack an agent
+ *  resolved, or one closed as obsolete, is reported again until the next scan, but is no work. A finding with no pack
+ *  is left. */
 export function leftToDo(status: Record<string, number>, total: number) {
-  const { resolved = 0, wontfix = 0, obsolete = 0 } = status;
-  return { left: Math.max(0, total - resolved - wontfix - obsolete), closed: { wontfix, resolved, obsolete } };
+  const { resolved = 0, obsolete = 0 } = status;
+  return { left: Math.max(0, total - resolved - obsolete), closed: { resolved, obsolete } };
 }

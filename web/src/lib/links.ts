@@ -27,6 +27,8 @@ export const packsUrl = (query: Record<string, string>) => `/ui/work?${new URLSe
 export const openPacksUrl = (query: Record<string, string>) => packsUrl({ ...query, show: "todo" });
 export const packUrl = (id: string) => `/ui/packs/${encodeURIComponent(id)}`;
 export const findingUrl = (id: number | string) => `/ui/findings/${encodeURIComponent(id)}`;
+/** The findings list's `pack_status` for every finding but the wontfix ones: what the trend counts. */
+export const NOT_WONTFIX = "in_progress,claimed,unverified,open,resolved,obsolete,none";
 export const findingsUrl = (query: Record<string, string>) => `/ui/findings?${new URLSearchParams(query)}`;
 
 export { DYNAMIC, STATIC };

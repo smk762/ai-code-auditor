@@ -28553,6 +28553,126 @@
         "title": "WindowSoFar",
         "type": "object"
       },
+      "WontfixFinding": {
+        "additionalProperties": false,
+        "description": "``note`` closed the pack; ``feedback`` is what an agent reported, where the note is empty or points at it.",
+        "properties": {
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "feedback": {
+            "title": "Feedback",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "false_positive",
+              "fixed",
+              "bulk",
+              "other",
+              "none"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "path",
+          "line",
+          "severity",
+          "title",
+          "source",
+          "pack_id",
+          "decided_at",
+          "note",
+          "feedback",
+          "kind"
+        ],
+        "title": "WontfixFinding",
+        "type": "object"
+      },
+      "WontfixFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Kind",
+            "type": "object"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/WontfixFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "findings",
+          "by_kind"
+        ],
+        "title": "WontfixFindings",
+        "type": "object"
+      },
       "WorkHistory": {
         "additionalProperties": false,
         "properties": {
@@ -29553,6 +29673,16 @@
             },
             "title": "Unreviewed",
             "type": "object"
+          },
+          "wontfix": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "Wontfix",
+            "type": "object"
           }
         },
         "required": [
@@ -29562,7 +29692,8 @@
           "scanned_repos",
           "new_repos",
           "unreviewed",
-          "by_repo"
+          "by_repo",
+          "wontfix"
         ],
         "title": "HistoryPoint",
         "type": "object"
@@ -32462,6 +32593,52 @@
           }
         },
         "summary": "Get Findings Trends Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/findings/wontfix.json": {
+      "get": {
+        "description": "A run's findings whose pack was closed as wontfix, and the reason given for each.",
+        "operationId": "get_findings_wontfix_json_audit_findings_wontfix_json_get",
+        "parameters": [
+          {
+            "description": "default: the newest finished run with findings stored",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "default: the newest finished run with findings stored",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WontfixFindings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Findings Wontfix Json",
         "tags": [
           "ui"
         ]
