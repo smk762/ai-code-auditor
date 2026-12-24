@@ -60,6 +60,8 @@ spend:
                             # 60, raised 2026-12-24 to last the month; to be scaled back in January (#501)
     issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     harm_council_usd: 5     # the harm council's suggestions (`ai-audit harm-council run`, auditor/harm_council.py)
+    pr_audit_usd: 20        # the pre-merge audit trial (#617, auditor/pr_audit.py): about $0.35 a day when priced on
+                            # 2026-12-24. Its own lane, so it can't spend the post-merge audits' budget, which measure it
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
   # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
   # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
@@ -167,11 +169,18 @@ pack_loop:
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
   max_concurrent: 8
-  # pytest-xdist workers one validate_patch suite run is split across, for a repo whose own CI runs `pytest -n`
+  # pytest-xdist workers one validate_patch suite run is split across, for a repo named in split_repos below
   # (auditor/validator.py parallel_args); any other repo's suite runs in one process. Default 1. On this host
   # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,
   # in the API container, it took 281 s on 6 against 989 s in one process. 6 leaves room for other validations.
   test_workers: 6
+  # The repos whose suite is split, by name here; each one's own CI must run `pytest -n` too. Default none. A split
+  # costs verdicts: it can fail a test that leans on another, and never shows a break that only one process does. So a
+  # repo is listed only where one process takes too long. ai-code-auditor: 281 s against 989 s, above. argus-atlas,
+  # argus-mint and argus-quarry split in CI too, but take 120, 50 and 37 s (median) in one process.
+  # Measured 2026-12-25 on 10,795 small projects built from hard cases, so not rates to expect (#1875): of 5,325 bad
+  # patches a split passed 1,089 and one process 1,037, and 549 of the split's were ones that one process catches.
+  split_repos: [ai-code-auditor]
   # GB each cache of test envs (the venvs, and the node_modules) may hold before the least recently used are
   # evicted. Default 8. 120, from the API's log of 2026-12-21/22 (19.5 h, one night): 53 different venvs were built,
   # about 120 GB of them, while 8 held 5: one env with torch's CUDA build was 8.0 GB by itself, so every hourly pass
@@ -269,6 +278,14 @@ pre_merge_review:
   # Counted since 2026-12-22 as the PR's own hand-written lines (auditor/diff_size.py): generated files and an open
   # stack parent's lines left out. The sample counted every line, so the floor now catches somewhat fewer PRs.
   min_added_lines: 400
+
+pr_audit:
+  # The pre-merge audit trial (#617, auditor/pr_audit.py): registered PRs that add at least this many own hand-written
+  # lines are in it. PRs of 100+ carried 81% of the introduced MEDIUM+ findings from 2026-12-14 to 12-24.
+  min_added_lines: 100
+  # Of 100 such PRs, those audited before they merge; the rest are the control. 0 turns the trial off. A PR keeps the
+  # arm it was dealt, so a change here applies to later PRs only. Record it with `ai-audit harness-change add`.
+  share_pct: 50
 
 class_packs:
   # Open findings of one class before it gets a class pack.

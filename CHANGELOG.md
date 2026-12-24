@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capped at its part of what is left. Three sessions in a row without a decision end that model on a router, and the
   router only when all its models miss. The fix loop's push now takes the repo's git lock, and a worktree that another
   push kept from being made is tried once more, in every pack loop.
+- **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
+  whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
+  split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
+  both. A suite whose workers collect different tests, which ran nothing, is run again in one process.
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
   refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.

@@ -472,6 +472,18 @@ def _build_parser() -> argparse.ArgumentParser:
     hco.add_argument("--limit", type=int, default=0, help="run/seats: at most this many candidates")
     hco.add_argument("--json", action="store_true", help="Print JSON")
 
+    pa = sub.add_parser(
+        "pr-audit",
+        help="The pre-merge audit trial (#617): both arms so far, or audit one open PR's added lines now "
+             "(run --dry-run prices it, free)",
+    )
+    pa.add_argument("action", choices=["report", "run"],
+                    help="report: introduced findings per 1,000 lines in each arm; run: audit one PR and print what it finds")
+    pa.add_argument("repo", nargs="?", default="", help="run: the scanned repo's name")
+    pa.add_argument("pr", nargs="?", type=int, default=0, help="run: the PR number")
+    pa.add_argument("--dry-run", action="store_true", help="run: price it and call no model")
+    pa.add_argument("--json", action="store_true", help="Print JSON")
+
     rv = sub.add_parser(
         "revalidate",
         help="Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes",
@@ -2325,6 +2337,32 @@ def _run_revalidate(args: argparse.Namespace) -> None:
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
+
+
+def _run_pr_audit(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit pr-audit``: the pre-merge audit trial (``auditor/pr_audit.py``). ``run`` is by hand and outside the
+    trial: it prints what it finds and records nothing."""
+    from auditor import pr_audit
+
+    if args.action == "report":
+        got = pr_audit.report(output_dir)
+        print(json.dumps(got, indent=2) if args.json else pr_audit.render(got))
+        return
+    if not args.repo or args.pr < 1:
+        raise SystemExit("ai-audit pr-audit run: name the repo and the PR number")
+    try:
+        got = pr_audit.audit(output_dir, args.repo, args.pr, dry_run=args.dry_run)
+    except RuntimeError as exc:
+        raise SystemExit(f"ai-audit pr-audit run: {exc}") from exc
+    if args.json:
+        print(json.dumps(got, indent=2))
+    elif args.dry_run:
+        print(f"{args.repo}#{args.pr} at {got['head'][:12]}: {got['units']} units, {got['cached']} already reviewed, "
+              f"about ${got['usd']:.3f} (lane {pr_audit.LANE})")
+    else:
+        print(f"{args.repo}#{args.pr} at {got['head'][:12]}: {got['units']} units, {len(got['findings'])} MEDIUM+ findings")
+        for f in got["findings"]:
+            print(f"  {f['severity']:<8} {f['file']}:{f['line']}  {f['title']}")
 
 
 def _run_harm_council(args: argparse.Namespace, output_dir: str) -> None:
@@ -4544,6 +4582,8 @@ def main() -> None:
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
         _run_harm_label(args, cfg.output_dir)
+    elif args.command == "pr-audit":
+        _run_pr_audit(args, cfg.output_dir)
     elif args.command == "harm-council":
         _run_harm_council(args, cfg.output_dir)
     elif args.command == "autonomy" and args.action:

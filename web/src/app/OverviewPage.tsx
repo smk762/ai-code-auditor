@@ -13,11 +13,11 @@ import { findingsUrl, openPacksUrl, prsUrl, runUrl } from "@/lib/links";
 import { GROUPS } from "@/lib/nav";
 import { byPackState, neutral, PACK_STATES, type PackState, packStatus, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
+import { series, type Trends } from "./ui/findings/trends/series";
 import "./overview.css";
 
 type Data = Json<"/audit/summary.json">;
 
-type Trends = Json<"/audit/findings/trends.json">;
 type Nights = Json<"/audit/trust/history.json">["history"];
 
 // Packs by where they stand, in the palette's order and colours for pack states: a claimed pack and one in progress
@@ -135,14 +135,10 @@ const RUN: Column<Run>[] = [
   { key: "total", label: "Total", num: true },
 ];
 
-/** Every repo's count at each run, added up by severity: a repo a run left out keeps its last count. */
-function runsOf(history: Trends["history"]): Run[] {
-  return history.slice(-RUNS).map((h) => {
-    const sev: Record<string, number> = {};
-    for (const counts of Object.values(h.by_repo)) for (const [s, n] of Object.entries(counts)) sev[s] = (sev[s] ?? 0) + n;
-    return { run_id: h.run_id, started_at: h.started_at, sev, total: Object.values(sev).reduce((a, b) => a + b, 0) };
-  });
-}
+/** Every repo's count at each run, added up by severity, as the trends page counts it: without wontfix, and a repo a
+ *  run left out keeps its last count. */
+const runsOf = (history: Trends["history"]): Run[] =>
+  series(history, "").slice(-RUNS).map(({ run_id, started_at, sev, total }) => ({ run_id, started_at, sev, total }));
 
 /** The newest run's findings as one bar, and under it how the count moved over the last runs. The trend is a second
  *  request: when it fails or has one run, the card is the bar alone. */
@@ -158,7 +154,7 @@ function Findings({ d, trends }: { d: Data; trends?: Trends }) {
       {f?.total ? <StackBar parts={SEVERITY_PARTS} counts={f.by_severity} legend /> : <Empty>No findings to show.</Empty>}
       {runs.length > 1 && (
         <>
-          <h3>All findings, over the last {int(runs.length)} runs<InfoTip label="About findings over the runs">Every repo&apos;s count at each run, added up: a repo a run left out keeps its last count, so this can differ from the newest run&apos;s own total above. The split by severity is behind “View data” and on the trends page.</InfoTip></h3>
+          <h3>Findings without wontfix, over the last {int(runs.length)} runs<InfoTip label="About findings over the runs">Every repo&apos;s count at each run, added up, without the findings whose pack is closed as wontfix today. The bar above counts every finding the newest run reported, wontfix too, so it is higher. A repo a run left out keeps its last count. The split by severity is behind “View data” and on the trends page, which also lists the wontfix findings with the reasons.</InfoTip></h3>
           <Chart height={180} label={`Findings per run, over the last ${runs.length} runs: ${int(runs[0]?.total)} at the first, ${int(runs.at(-1)?.total)} at the newest. The same numbers are in the table behind “View data”.`}
             spec={timeSeries({ labels: runs.map((r) => (r.started_at ? day(r.started_at) : r.run_id)), series: [{ label: "Findings", values: runs.map((r) => r.total) }], area: true })} />
           <div className="chart-foot">
@@ -167,7 +163,7 @@ function Findings({ d, trends }: { d: Data; trends?: Trends }) {
               {joined.size > 0 && <> · {plural(joined.size, "repo")} first counted in these runs: a rise there is more scanned, not more found.</>}
             </div>
             <ViewData id="findings" title="Findings per run" columns={RUN} rows={[...runs].reverse()} keyOf={(r) => r.run_id}
-              note="Every repo's count at each run, the newest run first; a repo a run left out keeps its last count" />
+              note="Every repo's count at each run, without wontfix, the newest run first; a repo a run left out keeps its last count" />
           </div>
         </>
       )}

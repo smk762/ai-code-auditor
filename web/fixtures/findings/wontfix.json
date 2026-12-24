@@ -1,0 +1,100 @@
+{
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "findings": [
+  {
+   "id": 109,
+   "repo": "forge",
+   "path": "src/report/totals.py",
+   "line": 68,
+   "severity": "HIGH",
+   "title": "Report total counts cancelled orders",
+   "source": "bandit",
+   "pack_id": "pack-forge-0009",
+   "decided_at": "2026-01-02T09:00:00+00:00",
+   "note": "false positive: cancelled orders are filtered out by the query two lines above.",
+   "feedback": "",
+   "kind": "false_positive"
+  },
+  {
+   "id": 119,
+   "repo": "lantern",
+   "path": "src/store/queue.py",
+   "line": 138,
+   "severity": "MEDIUM",
+   "title": "Report total counts cancelled orders (queue.py)",
+   "source": "llm",
+   "pack_id": "pack-lantern-0019",
+   "decided_at": "2026-01-03T09:00:00+00:00",
+   "note": "The total is meant to include cancelled orders: the report has a separate line for them, and the two are read together. I checked the query in totals.py, the template that prints both lines, and the test that pins the sum for a month with three cancelled orders. Leaving them out here would make the two lines disagree with the ledger export.",
+   "feedback": "",
+   "kind": "other"
+  },
+  {
+   "id": 129,
+   "repo": "forge",
+   "path": "src/jobs/worker.py",
+   "line": 208,
+   "severity": "MEDIUM",
+   "title": "Report total counts cancelled orders (worker.py)",
+   "source": "bandit",
+   "pack_id": "pack-forge-0029",
+   "decided_at": "2026-01-04T09:00:00+00:00",
+   "note": "false positive; see feedback",
+   "feedback": "The worker only counts jobs whose state is done, so a cancelled order never reaches this sum.",
+   "kind": "false_positive"
+  },
+  {
+   "id": 139,
+   "repo": "lantern",
+   "path": "src/report/totals.py",
+   "line": 278,
+   "severity": "LOW",
+   "title": "Report total counts cancelled orders (totals.py)",
+   "source": "llm",
+   "pack_id": "pack-lantern-0039",
+   "decided_at": "2026-01-05T09:00:00+00:00",
+   "note": "Closed: importer-only finding, about code the merge didn't touch.",
+   "feedback": "",
+   "kind": "bulk"
+  },
+  {
+   "id": 149,
+   "repo": "forge",
+   "path": "src/store/queue.py",
+   "line": 348,
+   "severity": "LOW",
+   "title": "Report total counts cancelled orders (queue.py)",
+   "source": "bandit",
+   "pack_id": "pack-forge-0049",
+   "decided_at": "2026-01-06T09:00:00+00:00",
+   "note": "Already fixed on dev: the total skips cancelled orders since #41.",
+   "feedback": "",
+   "kind": "fixed"
+  },
+  {
+   "id": 159,
+   "repo": "lantern",
+   "path": "src/jobs/worker.py",
+   "line": 418,
+   "severity": "INFO",
+   "title": "Report total counts cancelled orders (worker.py)",
+   "source": "llm",
+   "pack_id": "pack-lantern-0059",
+   "decided_at": "2026-01-07T09:00:00+00:00",
+   "note": "",
+   "feedback": "",
+   "kind": "none"
+  }
+ ],
+ "by_kind": {
+  "false_positive": 2,
+  "other": 1,
+  "bulk": 1,
+  "fixed": 1,
+  "none": 1
+ }
+}

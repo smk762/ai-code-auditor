@@ -5,18 +5,32 @@ numbers can't differ between them.
 """
 from __future__ import annotations
 
+import re
+import sys
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 
-from auditor import ui, ui_packs, ui_runs, ui_wiki
-from auditor.agent_pack import AgentCodingPack, load_pack
+from auditor import pack_feedback, ui, ui_packs, ui_runs, ui_wiki
+from auditor.agent_pack import (
+    BULK_WONTFIX_MAX,
+    OVERRIDE_PREFIX,
+    AgentCodingPack,
+    WontfixCloses,
+    bulk_wontfix_others,
+    load_pack,
+    wontfix_closes,
+)
 from auditor.db import AuditRun, FindingRecord
 from auditor.run_views import SUCCESS_STATUSES, resolve_run
 
 SAME_FILE_LIMIT = 20
+_FALSE_POSITIVE = re.compile(r"false[ _-]positive|(the )?finding is wrong|not a (bug|defect)\b", re.IGNORECASE)
+_FIXED = re.compile(r"fixed\b|already (fixed|handled)\b", re.IGNORECASE)
+_SEE_FEEDBACK = re.compile(r"\b(see|in) (the )?(pack(['’]s)? )?feedback\b", re.IGNORECASE)
 
 
 def _run_ref(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -54,6 +68,62 @@ def findings_trends(run_id: str = "", *, output_dir: str | Path) -> dict[str, An
     if d is None:
         return None
     return {"run": _run_ref(d["run"]), "history": d["history"], "pack_matrix": d["pack_matrix"] or {}}
+
+
+def why_kind(note: str, decided_at: str, feedback: dict[str, Any] | None, closes: WontfixCloses) -> str:
+    """What sort of reason a wontfix has, from how its note opens; ``other`` when the note doesn't say in those words.
+    ``bulk``: one note closed so many packs at once that nobody checked this one (the bar of #645). A pack with
+    *feedback* of its own was checked, however many share a note like "see feedback"."""
+    if not feedback and bulk_wontfix_others(note, decided_at, closes) >= BULK_WONTFIX_MAX:
+        return "bulk"
+    said = note.strip().removeprefix(OVERRIDE_PREFIX)
+    category = feedback.get("category") if feedback else ""
+    if _FALSE_POSITIVE.match(said) or category == "false_positive":
+        return "false_positive"
+    if _FIXED.match(said) or category == "already_fixed":
+        return "fixed"
+    return "other" if said or feedback else "none"
+
+
+def _wontfix_after(d: dict[str, Any], output_dir: str | Path) -> list[dict[str, Any]]:
+    """The wontfix findings behind the last point of *d*'s history: a repo its run didn't scan counts there with its
+    latest audit, so its findings come from that run. *d* is ``findings_data``'s, filtered to wontfix."""
+    counted = d["history"][-1]["wontfix"] if d["history"] else {}
+    repos_of: dict[str, set[str]] = {}
+    for repo in counted:
+        audit = next(p["run_id"] for p in reversed(d["history"]) if repo in p["scanned_repos"])
+        repos_of.setdefault(audit, set()).add(repo)
+    found = []
+    for audit, repos in repos_of.items():
+        of = d if audit == d["run"]["run_id"] else ui_runs.findings_data(
+            audit, pack_status="wontfix", limit=sys.maxsize, output_dir=output_dir)
+        found += [f for f in (of or {}).get("findings", []) if f["repo"] in repos]
+    return sorted(found, key=ui_runs.finding_order)
+
+
+def findings_wontfix(run_id: str = "", *, output_dir: str | Path) -> dict[str, Any] | None:
+    """The findings the trend leaves out of a run's column as wontfix, the most severe first, each with the note that
+    closed its pack. A note that is empty or only points at the pack's feedback comes with the last verdict there."""
+    d = ui_runs.findings_data(run_id, pack_status="wontfix", limit=sys.maxsize, output_dir=output_dir)
+    if d is None:
+        return None
+    findings = _wontfix_after(d, output_dir)
+    closes = wontfix_closes(output_dir) if findings else {}
+    rows = []
+    for f in findings:
+        pack_id = f["pack"]["id"]
+        data = load_pack(output_dir, pack_id) or {}
+        note, at = str(data.get("status_note") or "").strip(), str(data.get("status_updated_at") or "")
+        said = pack_feedback.verdicts(pack_feedback.for_pack(output_dir, pack_id)) \
+            if not note or _SEE_FEEDBACK.search(note) else []
+        feedback = said[-1] if said else None
+        rows.append({
+            **{k: f[k] for k in ("id", "repo", "path", "line", "severity", "title", "source")},
+            "pack_id": pack_id, "decided_at": at or None, "note": note,
+            "feedback": str(feedback.get("message") or "") if feedback else "",
+            "kind": why_kind(note, at, feedback, closes),
+        })
+    return {"run": _run_ref(d["run"]), "findings": rows, "by_kind": dict(Counter(r["kind"] for r in rows))}
 
 
 def _in_file(session: Any, run_id: str, f: dict[str, Any]) -> list[dict[str, Any]]:

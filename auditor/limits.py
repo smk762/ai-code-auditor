@@ -78,6 +78,7 @@ LANE_DEFAULTS: dict[str, float] = {
     "pack_loop": 60.0, "audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
     "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0, "hunter_weekly": 15.0, "recurrence": 0.0,
     "pr_scanner": 60.0, "issues_audit": 25.0, "harm_council": 5.0,
+    "pr_audit": 20.0,
 }
 PROVIDER_DEFAULT = 10.0
 
@@ -115,6 +116,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "pack_loop.night_sessions_per_provider": (COUNT, 1),
     "validate.max_concurrent": (COUNT, 3),
     "validate.test_workers": (COUNT, 1),
+    "validate.split_repos": (WORDS, ()),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
     "validate.pip_cache_max_gb": (Kind(False, 0.0, lo_open=True), 6.0),
@@ -151,6 +153,9 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "readiness.pack_loop_eligible": (FLAG, False),
     "readiness.doc_refs_interval_days": (DAYS0, 7.0),
     "pre_merge_review.min_added_lines": (COUNT, 400),
+    # the pre-merge audit trial (auditor/pr_audit.py)
+    "pr_audit.min_added_lines": (COUNT, 100),
+    "pr_audit.share_pct": (Kind(False, 0.0, 100.0), 50.0),
     "dedupe.ast_min": (FRACTION, 0.72),
     "dedupe.embed_min": (FRACTION, 0.78),
     "dedupe.sig_min": (FRACTION, 0.60),
