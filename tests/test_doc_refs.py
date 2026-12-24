@@ -128,6 +128,18 @@ def test_a_route_is_read_up_to_its_first_parameter_and_in_the_repos_whose_api_it
     assert _dead(doc) == ["GET /audit/house-rules"]
 
 
+def test_colon_or_bracket_inside_segment_not_treated_as_param() -> None:
+    doc = "The run is at `GET /audit/runs/12345`."
+    # Valid route parameter syntax: doc reference resolves
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/{run_id}")\n'}) == []
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/:run_id")\n'}) == []
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/<run_id>")\n'}) == []
+    # Arbitrary colon or angle bracket inside segment: literal segment, not treated as route parameter
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/report:v2")\n'}) == ["GET /audit/runs/12345"]
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/a>b")\n'}) == ["GET /audit/runs/12345"]
+    assert _dead(doc, files={"auditor/api.py": '@app.get("/audit/runs/foo{bar}")\n'}) == ["GET /audit/runs/12345"]
+
+
 def test_a_path_missing_here_is_looked_for_in_the_repo_the_line_names() -> None:
     halo = DictTree({"scripts/check-cloud-init.sh": "", "docs/adr/README.md": ""})
     others = {"argus-halo": halo}

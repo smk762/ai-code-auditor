@@ -135,21 +135,21 @@ def test_every_run_says_which_waivers_it_took_from_the_gate_file(tmp_path: Path,
     assert "applied a waiver kept in" in said.err and "a::lost" in said.err and WHY in said.err
 
 
-def test_an_agent_session_gets_no_verdict_from_a_gate_file_that_holds_waivers(tmp_path: Path, monkeypatch) -> None:
-    """Nothing tells a reviewer's kept waiver from one a session wrote into the file, so a session is refused both."""
+def test_an_agent_session_gets_no_verdict_from_deciding_a_gate_again(tmp_path: Path, monkeypatch) -> None:
+    """Nothing tells what a session wrote into the gate file or the outcomes from the run's own, so it decides neither."""
     issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2"), _issue("b", "won", "CRITICAL", "v3")]
     pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
-    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "an-agent-session")
-    assert pg.main([str(tmp_path)]) == 1  # no waiver kept: a session may still decide it again
     path = tmp_path / pg.GATE_NAME
-    planted = json.dumps({**json.loads(path.read_text()), "waivers": {"a::lost": WHY}})
-    path.write_text(planted)
-    with pytest.raises(SystemExit, match="holds waivers: an agent session"):
-        pg.main([str(tmp_path)])
-    assert path.read_text() == planted  # refused before the verdict is written: the file still says fail
-    assert json.loads(planted)["status"] == "fail"
+    plain = path.read_text()
+    kept = json.dumps({**json.loads(plain), "waivers": {"a::lost": WHY}})
+    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "an-agent-session")
+    for text in (plain, kept):  # with no waiver kept, and with one
+        path.write_text(text)
+        with pytest.raises(SystemExit, match="prompt-gate: an agent session"):
+            pg.main([str(tmp_path)])
+        assert path.read_text() == text  # refused before a verdict is written: the file still says fail
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN")
-    assert pg.main([str(tmp_path)]) == 0  # a person's shell applies it, and is told (the test above)
+    assert pg.main([str(tmp_path)]) == 0  # a person's shell applies the kept waiver, and is told (the test above)
 
 
 def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path: Path) -> None:

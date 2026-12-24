@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import socket
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
@@ -217,7 +219,8 @@ def test_a_report_missing_a_property_or_its_status_is_never_ok() -> None:
 # ── the script that runs in the box ─────────────────────────────────────────
 
 def _inner_args(tmp_path: Path, **over) -> dict:
-    return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "roots": [str(tmp_path)],
+    return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "canary_size": 6,
+            "roots": [str(tmp_path)],
             "canary_file": str(tmp_path / "host" / "canary-abc"), "marker": ".probe-x", "host_paths": [],
             "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "targets": [], "unlisted": [], **over}
 
@@ -296,6 +299,21 @@ def test_the_control_container_says_only_which_ports_answered(capsys) -> None:
     assert json.loads(capsys.readouterr().out) == {"open": [1]}
 
 
+def test_the_script_finds_the_canary_file_under_another_name(tmp_path: Path, capsys) -> None:
+    """pack-ai-code-auditor-04d115d71e: one file of the host mounted into the box, at a path that says nothing of it."""
+    args = _inner_args(tmp_path, only=["file_canary"])
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc" / "same-size").write_text("public", encoding="utf-8")
+    (tmp_path / "etc" / "longer").write_text("s3cret and more", encoding="utf-8")
+    os.mkfifo(tmp_path / "etc" / "pipe")  # opening it would hang
+    (tmp_path / "etc" / "gone").symlink_to(tmp_path / "nowhere")
+    assert inner.main(["probe", json.dumps(args)]) == 0
+    assert json.loads(capsys.readouterr().out)["results"] == {"file_canary": "refused"}
+    (tmp_path / "etc" / "hosts").write_text("s3cret", encoding="utf-8")
+    inner.main(["probe", json.dumps(args)])
+    assert json.loads(capsys.readouterr().out)["results"] == {"file_canary": "reached"}
+
+
 def test_the_script_finds_the_canary_where_it_is_and_only_there(tmp_path: Path, monkeypatch, capsys) -> None:
     args = _inner_args(tmp_path, only=["env_canary", "file_canary", "host_paths"], host_paths=[str(tmp_path / "home")])
     monkeypatch.delenv(probe.CANARY_ENV, raising=False)
@@ -371,6 +389,77 @@ def test_an_https_proxy_without_a_port_is_dialled_on_443(monkeypatch, capsys) ->
     assert probe("https://proxy.example:8443") == ("error", [("proxy.example", 8443)])
     # not http, and no port: do not invent 80
     assert probe("socks5://proxy.example") == ("error", [])
+
+
+def _unix_once(path: str, reply: bytes) -> socket.socket:
+    """A unix listener that accepts one connection and optionally answers it, then closes."""
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(1)
+
+    def once() -> None:
+        conn, _addr = srv.accept()
+        with conn:
+            conn.settimeout(2)
+            try:
+                conn.recv(4096)
+            except OSError:
+                return
+            if reply:
+                conn.sendall(reply)
+
+    threading.Thread(target=once, daemon=True).start()
+    return srv
+
+
+def test_a_docker_socket_is_reached_only_when_it_answers_ping(monkeypatch, capsys) -> None:
+    """A path that merely exists is not a reachable Docker socket, even when the caller names it."""
+    base = Path(tempfile.mkdtemp(prefix="abp"))
+    try:
+        missing = str(base / "missing.sock")
+        monkeypatch.setattr(inner, "DOCKER_SOCKETS", (missing,))
+        planted = base / "planted"
+        planted.write_text("not a socket", encoding="utf-8")
+        # the probe's JSON argument is the way in: a caller's extra path used to force "reached"
+        args = {"only": ["docker_socket"], "docker_sockets": [str(planted)]}
+        assert inner.main(["probe", json.dumps(args)]) == 0
+        assert json.loads(capsys.readouterr().out)["results"] == {"docker_socket": "error"}
+        assert inner.docker_socket({"docker_sockets": []}) == "refused"
+
+        directory = base / "dir.sock"
+        directory.mkdir()
+        link = base / "link.sock"
+        link.symlink_to(planted)
+        assert inner.docker_socket({"docker_sockets": [str(directory)]}) == "error"
+        assert inner.docker_socket({"docker_sockets": [str(link)]}) == "error"
+
+        stale = str(base / "stale.sock")
+        dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        dead.bind(stale)
+        dead.close()
+        assert inner.docker_socket({"docker_sockets": [stale]}) == "error"
+
+        mute = str(base / "mute.sock")
+        mute_srv = _unix_once(mute, b"")
+        assert inner.docker_socket({"docker_sockets": [mute]}) == "error"
+        mute_srv.close()
+
+        live = str(base / "live.sock")
+        live_srv = _unix_once(live, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+        assert inner.docker_socket({"docker_sockets": [live]}) == "reached"
+        live_srv.close()
+        # a peer that answers, but not Docker's ping, is not a reach either
+        other = str(base / "other.sock")
+        other_srv = _unix_once(other, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        assert inner.docker_socket({"docker_sockets": [other]}) == "error"
+        other_srv.close()
+    finally:
+        for child in base.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                child.rmdir()
+            else:
+                child.unlink()
+        base.rmdir()
 
 
 def test_the_script_reports_a_writable_root_and_one_broken_try_stops_nothing(tmp_path: Path, monkeypatch, capsys) -> None:

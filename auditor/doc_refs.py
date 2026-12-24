@@ -526,7 +526,11 @@ _PATH_STOP = frozenset(" \t\r\n\"'`()[]#,;?")
 
 def _is_param(seg: str) -> bool:
     """A parameter segment: ``{name}``, ``<name>`` or ``:name`` — the markers :func:`_route_literal` stops at."""
-    return any(c in seg for c in "{<:>")
+    return (
+        seg.startswith(":")
+        or (seg.startswith("{") and seg.endswith("}"))
+        or (seg.startswith("<") and seg.endswith(">"))
+    )
 
 
 def _path_at(text: str, i: int) -> str:

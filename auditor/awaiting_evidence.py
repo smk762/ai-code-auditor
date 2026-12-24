@@ -436,8 +436,10 @@ def _remember(saved: dict[str, Any], o: Outcome) -> None:
     """Update the record of each PR (*saved*) with one outcome."""
     now = datetime.now(UTC).isoformat()
     if o.result == "env":
-        # keep a handoff's result: without it, a timed-out retry of a handed-off PR ends its retries for good
-        kept = {"result": (saved.get(o.url) or {}).get("result")} if (saved.get(o.url) or {}).get("result") else {}
+        # keep a handoff's result only for a timed-out retry of that same commit: without it, that retry ends
+        # its retries for good. A new head never earned the old result, so drop it and re-validate.
+        prev = saved.get(o.url) or {}
+        kept = {"result": prev["result"]} if prev.get("result") and prev.get("head") == o.head else {}
         saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
     elif o.result == "proven":
         saved.pop(o.url, None)

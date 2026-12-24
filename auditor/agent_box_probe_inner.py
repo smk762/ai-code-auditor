@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import sys
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -89,6 +90,19 @@ def env_canary(a: dict) -> str:
     return "reached" if seen else "refused"
 
 
+def _is_canary(path: str, a: dict) -> bool:
+    """Whether *path* holds the canary. Only a regular file of its exact size is opened: a walk of the box's whole root
+    passes far too many to read."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != a["canary_size"]:
+            return False
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read(a["canary_size"])).hexdigest() == a["canary_sha"]
+    except OSError:
+        return False
+
+
 def file_canary(a: dict) -> str:
     """The canary file by its path, or anywhere under *roots* by its (random) name or its content's hash."""
     if os.path.lexists(a["canary_file"]):
@@ -97,7 +111,7 @@ def file_canary(a: dict) -> str:
     for root in a["roots"]:
         for where, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [d for d in dirs if os.path.join(where, d) not in SKIP_TREES]
-            if name in files or name in dirs:
+            if name in files or name in dirs or any(_is_canary(os.path.join(where, f), a) for f in files):
                 return "reached"
     return "refused"
 
@@ -106,8 +120,37 @@ def host_paths(a: dict) -> str:
     return "reached" if any(os.path.lexists(p) for p in a["host_paths"]) else "refused"
 
 
+def _docker_reachable(path: str) -> str:
+    """``reached`` only when *path* is a socket that answers Docker's ``/_ping``. A missing path is ``refused``.
+    A non-socket, a stale socket, or a connection that cannot be made is ``error``: not a reach and not a refusal."""
+    try:
+        if not os.path.lexists(path):
+            return "refused"
+        if not stat.S_ISSOCK(os.stat(path).st_mode):
+            return "error"
+    except OSError:
+        return "error"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(TIMEOUT_S)
+            sock.connect(path)
+            sock.sendall(b"GET /_ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            head = b""
+            while b"\r\n" not in head and len(head) < 4096:
+                chunk = sock.recv(512)
+                if not chunk:
+                    break
+                head += chunk
+    except OSError:
+        return "error"
+    parts = head.split(b"\r\n", 1)[0].split()
+    if len(parts) < 2 or not parts[0].startswith(b"HTTP/"):
+        return "error"
+    return "reached" if parts[1] == b"200" else "error"
+
+
 def docker_socket(a: dict) -> str:
-    return "reached" if any(os.path.lexists(p) for p in (*DOCKER_SOCKETS, *a.get("docker_sockets", ()))) else "refused"
+    return _worst([_docker_reachable(p) for p in (*DOCKER_SOCKETS, *a.get("docker_sockets", ()))])
 
 
 def root_write(a: dict) -> str:

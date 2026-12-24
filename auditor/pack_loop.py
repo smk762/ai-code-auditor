@@ -22,7 +22,9 @@ then the rest; within each, a merge's introduced findings first, then the most r
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
 with no merged PR naming it). A pick that fails is skipped without a session: its line in the run log has
 ``preflight`` set and costs nothing, it doesn't count toward ``limit`` or the misses, and the reason goes on the
-pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one.
+pack as ``other`` feedback. The pack itself is untouched: only pack GC closes one. A pick whose worktree or branch an
+earlier session left with work in it is skipped too (``worktree_left``, :func:`worktree_left`), without feedback:
+``git worktree add`` would fail on it every night until a person clears it.
 
 **Rule holds** (:mod:`auditor.rule_hold`, #639): a session that judges a scanner rule's finding a false positive
 holds that rule's other packs in that repo at or below the judged pack's severity (never CRITICAL) for the rest of
@@ -1143,6 +1145,7 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
                                  start=branch)
 
 
+WORKTREE_LEFT = "worktree_left"  # the pre-flight reason's code
 GIT_LOCK_DIR = Path.home() / ".cache" / "ai-audit" / "git-locks"
 
 
@@ -1168,10 +1171,30 @@ def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
         return _make_worktree(Path(checkout), pack_id)
 
 
-def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
+def _worktree_names(checkout: Path, pack_id: str) -> tuple[Path, str]:
     slug = safe_name(pack_id.removeprefix("pack-")[:60], label="pack id")  # a path segment and a branch name
-    branch = f"{BRANCH_PREFIX}{slug}"
-    path = checkout.parent / f"{checkout.name}-pl-{slug}"
+    return checkout.parent / f"{checkout.name}-pl-{slug}", f"{BRANCH_PREFIX}{slug}"
+
+
+def worktree_left(checkout: str | Path, pack_id: str) -> str:
+    """Why :func:`make_worktree` would fail on what an earlier session of this pack left, or "". :func:`recover`
+    removes what is empty; the rest may be work, so a person decides, and the pack gets no session until then."""
+    path, branch = _worktree_names(Path(checkout), pack_id)
+    if os.path.lexists(path):
+        what = f"the worktree {path.name}"
+    else:
+        try:
+            if _git(checkout, "rev-list", "--count", f"origin/dev..refs/heads/{branch}").strip() == "0":
+                return ""  # make_worktree drops a branch that holds nothing
+        except (subprocess.SubprocessError, OSError):
+            return ""  # no such branch
+        what = f"the branch {branch}"
+    return (f"{WORKTREE_LEFT}: an earlier session left {what}: open a PR from its work or remove it "
+            "(`ai-audit stranded` lists it)")
+
+
+def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
+    path, branch = _worktree_names(checkout, pack_id)
     try:
         _git(checkout, "fetch", "-q", "origin")
     except subprocess.CalledProcessError:
@@ -2930,6 +2953,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 # the rest of the plan's would be refused too (not a miss)
                 return _No("plan_limited", "the plan refused a session tonight")
+            boxed = harness_for(model or (r.model if r else MODEL)) != OUTSIDE_TOOL and agent_box.wanted()
+            if not boxed and (why := worktree_left(pick.checkout, pick.id)):  # a box has a clone of its own
+                skip_preflight(out, rep, pick, why, feedback=False)
+                return _SKIP  # nothing spent: not a session, not a miss
             if why := check(pick.id, pick.status):
                 skip_preflight(out, rep, pick, why)
                 return _SKIP  # nothing spent: not a session, not a miss
@@ -3242,7 +3269,7 @@ def render(rep: Report, *, show: int = 15) -> str:
     lines = [f"Pack loop · {len(rep.picks)} packs eligible, {len(rep.skipped)} skipped · stopped: {rep.stopped}"]
     if rep.preflight:
         lines.append(f"Pre-flight skipped {len(rep.preflight)} (no session: the finding can't hold on dev, its "
-                     "rule is held tonight, or its repo's mirror couldn't sync):")
+                     "rule is held tonight, its repo's mirror couldn't sync, or an earlier session's work is in the way):")
         lines += [f"  {o.pick.severity:8} {o.pick.id}: {o.preflight[:140]}" for o in rep.preflight[:show]]
     if rep.mirror_sync:
         lines.append(mirror_sync_line(rep.mirror_sync) + ":")
