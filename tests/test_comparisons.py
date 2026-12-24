@@ -412,10 +412,15 @@ def test_a_pack_an_outside_model_already_failed_is_shown_apart_from_the_arms_rat
     # the cost report's randomised pairs read the same sessions
     w = cost_efficiency.Work(kind="session", id="x", at=NOW, agent=HAIKU_AGENT, model=pack_loop.HAIKU, tier="LOW", repo="r",
                              pack_id=mine[0], bucket="resolved", cause=None, billing="api", comparison=TRIAL)
-    trial = comparisons.by_name(TRIAL)
-    assert cost_efficiency._dealt(trial, w)
+
+    def in_the_pair() -> int:
+        (cell,) = [c for c in cost_efficiency.cheaper_model_cells([w]) if c["tier"] == "LOW"
+                   and c["cheaper"] == pack_loop.HAIKU and TRIAL in c["design"]]
+        return cell["cheaper_side"]["n"]
+
+    assert in_the_pair() == 1
     w.outside_failed = True
-    assert not cost_efficiency._dealt(trial, w)
+    assert in_the_pair() == 0
 
 
 def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_comparisons):
