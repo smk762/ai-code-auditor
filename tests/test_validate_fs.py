@@ -23,6 +23,12 @@ class _Repo:
 
 
 @pytest.fixture
+def host_python(monkeypatch):
+    """This interpreter's own env: the shared one (tests/toy_env.py) is links out to it, which Landlock refuses."""
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+
+
+@pytest.fixture
 def confines(monkeypatch):
     monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
     if reason := netns._run_probe(flag="--probe-fs"):

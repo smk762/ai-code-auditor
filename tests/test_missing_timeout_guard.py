@@ -24,6 +24,7 @@ without any waiver.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import shutil
 import subprocess
@@ -184,6 +185,7 @@ def test_ruff_agrees_on_the_fixtures() -> None:
     assert len(want) == 2 and got == sorted(["unguarded.py", str(i)] for i in want), r.stdout
 
 
+@functools.cache  # one scan for the tests that read it
 def _repo_hits() -> dict[str, list[str]]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"
