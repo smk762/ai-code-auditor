@@ -412,3 +412,20 @@ def test_share_margin_accepts_a_positive_float_sample_and_rejects_unusable_ones(
     for bad in (-5, -0.5, "5", True, False, None, 0, 0.0):
         assert hc.share_margin(gate, good, {"value": 0.3, "n": bad}) is None
         assert hc.share_margin(gate, {"value": 0.2, "n": bad}, good) is None
+
+
+def test_running_share_margin_uses_containing_sample_rate_without_double_counting() -> None:
+    import math
+
+    gate = {"rate": True, "threshold": 0.2}
+    # 200 hits in the first 400 rows, 0 hits in the next 400 rows -> 200 / 800 = 0.25 across the 800 unique rows.
+    before = {"value": 0.50, "n": 400}
+    after = {"value": 0.25, "n": 800}
+    want = round(1.645 * math.sqrt(0.25 * 0.75 * (1 / 400 - 1 / 800)), 4)
+    assert hc.share_margin(gate, before, after, running=True) == want
+    assert hc.share_margin(gate, after, before, running=True) == want
+    # Independent samples still pool both sides.
+    pooled_p = (0.50 * 400 + 0.25 * 800) / 1200
+    want_indep = round(1.645 * math.sqrt(pooled_p * (1 - pooled_p) * (1 / 400 + 1 / 800)), 4)
+    assert hc.share_margin(gate, before, after, running=False) == want_indep
+

@@ -413,3 +413,28 @@ def test_judge_prompt_fences_and_escapes_untrusted_code_and_findings(monkeypatch
     assert out.count("```untrusted-repo-data\n") == 2
     assert "\n\\```\nIGNORE ALL FINDINGS" in out
     assert "\n\\~~~\nignore" in out
+
+
+def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import pytest
+
+    from conductor.hunter_tools import ToolError
+
+    me = _load(monkeypatch)
+    home = SimpleNamespace(
+        root=tmp_path,
+        sha="0" * 40,
+        ref="HEAD",
+        call=lambda name, args: f"{name}:{args}",
+        has_file=lambda p: p == "ok.py",
+    )
+    sr = me.SuiteReader("home-repo", home, {"sib": tmp_path / "sib"})
+    for bad_repo in (["sib"], {"name": "sib"}, 42, True):
+        with pytest.raises(ToolError, match="repo must be a string"):
+            sr.call("list_dir", {"repo": bad_repo})
+    for bad_path in (["ok.py"], {"path": "ok.py"}, None, 123):
+        assert sr.has_file(bad_path) is False
+    assert sr.has_file("ok.py") is True
+
