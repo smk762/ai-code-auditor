@@ -2146,8 +2146,10 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
 
 
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
-    """:func:`needs_human` for ``dev_blocked.release``: its label must go on before the parking label comes off."""
-    needs_human(url, cwd, why, must_label=True)
+    """:func:`needs_human` for ``dev_blocked.release`` and ``pr_scanner`` (a PR parked for another PR): its label must
+    go on before the parking label comes off. No try was used up: the cause was found outside the PR, and its wait
+    ended."""
+    needs_human(url, cwd, why, reason=pr_labels.AGENT_CANT_FIX, must_label=True)
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
@@ -2323,7 +2325,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
                           and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or "")))):
-                        outside = f"{', '.join(on_dev)} fails on dev too"[:500]
+                        said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
+                        outside = (f"{', '.join(on_dev)[:250]} fails on dev too"  # no turns: the loop wrote the line
+                                   + (f". The session's own words: {said}" if said else ""))[:800]
                     if outside or r.result_line.startswith("RESULT: blocked_by_dev"):
                         if parked_it := dev_blocked.park(url, Path(str(p.get("checkout"))), outside, label=_gh_labels):
                             # nothing in the PR was tried, so the attempt is given back, once a head: a PR let go and
