@@ -457,9 +457,9 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
         f"If you labelled it {pr_labels.WAITING_FOR_PR} or {pr_labels.BLOCKED_BY_DEV}, only release: a needs-human label would keep it from coming back. "
         "If you couldn't move it for any other reason, add both "
-        f"{NEEDS_HUMAN} and {pr_labels.FIX_ATTEMPTS_EXHAUSTED} through REST "
+        f"{NEEDS_HUMAN} and {pr_labels.AGENT_CANT_FIX} through REST "
         f"(`gh api repos/<owner>/<repo>/issues/{number}/labels -f 'labels[]={NEEDS_HUMAN}' "
-        f"-f 'labels[]={pr_labels.FIX_ATTEMPTS_EXHAUSTED}'`, so sensitive PRs stop getting sessions too; house rules §3) "
+        f"-f 'labels[]={pr_labels.AGENT_CANT_FIX}'`, so sensitive PRs stop getting sessions too; house rules §3) "
         "with a comment saying why and what would unblock it, then release.",
     ]
 

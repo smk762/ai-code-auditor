@@ -646,8 +646,9 @@ def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypa
 def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _follow(out, {"u/1": {"fixes": 3}, "u/2": {}})
-    labelled = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, **_k: labelled.append((url, why)))
+    labelled, reasons = [], []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, reason="", **_k: (
+        labelled.append((url, why)), reasons.append(reason)))
 
     def fixer(r, p, v, **_kw):
         r.result_line = "RESULT: cant_fix the runner lacks a GPU"
@@ -656,6 +657,7 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
     red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda: 10, view=lambda _u: red, fixer=fixer)
     assert [u for u, _ in labelled] == ["u/1", "u/2"] and "after 3 fix attempts" in labelled[0][1]
+    assert reasons == ["", "agent-cant-fix"]  # only the first ran out of tries ("" is fix-attempts-exhausted)
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert saved["u/1"]["needs_human"] and saved["u/2"]["needs_human"]
     # a PR handed to a person isn't looked at again
