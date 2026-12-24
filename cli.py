@@ -2312,13 +2312,20 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     if args.json:
         print(json.dumps(items, indent=2))
         return
+    def _clean(val: object, *, multiline: bool = False) -> str:
+        allowed = ("\n", "\t") if multiline else ()
+        return "".join(ch if (ch in allowed or (ch.isprintable() and ord(ch) >= 32)) else " " for ch in str(val or ""))
+
     print(f"{sum(1 for c in items if not c['label'])} waiting for a label. {untrusted.NOTE}")
     for c in items:
-        print(f"\n{c['id']}\n  {c.get('agent')} {c.get('tier')} {c.get('attribution')}"
-              f"{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {c['label'] or 'none'}")
-        print(untrusted.block(str(c.get("subject") or "")))
+        cid = _clean(c["id"])
+        lbl = _clean(c["label"] or "none")
+        meta = f"{_clean(c.get('agent'))} {_clean(c.get('tier'))} {_clean(c.get('attribution'))}".strip()
+        subj = _clean(c.get("subject") or "", multiline=True)
+        print(f"\n{cid}{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {lbl}")
+        print(untrusted.block(f"{meta}\n{subj}" if meta else subj))
         if c.get("diff"):
-            print(untrusted.block(c["diff"]))
+            print(untrusted.block(_clean(c["diff"], multiline=True)))
 
 
 AGENT_SESSION_BY = "cli:agent-session"

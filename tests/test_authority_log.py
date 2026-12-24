@@ -69,12 +69,22 @@ def test_only_a_repair_lifts_it(tmp_path: Path) -> None:
     assert suspension.active(tmp_path) == []
 
 
-@pytest.mark.parametrize("scope", ["", ', "repo": null', ', "finding_class": ""', ', "agent": null, "by": null',
-                                   ', "repo": ["demo"]', ', "repo": " "'])
+@pytest.mark.parametrize("scope", ["", ', "repo": null', ', "finding_class": ""', ', "agent": null, "by": null'])
 def test_a_suspension_with_an_empty_scope_covers_everything(tmp_path: Path, scope: str) -> None:
     (tmp_path / suspension.LOG_NAME).write_text('{"action": "suspend", "id": "by-hand"' + scope + "}\n", encoding="utf-8")
     sus = suspension.covering("any-repo", "any-class", "cursor", output_dir=tmp_path)
     assert sus is not None and sus["id"] == "by-hand" and sus["by"] == ""
+
+
+@pytest.mark.parametrize("scope", [', "repo": ["demo"]', ', "repo": " "'])
+def test_a_suspension_with_a_blank_or_non_string_scope_fails_closed_over_everything(
+    tmp_path: Path, scope: str
+) -> None:
+    """Hand-edited suspension rows with whitespace-only or non-string scope values fall back to ``*``
+    in ``suspension.active`` so a malformed narrower scope fails closed over all repos."""
+    (tmp_path / suspension.LOG_NAME).write_text('{"action": "suspend", "id": "by-hand"' + scope + "}\n", encoding="utf-8")
+    sus = suspension.covering("any-repo", "any-class", "cursor", output_dir=tmp_path)
+    assert sus is not None and sus["id"] == "by-hand" and sus["repo"] == suspension.ANY and sus["by"] == ""
 
 
 @pytest.mark.parametrize("damage", DAMAGE)
