@@ -139,3 +139,22 @@ def test_unvalidated_merge_sha_is_skipped_and_hex_is_lowercased(case, monkeypatc
     got = harm_context.context(cand, out, mirrors=mirrors)
     assert got["pr_files"] == 2 and "+cors = 'localhost'" in got["pr_diff"]
 
+
+def test_split_files_handles_b_in_path_and_renames() -> None:
+    # A path containing " b/" where both sides have the same path
+    raw_diff = "diff --git a/path/x b/y b/z b/path/x b/y b/z\n--- a/path/x b/y b/z\n+++ b/path/x b/y b/z\n@@ -1 +1 @@\n+1"
+    files = harm_context.split_files(raw_diff)
+    assert len(files) == 1
+    assert files[0][0] == "path/x b/y b/z"
+
+    # A rename with rename from / rename to lines when -M is enabled
+    rename_diff = (
+        "diff --git a/old b/one b/new b/two\n"
+        "similarity index 100%\n"
+        "rename from old b/one\n"
+        "rename to new b/two"
+    )
+    files = harm_context.split_files(rename_diff)
+    assert len(files) == 1
+    assert files[0][0] == "new b/two"
+

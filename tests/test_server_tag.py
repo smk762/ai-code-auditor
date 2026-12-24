@@ -580,12 +580,14 @@ def test_the_newest_contained_rc_is_named_and_another_versions_rc_never_counts(w
     _grant(world)
     hub = world["hub"]
     hub.prs[50]["head_sha"] = DEV_TIP
-    hub.refs["v0.3.0-rc.9"] = {"commit": OLD_RC, "at": "2026-11-06T03:00:00Z"}
+    # newer than both v0.4.0 candidates and contained in the head: a picker that ignored the version
+    # and took the newest contained rc by timestamp would name this, and must not
+    hub.refs["v0.3.0-rc.9"] = {"commit": OLD_RC, "at": "2026-12-10T03:00:00Z"}
     hub.history.add((DEV_TIP, OLD_RC))
     _refused(world, "release", "head_not_rc")
     hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
     hub.refs["v0.4.0-rc.2"] = {"commit": YOUNG, "at": "2026-12-09T03:00:00Z"}
-    hub.history |= {(DEV_TIP, AGED), (DEV_TIP, YOUNG)}
+    hub.history |= {(DEV_TIP, OLD_RC), (DEV_TIP, AGED), (DEV_TIP, YOUNG)}
     o = _tag(world, "release")
     assert o.tagged and o.facts["rc"] == "v0.4.0-rc.2", o.as_dict()
 

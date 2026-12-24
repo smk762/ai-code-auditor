@@ -159,7 +159,8 @@ def _merge(members: list[dict[str, Any]]) -> dict[str, Any]:
     repos = sorted({repo for repo, _ in files})
     out["title"] = f"Extract {len(members)} symbols shared by {shown} ({len(repos)} repos)"
     out["repos_involved"] = repos
-    out["units_total"] = sum(int(c.get("units_total") or len(units_of(c))) for c in members)
+    unlisted = max(max(0, int(c.get("units_total") or 0) - len(c.get("source_units") or [])) for c in members)
+    out["units_total"] = len(files) + unlisted
     out["grouped"] = [{"title": str(c.get("title") or ""), "extraction_score": c.get("extraction_score"),
                        "units": [unit_key(u) for u in units_of(c)]} for c in members]
     firsts = [units_of(c)[0]["symbol"] for c in members]
