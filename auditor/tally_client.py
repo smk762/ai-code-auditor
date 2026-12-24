@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from argus_cortex.limits import read_response
 from argus_cortex.net import open_peer
@@ -75,6 +75,8 @@ def _decode_reply(raw: bytes) -> dict[str, Any]:
 
 
 def _get_json(url: str, *, timeout: float = TIMEOUT_S) -> dict[str, Any]:
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("argus-tally URL must use http or https")
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     with open_peer(req, timeout=timeout) as resp:
         raw = read_response(resp, MAX_BYTES, deadline=timeout, what="argus-tally response")
@@ -82,13 +84,16 @@ def _get_json(url: str, *, timeout: float = TIMEOUT_S) -> dict[str, Any]:
 
 
 def _post_json(base: str, path: str, payload: dict[str, Any], *, timeout: float = TIMEOUT_S) -> dict[str, Any]:
+    target = f"{base}{path}"
+    if urlsplit(target).scheme not in ("http", "https"):
+        raise ValueError("argus-tally URL must use http or https")
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
         **peer_auth_headers("tally", base, "AI_AUDIT_TALLY_API_TOKEN"),
     }
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"{base}{path}", data=body, headers=headers, method="POST")
+    req = urllib.request.Request(target, data=body, headers=headers, method="POST")
     with open_peer(req, timeout=timeout) as resp:
         raw = read_response(resp, MAX_BYTES, deadline=timeout, what="argus-tally response")
     return _decode_reply(raw)

@@ -84,16 +84,16 @@ def _build_parser() -> argparse.ArgumentParser:
     credit_sub.add_parser("show", help="Budget left, credit left (or unknown) and run-out per provider")
 
     pusage = sub.add_parser("provider-usage", help="What Google says was billed and used, and Antigravity's quotas "
-                                                   "via argus-tally (auditor/tally_client.py): read them now, or show them")
+                                                   "(auditor/tally_client.py): read them now, or show them")
     pusage_sub = pusage.add_subparsers(dest="provider_usage_command", required=True)
-    psync = pusage_sub.add_parser("sync", help="Ask argus-tally to read each configured source that is due; exits 1 when one fails")
+    psync = pusage_sub.add_parser("sync", help="Ask the usage collector to read each configured source that is due; exits 1 when one fails")
     psync.add_argument("--source", action="append", choices=["billing", "monitoring", "antigravity"],
                        help="Only this source (repeatable)")
     psync.add_argument("--force", action="store_true", help="Read it even if it isn't due yet")
     pshow = pusage_sub.add_parser("show", help="The bill, balance left, live usage and quotas last read")
     pshow.add_argument("--json", action="store_true", help="Machine-readable output")
     pread = pusage_sub.add_parser("reading", help="Record what a provider's own page says of a plan window, taken "
-                                                  "now: its used share and reset time via argus-tally (auditor/tally_client.py)")
+                                                  "now: its used share and reset time (auditor/tally_client.py)")
     pread.add_argument("provider", choices=["anthropic", "xai", "gemini", "openai"])
     pread.add_argument("window", choices=["5h", "weekly", "monthly"])
     pread.add_argument("--used-pct", type=float, required=True, help="The share of the window used, 0 to 100")
