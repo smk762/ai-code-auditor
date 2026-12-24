@@ -230,7 +230,9 @@ def _name(value: Any, shape: re.Pattern[str] = _NAME) -> str:
 def _counts(usage: dict[str, Any]) -> list[int]:
     if missing := TOKENS - usage.keys():  # renamed: zeros would be stored, and pass for a full collection
         raise ValueError(f"no {', '.join(sorted(missing))}")
-    split = usage.get("cache_creation") or {}
+    split = usage.get("cache_creation")
+    if not isinstance(split, dict):
+        split = {}
     written = int(usage.get("cache_creation_input_tokens") or 0)
     out = [int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), written,
            min(int(split.get("ephemeral_1h_input_tokens") or 0), written), int(usage.get("cache_read_input_tokens") or 0)]
