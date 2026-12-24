@@ -172,8 +172,9 @@ def test_a_property_the_box_could_not_try_is_not_a_pass(tmp_path: Path, outcome:
     FakeDocker(None, run_exit=125), FakeDocker(GOOD, run_raises=FileNotFoundError("docker")),
     FakeDocker(GOOD, run_raises=subprocess.TimeoutExpired("docker", 300)),
     FakeDocker(GOOD, stdout="not json\n"), FakeDocker(GOOD, stdout='{"results": "all fine"}\n'),
+    FakeDocker(GOOD, stdout="[" * 100_000 + "\n"),  # nested too deep for json: RecursionError, no result
 ], ids=["no-network", "no-image", "no-proxy", "proxy-restarting", "proxy-stopped", "docker-125", "no-docker",
-        "timeout", "garbage", "wrong-shape"])
+        "timeout", "garbage", "wrong-shape", "too-deep"])
 def test_a_box_that_cannot_be_started_is_could_not_probe_never_a_pass(tmp_path: Path, docker: FakeDocker) -> None:
     docker.calls.clear()
     report = probe.run_probe(_cfg(tmp_path), run=docker)
