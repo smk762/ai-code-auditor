@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false  # every shard reports its own failures
       matrix:
-        shard: [0, 1, 2]  # the count is SHARDS below
+        shard: [0, 1, 2]  # SHARDS below is the count
     env:
       DATABASE_URL: sqlite:///./audit.db
       REDIS_LOCK_REQUIRED: "false"
@@ -40,9 +40,9 @@ jobs:
           python -m pip install --upgrade pip
           scripts/install_locked.sh --editable dev
 
-      - name: Run tests
-        # Every test file lands in exactly one shard: its line number in the sorted list, modulo SHARDS. A new file
-        # is picked up by itself. The list is what pytest collects by default (test_*.py and *_test.py, anywhere).
+      # Every test file lands in exactly one shard: its line number in the sorted list, modulo SHARDS. A new file is
+      # picked up by itself. The list is what pytest collects by default (test_*.py and *_test.py, anywhere).
+      - name: Pick this shard's test files
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: 3
@@ -51,5 +51,7 @@ jobs:
           git ls-files | grep -E '(^|/)(test_[^/]*|[^/]*_test)\.py$' | LC_ALL=C sort \
             | awk -v n="$SHARDS" -v k="$SHARD" 'NR % n == k' > "$RUNNER_TEMP/shard"
           echo "shard $SHARD of $SHARDS: $(wc -l < "$RUNNER_TEMP/shard") files"
-          mapfile -t files < "$RUNNER_TEMP/shard"
-          pytest -q -n auto "${files[@]}"
+          [ -s "$RUNNER_TEMP/shard" ]  # with no files named, pytest would run the whole suite
+
+      - name: Run tests
+        run: pytest -q -n auto $(cat "$RUNNER_TEMP/shard")
