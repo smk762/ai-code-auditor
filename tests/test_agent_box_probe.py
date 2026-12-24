@@ -367,6 +367,30 @@ def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_pat
     assert inner.direct({**args, "direct_ips": []}) == "reached"
 
 
+def test_an_https_proxy_without_a_port_is_dialled_on_443(monkeypatch, capsys) -> None:
+    """HTTPS_PROXY with no port must not fall back to 80: https defaults to 443, and 80 is only for http."""
+    seen: list[tuple] = []
+
+    def capture(addr, timeout=None):
+        seen.append(tuple(addr))
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(inner.socket, "create_connection", capture)
+
+    def probe(proxy: str) -> tuple[str, list[tuple]]:
+        seen.clear()
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        assert inner.main(["probe", json.dumps({"only": ["allowed"], "allowed": ["ok.test"]})]) == 0
+        outcome = json.loads(capsys.readouterr().out)["results"]["allowed"]
+        return outcome, list(seen)
+
+    assert probe("https://proxy.example") == ("error", [("proxy.example", 443)])
+    assert probe("http://proxy.example") == ("error", [("proxy.example", 80)])
+    assert probe("https://proxy.example:8443") == ("error", [("proxy.example", 8443)])
+    # not http, and no port: do not invent 80
+    assert probe("socks5://proxy.example") == ("error", [])
+
+
 def _unix_once(path: str, reply: bytes) -> socket.socket:
     """A unix listener that accepts one connection and optionally answers it, then closes."""
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
