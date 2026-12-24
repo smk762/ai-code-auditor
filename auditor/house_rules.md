@@ -40,6 +40,11 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
   -d '{"repo":"<repo>","pr":<pr>}'
 ```
 
+When the answer's `pr_audit` has a `next`, the server is auditing the lines your PR adds (a trial on half the PRs of
+100 lines or more). Fetch that URL in about five minutes (MCP `pr_audit`) and answer each finding: fix it on the PR's
+branch, or dismiss it with the reason. It is advice and holds nothing up. Never copy a finding into the PR, a commit
+or an issue.
+
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it touches
 a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no `Pack:`
 trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). A `touches-*` hold alone reserves the

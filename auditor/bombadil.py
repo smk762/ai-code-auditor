@@ -1,11 +1,18 @@
 """Nightly Bombadil violations as findings and agent packs (#50).
 
 A repo whose mirror has a *scheduled* workflow that runs Bombadil is ingested from GitHub: the latest
-completed run of that workflow. A failure's ``bombadil-output`` artifact is downloaded and
+completed run of that workflow. The workflow runs it through argus-ci's ``bombadil.yml``, the action, a
+command, or a shell script of the repo's own (``./run.sh``), which is read from the mirror as text and
+never run. A failure's ``bombadil-output`` artifact is downloaded and
 ``trace.jsonl`` parsed into one finding per violated property (``source: bombadil``,
 ``type: ui_property``). The title is the property name. Uncaught exceptions and HTTP 5xx are HIGH;
 other properties, and the leak-check job, are MEDIUM. The file is the spec, or the route when the
 workflow names no spec.
+
+Bombadil 0.8 writes a binary trace, so such a run's artifact needs ``bombadil trace --json``'s output beside
+it as ``trace.jsonl``. A repo that also fails a walk for not reaching the states its properties are about
+writes what that check printed to ``reach.txt``, beside ``trace.jsonl``, only when the check is what failed.
+With no violation in the trace that is one MEDIUM finding, ``reachCheck``, which says no property failed.
 
 Each finding is an open pack. The id changes with the GitHub run, so a property that fails again on
 a later night is the same pack through ``finding_match`` (same repo, same file, same title) rather
@@ -31,8 +38,10 @@ import http.client
 import io
 import json
 import logging
+import os
 import re
 import shlex
+import stat
 import tempfile
 import urllib.error
 import urllib.request
@@ -42,9 +51,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote, urlsplit
+
+from argus_cortex.fs import PathRefused, safe_join
 
 from auditor import http_open, yamlio
 from auditor.contracts import Finding
@@ -62,6 +74,16 @@ DEFAULT_ARTIFACT = "bombadil-output"
 # A 45-minute run's screenshots ride in the same zip. Past this it is refused rather than read whole.
 MAX_ZIP_BYTES = 512 * 1024 * 1024
 MAX_TRACE_BYTES = 32 * 1024 * 1024
+MAX_REACH_BYTES = 4 * 1024
+# A repo's own script or spec, read to recognise the workflow. A longer one is not read.
+MAX_SCRIPT_BYTES = 64 * 1024
+# Script calls looked at in one workflow.
+MAX_SCRIPTS = 50
+# The first bytes of a Bombadil 0.8 trace.
+_BINARY_TRACE = b"BMBDTRC"
+# Script and artifact paths go into the brief's commands. No shell metacharacters.
+_PLAIN_PATH = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_./-]*\Z")
+_BROWSER_TEST = re.compile(r"""\bbombadil["']?\s+browser\s+test\b""")
 # Property names reach a shell in the workflow that opens the issue. Same filter here.
 _PROPERTY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # An npm script name a build step may run: `build:static`, `export-site`. No shell metacharacters.
@@ -94,6 +116,10 @@ class Workflow:
     leak_script: str = ""
     # The leak check step as the jobs API names it: its ``name``, else GitHub's "Run <first line>".
     leak_step: str = ""
+    # The repo's own script that runs Bombadil, from ``workdir``; empty for the action or a direct command.
+    script: str = ""
+    # ``--instrument-javascript``, when that script sets it: the replay needs the same one.
+    instrument: str = ""
 
     @property
     def spec_for_replay(self) -> str:
@@ -120,6 +146,12 @@ class RunOutcome:
     artifact_url: str = ""
     trace: str = ""
     leak_failed: bool = False
+    # The artifact holds a trace.jsonl. ``trace`` is empty when no state in it has a violation.
+    has_trace: bool = False
+    # The artifact's member that is Bombadil 0.8's binary trace, which --reproduce takes.
+    binary_trace: str = ""
+    # What the failed reach check printed (``reach.txt``).
+    reach: str = ""
 
 
 Opener = Callable[[str], bytes]
@@ -147,12 +179,14 @@ def severity_for(name: str, detail: str = "") -> str:
 def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
     """``bombadil browser test --reproduce <trace> <origin> <spec>``, plus the options the run used.
 
-    ``--headless --no-sandbox`` are how the action drives Chromium in CI; ``--time-limit`` is the
-    workflow's, when it names one.
+    ``--headless --no-sandbox`` are how the action drives Chromium in CI. The run's ``--time-limit`` is
+    left out: Bombadil refuses it with ``--reproduce``. A script whose spec isn't known is run again instead.
     """
+    if wf.script and not wf.spec:
+        return f"./{wf.script}"
     options = ["--headless", "--no-sandbox"]
-    if wf.time_limit:
-        options += ["--time-limit", wf.time_limit]
+    if wf.instrument:
+        options += ["--instrument-javascript", wf.instrument]
     return shlex.join([
         "bombadil", "browser", "test", *options, "--reproduce", trace or DEFAULT_ARTIFACT,
         wf.origin or DEFAULT_ORIGIN, wf.spec_for_replay,
@@ -288,10 +322,109 @@ def _build_steps(steps: list[Any]) -> list[str]:
     return out
 
 
-def parse_workflow(text: str, filename: str) -> Workflow | None:
+def _mirror_text(mirror: Path, rel: str) -> str:
+    """The text of *rel* under *mirror*. Empty for a path that leaves it, a link anywhere on the path, anything but
+    a regular file, or one over ``MAX_SCRIPT_BYTES``."""
+    rel = _safe_rel(rel)
+    if not rel:
+        return ""
+    try:
+        root = mirror.resolve()
+        path = safe_join(root, rel, label="script")
+        # safe_join follows a link inside the mirror; a path that moved went through one.
+        if path.relative_to(root) != Path(rel):
+            return ""
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return ""
+            raw = fh.read(MAX_SCRIPT_BYTES + 1)
+    except (PathRefused, OSError, RuntimeError, ValueError):
+        return ""
+    return "" if len(raw) > MAX_SCRIPT_BYTES else raw.decode("utf-8", errors="replace")
+
+
+def _called_scripts(run: str) -> Iterator[str]:
+    """The script each line of a ``run`` step starts: ``./run.sh``, ``bash ci/walk.sh``, ``LIMIT=1m ./run.sh``."""
+    for line in run.splitlines():
+        try:
+            argv = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        while argv and re.match(r"[A-Za-z_]\w*=", argv[0]):
+            argv.pop(0)
+        shell = bool(argv) and argv[0] in {"bash", "sh"}
+        if shell:
+            argv = [a for a in argv[1:] if not a.startswith("-")]
+        # Without a slash the shell looks a command up on PATH, not in the working directory.
+        if argv and (shell or "/" in argv[0]) and _PLAIN_PATH.match(argv[0]):
+            yield argv[0].removeprefix("./")
+
+
+def _bombadil_args(script: str) -> list[str] | None:
+    """The arguments of *script*'s first ``bombadil browser test``, or None when it has none. Comments don't count."""
+    lines = [ln for ln in script.splitlines() if not ln.lstrip().startswith("#")]
+    for line in "\n".join(lines).replace("\\\n", " ").splitlines():
+        found = _BROWSER_TEST.search(line)
+        if found is None:
+            continue
+        try:
+            return shlex.split(_SHELL_CUT.split(line[found.end():], maxsplit=1)[0])
+        except ValueError:
+            return []
+    return None
+
+
+def _script_calls(data: dict[Any, Any], jobs: dict[Any, Any]) -> Iterator[tuple[dict[str, Any], str, str]]:
+    """``(job, working directory, script)`` for each script a step starts. The step's directory wins, then the
+    job's, then the workflow's; one that can't be read as a path in the repo is skipped."""
+    def own(node: dict[Any, Any]) -> Any:
+        return _as_dict(_as_dict(node.get("defaults")).get("run")).get("working-directory")
+
+    for job in jobs.values():
+        if not isinstance(job, dict):
+            continue
+        for step in _as_list(job.get("steps")):
+            if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                continue
+            raw = step.get("working-directory") or own(job) or own(data) or "."
+            workdir = _safe_rel(_literal(raw)).rstrip("/")
+            if not workdir and str(raw).strip() != "./":
+                continue
+            for script in _called_scripts(step["run"]):
+                yield job, "" if workdir == "." else workdir, script
+
+
+def _script_workflow(data: dict[Any, Any], jobs: dict[Any, Any], filename: str,
+                     mirror: Path) -> tuple[dict[str, Any], Workflow] | None:
+    """The job that runs Bombadil through a script of the repo's own, and what the script says of the run."""
+    for job, workdir, script in islice(_script_calls(data, jobs), MAX_SCRIPTS):
+        path = _join_workdir(workdir, script, relative=True)
+        args = _bombadil_args(_mirror_text(mirror, path)) if path else None
+        if args is None:
+            continue
+        wf = Workflow(filename=filename, workdir=workdir, script=script)
+        script_dir = path.rpartition("/")[0]
+        for i, arg in enumerate(args):
+            if arg == "--instrument-javascript" and re.fullmatch(r"[a-z,]+", "".join(args[i + 1:i + 2])):
+                wf.instrument = args[i + 1]
+            elif arg.startswith(("http://", "https://")) and "$" not in arg:
+                wf.origin = arg
+            elif arg.endswith((".ts", ".js", ".mjs")) and _PLAIN_PATH.match(arg):
+                # A script usually changes to its own directory first; if not, it is in the step's.
+                for base in (script_dir, workdir):
+                    spec = _join_workdir(base, arg, relative=True)
+                    if not wf.spec and "@antithesishq/bombadil" in _mirror_text(mirror, spec):
+                        wf.spec = spec
+        return job, wf
+    return None
+
+
+def parse_workflow(text: str, filename: str, mirror: Path | None = None) -> Workflow | None:
     """The scheduled Bombadil workflow in *text*, or None when this file isn't one.
 
     A pull-request Bombadil job is not nightly. A scheduled workflow that never runs Bombadil isn't either.
+    With *mirror*, one whose step runs Bombadil through a script in the repo is found too.
     """
     loaded = yamlio.safe_load(text) or {}
     if not isinstance(loaded, dict) or not _scheduled(_trigger(loaded)):
@@ -309,6 +442,11 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
             bombadil = job
         if leak_job is None and "leak" in str(name).lower():
             leak_job = job
+    scripted: Workflow | None = None
+    if bombadil is None and mirror is not None:
+        by_script = _script_workflow(data, jobs, filename, mirror)
+        if by_script is not None:
+            bombadil, scripted = by_script
     if bombadil is None:
         return None
     with_ = _as_dict(bombadil.get("with"))
@@ -368,6 +506,9 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     serve_dir = _literal(with_.get("serve-dir"))
     if not serve and serve_dir:
         serve = f"serve {serve_dir} on {origin}"
+    if scripted is not None:
+        workdir, spec, origin = scripted.workdir, scripted.spec, scripted.origin
+        serve = f"./{scripted.script} (it builds, serves and walks the site, then stops the server)"
     leak_command = ""
     leak_script = ""
     leak_step = ""
@@ -393,6 +534,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         filename=filename, origin=origin or DEFAULT_ORIGIN, spec=spec, workdir=workdir,
         time_limit=time_limit, artifact_name=artifact or DEFAULT_ARTIFACT, build_steps=build,
         serve=serve, leak_command=leak_command, leak_script=leak_script, leak_step=leak_step,
+        script=scripted.script if scripted else "", instrument=scripted.instrument if scripted else "",
     )
 
 
@@ -414,7 +556,7 @@ def discover(mirror: Path, unreadable: list[str] | None = None) -> list[Workflow
         if not path.is_file():
             continue
         try:
-            wf = parse_workflow(path.read_text(encoding="utf-8", errors="replace"), path.name)
+            wf = parse_workflow(path.read_text(encoding="utf-8", errors="replace"), path.name, mirror)
         except (OSError, yamlio.yaml.YAMLError) as exc:
             logger.warning("bombadil: skip %s: %s", path, exc)
             if unreadable is not None and _names_bombadil(path):
@@ -448,6 +590,9 @@ def properties_in_trace(text: str) -> list[PropertyHit]:
             continue
         if not isinstance(entry, dict):
             continue
+        # `bombadil trace --json` (0.8) puts the state under `metadata`; a 0.7 trace.jsonl has it at the top.
+        if isinstance(entry.get("metadata"), dict):
+            entry = entry["metadata"]
         state = entry.get("state")
         state_url = state.get("url") if isinstance(state, dict) else ""
         route = _route(str(entry.get("url") or state_url or ""))
@@ -502,17 +647,30 @@ def _finding(wf: Workflow, *, repo: str, name: str, severity: str, file_path: st
 
 
 def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path | None = None) -> list[Finding]:
-    """Findings for one failed run: one per trace property, plus the leak check when that job failed."""
-    replay = replay_command(wf)
+    """Findings for one failed run: one per trace property, plus the leak check when that job failed.
+
+    A run that violated nothing and failed its reach check is one finding that says so."""
+    replay = replay_command(wf, f"{DEFAULT_ARTIFACT}/{outcome.binary_trace}" if outcome.binary_trace else "")
+    script_path = _join_workdir(wf.workdir, wf.script, relative=True) if wf.script else ""
     out: list[Finding] = []
     for hit in properties_in_trace(outcome.trace):
-        file_path = wf.spec or (hit.routes[0] if hit.routes else wf.filename)
+        file_path = wf.spec or script_path or (hit.routes[0] if hit.routes else wf.filename)
         where = ", ".join(hit.routes) if hit.routes else "the trace"
         out.append(_finding(
             wf, repo=repo, name=hit.name, severity=severity_for(hit.name, hit.detail),
             file_path=file_path, line=_property_line(mirror, wf.spec, hit.name),
             description=f"Nightly Bombadil violated `{hit.name}` at {where}.",
             evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay,
+        ))
+    if outcome.reach and outcome.has_trace and not outcome.trace:
+        out.append(_finding(
+            wf, repo=repo, name="reachCheck", severity="MEDIUM", file_path=wf.spec or script_path or wf.filename,
+            line=0, description=(
+                "The nightly Bombadil walk failed its reach check. No property was violated: the walk did not show "
+                "every state the check requires, so the properties about the missing ones were not tested."
+            ),
+            evidence=outcome.reach, artifact_url=outcome.artifact_url,
+            replay=f"./{wf.script}" if wf.script else replay,
         ))
     if outcome.leak_failed and not any(f.title == "leakCheck" for f in out):
         file_path = wf.leak_script or wf.filename
@@ -529,29 +687,53 @@ _NO_VIOLATIONS = re.compile(rb'"violations"\s*:\s*\[\s*\]')
 _MAX_TRACE_LINE = 4 * 1024 * 1024
 
 
+def _trace_member(zf: zipfile.ZipFile) -> str:
+    names = [
+        n for n in zf.namelist()
+        if n.endswith("trace.jsonl") and ".." not in n.split("/") and not n.startswith("/")
+    ]
+    return min(names, key=lambda n: (n.count("/"), len(n)), default="")
+
+
+def _read_beside_trace(src: BinaryIO, outcome: RunOutcome) -> None:
+    """What the artifact holds besides the violations: whether there is a ``trace.jsonl``, the ``reach.txt`` next to
+    it, and Bombadil 0.8's binary trace."""
+    with zipfile.ZipFile(src) as zf:
+        member = _trace_member(zf)
+        outcome.has_trace = bool(member)
+        reach = f"{member.rpartition('/')[0]}/reach.txt".removeprefix("/")
+        if member and reach in zf.namelist():
+            with zf.open(reach) as fh:
+                text = fh.read(MAX_REACH_BYTES).decode("utf-8", errors="replace")
+            outcome.reach = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+        files = [i.filename for i in zf.infolist() if not i.is_dir() and _safe_rel(i.filename) == i.filename]
+        for name in sorted(files, key=lambda n: (n.count("/"), n))[:50]:
+            if not _PLAIN_PATH.match(name):
+                continue
+            with zf.open(name) as fh:
+                if fh.read(len(_BINARY_TRACE)) == _BINARY_TRACE:
+                    outcome.binary_trace = name
+                    return
+
+
 def trace_from_zip(src: BinaryIO) -> str:
     """``trace.jsonl`` from an actions artifact. The shallowest member wins, so ``shrunk/`` is not the run.
 
     Only the lines that carry violations are kept (they are all :func:`properties_in_trace` reads), so a
     long run's trace is read to its end instead of cut at ``MAX_TRACE_BYTES``."""
     with zipfile.ZipFile(src) as zf:
-        names = [
-            n for n in zf.namelist()
-            if n.endswith("trace.jsonl") and ".." not in n.split("/") and not n.startswith("/")
-        ]
-        if not names:
+        member = _trace_member(zf)
+        if not member:
             return ""
-        names.sort(key=lambda n: (n.count("/"), len(n)))
-        info = zf.getinfo(names[0])
         kept: list[bytes] = []
         size = 0
-        with zf.open(info) as fh:
+        with zf.open(member) as fh:
             while line := fh.readline(_MAX_TRACE_LINE):
                 if b'"violations"' not in line or _NO_VIOLATIONS.search(line):
                     continue
                 size += len(line)
                 if size > MAX_TRACE_BYTES:
-                    logger.warning("bombadil: violations in %s past %d bytes left out", names[0], MAX_TRACE_BYTES)
+                    logger.warning("bombadil: violations in %s past %d bytes left out", member, MAX_TRACE_BYTES)
                     break
                 kept.append(line if line.endswith(b"\n") else line + b"\n")
         return b"".join(kept).decode("utf-8", errors="replace")
@@ -678,7 +860,18 @@ def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
     outcome.artifact_url = f"https://github.com/{slug}/actions/runs/{run_id}/artifacts/{art_id}"
     with gh.open_zip(f"/repos/{slug}/actions/artifacts/{art_id}/zip") as blob:
         outcome.trace = trace_from_zip(blob)
+        _read_beside_trace(blob, outcome)
     return outcome
+
+
+def _nothing_found(wf: Workflow, outcome: RunOutcome) -> str:
+    """Why a failed run gave no finding."""
+    if outcome.has_trace:
+        return f"{wf.filename} failed with no violation in its trace"
+    if outcome.binary_trace:
+        return (f"{wf.filename} failed with no trace.jsonl: its artifact has only a binary trace "
+                "(upload `bombadil trace --json`'s output beside it)")
+    return f"{wf.filename} failed with no trace"
 
 
 @dataclass(frozen=True)
@@ -1018,14 +1211,10 @@ def ingest(
                 skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} concluded {outcome.conclusion}"})
                 all_decided = False
                 continue
-            if not outcome.trace and not outcome.leak_failed:
-                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} failed with no trace"})
-                all_decided = False
-                continue
             found = findings_for(wf, outcome, repo=mirror.repo, mirror=mirror.path)
             if not found:
                 # Failed for something the trace doesn't name (a build, a crash): that proves nothing gone.
-                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} failed with no violation in its trace"})
+                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": _nothing_found(wf, outcome)})
                 all_decided = False
                 continue
             for f in found:

@@ -135,6 +135,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/tag": "tag",
     "POST /audit/prs/opened": "pr_open",
     "POST /audit/prs/reviewed": "pr_review",
+    "POST /audit/prs/audit/answers": "pr_review",
     "POST /audit/pr-body": "pr_open",
     "POST /audit/issue-body": "pr_open",
     "POST /audit/work/unblock/{repo}/{pr}/claim": "unblock",
@@ -168,7 +169,7 @@ STATUS_TYPES: dict[str, ActionType] = {
 # Every spend-ledger lane and the action its calls are. A lane missing here fails
 # test_action_record::test_every_ledger_lane_has_an_action_type.
 LANE_TYPES: dict[str, ActionType] = {
-    "audit": "scan", "audit_batch": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
+    "audit": "scan", "audit_batch": "scan", "pr_audit": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
     "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "taste": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
     "conductor": "conductor", "pack_loop": "session", "pr_scanner": "session",
     "issues_audit": "judge", "harm_council": "judge",

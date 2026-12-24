@@ -140,6 +140,9 @@ def run_diff_audit(
     *,
     path_root: Path | None = None,
     background: bool = False,
+    lane: str | None = None,
+    only_added: bool = False,
+    dry_run: bool = False,
 ) -> DiffAuditResult:
     """Audit only the files touched by a unified diff.
 
@@ -157,6 +160,11 @@ def run_diff_audit(
             unreviewed for now and listed in ``pending_files``, the batch in ``pending_batches``; a later audit
             of the same code finds the reviews cached once a refresh has harvested them. A unit a batch already
             tried without leaving a review gets one sync call. Anthropic only; other providers call as before.
+        lane: the spend-ledger lane its model calls are charged to; None is the client's own default.
+        only_added: review only units that hold a line the diff adds, never an importer of the change: for a caller
+            that keeps only introduced findings (``auditor/pr_audit.py``). Importers were most of the units (up to
+            4,592 for one PR), and none of them can hold an added line.
+        dry_run: choose the units and stop: no model call, no static check, no findings.
     """
     # Looked up at call time, not bound at import: an import made while a test had it patched kept the patch.
     repo_path = repo_resolver.resolve_repo_path(repo)
@@ -191,7 +199,8 @@ def run_diff_audit(
 
     # 2. Impact analysis — which other files import from the changed files?
     impact = analyze_impact(repo_path, changed)
-    all_paths = sorted(p for p in impact.directly_changed | impact.transitively_affected
+    affected = impact.directly_changed if only_added else impact.directly_changed | impact.transitively_affected
+    all_paths = sorted(p for p in affected
                        if not vend.why(str(p), read) and not excluded(str(p), exclude))
 
     # 3. Extract CodeUnits from every affected file
@@ -207,21 +216,29 @@ def run_diff_audit(
 
     # 4. Filter to units whose line range overlaps with a changed hunk
     relevant_units = _filter_units_to_hunks(all_units, file_diffs, repo_root=repo_path)
+    if only_added:
+        added = added_lines(file_diffs)
+        relevant_units = [u for u in relevant_units if _holds_added_line(u, added, repo_path)]
 
     # 5. LLM analysis on relevant units
     briefing = build_repo_briefing(repo.name, repo_path, graph=graph)
     if llm is None:
-        audit_llm = LLMClient(repo_briefing=briefing)
+        audit_llm = LLMClient(repo_briefing=briefing, lane=lane)
     else:
         audit_llm = LLMClient(
             provider_config=llm.provider_config,
             num_gpu_layers=llm.num_gpu_layers,
             repo_briefing=briefing,
+            lane=lane,
         )
 
     named_root = Path(path_root) if path_root is not None else repo_path
     if path_root is not None:
         relevant_units = [_renamed_unit(u, repo_path, named_root) for u in relevant_units]
+
+    if dry_run:
+        return DiffAuditResult(repo=repo.name, file_diffs=file_diffs, impact=impact, units_analyzed=relevant_units,
+                               findings=[])
 
     queue = _batch_queue(audit_llm) if background else None
     findings: list[Finding] = []
@@ -259,6 +276,15 @@ def run_diff_audit(
         # a file a sync call failed on is a failure, even with another of its units in flight
         pending_files=sorted(queue.pending_files - queue.failed_files) if queue is not None else [],
     )
+
+
+def _holds_added_line(unit: CodeUnit, added: dict[str, tuple[frozenset[int], bool]], root: Path) -> bool:
+    """Whether *unit* holds a line the diff adds (any unit of a file the diff creates does)."""
+    key = added_path(unit.file_path, added, root)
+    if key is None:
+        return False
+    lines, is_new = added[key]
+    return is_new or any(unit.start_line <= n <= unit.end_line for n in lines)
 
 
 def _batch_queue(llm: LLMClient) -> Any:

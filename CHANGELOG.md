@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no model call. Findings stay on the page when a newer audit run is recorded, a run made
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
   step stopped running.
+- **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
+  whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
+  split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
+  both. A suite whose workers collect different tests, which ran nothing, is run again in one process.
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
   refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.

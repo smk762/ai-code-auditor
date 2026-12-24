@@ -14,7 +14,18 @@ from auditor import bombadil, bombadil_nightly, watchdog
 from auditor.agent_pack import list_packs, update_pack_status
 from auditor.bombadil import BombadilError, GitHub, Mirror, ingest
 from auditor.db import AuditRun, FindingRecord
-from tests.test_bombadil import TRACE, _GitHub, _mirror, _zip
+from tests.test_bombadil import (
+    BINARY,
+    CLEAN,
+    REACH,
+    TRACE,
+    VIOLATED,
+    _artifact,
+    _GitHub,
+    _mirror,
+    _script_mirror,
+    _zip,
+)
 from tests.test_nightly_repo_audit_batch4 import _harness
 
 NOW = datetime.now(UTC)
@@ -87,6 +98,31 @@ def test_findings_follow_the_newest_run_and_a_failed_ingest_keeps_them(memdb, tm
     gh.conclusion = "success"
     bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, gh))
     assert _on_page(memdb, "night-3") == set()
+
+
+@pytest.mark.parametrize(("artifact", "title"), [
+    (_artifact(out=BINARY, trace=CLEAN + VIOLATED), "noUncaughtExceptions"),
+    (_artifact(out=BINARY, trace=CLEAN, reach=REACH), "reachCheck"),
+])
+def test_a_repo_that_runs_bombadil_through_its_own_script_is_ingested_too(
+    memdb, tmp_path: Path, artifact: bytes, title: str,
+) -> None:
+    """argus-mask: its workflow names no Bombadil command, only the script that runs it. Its findings are carried to
+    the next run, and a resolved pack holds, as for any other repo."""
+    mirror, out, gh = _script_mirror(tmp_path), tmp_path / "reports", _GitHub(artifact)
+    out.mkdir()
+    _audit_run(memdb, "night-1", NOW - timedelta(days=2))
+    got = bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, gh))
+    assert got == {"repos": 1, "failed": [], "findings": 1, "packs": 1, "held": 0}
+    assert _on_page(memdb, "night-1") == {title}
+    [pack] = list_packs(out, kind="bombadil")
+    update_pack_status(out, pack["id"], "resolved", override_reason="the fix is validated and its PR is open")
+    _audit_run(memdb, "night-2", NOW - timedelta(days=1))
+    bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=lambda repo, timeout_s: {})
+    assert _on_page(memdb, "night-2") == {title}
+    gh.run_id += 1
+    again = bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, gh))
+    assert (again["findings"], again["packs"], again["held"]) == (1, 0, 1)
 
 
 def test_a_deleted_workflows_findings_are_not_carried(memdb, tmp_path: Path) -> None:
