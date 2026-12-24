@@ -332,12 +332,12 @@ class SpendLedger:
             self._conn.commit()
 
     @contextlib.contextmanager
-    def hold(self, lane: str, usd: float, *, model: str | None = None) -> Iterator[None]:
+    def hold(self, lane: str, usd: float, *, model: str | None = None) -> Iterator[str]:
         """Reserve *usd* for one synchronous call, released when the block ends (record the real cost inside)."""
         key = f"hold:{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex}"
         self.reserve(lane, {key: usd}, model=model)
         try:
-            yield
+            yield key
         finally:
             self.release([key])
 

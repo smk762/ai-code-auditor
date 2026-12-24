@@ -1674,6 +1674,9 @@ def _run_pack_loop(args, out: str) -> None:
     if getattr(args, "claude_only", False):
         provider_budgets = {}  # the outside providers' picks wait for the night (pack_loop.run: no budget, no session)
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
+    if args.model and pack_loop.is_free_variant(args.model):
+        raise SystemExit(f"pack-loop: {args.model} is a :free variant whose host may keep prompts "
+                         "(only model-taste runs :free variants, on public repos)")
     args.budget_usd = args.budget_usd or 0.0
     if not args.dry_run and args.budget_usd <= 0 and not args.nightly:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")

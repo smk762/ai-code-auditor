@@ -211,7 +211,9 @@ from auditor.git_ops import redact_secrets
 from auditor.model_registry import REGISTRY
 from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
+    BY_ID,
     OUTSIDE_TOOL,
+    is_free_variant,
     is_outside,
     key_var,
     outside_key_vars,
@@ -482,6 +484,8 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
         return "failed", "a fix-loop session already failed to resolve it"
     if provider not in fix_loop.ENDPOINTS:
         return "endpoint", f"the fix loop has no endpoint for {provider}"
+    if is_free_variant(model):
+        return "opt_in", f"{model} is a :free variant (public model-taste only, never pack-loop)"
     if not model_scope.opted_in(pick.repo):
         return "opt_in", f"{pick.repo} hasn't set allow_outside_models"
     if runtime and not key_set(provider):
@@ -2781,6 +2785,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *stopping*: whether the run was asked to stop. Once it answers True no session starts, the ones running finish and
     are booked, the last CI pass is left to the next run, and the run ends as any other does, saying so."""
     out = Path(output_dir)
+    if model and is_free_variant(model):
+        raise ValueError(f"{model} is a :free variant whose host may keep prompts: only model-taste "
+                         "(public repos, chat only) may run it, never pack-loop")
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
@@ -2869,6 +2876,17 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if len(g["packs"]) < MAX_SKIP_IDS:
                 g["packs"].append(pick.id)
 
+        # A router (OpenRouter) no comparison names has a budget for its PRs' sessions, but no pack of this run is its:
+        # it is no reason to go on once the others are done, and no model that is down makes room on it. A stopped arm
+        # and a comparison that hasn't started deal nothing, so they name none.
+        no_packs = set() if model or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted}
+        if no_packs:
+            try:
+                today = datetime.now(UTC).date()
+                no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
+                             for a in c.arms if not a.stopped(today)}
+            except (ValueError, OSError):  # a broken config fails the run at the first pack to route, never before
+                logger.exception("pack-loop: couldn't read which providers the comparisons name")
         picks = [] if ci_only else rep.picks
         rank = {p.id: i for i, p in enumerate(picks)}  # the work order
         dealt = iter(order(picks) if order else picks)
@@ -2904,7 +2922,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         def open_room(key: str) -> None:
             """Say in the run's report that *key*, which is down, opened the others' extra room."""
-            to = sorted(p for p in budgets if p not in ended and (per_severity or {}).get(p)
+            to = sorted(p for p in budgets if p not in ended and p not in no_packs and (per_severity or {}).get(p)
                         and not (p == ANTHROPIC and (API_BILLED in ended or main_out)))
             if not hand_over_room or model or not to:
                 return
@@ -3189,7 +3207,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if full and not flying:
                     rep.stopped = f"limit of {limit} packs"
                     got = _STOP
-                elif all(p in ended for p in budgets):
+                elif all(p in ended or p in no_packs for p in budgets):
                     got = _STOP  # every provider with a budget is done: no pick left could run
                 elif not full:
                     got = consider(pick)

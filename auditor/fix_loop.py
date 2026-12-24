@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import io
 import json
 import logging
 import os
@@ -72,7 +73,7 @@ from auditor import (action_log, agent_tokens, http_credential, http_open, lost_
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
+from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, is_free_variant, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -546,6 +547,29 @@ def _turned_away(resp: Any) -> bool:
     return status in REFUSED_STATUS or (status == 400 and dead_key(resp.text))
 
 
+def _error_in_body(data: Any, url: str) -> Any:
+    """The HTTP error answer a router's 200 stands for, or None. OpenRouter sends the 200 as soon as it takes the
+    request, so what fails after that is an ``error`` ({code, message}) in the body, or on a choice cut short with
+    ``finish_reason: error``. Its code becomes the status (a server fault when it is no HTTP error code). As for any HTTP
+    error, only the status is ever quoted: the message is the body the outage rules read, cut to what they read."""
+    import requests
+
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    error = data.get("error") or first.get("error")
+    if not error and first.get("finish_reason") != "error":
+        return None
+    said = error if isinstance(error, dict) else {"message": error}
+    code = said.get("code")
+    resp = requests.Response()
+    resp.status_code = code if type(code) is int and 400 <= code < 600 else 502
+    resp.url, resp.reason, resp.encoding = url, "error in the body of a 200", "utf-8"
+    resp.raw = io.BytesIO(str(said.get("message") or "")[:2000].encode("utf-8", "replace"))
+    return resp
+
+
 def _transient(exc: Exception) -> bool:
     import requests
 
@@ -596,11 +620,32 @@ class Chat:
         prompt = max(size_estimate, self.last_prompt_tokens + added)
         return cost_usd(self.model, prompt, MAX_OUTPUT_TOKENS)
 
+    def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
+        """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
+        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's."""
+        prompt, tout = billed_tokens(usage)
+        # every turn resends the conversation, and the provider reads most of it from its cache: that part
+        # bills at the cache rate, as on the invoice (the turn's worst case assumes no cache at all).
+        # A model whose cache rate isn't written down is charged in full.
+        cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
+        tin = prompt - cached
+        try:
+            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+                                      agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}{tail}")
+        except Exception:  # the ledger is accounting: the session's own count still caps it
+            logger.exception("could not record fix-loop spend for %s", self.note)
+            usd = cost_usd(self.model, tin, tout, cache_read=cached)
+        self.spent += usd
+        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
+            self.tokens_out + tout
+        return prompt, tin, cached, tout, usd
+
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Send the conversation; the model's message, as a dict. OverBudget or BudgetExceeded before anything is
         sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
         import requests
 
+        self.refused = False
         worst = self.worst_case(tools)
         if self.spent + worst > self.budget_usd:
             raise OverBudget(f"${self.spent:.2f} spent; the next turn could cost ${worst:.2f}, past the "
@@ -616,36 +661,40 @@ class Chat:
                 "messages": secret_screen.screen_request(self.messages, where=self.note)}
         post = self.post or requests.post
 
+        failed = 0
+
         def call() -> dict[str, Any]:
+            nonlocal failed
+            self.refused = False
+            if failed:  # a failed reply may have been billed
+                if self.spent + worst > self.budget_usd:
+                    raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
+                if hold_key:
+                    ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
+                else:
+                    ledger.check(self.lane, self.model)
             resp = post(ENDPOINTS[provider], json=body, timeout=300,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             self.refused = _turned_away(resp)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            if BY_ID[provider].hosted and (error := _error_in_body(data, ENDPOINTS[provider])) is not None:
+                failed += 1
+                if isinstance(data.get("usage"), dict) and any(billed_tokens(data["usage"])):
+                    self._book(data["usage"], f":failed-{failed}")
+                self.refused = _turned_away(error)
+                error.raise_for_status()
+            return data
 
         self.turns += 1
-        with ledger.hold(self.lane, worst, model=self.model):
+        with ledger.hold(self.lane, worst, model=self.model) as hold_key:
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
                                 what=f"{self.model} turn {self.turns}")
             usage = data.get("usage") or {}
             served = str(data.get("model") or "")[:100]
             if served and served not in self.served:
                 self.served.append(served)
-            prompt, tout = billed_tokens(usage)
-            # every turn resends the conversation, and the provider reads most of it from its cache: that part
-            # bills at the cache rate, as on the invoice (the turn's worst case above assumes no cache at all).
-            # A model whose cache rate isn't written down is charged in full.
-            cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
-            tin = prompt - cached
-            try:
-                usd = ledger.record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
-                                    agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}")
-            except Exception:  # the ledger is accounting: the session's own count still caps it
-                logger.exception("could not record fix-loop spend for %s", self.note)
-                usd = cost_usd(self.model, tin, tout, cache_read=cached)
-        self.spent += usd
-        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
-            self.tokens_out + tout
+            prompt, tin, cached, tout, usd = self._book(usage)
         self.last_prompt_tokens = prompt
         self.chars_at_bill = self._size()
         msg = ((data.get("choices") or [{}])[0].get("message") or {})
@@ -922,7 +971,11 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
 
 def _start(model: str, repo: str, agent: str) -> tuple[str, str]:
     """(*agent*'s session token, a new session id) for *model* on *repo*, or the error that stops the session
-    before anything is sent: the repo hasn't opted in, or the agent can't be given a token."""
+    before anything is sent: a ``:free`` variant, a repo that hasn't opted in, or an agent that can't be given a token."""
+    if is_free_variant(model):
+        raise model_scope.OutsideModelRefused(
+            f"{model} is a :free variant whose host may keep prompts: only model_taste (public repos, chat only) "
+            "may run it, never real packs or PRs")
     model_scope.check(repo, model)  # OutsideModelRefused: this repo's code may not go to this model
     return agent_tokens.session_token(agent), f"fl-{uuid.uuid4().hex[:16]}"
 

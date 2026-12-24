@@ -218,8 +218,8 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
         basis = (f"the most of its last {len(runs)} run(s): ${top:.2f} on {day}" if len(runs) > 1
                  else f"its only run in the journal window: ${top:.2f} on {day}")
         if lane == "pack_loop":
-            # A maker's key is always there (None/0: it runs no session, so $0); an account the budgets don't
-            # name (a hosted platform: openrouter, vertex) has no night budget to bound it, so it stays whole.
+            # A budgeted provider's key is always there (None/0: it runs no session, so $0); an account the budgets
+            # don't name (a hosted platform: vertex, bedrock) has no night budget to bound it, so it stays whole.
             nights = limits.pack_loop_night_usd()
             capped = {k: min(v, nights[k] or 0.0) if k in nights else v for k, v in acc.items()}
             if capped != acc:

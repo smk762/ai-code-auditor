@@ -85,6 +85,16 @@ def test_an_outside_makers_model_is_one_agent_wherever_it_is_hosted() -> None:
     assert agent_for("xai/grok-4.7") == "fix-loop:grok-4.7"
 
 
+@pytest.mark.parametrize("model", ["openrouter/deepseek/deepseek-v4-pro", "openrouter/z-ai/glm-5.3",
+                                   "openrouter/openai/gpt-5.6-luna", "openrouter/moonshotai/kimi-k3.1-pro",
+                                   "kimi-k3.1-pro", "particle-1", "somehost/particle-1"])
+def test_a_model_whose_maker_is_unknown_is_never_claude_codes(model: str) -> None:
+    """Named without its harness, by its full id or the bare name a row may keep. A Claude model's old row stays Claude
+    Code's whoever hosts it (test_trust_groups_agents_by_model_not_host), and so does a row that names no model."""
+    assert agent_for(model) == f"fix-loop:{model.rsplit('/', 1)[-1]}"
+    assert agent_for("ollama/qwen") == "claude-code:qwen" and agent_for("") == "claude-code"
+
+
 def test_the_tool_part_is_the_harness_that_ran_the_session() -> None:
     """An agent id follows the harness that ran (owner's decision 2026-12-13): a Claude model run in the fix loop is
     the fix loop's agent, never Claude Code's track record. The model part still ignores the host."""
@@ -163,7 +173,7 @@ def test_a_hosted_platform_is_capped_at_nothing_until_a_person_sets_a_cap() -> N
     get_ledger().check("conductor", "anthropic/claude-opus-5-5")  # the Anthropic total still has room
 
 
-def test_a_hosted_platform_runs_no_pack_loop_session() -> None:
+def test_a_cloud_platform_runs_no_pack_loop_session() -> None:
     assert "vertex" not in limits.pack_loop_night_usd()
     from auditor.pack_loop import Pick, arm_hold
 
