@@ -42,6 +42,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven one, label one it can't prove sweeper-unblock-failed |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
+| `ai-audit pr-card` | Write the status card at the top of open PRs' bodies from the facts (auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS |
 | `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit embeddings` | Finding-pack embeddings in the audit DB (pgvector, #335): set up, backfill, and find similar past findings |

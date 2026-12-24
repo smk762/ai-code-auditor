@@ -316,7 +316,7 @@ def test_a_prs_github_reads_go_out_together(monkeypatch) -> None:
     monkeypatch.setattr(hub, "_call", call)
     # the same answer the serial reads gave
     assert hub.pull("o/r", 7) == {"title": "t", "draft": True, "state": "open", "head": "c" * 40, "node_id": "",
-                                  "body": "b",
+                                  "body": "b", "author": "", "head_ref": "", "labels": [],
                                   "messages": ["fix\n\nPack: pack-a"], "diff": diff,
                                   "files": [{"filename": "x.py", "status": "modified", "sha": sha}]}
 

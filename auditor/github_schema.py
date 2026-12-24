@@ -325,9 +325,18 @@ def derive_labels(doc: PrDocument) -> tuple[str, ...]:
 
 # ── Rendering ────────────────────────────────────────────────────────────────
 
-def render_pr_header(doc: PrDocument) -> str:
-    """Render the v1 marker, optional Draft line + alert banner, and top metadata table (secret-screened)."""
-    reasons = _infer_draft_reasons(doc) if doc.draft else ()
+def render_pr_header(doc: PrDocument, *, infer_reasons: bool = True) -> str:
+    """Render the v1 marker, optional Draft line + alert banner, and top metadata table (secret-screened).
+
+    With *infer_reasons* off, a draft whose document names no reason gets no ``Draft:`` line: code reads that line
+    to decide whether a draft may be marked ready (``pr_labels.may_ready``), so only its author may write one
+    (``auditor/pr_card.py``)."""
+    if not doc.draft:
+        reasons: tuple[str, ...] = ()
+    elif infer_reasons:
+        reasons = _infer_draft_reasons(doc)
+    else:
+        reasons = tuple(dict.fromkeys(r.strip().lower() for r in doc.draft_reasons if r and r.strip()))
     kind = doc.kind.strip().lower() if doc.kind.strip() else "feature"
     status_val = f"`draft` ({_code_list(reasons, empty='', where='pr status')})" if doc.draft and reasons else (
         "`draft`" if doc.draft else "`ready`"
@@ -345,9 +354,11 @@ def render_pr_header(doc: PrDocument) -> str:
     if doc.draft:
         # Clean first-line Draft: header compatible with pr_labels.draft_reasons() and fix_loop tests (#1459).
         clean_reasons = [_clean_cell(r, 40, where="pr draft_reasons") for r in reasons]
-        top_parts.append(f"Draft: {', '.join(clean_reasons)}")
+        if clean_reasons:
+            top_parts.append(f"Draft: {', '.join(clean_reasons)}")
         top_parts.append(PR_SCHEMA_MARKER)
-        banner_raw = doc.waiting_detail.strip() or ", ".join(doc.waiting_on) or ", ".join(reasons)
+        banner_raw = (doc.waiting_detail.strip() or ", ".join(doc.waiting_on) or ", ".join(reasons)
+                      or "not stated: its author should say what this draft waits for")
         top_parts.append(f"> [!IMPORTANT]\n> **Draft — waiting on:** {_clean_cell(banner_raw, 300, where='pr waiting_detail')}")
     else:
         top_parts.append(PR_SCHEMA_MARKER)

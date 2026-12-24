@@ -662,6 +662,9 @@ class GitHubHub:
                 "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
                 "node_id": str(meta.get("node_id") or ""),
                 "body": str(meta.get("body") or ""),
+                "author": str((meta.get("user") or {}).get("login") or ""),
+                "head_ref": str((meta.get("head") or {}).get("ref") or ""),
+                "labels": [str(x.get("name") or "") for x in meta.get("labels") or [] if isinstance(x, dict)],
                 "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
                              if isinstance(c, dict)],
                 "diff": str(diff or ""), "files": files}
