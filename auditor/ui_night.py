@@ -82,6 +82,18 @@ def _mission(path: Path) -> dict[str, Any] | None:
     }
 
 
+def _top_findings(findings: dict[str, Any] | None, missions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The record's top findings. A record that stored none gets the most severe its missions reported, ranked the
+    way the conductor ranks them, so this list never reads empty beside a reported finding."""
+    stored = (findings or {}).get("top") or []
+    if stored:
+        return stored
+    from conductor.wrapup import top_findings_from_worker_results
+
+    tops = top_findings_from_worker_results([{"repo": m["repo"], "findings": m["findings"]} for m in missions])
+    return [t.to_dict() for t in tops]
+
+
 def _scanner_errors(rec: dict[str, Any] | None) -> list[str]:
     """The record's "repo: error" scanner failures; records before #648 kept them only in ``worker_stats``."""
     rec = rec or {}
@@ -258,7 +270,7 @@ def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: d
             "window": (rec or {}).get("window"),
             "repos": (rec or {}).get("repos") or [],
             "scanner_counts": (rec or {}).get("scanner_counts") or {},
-            "top_findings": ((rec or {}).get("findings") or {}).get("top") or [],
+            "top_findings": _top_findings((rec or {}).get("findings"), missions),
             "briefing_md": (rec or {}).get("body_md") or "",
             "mithrandir_generated_at": (rec or {}).get("generated_at"),
         }
