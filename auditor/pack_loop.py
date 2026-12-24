@@ -185,6 +185,7 @@ from auditor import (
     check_runs,
     comparisons,
     dev_blocked,
+    effort_trial,
     dev_moved,
     error_signatures,
     http_open,
@@ -664,7 +665,9 @@ class Outcome:
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     tier: str = ""
     route_why: str = ""
-    effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
+    effort: str = ""  # the effort asked for: a Claude session's --effort, an outside one's in the trial; "" none was
+    effort_arm: str = ""  # its side of the thinking trial (effort_trial.deal), "" when it isn't in it
+    effort_salt: str = ""  # which trial that was: its salt
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
     # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
@@ -750,6 +753,8 @@ class CiResult:
     model: str = ""
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     effort: str = ""
+    effort_arm: str = ""  # as Outcome's: a CI fix runs at the effort its pack was dealt
+    effort_salt: str = ""
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
@@ -1756,9 +1761,11 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     # harness that runs it (trailers.agent_for), so a Claude model in the fix loop never gets Claude Code's agent
     harness = harness_for(r.model)
     outside = harness == OUTSIDE_TOOL
+    arm = effort_trial.deal(r.model, pick.id) if outside else ""
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal,
+                route_why=r.why, effort=effort_trial.sent(arm) if outside else EFFORT, effort_arm=arm,
+                effort_salt=effort_trial.salt(arm), comparison=r.comparison, deal=r.deal,
                 handed=r.handed, billing="api" if outside else billing_for(pick.id))
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
@@ -1795,7 +1802,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                                     worktree=wt, branch=branch, model=o.model,
                                     agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
-                                    output_dir=output_dir, push_lock=repo_git_lock(Path(pick.checkout)))
+                                    output_dir=output_dir, effort=o.effort,
+                                    push_lock=repo_git_lock(Path(pick.checkout)))
         else:
             prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
@@ -2010,7 +2018,12 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
                 pick = row.get("pick") or {}
                 prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
-                            "needs_human": False, "box": row.get("box") or ""}
+                            "needs_human": False, "box": row.get("box") or "",
+                            # its CI fixes run at the effort its session ran at (auditor/effort_trial.py)
+                            "effort_arm": row.get("effort_arm") or "", "effort_salt": row.get("effort_salt") or ""}
+            elif url and row.get("effort_arm") and "effort_arm" not in prs[url]:
+                # an entry saved before entries kept it (the trial's first sessions, 2026-12-24)
+                prs[url].update(effort_arm=row["effort_arm"], effort_salt=row.get("effort_salt") or "")
     return prs
 
 
@@ -2521,7 +2534,11 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
-        r.effort = "" if outside else EFFORT
+        # as the PR's own session was dealt, not dealt again: a PR from before the trial, or a registered one
+        # (auditor/pr_scanner.py), was dealt none. With the trial ended, every session is at the default.
+        if outside and r.state != "review" and REGISTRY.fix_loop_effort:
+            r.effort_arm, r.effort_salt = str(p.get("effort_arm") or ""), str(p.get("effort_salt") or "")
+        r.effort = effort_trial.sent(r.effort_arm) if outside else EFFORT
         if outside:
             from auditor import fix_loop
 
@@ -2532,7 +2549,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
                 "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
             res = (fix_loop.run_review(**args, author=recorded_author(p)) if r.state == "review"
-                   else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
+                   else fix_loop.run_ci_fix(**args, state=r.state, detail=detail, effort=r.effort))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
             r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "",

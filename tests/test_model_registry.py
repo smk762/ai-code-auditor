@@ -306,6 +306,18 @@ def test_the_loader_and_suite_var_name_the_same_lines(monkeypatch: pytest.Monkey
         assert agent_tokens.suite_var(m["agent"], "work") == m["line"], m["name"]
 
 
+@pytest.mark.parametrize(("key", "to"), [("effort", "tiny"), ("share_pct", 100), ("share_pct", 0), ("salt", " "),
+                                         ("models", []), ("models", ["no-such"]), ("models", ["grok-4.7"]),
+                                         ("models", ["gemini-helium", "gemini-helium"])])
+def test_a_bad_thinking_trial_is_refused_and_none_is_allowed(tmp_path: Path, key: str, to: Any) -> None:
+    doc = _doc()
+    doc["fix_loop_effort"][key] = to
+    with pytest.raises(model_registry.ModelsError, match=rf"fix_loop_effort\.{key}"):
+        model_registry.load(_write(tmp_path, doc))
+    del doc["fix_loop_effort"]
+    assert model_registry.load(_write(tmp_path, doc)).fix_loop_effort is None
+
+
 def test_a_cache_rate_of_one_loads(tmp_path: Path) -> None:
     doc = _doc()
     doc["cache_read"][OPUS] = 1

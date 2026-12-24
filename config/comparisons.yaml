@@ -65,7 +65,7 @@ comparisons:
     note: "fixed sample, 40 per arm; read once it is worked; a gap under ~30 points can't show at n=40"
     arms:
       - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
-      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash}            # 0.75 in / 3.75 out per 1M
+      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, stop: 2026-12-24}  # 0.75 in / 3.75 out per 1M, double from 2027-01-01
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite}  # 0.30 in / 2.50 out per 1M
   # The cheap OpenRouter models on LOW (owner's go, 2026-12-24, after the model taste of #1818: all three worked 5 of 5
   # replayed packs at under a cent a session). A fixed sample beside Haiku, as low-flash-1. OpenRouter sees public
@@ -104,7 +104,7 @@ comparisons:
       - {agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 20}      # 4.00 in / 20.00 out per 1M
   # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16) and
   # Helium 25% (added 2026-12-19, after Hydrogen's band: same price, so the two compare on resolve rate); of LOW,
-  # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10, stopped 2026-12-24), and 25% split evenly between Gemini 3.8 Flash and
+  # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10, stopped 2026-12-24), and 25% split evenly between Gemini 3.8 Flash (stopped 2026-12-24) and
   # Gemini 3.5 Flash-Lite (added 2026-12-16; 2.5 Flash-Lite returned 404 for new API callers). Both use the salt
   # "outside-1" so existing packs keep their arms; new Gemini bands sit after Grok's so neither Neon's nor Grok's packs move.
   - name: outside-medium
@@ -120,27 +120,30 @@ comparisons:
   - name: outside-low
     tier: LOW
     salt: outside-1
-    note: "Grok 10% -> 50% on 2026-12-10; Neon stopped 2026-12-13; Gemini 3.8 Flash + 3.5 Flash-Lite added at 12.5% each (25% total) on 2026-12-16; Grok stopped 2026-12-24"
+    note: "Grok 10% -> 50% on 2026-12-10; Neon stopped 2026-12-13; Gemini 3.8 Flash + 3.5 Flash-Lite added at 12.5% each (25% total) on 2026-12-16; Grok and 3.8 Flash stopped 2026-12-24"
     arms:
       # stopped, not removed: removing it would shift Grok's band and move Grok's packs
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10, stop: 2026-12-13}
       # stopped 2026-12-24 (owner): $0.77 a resolve against $0.23 and $0.04 for the two below, no gap in resolve rate
       # shown; its packs go on to low-after-grok-1
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 50, stop: 2026-12-24}
-      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 12.5}            # 0.75 in / 3.75 out per 1M
+      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 12.5, stop: 2026-12-24}  # 0.75 in / 3.75 out per 1M, double from 2027-01-01
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite, share_pct: 12.5}  # 0.30 in / 2.50 out per 1M
   # Grok's LOW packs, to the cheap models (owner's call, 2026-12-24). It deals what outside-low lets through: Grok's old
-  # 50%, Neon's old 10% and the 15% no arm there covered. Grok keeps 5% of that (about 4% of outside-low's packs) so
-  # its rate and price stay measured; what no arm covers here (25%) goes on to Haiku. Its own salt, since outside-1's
+  # 50%, Neon's old 10%, 3.8 Flash's old 12.5% and the 15% no arm there covered. Grok keeps 5% of that (about 4% of
+  # outside-low's packs) so its rate and price stay measured; what no running arm covers here (60%) goes on to Haiku. Its own salt, since outside-1's
   # points of these packs aren't spread over 0-100. Gemini's night cap was raised with it (pack_loop.night_packs_per_severity
   # in limits.yaml): at 20 it was already full, so the packs would only have waited.
+  # 3.8 Flash stopped the same day in every comparison (owner): $0.23 a resolve in outside-low against Flash-Lite's $0.04,
+  # no gap in resolve rate shown (30 of 39 v 20 of 30), and its price doubles on 2027-01-01. Its packs go on to
+  # Flash-Lite and Haiku.
   - name: low-after-grok-1
     tier: LOW
     start: 2026-12-24
     note: "what outside-low lets through since Grok's 50% stopped there; the rest goes to Haiku"
     arms:
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 5}
-      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 35}            # 0.75 in / 3.75 out per 1M
+      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 35, stop: 2026-12-24}  # 0.75 in / 3.75 out per 1M, double from 2027-01-01
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite, share_pct: 35}  # 0.30 in / 2.50 out per 1M
   # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
   # half Sonnet. Over every LOW session to 2026-12-20 Haiku resolved 69 of 95 packs at $0.03 each and Sonnet 27 of 36 at

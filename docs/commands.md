@@ -87,6 +87,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit compare` | Hash-split comparisons of agents within a tier (config/comparisons.yaml, #546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank |
 | `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
 | `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |
+| `ai-audit compare effort` | The fix loop's thinking trial (fix_loop_effort in config/models.yaml): packs, credited resolves and cost at the lower effort against the provider's default |
 | `ai-audit compare sample` | A fixed sample of a comparison's open packs per arm, priced from the run logs; spends nothing (run it with the pack-loop line it prints) |
 | `ai-audit compare draw` | Draw a comparison's fixed sample from the packs the loop would pick, balanced over repos, each arm from the same packs (auditor/comparison_sample.py) |
 | `ai-audit compare run` | Work what is left of a comparison's fixed sample, each pack once, within tonight's budgets; stops and says why (sample done, budgets, a failing provider) |
