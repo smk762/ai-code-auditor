@@ -666,6 +666,7 @@ class Outcome:
     route_why: str = ""
     effort: str = ""  # the effort asked for: a Claude session's --effort, an outside one's in the trial; "" none was
     effort_arm: str = ""  # its side of the thinking trial (effort_trial.deal), "" when it isn't in it
+    effort_salt: str = ""  # which trial that was: its salt
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
     # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
@@ -751,6 +752,7 @@ class CiResult:
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     effort: str = ""
     effort_arm: str = ""  # as Outcome's: a CI fix runs at the effort its pack was dealt
+    effort_salt: str = ""
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
@@ -1752,7 +1754,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     arm = effort_trial.deal(r.model, pick.id) if outside else ""
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort=effort_trial.sent(arm) if outside else EFFORT, effort_arm=arm, comparison=r.comparison, deal=r.deal,
+                route_why=r.why, effort=effort_trial.sent(arm) if outside else EFFORT, effort_arm=arm,
+                effort_salt=effort_trial.salt(arm), comparison=r.comparison, deal=r.deal,
                 handed=r.handed, billing="api" if outside else billing_for(pick.id))
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
@@ -2004,7 +2007,12 @@ def _load_prs(out: Path) -> dict[str, dict[str, Any]]:
                 pick = row.get("pick") or {}
                 prs[url] = {"pack_id": pick.get("id"), "repo": pick.get("repo"), "checkout": pick.get("checkout"),
                             "branch": row.get("branch"), "model": row.get("model") or "", "fixes": 0, "state": "",
-                            "needs_human": False, "box": row.get("box") or ""}
+                            "needs_human": False, "box": row.get("box") or "",
+                            # its CI fixes run at the effort its session ran at (auditor/effort_trial.py)
+                            "effort_arm": row.get("effort_arm") or "", "effort_salt": row.get("effort_salt") or ""}
+            elif url and row.get("effort_arm") and "effort_arm" not in prs[url]:
+                # an entry saved before entries kept it (the trial's first sessions, 2026-12-24)
+                prs[url].update(effort_arm=row["effort_arm"], effort_salt=row.get("effort_salt") or "")
     return prs
 
 
@@ -2515,7 +2523,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
-        r.effort_arm = effort_trial.deal(model, r.pack_id) if outside and r.state != "review" else ""
+        # as the PR's own session was dealt, not dealt again: a PR from before the trial, or a registered one
+        # (auditor/pr_scanner.py), was dealt none. With the trial ended, every session is at the default.
+        if outside and r.state != "review" and REGISTRY.fix_loop_effort:
+            r.effort_arm, r.effort_salt = str(p.get("effort_arm") or ""), str(p.get("effort_salt") or "")
         r.effort = effort_trial.sent(r.effort_arm) if outside else EFFORT
         if outside:
             from auditor import fix_loop
