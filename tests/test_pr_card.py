@@ -145,6 +145,42 @@ def test_kind_and_origin_come_from_what_the_server_can_see() -> None:
     assert _fields(pr_card.new_body("x", pr_card.Facts(head_ref="docs/readme")))["Kind"] == "docs"
 
 
+def test_a_marker_in_the_authors_prose_is_not_taken_for_the_card() -> None:
+    body = "## Summary\n\nSee <!-- pr-schema:v1 --> for the card.\n\nmore\n"
+    new = pr_card.new_body(body, READY)
+    assert "See <!-- pr-schema:v1 --> for the card." in new and "more" in new
+    assert pr_card.new_body(new, READY) == new
+
+
+def test_an_authors_comment_or_quote_beside_the_card_is_kept() -> None:
+    body = ("<!-- keep: rollout notes -->\n<!-- pr-schema:v1 -->\n\n| Field | Value |\n|---|---|\n"
+            "| **Kind** | `docs` |\n\n> quoted wisdom\n\n## Summary\n\nx\n")
+    new = pr_card.new_body(body, READY)
+    assert "<!-- keep: rollout notes -->" in new and "> quoted wisdom" in new
+    quoted = "> quoted wisdom\n\n<!-- pr-schema:v1 -->\n\n| Field | Value |\n|---|---|\n| **Kind** | `docs` |\n\nbody\n"
+    assert "> quoted wisdom" in pr_card.new_body(quoted, READY)
+
+
+def test_a_draft_with_no_marker_keeps_one_callout() -> None:
+    body = "Draft: sensitive\n\n> [!IMPORTANT]\n> **Draft — waiting on:** a person to read it\n\n## Summary\n\nx\n"
+    new = pr_card.new_body(body, pr_card.Facts(draft=True))
+    assert new.count("[!IMPORTANT]") == 1
+    assert "> **Draft — waiting on:** a person to read it" in new
+    assert new.split("\n")[0] == "Draft: sensitive"
+    assert pr_card.new_body(new, pr_card.Facts(draft=True)) == new
+    note = ("Draft: sensitive\n\n<!-- pr-schema:v1 -->\n> [!NOTE]\n> Draft notes for later.\n\n"
+            "| Field | Value |\n|---|---|\n| **Kind** | `docs` |\n\nx\n")
+    carded = pr_card.new_body(note, pr_card.Facts(draft=True))
+    assert "[!IMPORTANT]" in carded and "> Draft notes for later." in carded
+
+
+def test_a_table_right_after_the_card_is_the_authors() -> None:
+    body = ("<!-- pr-schema:v1 -->\n\n| Field | Value |\n|---|---|\n| **Kind** | `docs` |\n\n"
+            "| extra | kept |\n|---|---|\n| a | b |\n")
+    new = pr_card.new_body(body, READY)
+    assert "| extra | kept |" in new and "| a | b |" in new
+
+
 # ── one PR ───────────────────────────────────────────────────────────────────
 
 def test_sync_writes_the_body_once(tmp_path: Path) -> None:
@@ -160,6 +196,16 @@ def test_sync_writes_the_body_once(tmp_path: Path) -> None:
     assert again.calls == []
     dry = pr_card.sync_pr(REPO, 7, tmp_path, hub=again, fetch=_fetch(), dry_run=True)
     assert dry["changed"] and dry["body"].startswith(github_schema.PR_SCHEMA_MARKER) and again.calls == []
+    reads = {"n": 0}
+
+    def racing(repo, number):
+        reads["n"] += 1
+        body = PROSE if reads["n"] == 1 else PROSE + "\nedited\n"
+        return _fetch(body, diff=_diff("src/auth.py"))(repo, number)
+
+    raced = Hub()
+    assert "changed while" in pr_card.sync_pr(REPO, 7, tmp_path, hub=raced, fetch=racing)["problem"]
+    assert raced.calls == []
 
 
 def test_a_pack_prs_evidence_row_is_validate_patchs(tmp_path: Path) -> None:
@@ -231,7 +277,7 @@ def test_the_sweep_cards_every_open_pr_and_one_failure_spares_the_rest(tmp_path:
                     {"url": url + "2", "number": 2, "repo": REPO}, {"url": url + "3", "number": 3, "repo": REPO},
                     {"url": url + "4", "number": 4, "repo": "elsewhere"}, {"url": "search", "error": "cut off"}])
     rep = pr_card.sweep(tmp_path, hub=hub, owner="acme")
-    assert seen == [(1, ["bug"]), (2, []), (3, [])]
+    assert seen == [(1, ["bug"]), (2, None), (3, None)]
     assert (rep["changed"], rep["problems"], rep["errors"]) == (1, 1, 2)
 
 

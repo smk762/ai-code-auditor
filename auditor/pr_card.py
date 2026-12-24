@@ -55,10 +55,13 @@ _TITLE_PREFIX = re.compile(r"^\s*([a-z]+)\s*(?:\([^)]*\))?\s*!?:", re.IGNORECASE
 _BRANCH_PREFIX = re.compile(r"^([a-z]+)[/-]", re.IGNORECASE)
 CALLOUT_TAG = "<!-- pr-card:callout -->"  # under a callout this module wrote: the next sync writes it again
 _MARKER_LINE = re.compile(r"<!--\s*pr-schema:v\d+\s*-->")
+_CARD_COMMENT = re.compile(r"<!--\s*(?:pr-schema:v\d+|pr-card:.*?)\s*-->")
 _DRAFT_LINE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE)
-_COMMENT_LINE = re.compile(r"^[ \t]*<!--.*-->[ \t]*$")
 _ROW = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+_TABLE_HEAD = re.compile(r"^[ \t]*\|\s*Field\s*\|\s*Value\s*\|[ \t]*$", re.IGNORECASE)
 _FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_ALERT = re.compile(r"^>\s*\[!(?:IMPORTANT|WARNING|CAUTION|NOTE|TIP)\]", re.IGNORECASE)
+_DRAFT_CALLOUT = re.compile(r"\[!(?:IMPORTANT|WARNING|CAUTION)\]|waiting on", re.IGNORECASE)
 # what a draft or a ready PR may wait on, in the order the row lists them
 _WAITS = (pr_labels.HUMAN_ONLY, pr_labels.BLOCKED_BY_DEV, pr_labels.WAITING_FOR_PR, pr_labels.LEGACY_EVIDENCE)
 
@@ -104,46 +107,96 @@ def enabled_repos() -> set[str]:
 
 # ── the body ─────────────────────────────────────────────────────────────────
 
+def _card_comment(line: str) -> bool:
+    return bool(_CARD_COMMENT.fullmatch(line.strip()))
+
+
+def _alert_quote(lines: Sequence[str], i: int) -> bool:
+    """Whether line *i* belongs to a GitHub alert callout (``> [!IMPORTANT]`` and the ``>`` lines with it)."""
+    if i < 0 or i >= len(lines) or not lines[i].lstrip().startswith(">"):
+        return False
+    lo = i
+    while lo > 0 and lines[lo - 1].lstrip().startswith(">"):
+        lo -= 1
+    hi = i
+    while hi + 1 < len(lines) and lines[hi + 1].lstrip().startswith(">"):
+        hi += 1
+    return any(_ALERT.search(lines[j]) for j in range(lo, hi + 1))
+
+
+def _chrome(lines: Sequence[str], i: int) -> bool:
+    """A line that belongs to the card around its marker: blank, the author's ``Draft:`` line, a card comment, or
+    an alert callout. An author's own comment or a plain quote is not chrome: it stays in the body."""
+    line = lines[i]
+    return (not line.strip() or bool(_DRAFT_LINE.match(line)) or _card_comment(line)
+            or _alert_quote(lines, i))
+
+
+def _take_table(lines: Sequence[str], start: int) -> int:
+    """The index after the schema table that starts at *start*, or *start* when none does."""
+    if start >= len(lines) or not _TABLE_HEAD.match(lines[start]):
+        return start
+    end = start + 1
+    while end < len(lines) and _ROW.match(lines[end]):
+        end += 1
+    return end
+
+
 def _split(body: str) -> _Old:
-    """Take the card off *body*: the marker, the ``Draft:`` line, callouts and one-line comments around it, and the
-    table after it. A body with no marker gives up only a ``Draft:`` line that is its first line. A marker inside a
-    code fence is the author's text."""
+    """Take the card off *body*: the marker, the ``Draft:`` line, alert callouts and card comments around it, and
+    the ``Field | Value`` table after it. A body with no marker gives up a leading ``Draft:`` line and a leading
+    alert callout. A marker inside a code fence, or one that is not the whole line, is the author's text."""
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    marker, fence = -1, ""
+    marker, fence_char, fence_len = -1, "", 0
     for i, line in enumerate(lines):
-        if m := _FENCE.match(line):
-            if not fence:
-                fence = m.group(1)[0]
-            elif m.group(1)[0] == fence:
-                fence = ""
+        if fence_char:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            closed = stripped.rstrip(" \t")
+            if indent <= 3 and len(closed) >= fence_len and set(closed) == {fence_char}:
+                fence_char, fence_len = "", 0
             continue
-        if not fence and _MARKER_LINE.search(line):
+        if m := _FENCE.match(line):
+            tok = m.group(1)
+            if tok[0] != "`" or "`" not in line[m.end():]:
+                fence_char, fence_len = tok[0], len(tok)
+            continue
+        if _MARKER_LINE.fullmatch(line.strip()):
             marker = i
             break
     old = _Old()
 
-    def loose(line: str) -> bool:
-        return (not line.strip() or bool(_DRAFT_LINE.match(line)) or bool(_COMMENT_LINE.match(line))
-                or line.lstrip().startswith(">"))
-
     if marker < 0:
-        first = next((i for i, line in enumerate(lines) if line.strip()), -1)
-        if first >= 0 and _DRAFT_LINE.match(lines[first]):
-            old.draft_line = lines[first]
-            del lines[first]
-        old.rest = "\n".join(lines).strip("\n")
+        i = 0
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        if i < len(lines) and _DRAFT_LINE.match(lines[i]):
+            old.draft_line = lines[i]
+            i += 1
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+        if i < len(lines) and _alert_quote(lines, i):
+            while i < len(lines) and lines[i].lstrip().startswith(">"):
+                old.callout.append(lines[i])
+                i += 1
+        if old.draft_line or old.callout:
+            old.rest = "\n".join(lines[i:]).strip("\n")
+        else:
+            old.rest = "\n".join(lines).strip("\n")
         return old
     start = marker
-    while start > 0 and loose(lines[start - 1]):
+    while start > 0 and _chrome(lines, start - 1):
         start -= 1
     end = marker + 1
-    while end < len(lines) and loose(lines[end]):
+    while end < len(lines) and _chrome(lines, end):
         end += 1
-    if end < len(lines) and _ROW.match(lines[end]):
-        while end < len(lines) and _ROW.match(lines[end]):
-            end += 1
-    else:
-        end = marker + 1  # no table follows: only the marker is the card's
+    table_end = _take_table(lines, end)
+    if table_end != end:
+        end = table_end
+    elif end == marker + 1 and start == marker:
+        # a lone marker with no table and no card chrome around it is the author's text
+        old.rest = "\n".join(lines).strip("\n")
+        return old
     ours = any(line.strip() == CALLOUT_TAG for line in lines[start:end])
     for line in lines[start:end]:
         if _DRAFT_LINE.match(line) and not old.draft_line:
@@ -245,7 +298,7 @@ def new_body(body: str | None, facts: Facts) -> str:
         parts.append(old.draft_line.rstrip())
     parts += [github_schema.PR_SCHEMA_MARKER, NOTE]
     theirs = "\n".join(old.callout)
-    drafts_callout = bool(re.search(r"\bdraft\b", theirs, re.IGNORECASE))
+    drafts_callout = bool(_DRAFT_CALLOUT.search(theirs))
     if facts.draft:
         made = "\n".join(line for line in rendered.split("\n") if line.startswith(">"))
         parts.append(theirs if drafts_callout else f"{made}\n{CALLOUT_TAG}")
@@ -320,6 +373,14 @@ def sync_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
         return {"changed": False, "problem": ""}
     if dry_run:
         return {"changed": True, "problem": "", "body": new}
+    try:
+        latest = (fetch or merge_trust.fetch_pr)(repo, number)
+    except merge_trust.PrUnavailable as exc:
+        return {"changed": False, "problem": str(exc)}
+    if str(latest.get("state") or "open") != "open":
+        return {"changed": False, "problem": "the PR is not open"}
+    if str(latest.get("body") or "") != body:
+        return {"changed": False, "problem": "the body changed while the card was worked out"}
     if hub is None:
         hub = _hub()
     hub._call("PATCH", f"/repos/{slug}/pulls/{int(number)}", {"body": new})
@@ -354,7 +415,7 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", dry
         if p.get("repo") not in repos:
             continue
         try:
-            r = sync_pr(p["repo"], int(p["number"]), output_dir, hub=hub, current=p.get("labels") or [],
+            r = sync_pr(p["repo"], int(p["number"]), output_dir, hub=hub, current=p.get("labels"),
                         dry_run=dry_run)
             rows.append({"url": url, "changed": r["changed"], "problem": r["problem"]})
         except Exception as exc:  # one PR's forge error leaves the rest carded
