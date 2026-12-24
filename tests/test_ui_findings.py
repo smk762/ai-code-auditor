@@ -140,6 +140,43 @@ def test_a_wontfix_finding_comes_with_its_reason(client: TestClient, runs: Path)
     assert client.get("/audit/findings/wontfix.json?run_id=nope").status_code == 404
 
 
+def test_the_wontfix_table_lists_every_repo_the_trend_counts(client: TestClient, runs: Path, memdb) -> None:
+    """A run of one repo leaves the others at their latest audit: their wontfix is off the chart, so it is listed."""
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note="false positive: one worker")
+    rebuild_index(runs)
+    with memdb() as s:
+        _run(s, "run-4", 0, ["harbour"])
+        _finding(s, 90, "run-4", "Only harbour was scanned", repo="harbour")
+        s.commit()
+    assert _get(client, "/audit/findings/trends.json")["history"][-1]["wontfix"] == {"forge": {"CRITICAL": 1}}
+    d = _get(client, "/audit/findings/wontfix.json")
+    assert d["run"]["run_id"] == "run-4"
+    assert [(r["repo"], r["title"]) for r in d["findings"]] == [("forge", "Two workers claim one job")]
+
+
+@pytest.mark.parametrize("note", ["see feedback", "False positive on dev; evidence in the feedback.",
+                                  "see the pack's feedback"])
+def test_a_note_that_points_at_the_feedback_comes_with_it(client: TestClient, runs: Path, note: str) -> None:
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note=note)
+    pack_feedback.record(runs, "pack-claim", category="false_positive", message="Only one worker ever runs.")
+    rebuild_index(runs)
+    [row] = _get(client, "/audit/findings/wontfix.json")["findings"]
+    assert (row["feedback"], row["kind"]) == ("Only one worker ever runs.", "false_positive")
+
+
+@pytest.mark.parametrize(("category", "kind"), [("", "bulk"), ("already_fixed", "fixed"),
+                                                ("false_positive", "false_positive")])
+def test_the_kind_follows_the_packs_own_feedback(client: TestClient, runs: Path, category: str, kind: str) -> None:
+    """Its category says what a note like "see feedback" doesn't, and a pack that has it wasn't closed unread."""
+    _pack(runs, "pack-claim", "Two workers claim one job", status="wontfix", note="see feedback")
+    for n in range(BULK_WONTFIX_MAX):
+        _pack(runs, f"pack-other-{n}", f"Another finding {n}", status="wontfix", note="see feedback")
+    if category:
+        pack_feedback.record(runs, "pack-claim", category=category, message="Read the worker: only one runs.")
+    rebuild_index(runs)
+    assert _get(client, "/audit/findings/wontfix.json")["by_kind"] == {kind: 1}
+
+
 @pytest.mark.parametrize(("note", "kind"), [
     ("manual override: false_positive, checked by hand", "false_positive"),
     ("Finding is wrong: or binds tighter", "false_positive"), ("Already fixed on dev", "fixed"),

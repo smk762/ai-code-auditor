@@ -737,7 +737,7 @@ export interface paths {
         };
         /**
          * Get Findings Wontfix Json
-         * @description A run's findings whose pack was closed as wontfix, and the reason given for each.
+         * @description The wontfix findings counted after a run (each repo at its latest audit, as in the trends), and why each is.
          */
         get: operations["get_findings_wontfix_json_audit_findings_wontfix_json_get"];
         put?: never;

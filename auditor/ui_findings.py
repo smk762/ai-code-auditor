@@ -30,7 +30,7 @@ from auditor.run_views import SUCCESS_STATUSES, resolve_run
 SAME_FILE_LIMIT = 20
 _FALSE_POSITIVE = re.compile(r"false[ _-]positive|(the )?finding is wrong|not a (bug|defect)\b", re.IGNORECASE)
 _FIXED = re.compile(r"fixed\b|already (fixed|handled)\b", re.IGNORECASE)
-_SEE_FEEDBACK = re.compile(r"\bsee (the )?(pack )?feedback\b", re.IGNORECASE)
+_SEE_FEEDBACK = re.compile(r"\b(see|in) (the )?(pack(['’]s)? )?feedback\b", re.IGNORECASE)
 
 
 def _run_ref(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -72,26 +72,45 @@ def findings_trends(run_id: str = "", *, output_dir: str | Path) -> dict[str, An
 
 def why_kind(note: str, decided_at: str, feedback: dict[str, Any] | None, closes: WontfixCloses) -> str:
     """What sort of reason a wontfix has, from how its note opens; ``other`` when the note doesn't say in those words.
-    ``bulk``: one note closed so many packs at once that nobody checked this one (the bar of #645)."""
-    if bulk_wontfix_others(note, decided_at, closes) >= BULK_WONTFIX_MAX:
+    ``bulk``: one note closed so many packs at once that nobody checked this one (the bar of #645). A pack with
+    *feedback* of its own was checked, however many share a note like "see feedback"."""
+    if not feedback and bulk_wontfix_others(note, decided_at, closes) >= BULK_WONTFIX_MAX:
         return "bulk"
     said = note.strip().removeprefix(OVERRIDE_PREFIX)
-    if _FALSE_POSITIVE.match(said) or (feedback and feedback.get("category") == "false_positive"):
+    category = feedback.get("category") if feedback else ""
+    if _FALSE_POSITIVE.match(said) or category == "false_positive":
         return "false_positive"
-    if _FIXED.match(said):
+    if _FIXED.match(said) or category == "already_fixed":
         return "fixed"
     return "other" if said or feedback else "none"
 
 
+def _wontfix_after(d: dict[str, Any], output_dir: str | Path) -> list[dict[str, Any]]:
+    """The wontfix findings behind the last point of *d*'s history: a repo its run didn't scan counts there with its
+    latest audit, so its findings come from that run. *d* is ``findings_data``'s, filtered to wontfix."""
+    counted = d["history"][-1]["wontfix"] if d["history"] else {}
+    repos_of: dict[str, set[str]] = {}
+    for repo in counted:
+        audit = next(p["run_id"] for p in reversed(d["history"]) if repo in p["scanned_repos"])
+        repos_of.setdefault(audit, set()).add(repo)
+    found = []
+    for audit, repos in repos_of.items():
+        of = d if audit == d["run"]["run_id"] else ui_runs.findings_data(
+            audit, pack_status="wontfix", limit=sys.maxsize, output_dir=output_dir)
+        found += [f for f in (of or {}).get("findings", []) if f["repo"] in repos]
+    return sorted(found, key=ui_runs.finding_order)
+
+
 def findings_wontfix(run_id: str = "", *, output_dir: str | Path) -> dict[str, Any] | None:
-    """A run's findings whose pack is wontfix, the most severe first, each with the note that closed it. A note that
-    is empty or only points at the pack's feedback comes with the last verdict there."""
+    """The findings the trend leaves out of a run's column as wontfix, the most severe first, each with the note that
+    closed its pack. A note that is empty or only points at the pack's feedback comes with the last verdict there."""
     d = ui_runs.findings_data(run_id, pack_status="wontfix", limit=sys.maxsize, output_dir=output_dir)
     if d is None:
         return None
-    closes = wontfix_closes(output_dir) if d["findings"] else {}
+    findings = _wontfix_after(d, output_dir)
+    closes = wontfix_closes(output_dir) if findings else {}
     rows = []
-    for f in d["findings"]:
+    for f in findings:
         pack_id = f["pack"]["id"]
         data = load_pack(output_dir, pack_id) or {}
         note, at = str(data.get("status_note") or "").strip(), str(data.get("status_updated_at") or "")

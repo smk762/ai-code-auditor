@@ -63,7 +63,7 @@ def get_findings_wontfix_json(
     run_id: str = Query(default="", description="default: the newest finished run with findings stored"),
     out_dir: str = Depends(output_dir),
 ) -> JSONResponse:
-    """A run's findings whose pack was closed as wontfix, and the reason given for each."""
+    """The wontfix findings counted after a run (each repo at its latest audit, as in the trends), and why each is."""
     from auditor.ui_findings import findings_wontfix
 
     out = findings_wontfix(run_id, output_dir=out_dir)

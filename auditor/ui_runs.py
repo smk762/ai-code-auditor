@@ -103,6 +103,11 @@ def _sev_rank(f: dict[str, Any]) -> int:
     return SEVERITIES.index(f["severity"]) if f["severity"] in SEVERITIES else len(SEVERITIES)
 
 
+def finding_order(f: dict[str, Any]) -> tuple[int, str, str, int]:
+    """The order findings are listed in: most severe first, then by place."""
+    return _sev_rank(f), f["repo"], f["file_path"], f["line"]
+
+
 def _baseline(session, run: AuditRun) -> AuditRun | None:
     if run.started_at is None:
         return None
@@ -520,7 +525,7 @@ def findings_data(
         and (not ql or ql in f["title"].lower() or ql in f["path"].lower())
         and (not ps_set or ((f.get("pack") or {}).get("status") or "none") in ps_set)
     ]
-    rows.sort(key=lambda f: (_sev_rank(f), f["repo"], f["file_path"], f["line"]))
+    rows.sort(key=finding_order)
     pack_summary = None
     if output_dir:
         by_status = Counter((f.get("pack") or {}).get("status") or "none" for f in rows)

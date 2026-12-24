@@ -66,8 +66,8 @@ function Table({ rows }: { rows: Row[] }) {
   );
 }
 
-/** The run's findings someone decided not to fix, with the reason: left out of the chart above. Its own request, so
- *  the chart stays if it fails. */
+/** The findings someone decided not to fix, with the reason: what the chart above leaves out of its newest column.
+ *  Its own request, so the chart stays if it fails. */
 export function Wontfix({ runId, repo }: { runId: string; repo: string }) {
   const answer = useApi("/audit/findings/wontfix.json", { query: { run_id: runId } });
   const data = useKept(answer);
@@ -80,7 +80,7 @@ export function Wontfix({ runId, repo }: { runId: string; repo: string }) {
   if (!data) return <Card title="Wontfix"><Waiting error={answer.error} /></Card>;
   return (
     <Card title={`Wontfix · ${repo || "all repos"}`} term="wontfix"
-      hint={`${int(mine.length)} of the newest run's findings, left out of the chart above. The scan reports them again each time it reads the file.`}>
+      hint={`${int(mine.length)} left out of the chart's newest column, every repo at its latest audit. The scan reports them again each time it reads the file.`}>
       <StaleNote error={answer.error} />
       {!!mine.length && (
         <>
