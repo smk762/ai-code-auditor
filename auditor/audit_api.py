@@ -4098,9 +4098,10 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     labels = _label_registered(repo, body.pr)
+    card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
-                    labels_added=labels.get("added") or [])
-    return JSONResponse({**saved, "labels": labels, "attribution": _attribution()})
+                    labels_added=labels.get("added") or [], card_changed=bool(card.get("changed")))
+    return JSONResponse({**saved, "labels": labels, "card": card, "attribution": _attribution()})
 
 
 class _ReviewedPrBody(BaseModel):
@@ -4169,6 +4170,18 @@ def _label_registered(repo: str, pr: int) -> dict[str, Any]:
         logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
     return {"added": r["added"], "removed": r["removed"], **({"problem": r["problem"]} if r.get("problem") else {})}
+
+
+def _card_registered(repo: str, pr: int) -> dict[str, Any]:
+    """Put the PR's status card on (``auditor/pr_card.py``), after its labels: the card's rows read them. Best
+    effort, as the labels are: the answer says what went wrong, and the nightly sweep cards the PR then."""
+    from auditor import pr_card
+
+    try:
+        return pr_card.sync_pr(repo, pr, _output_dir())
+    except Exception as exc:  # reported in the answer; the nightly sweep cards it
+        logger.warning("status card for %s#%s not put on", repo, pr, exc_info=True)
+        return {"changed": False, "problem": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _unblock_target(route: str, repo: str, pr: int) -> tuple[str, str]:

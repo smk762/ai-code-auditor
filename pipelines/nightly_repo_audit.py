@@ -263,6 +263,11 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
     logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))
+    # Every open PR's status card, whoever opened it (auditor/pr_card.py): after the labels and the evidence
+    # sweep, which its Status, Waiting on and Evidence rows read.
+    from auditor.pr_card import sweep_quietly as card_prs
+
+    logger.info("pr cards: %s", card_prs(cfg.output_dir))
     # Merges into dev the server's merge route didn't make (#546 task 5): caught the next morning where the
     # forge doesn't refuse them. Read-only on GitHub.
     from auditor.merge_enforcement import reconcile_quietly as reconcile_merges

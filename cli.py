@@ -506,6 +506,14 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR")
     pl.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    pc = sub.add_parser("pr-card", help="Write the status card at the top of open PRs' bodies from the facts "
+                        "(auditor/pr_card.py); the nightly run does every open PR in AI_AUDIT_PR_CARD_REPOS")
+    pc.add_argument("--repo", default="", help="Only this repo's PR (with --pr)")
+    pc.add_argument("--pr", type=int, default=0, help="Only this PR (with --repo)")
+    pc.add_argument("--dry-run", action="store_true", help="Say which bodies would change; change no PR")
+    pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
+                    "includes the body it would write)")
+
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
     vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
@@ -2202,6 +2210,32 @@ def _run_pr_labels(args: argparse.Namespace) -> None:
         elif r.get("added") or r.get("removed") or r.get("ready"):
             ready = (" (would mark ready)" if args.dry_run else " (marked ready)") if r.get("ready") else ""
             print(f"  {r['url']}  {verb} {', '.join(r['added']) or '-'}; removed {', '.join(r['removed']) or '-'}{ready}")
+
+
+def _run_pr_card(args: argparse.Namespace) -> None:
+    from auditor import pr_card
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if bool(args.repo) != bool(args.pr):
+        raise SystemExit("--repo and --pr go together")
+    if args.repo:
+        rep = {"prs": [{"url": f"{args.repo}#{args.pr}",
+                        **pr_card.sync_pr(args.repo, args.pr, out, dry_run=args.dry_run)}]}
+    else:
+        rep = pr_card.sweep(out, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    if rep.get("skipped"):
+        print(f"pr-card skipped: {rep['skipped']}")
+        raise SystemExit(1)
+    verb = "would change" if args.dry_run else "changed"
+    for r in rep["prs"]:
+        if r.get("error") or r.get("problem"):
+            print(f"  left   {r['url']}  {(r.get('error') or r['problem'])[:140]}")
+        elif r.get("changed"):
+            print(f"  {verb}  {r['url']}")
+    print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
 
 
 def _run_validate_circuit(args: argparse.Namespace) -> None:
@@ -4486,6 +4520,8 @@ def main() -> None:
         _run_awaiting_evidence(args)
     elif args.command == "pr-labels":
         _run_pr_labels(args)
+    elif args.command == "pr-card":
+        _run_pr_card(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":
