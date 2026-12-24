@@ -30,7 +30,10 @@ from argus_cortex.limits import read_response
 from argus_cortex.net import open_peer
 from argus_cortex.peers import PeerRefused, peer_auth_headers, peer_url
 from argus_cortex.wire import VersionError, check_version
+from pydantic import ValidationError
 
+from auditor.api_models import Shape
+from auditor.api_models.spend import GoogleUsage, PlanWindows
 from auditor.git_ops import redact_secrets
 from auditor.spend_ledger import SpendLedger, budget_month_start, get_ledger
 
@@ -67,12 +70,29 @@ def _base_url() -> str | None:
 
 
 def _decode_reply(raw: bytes) -> dict[str, Any]:
-    data = json.loads(raw.decode("utf-8"))
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        json.dumps(data, allow_nan=False)  # NaN or Infinity is no figure, and would fail the route that passes it on
+    except RecursionError as exc:
+        raise ValueError("argus-tally answered JSON nested too deeply") from exc
     if not isinstance(data, dict):
         raise TypeError("argus-tally answered a non-object JSON payload")
     check_version(str(data.get("tally_version", "")), SUPPORTED_MAJORS, label="tally wire")
     data.pop("tally_version", None)
     return data
+
+
+def _checked(rep: dict[str, Any], shape: type[Shape]) -> dict[str, Any]:
+    """*rep* if it has every field of *shape*, else ``ValueError``: a page reads them all, and shows a missing count as
+    0. A field *shape* doesn't name is let through: a newer argus-tally of the same major version may add one."""
+    try:
+        shape.model_validate(rep)
+    except ValidationError as exc:
+        wrong = [e for e in exc.errors(include_url=False, include_input=False) if e["type"] != "extra_forbidden"]
+        if wrong:
+            at = ".".join(str(part) for part in wrong[0]["loc"])
+            raise ValueError(f"the reply has the wrong shape at {at}: {wrong[0]['msg']}") from None
+    return rep
 
 
 def _send(req: urllib.request.Request, timeout: float) -> dict[str, Any]:
@@ -201,13 +221,12 @@ def google_usage(ledger: SpendLedger | None = None, *, now: datetime | None = No
 
     try:
         rep = _get_json(f"{url}/v1/google/usage?{urlencode(params)}")
+        billing = rep.get("billing")
+        if isinstance(billing, dict):
+            billing["ledger_gemini"] = round(ledger.spent_by_provider().get("gemini", 0.0), 4) + 0.0
+        return _checked(rep, GoogleUsage)
     except (OSError, ValueError, TypeError, VersionError) as exc:
         return _google_fallback(at, status="error", detail=_error_detail(exc))
-
-    billing = rep.get("billing")
-    if isinstance(billing, dict):
-        billing["ledger_gemini"] = round(ledger.spent_by_provider().get("gemini", 0.0), 4) + 0.0
-    return rep
 
 
 def plan_windows(*, now: datetime | None = None) -> dict[str, Any]:
@@ -221,7 +240,7 @@ def plan_windows(*, now: datetime | None = None) -> dict[str, Any]:
         return _windows_fallback(at, "ARGUS_TALLY_URL is not set")
 
     try:
-        return _get_json(f"{url}/v1/windows")
+        return _checked(_get_json(f"{url}/v1/windows"), PlanWindows)
     except (OSError, ValueError, TypeError, VersionError) as exc:
         return _windows_fallback(at, _error_detail(exc))
 

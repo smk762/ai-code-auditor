@@ -351,6 +351,37 @@ def test_google_usage_reply_cut_short_returns_error(monkeypatch: pytest.MonkeyPa
     GoogleUsage.model_validate(rep)
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"sources": None},
+        {"billing": {}},
+        {"billing": []},
+        {"live": {"requests": [{"service": "s", "project": "p", "credential": "c"}], "output_tokens": [], "limits": []}},
+        {"balances": [{"provider": "gemini", "left": float("nan")}]},
+        {"live": float("inf")},
+    ],
+)
+def test_google_usage_wrong_shape_is_an_error_not_a_figure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, broken: dict
+) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda *a, **k: _FakeResp({**_sample_google_payload(), **broken}))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" and s["detail"] for s in rep["sources"]) and rep["sources"]
+    assert (rep["billing"], rep["live"], rep["balances"], rep["quotas"]) == (None, None, [], [])
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_lets_a_new_field_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    payload = {**_sample_google_payload(version="1.1"), "added_later": 1}
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda *a, **k: _FakeResp(payload))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+    assert rep["billing"]["net"] == payload["billing"]["net"]
+
+
 def test_cli_sync_exits_1_on_source_error_and_0_when_unset(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

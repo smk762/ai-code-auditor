@@ -178,6 +178,16 @@ def test_plan_windows_fails_open_with_null_expected_windows(monkeypatch: pytest.
         assert w["no_projection"]["code"] == "no_reading"
 
 
+@pytest.mark.parametrize("broken", [{"windows": None}, {"windows": [{"provider": "xai"}]}, {"rules": {}}])
+def test_plan_windows_wrong_shape_is_unknown(monkeypatch: pytest.MonkeyPatch, broken: dict) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda *a, **k: _FakeResp({**_sample_windows_payload(), **broken}))
+    rep = tally_client.plan_windows(now=NOW)
+
+    assert rep["windows"] and all(w["used_pct"] is None and "wrong shape" in w["summary"] for w in rep["windows"])
+    PlanWindows.model_validate(rep)
+
+
 def test_record_window_reading_posts_with_bearer_and_returns_report(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
     monkeypatch.setenv("ARGUS_TALLY_API_TOKEN", "loopback-reading-token")
