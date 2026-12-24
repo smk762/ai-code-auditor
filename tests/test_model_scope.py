@@ -340,6 +340,21 @@ def test_openrouter_sees_only_public_repos_that_opted_in(repos, visibility) -> N
     assert asked == []                                                              # a definite answer is kept
 
 
+@pytest.mark.parametrize(("name", "endpoint"), [
+    ("openai-compatible", "https://openrouter.ai/api/v1"), ("openai-compatible", "openrouter.ai/api/v1"),
+    ("openrouter", ""), ("OpenRouter/openai/gpt-5.6-luna", "")])
+def test_an_openai_compatible_endpoint_on_openrouter_sees_only_public_repos(repos, visibility, name, endpoint) -> None:
+    """The scan client and the embedder name a provider and an endpoint, not a model id: same host, same rule."""
+    seen, asked = visibility
+    repos({OPEN: "true", "argus-secret": "true"})
+    seen.update({OPEN: "public", "argus-secret": "private"})
+    assert model_scope.refusal(OPEN, name, endpoint=endpoint) is None
+    assert "public repos only" in (model_scope.refusal("argus-secret", name, endpoint=endpoint) or "")
+    asked.clear()
+    assert model_scope.refusal("argus-secret", "openai-compatible", endpoint="https://api.openai.com/v1") is None
+    assert asked == []
+
+
 def test_a_failed_visibility_lookup_refuses_and_is_asked_again(repos, visibility) -> None:
     seen, asked = visibility
     model = "openrouter/openai/gpt-5.6-luna"

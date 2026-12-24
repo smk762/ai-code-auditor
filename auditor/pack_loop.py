@@ -56,8 +56,9 @@ shares of HIGH, MEDIUM and LOW, and Opus 5.6's 20% of each, so agents can be com
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
-**Outside models** (an arm whose model is xAI's or Google's, :func:`arm_hold`): held for the next comparison (and so
-for Claude) in a repo that hasn't set ``allow_outside_models``, when the provider's key or night budget is missing,
+**Outside models** (an arm whose model is xAI's, Google's or OpenRouter's, :func:`arm_hold`): held for the next
+comparison (and so for Claude) in a repo that hasn't set ``allow_outside_models`` (for OpenRouter, also in one that
+GitHub doesn't report public), when the provider's key or night budget is missing,
 the fix loop has no endpoint for it, or a fix-loop session already had the pack. An outside model has no Claude
 Code: its session is the fix loop (:mod:`auditor.fix_loop`), a chat with file tools and no shell, in which the loop
 itself validates, commits and opens the PR. It signs as ``fix-loop:<model>``, an agent that starts at autonomy's
@@ -463,7 +464,8 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
 
 
 # arm_hold_code's codes, for a run log's per-arm holds (#1139): which are fixed by config (endpoint, opt_in, budget;
-# "stopped" comes from the comparison itself) and which only the running loop knows (failed, key)
+# "stopped" comes from the comparison itself), which GitHub answers (public) and which only the running loop knows
+# (failed, key)
 HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
@@ -474,7 +476,7 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
     session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
-    deals by the config alone."""
+    deals by the config, and GitHub's word on a public-only provider's repos."""
     if not is_outside(model):
         return "", ""
     from auditor import fix_loop, model_scope
@@ -2882,13 +2884,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # A router (OpenRouter) no comparison names has a budget for its PRs' sessions, but no pack of this run is its:
         # it is no reason to go on once the others are done, and no model that is down makes room on it. A stopped arm
         # and a comparison that hasn't started deal nothing, so they name none; a fixed sample names its arm only while
-        # one of this run's packs is in it, dealt to that arm (a finished sample deals nothing more).
+        # one of this run's packs is in it, dealt to that arm, and has not had its one fix-loop session (a finished
+        # sample deals nothing more, though the packs it failed stay in the queue).
         picks = [] if ci_only else rep.picks
         no_packs = set() if model or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted}
         if no_packs:
             try:
                 today = datetime.now(UTC).date()
-                queued = {p.id for p in picks}
+                queued = {p.id for p in picks if not p.outside_failed}
                 no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
                              for a in c.arms if not a.stopped(today)
                              and (not c.sample or any(pid in queued and g == a.agent for pid, g in c.sample_ids))}

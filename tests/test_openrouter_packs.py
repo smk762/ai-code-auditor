@@ -1,5 +1,5 @@
-"""OpenRouter's models on real packs: only a run forced onto one (``pack-loop --model openrouter/<maker>/<model>``) works
-any, and each model is credited as itself, never as its host."""
+"""OpenRouter's models on real packs: only a run forced onto one (``pack-loop --model openrouter/<maker>/<model>``) or a
+comparison that names one works any, and each model is credited as itself, never as its host."""
 from __future__ import annotations
 
 import io
@@ -371,10 +371,11 @@ def test_a_session_refused_in_the_body_before_a_paid_turn_leaves_the_pack_its_ou
     assert (pick.outside_failed, pick.worked) == (0, 0)
 
 
-@pytest.mark.parametrize(("queued", "named"), [(True, True), (False, False)])
+@pytest.mark.parametrize(("queued", "failed", "named"), [(True, False, True), (True, True, False), (False, False, False)])
 def test_a_fixed_sample_names_its_openrouter_arm_only_while_one_of_its_packs_waits(
-        tmp_path: Path, monkeypatch, keys, set_comparisons, queued, named) -> None:
-    """low-openrouter-1: a sample whose packs are all worked (none in this run's queue) deals nothing more, so the night
+        tmp_path: Path, monkeypatch, keys, set_comparisons, queued, failed, named) -> None:
+    """low-openrouter-1: a sample whose packs are all worked (none in this run's queue, or only ones a fix-loop session
+    already failed, which its arm can't have again) deals nothing more, so the night
     leaves OpenRouter out of its hand-over room and its early stop, as if no comparison named it."""
     from dataclasses import replace
 
@@ -390,6 +391,10 @@ def test_a_fixed_sample_names_its_openrouter_arm_only_while_one_of_its_packs_wai
         replace(c, sample="samples/router-low.json", sample_ids=sample) if c.name == "router-low" else c
         for c in real(*a, **k)])
     night = Night(tmp_path, monkeypatch)
+    if failed:
+        (night.out / "pack_loop").mkdir(parents=True)
+        (night.out / "pack_loop" / "2026-12-01.jsonl").write_text(json.dumps(
+            {"pick": {"id": ids[0]}, "model": LUNA, "cost_usd": 0.01}) + "\n")
     night.says["gemini"] = NO_CREDIT
     night.run(_packs(ids), provider_budgets={"xai": 50, "gemini": 50, "openrouter": 5},
               per_severity={"anthropic": 20, "xai": 20, "gemini": 20, "openrouter": 20}, hand_over_room=2)
