@@ -136,3 +136,42 @@ def test_report_sums_results(env, tmp_path):
                        post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
     (row,) = model_taste.report(tmp_path)
     assert row["model"] == MODEL and row["outcomes"] == {"gave_up": 1} and row["same_files"] == 0
+
+
+def test_brief_omits_resolved_status_and_earlier_attempts(tmp_path):
+    packs_dir = tmp_path / "agent_packs"
+    packs_dir.mkdir()
+    (packs_dir / "pack-r-small.yaml").write_text(json.dumps({
+        "work_item_id": "pack-r-small",
+        "kind": "nightly",
+        "status": "resolved",
+        "repo": {"name": "r"},
+        "location": {"file_path": "m.py", "line": 1},
+        "narrative": {"title": "Off-by-one page count"},
+        "verification": {
+            "evidence": {"reason": "1 test(s) fail on dev: tests/test_m.py::test_secret_repro"},
+            "attempts": [{"at": "2026-12-20T00:00:00Z", "status": "resolved", "agent": "claude-code:opus",
+                          "evidence": "repro", "tool": "pytest",
+                          "reason": "tests/test_m.py::test_exact_solution_name"}],
+        },
+        "repair": {"draft_pr_url": "https://github.com/o/r/pull/99"},
+    }))
+    text = model_taste.brief(tmp_path, "pack-r-small")
+    assert "- **status:** open" in text
+    assert "Earlier attempts" not in text
+    assert "test_exact_solution_name" not in text
+    assert "test_secret_repro" not in text
+
+
+def test_replay_and_run_do_not_save_refused_or_unsent_sessions(env, monkeypatch, tmp_path):
+    picked = model_taste.cases(["r"], env)
+    out = tmp_path / "out"
+    res = model_taste.replay(picked[0], MODEL, output_dir=out, mirror=env, post=Router(429))
+    assert res["refused"] is True
+    assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    got = model_taste.run([MODEL], picked * 2, output_dir=out, mirror=env, post=Router())
+    assert got["stopped"] and MODEL in got["stopped"]
+    assert len(got["done"][MODEL]) == 1
+    assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
