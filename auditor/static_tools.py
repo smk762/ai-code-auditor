@@ -525,13 +525,22 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
 def _unique_ids(findings: list[Finding]) -> list[Finding]:
     """Ids are ``<tool>:<rule>:<path>:<line>`` (the rule where ``finding_class.static_rule_id``
     reads it), so two rules on one line stay two findings. A repeat of the same rule on the same
-    line keeps the first id, and later ones get ``:2``, ``:3``. Findings and packs match on repo,
-    file, type and title, never on this id, so the scheme can't reopen or duplicate packs."""
-    seen: dict[str, int] = {}
+    line keeps the first id, and later ones get ``:2``, ``:3``, skipping a suffix already used.
+    Findings and packs match on repo, file, type and title, never on this id, so the scheme can't
+    reopen or duplicate packs."""
+    # Every assigned id is recorded, including a ``:n`` rename. A later finding may already be
+    # named that (a path or rule containing ``:2``), and a later duplicate must not be renamed
+    # onto an id already handed out.
+    seen: set[str] = set()
     for f in findings:
-        n = seen[f.id] = seen.get(f.id, 0) + 1
-        if n > 1:
-            f.id = f"{f.id}:{n}"
+        base = f.id
+        candidate = base
+        n = 1
+        while candidate in seen:
+            n += 1
+            candidate = f"{base}:{n}"
+        f.id = candidate
+        seen.add(candidate)
     return findings
 
 
