@@ -32,11 +32,13 @@ A model id answers two questions, and each has its own function (#571):
 - :func:`model_vendor_of` is who **made** the model, whoever hosts it. An agent id's model part ignores the host
   (``trailers.canonical_model``: ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``); its tool part is the harness
   that ran the session (``trailers.agent_for``), which the pack loop picks by host (:func:`is_outside`). Only an id
-  named without its harness (an old run-log row) takes the tool from the maker (:func:`is_outside_maker`).
+  named without its harness (an old run-log row) takes the tool from the maker (:func:`is_outside_maker`): a Claude
+  model's is Claude Code, whoever hosts it, and one whose maker this module doesn't know is never Claude Code's.
 
-A hosted provider (``hosted``) has no bare model names of its own and runs no pack-loop session, and its monthly cap
-defaults to 0 (``auditor/limits.py``), so nothing is spent there until a person sets one. OpenRouter alone has a chat
-endpoint (``outside_models.ENDPOINTS``), for the model taste (``auditor/model_taste.py``).
+A hosted provider (``hosted``) has no bare model names of its own, and its monthly cap defaults to 0
+(``auditor/limits.py``), so nothing is spent there until a person sets one. OpenRouter alone has a chat endpoint
+(``outside_models.ENDPOINTS``), for the model taste (``auditor/model_taste.py``) and for pack-loop sessions
+(:data:`PACK_LOOP`), which the loop starts only on a model a person names (``pack-loop --model``) or on that model's PRs.
 """
 from __future__ import annotations
 
@@ -79,8 +81,10 @@ PROVIDERS: tuple[Provider, ...] = (
     Provider("openrouter", "OpenRouter", "OPENROUTER_API_KEY", (), ("openrouter",), True),
 )
 BY_ID = {p.id: p for p in PROVIDERS}
-# Providers that make models (and run pack-loop sessions): every one but the hosted platforms.
+# Providers that make models: every one but the hosted platforms.
 MAKERS: tuple[Provider, ...] = tuple(p for p in PROVIDERS if not p.hosted)
+# Providers with a pack-loop night budget and per-severity cap (config/limits.yaml).
+PACK_LOOP: tuple[Provider, ...] = (*MAKERS, BY_ID["openrouter"])
 _BY_HEAD = {h: p.id for p in PROVIDERS for h in (p.heads or (p.id,))}
 LOCAL = "local"
 LOCAL_HEADS = ("ollama/", "ollama_chat/")
@@ -247,7 +251,8 @@ def is_outside(model: str) -> bool:
 
 
 def is_outside_maker(model: str) -> bool:
-    """Whether *model* was made by an outside provider, whoever hosts it: the tool ``trailers.agent_for`` infers
-    for an agent id named without the harness that ran it (an old run-log row), as every id was before the harness
-    was passed."""
-    return model_vendor_of(model) in {p.id for p in MAKERS if p.id != "anthropic"}
+    """Whether *model* was made by anyone but Anthropic (or runs on this host), whoever hosts it: the tool
+    ``trailers.agent_for`` infers for an agent id named without the harness that ran it (an old run-log row), as every
+    id was before the harness was passed. A maker this module doesn't know (``kimi-k3.1-pro``, with or without its host)
+    is outside too. No model at all is not: such a row is from before any but Claude Code ran."""
+    return bool(model) and model_vendor_of(model) not in ("anthropic", LOCAL, MANUAL)

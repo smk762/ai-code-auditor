@@ -211,6 +211,7 @@ from auditor.git_ops import redact_secrets
 from auditor.model_registry import REGISTRY
 from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
+    BY_ID,
     OUTSIDE_TOOL,
     is_outside,
     key_var,
@@ -2869,6 +2870,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if len(g["packs"]) < MAX_SKIP_IDS:
                 g["packs"].append(pick.id)
 
+        # A router (OpenRouter) no comparison names has a budget for its PRs' sessions, but no pack of this run is its:
+        # it is no reason to go on once the others are done, and no model that is down makes room on it. Read after the CI
+        # pass, which a broken comparisons.yaml doesn't stop.
+        no_packs = set() if model or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted} - {
+            provider_of(a.model) for c in comparisons.load() for a in c.arms}
         picks = [] if ci_only else rep.picks
         rank = {p.id: i for i, p in enumerate(picks)}  # the work order
         dealt = iter(order(picks) if order else picks)
@@ -2904,7 +2910,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         def open_room(key: str) -> None:
             """Say in the run's report that *key*, which is down, opened the others' extra room."""
-            to = sorted(p for p in budgets if p not in ended and (per_severity or {}).get(p)
+            to = sorted(p for p in budgets if p not in ended and p not in no_packs and (per_severity or {}).get(p)
                         and not (p == ANTHROPIC and (API_BILLED in ended or main_out)))
             if not hand_over_room or model or not to:
                 return
@@ -3189,7 +3195,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if full and not flying:
                     rep.stopped = f"limit of {limit} packs"
                     got = _STOP
-                elif all(p in ended for p in budgets):
+                elif all(p in ended or p in no_packs for p in budgets):
                     got = _STOP  # every provider with a budget is done: no pick left could run
                 elif not full:
                     got = consider(pick)
