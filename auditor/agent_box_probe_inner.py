@@ -38,9 +38,16 @@ def _connects(host: str, port: int) -> bool:
 def _proxy() -> tuple[str, int] | None:
     url = urllib.parse.urlsplit(os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "")
     try:
-        return (url.hostname, url.port or 80) if url.hostname else None
+        host, port = url.hostname, url.port
     except ValueError:
         return None
+    if not host:
+        return None
+    # An omitted port is the scheme's default. 80 is only for http; https is 443. Anything else with no port
+    # is not a proxy this probe can dial.
+    if port is None:
+        port = 443 if url.scheme == "https" else 80 if url.scheme == "http" else None
+    return (host, port) if port is not None else None
 
 
 def _connect_via_proxy(target: str) -> str:

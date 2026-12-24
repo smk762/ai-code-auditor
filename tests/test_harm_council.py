@@ -124,6 +124,19 @@ def test_a_council_with_an_empty_seat_has_no_answer(out: Path) -> None:
     assert harm_council.score(out)["council"] == {"n": 1, "agree": 1, "harmful_missed": 0, "false_harm": 0, "split": 0}
 
 
+def test_waiting_counts_only_candidates_the_council_has_answered(out: Path) -> None:
+    row = {"id": A, "confidence": 0.5, "reason": "r", "prompt": harm_council.PROMPT_VERSION, "seats": ["m1", "m2", "m3"]}
+    with (out / harm_council.LOG_NAME).open("a") as fh:
+        fh.write(json.dumps({**row, "at": "2026-12-01", "model": "m1", "label": "harmful"}) + "\n")
+    assert harm_council.score(out)["waiting"] == 0
+    with (out / harm_council.LOG_NAME).open("a") as fh:
+        fh.write(json.dumps({**row, "at": "2026-12-02", "model": "m2", "label": "harmful"}) + "\n")
+        fh.write(json.dumps({**row, "at": "2026-12-03", "model": "m3", "label": "incomplete"}) + "\n")
+    assert harm_council.score(out)["waiting"] == 1
+    harm_labels.add(A, "harmful", by="a person", output_dir=out)
+    assert harm_council.score(out)["waiting"] == 0
+
+
 def test_an_empty_seats_list_does_not_fall_back_to_all_answers(out: Path) -> None:
     row = {"id": A, "confidence": 0.5, "reason": "r", "prompt": harm_council.PROMPT_VERSION, "label": "harmful"}
     with (out / harm_council.LOG_NAME).open("a") as fh:

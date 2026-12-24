@@ -169,7 +169,7 @@ STATUS_TYPES: dict[str, ActionType] = {
 # test_action_record::test_every_ledger_lane_has_an_action_type.
 LANE_TYPES: dict[str, ActionType] = {
     "audit": "scan", "audit_batch": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
-    "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
+    "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "taste": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
     "conductor": "conductor", "pack_loop": "session", "pr_scanner": "session",
     "issues_audit": "judge", "harm_council": "judge",
 }

@@ -767,6 +767,15 @@ def _build_parser() -> argparse.ArgumentParser:
                           "on GitHub")
     prsz.add_argument("--limit", type=int, default=None, help="PRs sized in this run (default: the nightly's)")
 
+    tst = sub.add_parser("model-taste", help="Work packs already fixed again on an outside model, chat only (no "
+                         "claim, validation or PR), on public opted-in repos; results beside the real fix")
+    tst.add_argument("--model", action="append", default=[], help="<provider>/<model>, repeatable "
+                     "(e.g. openrouter/z-ai/glm-5.3:free)")
+    tst.add_argument("--packs", type=int, default=5, help="Cases per model (default 5)")
+    tst.add_argument("--max-added", type=int, default=None, help="Largest fix, in added lines (default 80)")
+    tst.add_argument("--dry-run", action="store_true", help="List the cases and each model's rate; send nothing")
+    tst.add_argument("--report", action="store_true", help="Sum the results on disk; send nothing")
+
     cmp_ = sub.add_parser("compare", help="Hash-split comparisons of agents within a tier (config/comparisons.yaml, "
                           "#546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank")
     cmp_sub = cmp_.add_subparsers(dest="compare_cmd", required=True)
@@ -3653,9 +3662,13 @@ def _run_diff_audit(
                 print(f"    {f.description[:120]}")
 
 
-def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> dict:
+def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False, auth_code: str = "",
+                        auth_token: str = "") -> dict:
     """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint, with the host jobs' token when
     *job* (merge-poll's timer, #310), else the shared one (a person's ``merge-refresh``).
+
+    *auth_code* and *auth_token* are the auth code and admin JWT the CLI accepted: the API checks auth again, and
+    takes them where neither token is set or it doesn't know the one sent.
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
@@ -3672,9 +3685,11 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> d
     tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     from auditor import http_credential, http_open
 
+    # Each goes to the API only (https, this machine or a listed host), and on a redirect only to the same origin.
     req = http_credential.request(
         f"{base}/audit/merge",
-        credential=("X-API-Token", tok),
+        credentials=(("X-API-Token", tok), ("X-Auth-Code", auth_code)),
+        bearer=auth_token,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
@@ -4212,6 +4227,8 @@ def main() -> None:
                         "force": False,
                         "sync_mirror": not args.no_sync,
                     },
+                    auth_code=provided_auth,
+                    auth_token=token,
                 )
             except urllib.error.HTTPError as exc:
                 raise SystemExit(f"schedule failed: {exc.code} {exc.read().decode('utf-8', 'replace')}") from exc
@@ -4268,7 +4285,7 @@ def main() -> None:
         # --local / default: enqueue into this process and wait for it to drain.
         dispatch = None
         if args.schedule:
-            def dispatch(event):  # closure over args.api_base
+            def dispatch(event):  # closure over args.api_base and the accepted login
                 return _post_merge_refresh(
                     args.api_base,
                     {
@@ -4279,6 +4296,8 @@ def main() -> None:
                         "sync_mirror": True,
                     },
                     job=True,
+                    auth_code=provided_auth,
+                    auth_token=token,
                 )
 
         result = poll_dev_tips(
@@ -4508,6 +4527,20 @@ def main() -> None:
 
         out = load_ecosystem_config().output_dir
         print(json.dumps(pr_sizes.refresh(out, **({"limit": args.limit} if args.limit else {})), indent=2))
+    elif args.command == "model-taste":
+        from auditor import model_taste
+
+        out = load_ecosystem_config().output_dir
+        if args.report:
+            print(json.dumps(model_taste.report(out), indent=2))
+            return
+        if not args.model:
+            sys.exit("ai-audit model-taste: name at least one --model")
+        picked = model_taste.pick(args.packs, **({"max_added": args.max_added} if args.max_added else {}))
+        if args.dry_run:
+            print(json.dumps(model_taste.dry_run(args.model, picked), indent=2))
+            return
+        print(json.dumps(model_taste.run(args.model, picked, output_dir=out, mirror=model_taste.mirror), indent=2))
     elif args.command == "compare":
         _run_compare(args)
     elif args.command == "mix":

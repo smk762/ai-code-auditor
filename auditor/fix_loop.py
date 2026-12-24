@@ -691,7 +691,7 @@ def _tidied_note(paths: Sequence[str]) -> str:
             "read a file again before you edit it.\n")
 
 
-def _file_handlers(wt: Worktree) -> dict[str, Handler]:
+def file_handlers(wt: Worktree) -> dict[str, Handler]:
     """The file tools every session gets, the two that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
     and a review session edit files too."""
     return {
@@ -1044,7 +1044,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         {"role": "user", "content": f"The repository is {repo}; you are on a fresh branch cut from its dev branch. "
                                     f"Fix pack {pack_id}. Its brief:\n\n{brief}"},
     ]
-    end = converse(chat, PACK_TOOLS, {**_file_handlers(wt), "validate": validate, "give_up": give_up})
+    end = converse(chat, PACK_TOOLS, {**file_handlers(wt), "validate": validate, "give_up": give_up})
     if end.outcome in ("gave_up", "blocked"):
         return finish(f"RESULT: {end.outcome} {end.detail}".strip())
     if end.outcome not in ("resolved", "unverified"):
@@ -1287,7 +1287,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             "Merging origin/dev into it conflicts in:\n\n" + untrusted.block("\n".join(conflicted)) if conflicted
             else f"CI is red. The failed checks and logs:\n\n{detail}")},
     ]
-    end = converse(chat, CI_TOOLS, {**_file_handlers(wt), "done": done,
+    end = converse(chat, CI_TOOLS, {**file_handlers(wt), "done": done,
                                     "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error = "", ""
     if end.outcome == "pushed":
@@ -1441,7 +1441,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                                     f"its branch. It changes {len(diff.files)} file(s) against dev:\n\n"
                                     + untrusted.block("\n".join(diff.files))},
     ]
-    end = converse(chat, REVIEW_TOOLS, {**_file_handlers(wt), "reviewed": reviewed,
+    end = converse(chat, REVIEW_TOOLS, {**file_handlers(wt), "reviewed": reviewed,
                                         "read_diff": read_diff,
                                         "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error, pushed, marked, fix_head = "", "", False, False, ""

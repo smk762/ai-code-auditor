@@ -31,7 +31,8 @@ refusal) hand nothing over: what they don't cover waits for its own model, as do
 goes to security-relevant units first, then by the unit's hash, and is cut at the first unit that doesn't fit, so the
 small ones don't jump ahead. The order is the same every night, so while new work alone uses a share up, the harmless
 units last by their hash keep waiting. A unit that was sent is never handed over, though its reply failed or its batch
-still runs: it would be paid for twice. It goes to its own model again another night. An outside batch still running
+still runs or can't be read: it would be paid for twice. It goes to its own model again another night. A batch that
+can't be read never stops the night: it stays pending. An outside batch still running
 after ``scan.outside_batch_max_wait_s`` is read the next night, and its units are not sent again while it runs.
 """
 from __future__ import annotations
@@ -75,6 +76,7 @@ LANE = "audit_batch"
 # but are charged to the same lane: the part before the colon.
 GEMINI_LANE = f"{LANE}:gemini"
 IN_FLIGHT_S = 48 * 3600  # a Gemini batch expires after 48 h, a Message Batch after 24 h
+RESULTS_KEPT_S = 29 * 86400  # how long Anthropic keeps a Message Batch's results
 XAI_WORKERS = 8
 MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finish sooner
 # Output tokens per review (incl. thinking) when the ledger has too few calls to measure them. The Opus figure is
@@ -372,6 +374,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
 
     out: dict[str, tuple[str, str]] = {}  # providers that get nothing tonight, and why
     unread: set[str] = set()  # the units whose reply this run couldn't read: no other model gets them tonight
+    held: set[str] = set()  # the units of Anthropic's batches that couldn't be read tonight, however old
     max_chars = limits.count("scan.max_unit_chars")
 
     client = None
@@ -389,10 +392,23 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                     out[Reviewer(by, "").provider] = (model_outage.OFFLINE, why)
                 _keep(stats, f"the results of batch {batch_id}", lambda: cache.add_deal_nights(ends))
 
-        # Finish anything an earlier interrupted run left behind.
+        # Finish anything an earlier interrupted run left behind. A failure here doesn't put Anthropic out for the
+        # night: the send that follows finds that out for itself, by the rules of model_outage.
+        silent = False  # Anthropic can't be reached or refuses us: each more batch asked for could cost its full timeout
+        expired = set(cache.pending_batches(lane=LANE, before=time.time() - RESULTS_KEPT_S))
         for batch_id in cache.pending_batches(lane=LANE):
-            logger.info("harvesting batch %s from an earlier run", batch_id)
-            ended_since(client, batch_id, model, poll_s, wait_left())
+            if not silent:
+                logger.info("harvesting batch %s from an earlier run", batch_id)
+                try:
+                    ended_since(client, batch_id, model, poll_s, wait_left())
+                    continue
+                except Exception as exc:
+                    logger.warning("batch %s not harvested now, its units wait: %s", batch_id, exc, exc_info=True)
+                    silent = isinstance(exc, anthropic.APIConnectionError) or bool(model_outage.refused(exc))
+                    if isinstance(exc, anthropic.NotFoundError):  # nothing to read: its units wait IN_FLIGHT_S at most
+                        continue
+            if batch_id not in expired:
+                held.update(cache.batch_request_keys(batch_id))
         for batch_id in cache.pending_batches(lane=GEMINI_LANE):  # one look each: a running one is read another night
             gemini, by = GeminiBatches(), cache.batch_model(batch_id)
             try:
@@ -408,13 +424,13 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         # The merge refresh's batches (lane audit) are harvested by the next background audit; this nightly
         # look collects any that ended with none since (batching switched off, a quiet repo), so their spend is
         # always recorded. It never waits on one still running.
-        for batch_id in cache.pending_batches(lane=AUDIT_LANE):
+        for batch_id in [] if silent else cache.pending_batches(lane=AUDIT_LANE):
             try:
                 _harvest(client, cache, batch_id, {}, model, stats, 0, 0, quiet=True)
             except Exception as exc:  # read again by the next refresh or night
                 logger.warning("audit batch %s not harvested now: %s", batch_id, exc, exc_info=True)
 
-    in_flight: set[str] = set()
+    in_flight = held
     for lane in (LANE, GEMINI_LANE):
         in_flight |= set(cache.batch_keys(lane, stale_after_s=IN_FLIGHT_S)[0])
     candidates: list[_Candidate] = []
@@ -548,7 +564,11 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         logger.info("submitted batch %s (%d requests)", batch.id, len(chunk))
         write_state({r["custom_id"] for r in requests[: i + len(chunk)]})
     for batch_id in stats.batch_ids:
-        _harvest(client, cache, batch_id, units_by_id, model, stats, poll_s, wait_left())
+        try:
+            _harvest(client, cache, batch_id, units_by_id, model, stats, poll_s, wait_left())
+        except Exception as exc:
+            logger.warning("batch %s could not be read back, its units wait for another night: %s", batch_id, exc,
+                           exc_info=True)
 
     logger.info("batch prefetch done: %d new reviews cached, %d parse failures, %d errored, $%.2f actual",
                 stats.cached_new, stats.parse_failed, stats.errored, stats.cost_usd)

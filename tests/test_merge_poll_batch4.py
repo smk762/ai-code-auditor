@@ -65,3 +65,35 @@ def test_non_dict_dispatch_result_is_not_accepted_and_state_is_saved(
     state = json.loads(setup["state"].read_text(encoding="utf-8"))
     assert state["repos"]["argus-a"]["sha"] == "a" * 40
     assert state["repos"]["argus-b"]["sha"] == "b" * 40
+
+
+@pytest.mark.parametrize("behaviour", ["timeout", "bad_json", "bad_utf8"])
+def test_fetch_branch_tip_wraps_read_timeouts_and_malformed_bodies_as_runtime_error(
+    monkeypatch: pytest.MonkeyPatch, behaviour: str
+) -> None:
+    """pack-ai-code-auditor-1ce32ca049: read TimeoutError, bad JSON, and bad UTF-8 must raise RuntimeError."""
+    from auditor import http_open
+    from auditor.merge_poll import fetch_branch_tip
+
+    class _Resp:
+        sent = False
+
+        def read1(self, n: int = -1) -> bytes:
+            if self.sent:
+                return b""
+            self.sent = True
+            if behaviour == "timeout":
+                raise TimeoutError("timed out")
+            if behaviour == "bad_json":
+                return b"<html>bad gateway</html>"
+            return b"\xff\xfe"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=20.0: _Resp())
+    with pytest.raises(RuntimeError, match="o/r@dev"):
+        fetch_branch_tip("o/r", "dev")

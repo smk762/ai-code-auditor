@@ -118,6 +118,28 @@ def test_what_cant_be_read_is_left_empty(case, tmp_path: Path) -> None:
     assert got["later_files"] == 4
 
 
+def test_unvalidated_merge_sha_is_skipped_and_hex_is_lowercased(case, monkeypatch) -> None:
+    from auditor import trust_metrics
+
+    cand, out, mirrors = case
+    prs_path = out / "trust_prs.json"
+    prs = json.loads(prs_path.read_text())
+    merge = prs["prs"][0]["merge_sha"]
+    called: list[str] = []
+    with monkeypatch.context() as mp:
+        mp.setattr(trust_metrics, "merged_diff", lambda _path, sha, **_kw: called.append(sha) or "")
+        for bad in ("--output=x", "HEAD", "abc"):
+            prs["prs"][0]["merge_sha"] = bad
+            prs_path.write_text(json.dumps(prs))
+            got = harm_context.context(cand, out, mirrors=mirrors)
+            assert called == []
+            assert (got["pr_diff"], got["pr_files"], got["shared_files"]) == (untrusted.block(""), 0, [])
+    prs["prs"][0]["merge_sha"] = merge.upper()
+    prs_path.write_text(json.dumps(prs))
+    got = harm_context.context(cand, out, mirrors=mirrors)
+    assert got["pr_files"] == 2 and "+cors = 'localhost'" in got["pr_diff"]
+
+
 def test_split_files_handles_b_in_path_and_renames() -> None:
     # A path containing " b/" where both sides have the same path
     raw_diff = "diff --git a/path/x b/y b/z b/path/x b/y b/z\n--- a/path/x b/y b/z\n+++ b/path/x b/y b/z\n@@ -1 +1 @@\n+1"

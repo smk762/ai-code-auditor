@@ -169,7 +169,8 @@ def test_a_listed_host_gets_it_and_no_credential_means_no_judgement(monkeypatch:
 
 
 @pytest.mark.parametrize("url", ("http://[::1/x", "https://[::1/x", "http://[not-an-address]/x",
-                                 "http://user:s3cret@[::1/x"))
+                                 "http://user:s3cret@[::1/x", "http://scout:${PORT}/hook",
+                                 "http://user:s3cret@scout:99999/hook"))
 def test_a_url_whose_host_cant_be_read_gets_no_credential_and_the_same_refusal(url: str) -> None:
     """``urlsplit`` raises a bare ValueError on these, and its message can quote the netloc: a caller that turns a
     refusal into a result (the webhooks never raise) must get the refusal, without the URL's own secret in it."""
@@ -189,6 +190,16 @@ def test_a_request_is_built_for_http_and_https_only(url: str) -> None:
     for build in (lambda: http_credential.request(url), lambda: http_credential.request(url, bearer="t0ken")):
         with pytest.raises(ValueError, match="only http"):
             build()
+
+
+def test_every_credential_given_is_sent_and_an_empty_one_is_none() -> None:
+    req = http_credential.request(SAFE[0], bearer="jwt", credential=("X-API-Token", ""),
+                                  credentials=(("X-Auth-Code", "c0de"), ("X-Api-Key", "")), headers={"Accept": "j"})
+    assert dict(req.unredirected_hdrs) == {"Authorization": "Bearer jwt", "X-auth-code": "c0de"}
+    assert req.headers == {"Accept": "j"}
+    assert http_credential.request(PLAIN[0], credentials=[("X-API-Token", "")]).unredirected_hdrs == {}
+    with pytest.raises(http_credential.CredentialRefused):
+        http_credential.request(PLAIN[0], credentials=[("X-Auth-Code", "c0de")])
 
 
 def test_a_request_to_a_url_that_cant_be_read_is_the_same_refusal() -> None:
