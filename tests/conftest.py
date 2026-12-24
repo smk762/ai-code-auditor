@@ -44,6 +44,20 @@ _hyp.register_profile("deep", deadline=None, max_examples=3000)
 _hyp.load_profile(os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev"))
 
 
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``TEST_SHARD=K/N`` runs every Nth test from the Kth: CI splits the suite over N runners. By test and not by
+    file, so a slow file is shared out, and adding a file can't pile the slow ones onto one runner."""
+    if not (shard := os.environ.get("TEST_SHARD")):
+        return
+    k, n = (int(part) for part in shard.split("/"))
+    if not 0 <= k < n:
+        raise pytest.UsageError(f"TEST_SHARD={shard}: K/N, with K from 0 to N-1")
+    config.hook.pytest_deselected(items=[item for i, item in enumerate(items) if i % n != k])
+    items[:] = items[k::n]
+
+
 @pytest.fixture(autouse=True)
 def _default_profile(monkeypatch: pytest.MonkeyPatch):
     """Every test runs as the default profile; a test that activates one (``tests/profile_helpers.py``) has its
