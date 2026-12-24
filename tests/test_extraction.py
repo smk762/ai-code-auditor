@@ -291,6 +291,22 @@ def test_grouping_asks_what_a_person_marked_and_loses_no_copy(tmp_path: Path) ->
         k for mark, units in MARKED if mark == "drop" for k in _keys(_cand("x", units))}
 
 
+def test_a_merged_file_lists_each_symbol_once_when_one_unit_repeats_it(tmp_path: Path) -> None:
+    # group_candidates merges candidates that share one set of files. A unit whose symbols list
+    # names the same symbol twice must not keep both copies.
+    files = [("argus-cortex", "src/argus_cortex/wire.py"), ("argus-puppet", "src/argus_puppet/models.py")]
+    repeated = _cand("ext-a", [(*files[0], "Coverage"), (*files[1], "Coverage")])
+    repeated["source_units"][0]["symbols"] = ["Coverage", "Coverage", "_check_bbox"]
+    other = _cand("ext-b", [(*files[0], "_check_bbox"), (*files[1], "_check_bbox")])
+    other["source_units"][1]["symbols"] = ["_check_bbox", "_check_bbox"]
+    out = ex.group_candidates([repeated, other], tmp_path)
+    assert len(out) == 1
+    # The merged unit keeps the first copy's path (absolute mirror path), keyed by file name.
+    by_file = {u["path"].rsplit("/", 1)[-1]: u["symbols"] for u in out[0]["source_units"]}
+    assert by_file["wire.py"] == ["Coverage", "_check_bbox"]
+    assert by_file["models.py"] == ["Coverage", "_check_bbox"]
+
+
 def test_a_candidate_a_decision_covers_is_never_merged_or_dropped(tmp_path: Path) -> None:
     cands = _marked()
     decisions = {"ext-old": {"status": "approved", "all_units": ex.units_of(cands[0])},
