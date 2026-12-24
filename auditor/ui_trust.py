@@ -117,7 +117,10 @@ def gates(output_dir: str | Path) -> dict[str, Any]:
         latest = json.loads((Path(output_dir) / trust_eval.REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         latest = {}
-    read = {g.get("id"): g for g in latest.get("gates") or []}
+    if not isinstance(latest, dict):
+        latest = {}
+    readings = latest.get("gates")
+    read = {g.get("id"): g for g in readings if isinstance(g, dict)} if isinstance(readings, list) else {}
     doc = trust_policy.gates(output_dir)
     rows = [{**g, "interval": (read.get(g["id"]) or {}).get("interval"),
              "bound_note": (read.get(g["id"]) or {}).get("bound_note") or ""} for g in doc["gates"]]

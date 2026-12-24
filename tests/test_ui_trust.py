@@ -129,6 +129,20 @@ def test_the_gates_are_the_policys_with_the_last_readings(client: TestClient, tm
     assert got["summary"]["fail"] == sum(g["status"] == "fail" and not g["informational"] for g in got["gates"])
 
 
+@pytest.mark.parametrize("report", [[], None, "text", {"gates": [None, "not a gate"]}])
+def test_non_object_or_malformed_gate_readings_are_treated_as_no_evaluation(client: TestClient, tmp_path: Path,
+                                                                            report: object) -> None:
+    """The gates endpoint tolerates a partially overwritten evaluation report."""
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
+
+    response = client.get("/audit/trust/gates.json")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"] is None and body["exit"] is None
+    assert body["gates"] and all(g["interval"] is None and g["bound_note"] == "" for g in body["gates"])
+
+
 def test_the_policy_parts_cover_the_whole_policy(client: TestClient) -> None:
     """A block added to the policy document must reach one of its pages."""
     doc = client.get("/audit/trust/policy.json").json()
