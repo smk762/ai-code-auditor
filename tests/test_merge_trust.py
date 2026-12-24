@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
+import zlib
 from pathlib import Path
 
 import pytest
@@ -571,8 +573,9 @@ def _bin_diff(text_line: str, *, binary_patch: bool, blob: str = BLOB) -> str:
     """A PR changing app/x.py and a binary file: as ``git diff --binary`` writes it (full index line, the data), or
     as GitHub's PR diff does (abbreviated index, "Binary files ... differ")."""
     if binary_patch:
-        section = (f"index {'3' * 40}..{blob} 100644\nGIT binary patch\nliteral 12\nTcmZ?wbGOx$zm@Aaj~mN<\n\n"
-                   "literal 9\nQcmZ?wbG-0D00RS+0RR91\n\n")
+        # the blocks ``git diff --binary --full-index`` writes for a 10-byte file grown to 13 bytes (NULs in both)
+        section = (f"index {'3' * 40}..{blob} 100644\nGIT binary patch\nliteral 13\nUcmZ>CVsLhGb#wRd^z!xr02O=#PXGV_\n\n"
+                   "literal 10\nRcmZ>CVsLhGb#wRd1ON<j0&V~R\n\n")
     else:
         section = f"index 3333333..{blob[:7]} 100644\nBinary files a/img/logo.png and b/img/logo.png differ\n"
     return _diff("app/x.py", line=text_line) + f"diff --git a/img/logo.png b/img/logo.png\n{section}"
@@ -584,6 +587,33 @@ def _github(diff: str, files: list[dict] | None) -> object:
 
 FILES = [{"filename": "app/x.py", "status": "modified", "sha": "1" * 40},
          {"filename": "img/logo.png", "status": "modified", "sha": BLOB}]
+
+
+_B85 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+
+
+def _git_base85(line: str) -> tuple[int, int, bytes]:
+    """A ``GIT binary patch`` data line: its length char (the deflated byte count), its char count, and the bytes
+    it decodes to (git's base85, 5 chars per 4 bytes, the last group padded)."""
+    n = ord(line[0]) - ord("A") + 1 if line[0] <= "Z" else ord(line[0]) - ord("a") + 27
+    data, out = line[1:], bytearray()
+    for i in range(0, len(data), 5):
+        v = 0
+        for c in data[i:i + 5].ljust(5, "u"):
+            v = v * 85 + _B85.index(c)
+        out += (v & 0xFFFFFFFF).to_bytes(4, "big")
+    return n, len(data), bytes(out[:n])
+
+
+def test_the_binary_fixture_is_git_base85_that_inflates_to_its_literal_size() -> None:
+    """The fixture models ``git diff --binary``: each block's length char is the byte count its data decodes to, the
+    data has 5 chars per 4 bytes, and it inflates (zlib) to the block's declared ``literal`` size."""
+    blocks = re.findall(r"^literal (\d+)\n(\S+)$", _bin_diff("b", binary_patch=True), re.MULTILINE)
+    assert len(blocks) == 2
+    for declared, line in blocks:
+        n, chars, raw = _git_base85(line)
+        assert chars == -(-n // 4) * 5, f"literal {declared}: {chars} chars for {n} bytes"
+        assert len(raw) == n and len(zlib.decompress(raw)) == int(declared)
 
 
 def test_a_binary_run_matches_githubs_diff_only_with_the_same_blob(tmp_path: Path) -> None:
