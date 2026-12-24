@@ -10,8 +10,8 @@ one the paid nightly loop doesn't have to work. Two parts, both read-only:
   ``/mcp__ai-audit__clear_packs <severity> <count> [repo]``), ``GET /audit/work/clear-packs`` (``format=text`` for
   an agent without MCP), and the work page's form, which copies a line fetching it from that route.
 * :func:`next_pack` (``GET /audit/work/next``, MCP ``packs_next``) answers the single next pack of a repo, in the order
-  the nightly loop would pick it (:func:`auditor.pack_loop.select`, with the repo's mirror standing in for a checkout,
-  so "validate_patch can test it" is judged the same way), with its brief and how many are left per severity. It
+  the nightly loop selects them (:func:`auditor.pack_loop.select`, before its exclusive-first step, with the repo's
+  mirror standing in for a checkout, so "validate_patch can test it" is judged the same way), with its brief and how many are left per severity. It
   claims nothing: the claim route is compare-and-set under the pack lock (``agent_pack.update_pack_status`` with
   ``CLAIMABLE_STATUSES``), so two sessions told the same pack can't both hold it; the loser gets a 409 and asks
   again with the pack in ``skip``. The nightly loop skips every live claim, so a pack an interactive session claimed

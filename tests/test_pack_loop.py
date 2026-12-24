@@ -200,7 +200,7 @@ def test_each_provider_has_its_own_cap_per_severity(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(6)])
     grok = {"m1", "m3", "m4"}  # routed to another provider
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None,
@@ -898,7 +898,7 @@ def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path,
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])
     grok = {"m1", "m3"}
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", "", "low-cheap" if p.id in grok else ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     worked: list[str] = []
@@ -1963,7 +1963,7 @@ def _mixed_run(tmp_path, monkeypatch, worker, **kw):
     """Six MEDIUM packs: m1, m3 and m4 are Grok's, the rest Sonnet's."""
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title=PLAIN) for i in range(6)])
-    monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
+    monkeypatch.setattr(pack_loop, "route", lambda p, **_k: pack_loop.Route(
         GROK if p.id in {"m1", "m3", "m4"} else pack_loop.SONNET, "t", ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
     kw.setdefault("budget_usd", 100)

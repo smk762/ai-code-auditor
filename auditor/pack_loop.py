@@ -18,6 +18,12 @@ can't resolve before any money is spent:
 What is left is in work order (:func:`auditor.work.work_order`, which the hand-off uses too): CRITICAL, then HIGH,
 then the rest; within each, a merge's introduced findings first, then the most recently seen.
 
+**Exclusive work first** (:func:`exclusive_first`, owner's rule, 2026-12-24): of its packs of one severity, a provider
+works those only it may do (:func:`exclusive`: CRITICAL, security, a repo that hasn't opted in, one an outside model
+already failed) before those another provider's model could also take, so a night that ends early leaves work the others
+can cover. The packs only trade the places their provider already had in the order, so no pack changes model and every
+other provider's packs keep their places. A forced run, a chosen sample and a compare lane keep their own order.
+
 **Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
 with no merged PR naming it). A pick that fails is skipped without a session: its line in the run log has
@@ -504,13 +510,14 @@ def tier_label(tier: str) -> str:
     return {MODEL: "opus", SONNET: "sonnet", HAIKU: "haiku"}.get(TIER_MODEL[tier], tier.lower())
 
 
-def route(pick: Pick) -> Route:
+def route(pick: Pick, *, cfg: Any = None, hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> Route:
     """Opus for CRITICAL and for any security pack. The rest by the hash-split comparisons of the pick's tier
     (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
-    (:data:`TIER_MODEL`). An unknown severity goes to Opus."""
+    (:data:`TIER_MODEL`). An unknown severity goes to Opus. *cfg* (:func:`security_cfg`) and *hold*
+    (:func:`arm_hold_code`, remembered): for a caller routing many packs, which would else read the config for each."""
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
-    if sec := security_reason(pick):
+    if sec := security_reason(pick, cfg=cfg):
         return Route(MODEL, "opus", f"security: {sec}")
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
@@ -519,7 +526,7 @@ def route(pick: Pick) -> Route:
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
         if arm.model not in seen:
-            seen[arm.model] = arm_hold_code(arm.model, pick)
+            seen[arm.model] = (hold or arm_hold_code)(arm.model, pick)
         return seen[arm.model]
 
     got = comparisons.walk(pick.id, tier, hold=lambda arm: held(arm)[1], codes=lambda arm: held(arm)[0])
@@ -579,10 +586,46 @@ def untouched(o: Outcome) -> bool:
 def next_model(pick: Pick, tier: str, usable: Callable[[str], bool]) -> tuple[str, list[str]] | None:
     """Who takes *pick* of *tier* from a model that is down (``job_models.delegate``): its hash, between the models of
     the tier that are *usable* and may have it, by their relative shares; and the models it was between."""
-    mix = comparisons.tier_mix(tier, TIER_MODEL[tier])
-    among = [m for m in mix.models if usable(m) and not arm_hold(m, pick)]
-    taker = job_models.delegate(mix, pick.id, lambda m: m in among)
+    among = [m for m in may_have(pick, tier) if usable(m)]
+    taker = job_models.delegate(comparisons.tier_mix(tier, TIER_MODEL[tier]), pick.id, lambda m: m in among)
     return (taker, among) if taker else None
+
+
+def may_have(pick: Pick, tier: str, hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code) -> list[str]:
+    """The models of *tier* that may work *pick* (:func:`arm_hold_code`), whichever one it was dealt to."""
+    return [m for m in comparisons.tier_mix(tier, TIER_MODEL[tier]).models if not hold(m, pick)[1]]
+
+
+# ── the work only one provider may do goes first ─────────────────────────────
+
+def exclusive(pick: Pick, r: Route, hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code) -> bool:
+    """Whether only one provider may work *pick*, which :func:`route` gave *r*: no comparison was asked (CRITICAL,
+    security), or the models of its tier that may have it are all one provider's."""
+    tier = r.deal.get("tier")
+    return not tier or len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
+
+
+def exclusive_first(picks: list[Pick]) -> list[Pick]:
+    """*picks* with each provider's :func:`exclusive` packs of a severity before its shared ones, both in the order they
+    were in. They trade only the places that provider had at that severity: nothing else moves."""
+    known: dict[tuple[str, str, bool], tuple[str, str]] = {}
+
+    def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
+        key = (model, pick.repo, bool(pick.outside_failed))
+        if key not in known:
+            known[key] = arm_hold_code(model, pick)
+        return known[key]
+
+    cfg = security_cfg()
+    places: dict[tuple[str, str], list[tuple[int, bool]]] = {}
+    for i, p in enumerate(picks):
+        r = route(p, cfg=cfg, hold=hold)
+        places.setdefault((provider_of(r.model), p.severity), []).append((i, exclusive(p, r, hold)))
+    got = list(picks)
+    for at in places.values():
+        for (i, _), (j, _) in zip(at, sorted(at, key=lambda x: not x[1]), strict=True):
+            got[i] = picks[j]
+    return got
 
 
 @dataclass
@@ -2716,6 +2759,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
     rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
+    if not (ids or model or order or ci_only):
+        rep.picks = exclusive_first(rep.picks)
     if dry_run:
         rep.stopped = "dry run"
         return rep
