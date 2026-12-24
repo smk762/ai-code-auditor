@@ -90,13 +90,19 @@ def _checks(slug: str, ref: str, api: Api) -> list[dict[str, Any]]:
 
 
 def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
-    """When check *name* first failed with no pass since: a rerun that fails again is the same failure."""
+    """When check *name* first failed with no pass since: a rerun that fails again is the same failure.
+
+    The first red run of the streak owns that time. A missing or unreadable ``completed_at`` falls back to
+    ``started_at``; it must not leave the streak undated for a later red run to claim.
+    """
     since: datetime | None = None
+    seen = False
     for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
         if r.get("conclusion") == "success":
-            since = None
-        elif check_runs.is_red(r):
-            since = since or when(r.get("completed_at"))
+            since, seen = None, False
+        elif check_runs.is_red(r) and not seen:
+            since = when(r.get("completed_at")) or when(r.get("started_at"))
+            seen = True
     return since
 
 
