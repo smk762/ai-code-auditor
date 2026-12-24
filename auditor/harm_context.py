@@ -131,13 +131,13 @@ def _section_path(lines: list[str]) -> str:
     return _parse_header_path(lines[0]) if lines else ""
 
 
-def _git(path: Path, *args: str) -> str:
+def _git(path: Path, *args: str) -> str | None:
     try:
         got = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("git %s failed in %s: %s", args[0] if args else "", path, exc)
-        return ""
-    return got.stdout.decode("utf-8", "replace") if got.returncode == 0 else ""
+        return None
+    return got.stdout.decode("utf-8", "replace") if got.returncode == 0 else None
 
 
 def split_files(diff: str) -> list[tuple[str, str]]:
@@ -204,10 +204,11 @@ def _title(output_dir: Path, pack_id: str) -> str:
 
 
 def context(candidate: dict[str, Any], output_dir: str | Path, *,
-            mirrors: dict[str, Path] | None = None) -> dict[str, Any]:
+            mirrors: dict[str, Path] | None = None, unread_as_none: bool = False) -> dict[str, Any]:
     """Everything above for one candidate (a row of ``harm_labels.candidates``). What can't be read (no mirror, a
     commit the mirror lacks, a PR the cache dropped) is left empty: the page says so, and the label is still the
-    person's to give."""
+    person's to give. With *unread_as_none*, ``pr_files`` and ``later_files`` are ``None`` when the diff could not be
+    read and ``0`` when it was read and had no files."""
     from auditor.repo_paths import mirror_paths
     from auditor.trust_metrics import merged_diff
 
@@ -215,13 +216,15 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
     url, sha = str(candidate.get("pr") or ""), str(candidate.get("sha") or "").lower()
     listed, row = _pr_facts(out, url)
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
-    message, later, pr = "", [], []
+    message, later, pr = "", None, None
     if path and _SHA_RE.fullmatch(sha):
-        message = _git(path, *_SHOW, "-s", "--format=%B", sha, "--").strip()
-        later = split_files(_git(path, *_SHOW, "--format=", "--patch", sha, "--"))
+        message = (_git(path, *_SHOW, "-s", "--format=%B", sha, "--") or "").strip()
+        raw_later = _git(path, *_SHOW, "--format=", "--patch", sha, "--")
+        later = split_files(raw_later) if raw_later is not None else None
     if path and listed.get("merge_sha"):
-        pr = split_files(merged_diff(path, str(listed["merge_sha"])) or "")
-    shared = {f for f, _ in pr} & {f for f, _ in later}
+        raw_pr = merged_diff(path, str(listed["merge_sha"]))
+        pr = split_files(raw_pr) if raw_pr is not None else None
+    shared = {f for f, _ in pr or ()} & {f for f, _ in later or ()}
 
     # every ``Pack:`` line, not only the last paragraph's (``trailers.parse``): a reader wants the ones a later
     # ``Co-Authored-By`` paragraph pushed out of the trailers too. Display only.
@@ -240,7 +243,8 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
         "packs": packs,
         "later_packs": [{"id": pid, "title": _title(out, pid)} for pid in later_ids],
         "shared_files": sorted(shared)[:FILES_LIMIT],
-        "pr_files": len(pr), "later_files": len(later),
-        "pr_diff": untrusted.block(ordered(pr, shared)),
-        "diff": untrusted.block(ordered(later, shared)),
+        "pr_files": (None if unread_as_none else 0) if pr is None else len(pr),
+        "later_files": (None if unread_as_none else 0) if later is None else len(later),
+        "pr_diff": untrusted.block(ordered(pr or [], shared)),
+        "diff": untrusted.block(ordered(later or [], shared)),
     }
