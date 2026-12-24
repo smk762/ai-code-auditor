@@ -57,3 +57,24 @@ def checked_only_when_given_in_a_loop(tokens: list[str], role: str) -> None:
         if auth_token:  # expect: only-if
             enforce_role(auth_token, role)
     raise PermissionError("unreached when a token passed: the loop has served the others by then")
+
+
+def env_flag_switches_the_check_off(authorization: str) -> None:
+    if os.getenv("AUTH_DISABLED") == "1":  # expect: opt-out
+        return
+    token = os.environ.get("ADMIN_TOKEN", "")
+    if not token or not hmac.compare_digest(authorization, token):
+        raise PermissionError("bad token")
+
+
+def settings_flag_switches_the_check_off(given: str, settings: object) -> bool:
+    if settings.skip_auth:  # expect: opt-out
+        return True
+    return bool(settings.api_key) and compare_digest(given, settings.api_key)
+
+
+def env_read_in_a_set_switches_the_check_off(given: str, token: str) -> None:
+    if os.environ.get("APP_ENV", "") in {"dev", "local"}:  # expect: opt-out
+        return None
+    if not token or not compare_digest(given, token):
+        raise PermissionError("bad token")

@@ -14,7 +14,10 @@ This file holds the repo's side:
 * the stdlib half (:func:`findings`), which reads the same two shapes in a function that checks a credential
   (``compare_digest``, ``check_bearer``, ``enforce_role``) and allows no opt-out of its own: ``unset``, a branch on
   an unset token, secret or key that returns anything but ``False``; and ``only-if``, a check that runs only when
-  there is a token, with nothing after it that refuses.
+  there is a token, with nothing after it that refuses;
+* a third shape the suite rule doesn't read: ``opt-out``, a branch on an environment variable or on a flag named
+  for switching the check off (``auth_disabled``, ``skip_auth``, ``dev_mode``) that returns anything but ``False``
+  before the credential is checked.
 
 A comment waives nothing here. A check that is open by design is listed in ``ALLOWED`` with its count and the
 reason; the list only shrinks.
@@ -36,11 +39,16 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fail_open_guard"
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures", "build", "dist",
              ".claude", "reports", "alembic", "tests"}
 SUITE_RULE = "admin-fail-open"
-UNSET, ONLY_IF = "unset", "only-if"
+UNSET, ONLY_IF, OPT_OUT = "unset", "only-if", "opt-out"
 _CHECKS = {"compare_digest", "check_bearer", "enforce_role"}
 _TOKEN = re.compile(r"(?i)^[\w.]*(token|secret|api_?key)\w*$")
+_FLAG = re.compile(r"(?i)(disabled?|skip|bypass|insecure|no_?auth|auth_?off|dev_?mode|allow_?anon|open_?mode)")
+_ENV = re.compile(r"\b(getenv|environ)\b")
 # path → (hits, why): access checks that are open by design. A stale entry fails, so the list only shrinks.
 ALLOWED: dict[str, tuple[int, str]] = {
+    "auditor/audit_api.py": (1, "_check_mutating_auth: AI_AUDIT_AUTH_OPEN=1 opens a local dev API's writes, and is "
+                                "read only when no auth mode, shared token or agent token is configured; a "
+                                "configured API never reaches it"),
     "auditor/auth.py": (1, "enforce_cli_role: with auth_mode off (the host default, where timers and agents run the "
                            "CLI locally) the JWT is an optional narrowing check; with auth_mode on a missing JWT "
                            "is refused"),
@@ -70,6 +78,16 @@ def _checks(nodes: list[ast.AST]) -> bool:
 
 def _token(expr: ast.expr) -> bool:
     return isinstance(expr, (ast.Name, ast.Attribute)) and bool(_TOKEN.match(ast.unparse(expr)))
+
+
+def _opt_out(test: ast.expr) -> bool:
+    """Whether *test* reads the environment, or a name that says the check is switched off."""
+    for n in ast.walk(test):
+        if isinstance(n, (ast.Name, ast.Attribute)):
+            word = ast.unparse(n)
+            if _ENV.search(word) or _FLAG.search(word.rpartition(".")[2]):
+                return True
+    return False
 
 
 def _refusal(stmt: ast.stmt) -> bool:
@@ -125,6 +143,9 @@ def findings(path: Path) -> list[tuple[int, str]]:
                     out.append((stmt.lineno, UNSET))
             elif _token(test) and _checks(inside) and not _refuses(stmt.orelse or rest):
                 out.append((stmt.lineno, ONLY_IF))
+            elif (_opt_out(test) and not _checks([test, *inside]) and _checks([n for s in rest for n in [s, *_own(s)]])
+                  and any(isinstance(s, ast.Return) and not _refusal(s) for s in stmt.body)):
+                out.append((stmt.lineno, OPT_OUT))
     return sorted(set(out))
 
 
@@ -143,7 +164,8 @@ def test_fires_on_the_positive_fixture() -> None:
     got = findings(FIXTURES / "unguarded.py")
     assert [n for n, code in got if code == UNSET] == _expected("unguarded.py", UNSET)
     assert [n for n, code in got if code == ONLY_IF] == _expected("unguarded.py", ONLY_IF)
-    assert len(got) == 7, got
+    assert [n for n, code in got if code == OPT_OUT] == _expected("unguarded.py", OPT_OUT)
+    assert len(got) == 10, got
 
 
 def test_silent_on_the_negative_fixture() -> None:

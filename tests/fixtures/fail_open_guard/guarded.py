@@ -75,3 +75,24 @@ def checked_when_given_then_refused_further_down(authorization: str, role: str) 
             return enforce_role(token, role)
     print("refused: no credentials")
     raise PermissionError("no credentials")
+
+
+def a_flag_that_refuses(given: str, token: str, settings: object) -> bool:
+    if settings.auth_disabled:
+        return False
+    return bool(token) and compare_digest(given, token)
+
+
+def an_env_flag_that_only_logs(given: str, token: str) -> None:
+    if os.getenv("AUTH_DEBUG") == "1":
+        print("checking a token")
+    if not token or not compare_digest(given, token):
+        raise PermissionError("bad token")
+
+
+def an_env_flag_after_the_check(given: str, token: str) -> str:
+    if not token or not compare_digest(given, token):
+        raise PermissionError("bad token")
+    if os.getenv("APP_ENV") == "dev":
+        return "dev"
+    return "prod"
