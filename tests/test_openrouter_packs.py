@@ -2,6 +2,7 @@
 any, and each model is credited as itself, never as its host."""
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -98,12 +99,13 @@ def test_a_broken_comparisons_config_still_lets_the_packs_no_comparison_is_asked
     assert night.ran == [("crit", OPUS)]
 
 
-@pytest.mark.parametrize(("stop", "named"), [("", True), (", stop: 2026-01-01", False)])
-def test_a_stopped_openrouter_arm_leaves_the_night_as_if_none_named_it(
-        tmp_path: Path, monkeypatch, keys, set_comparisons, stop, named) -> None:
+@pytest.mark.parametrize(("start", "stop", "named"), [
+    ("", "", True), ("", ", stop: 2026-01-01", False), ("    start: 2099-01-01\n", "", False)])
+def test_an_openrouter_arm_that_deals_nothing_now_leaves_the_night_as_if_none_named_it(
+        tmp_path: Path, monkeypatch, keys, set_comparisons, start, stop, named) -> None:
     set_comparisons(f"""{SPLIT}  - name: router-low
     tier: LOW
-    arms:
+{start}    arms:
       - {{agent: "{AGENTS[LUNA]}", model: {LUNA}, share_pct: 1{stop}}}
 """)
     night = Night(tmp_path, monkeypatch)
@@ -185,3 +187,127 @@ def test_each_openrouter_model_is_credited_as_itself_from_the_pack_to_its_prs_ci
                       budget_left=lambda provider="anthropic": 5.0 if provider == "openrouter" else 0.0,
                       sync=lambda _r: "")
     assert sorted(sent) == [("fix/p1", LUNA, AGENTS[LUNA], 1), ("fix/p2", KIMI, AGENTS[KIMI], 1)]
+
+
+# ── an error in the body of a 200 ────────────────────────────────────────────
+
+SECRET = "sk-or-v1-" + "0123456789abcdef" * 4
+
+
+def _reply(status: int, body: dict[str, Any]) -> requests.Response:
+    resp = requests.Response()
+    resp.status_code, resp.url, resp.encoding = status, fix_loop.ENDPOINTS["openrouter"], "utf-8"
+    resp.raw = io.BytesIO(json.dumps(body).encode())
+    return resp
+
+
+def _error(code: Any, **more: Any) -> dict[str, Any]:
+    return {"error": {"code": code, "message": f"the upstream said no {SECRET}"}, **more}
+
+
+def _calls(*calls: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": "", "tool_calls": list(calls)}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200}, **more}
+
+
+GIVE_UP = _calls(_call("give_up", category="false_positive", message="the page count is right as it is"))
+
+
+@pytest.fixture
+def session(tmp_path: Path, checkout: Path, monkeypatch, keys):
+    """One real fix-loop session on scripted replies, the last of them for good: its result and how many were asked for."""
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+
+    def work(*replies: requests.Response | dict[str, Any], model: str = LUNA, budget_usd: float = 1.0) -> tuple[dict[str, Any], int]:
+        asked: list[str] = []
+
+        def post(url: str, **_kw: Any) -> requests.Response:
+            asked.append(url)
+            got = replies[min(len(asked), len(replies)) - 1]
+            return _reply(200, got) if isinstance(got, dict) else _reply(got.status_code, _error(got.status_code))
+
+        res = fix_loop.run_pack(repo="r", pack_id="p1", title=PLAIN, finding_class="", worktree=checkout, branch="dev",
+                                model=model, agent=pack_loop.session_agent(model), lane="pack_loop", budget_usd=budget_usd,
+                                api_base="http://audit.invalid", output_dir=tmp_path / "out", post=post, api=Api())
+        return res, len(asked)
+
+    return work
+
+
+@pytest.mark.parametrize("failure", [
+    _error(502), _error(429), _error(None), _error("overloaded"), {"error": "gone"},
+    {"choices": [{"finish_reason": "error", "message": {"content": "half a"}}]},
+    {"choices": [{"finish_reason": "error", "message": {"content": "half a"}, "error": {"code": 503, "message": "x"}}]}])
+def test_an_error_in_a_200_that_passes_is_retried_and_leaves_no_mark(session, failure) -> None:
+    res, asked = session(failure, failure, GIVE_UP)
+    assert (asked, res["num_turns"], res["is_error"], res["refused"], res["outage"]) == (3, 1, False, False, "")
+    assert res["result"] == "RESULT: gave_up false_positive"
+
+
+@pytest.mark.parametrize(("code", "outage", "refused", "asked"), [
+    (429, "rate_limited", True, 3), (402, "no_credit", True, 1), (401, "key_refused", True, 1),
+    (404, "unknown_model", False, 1), (502, "unavailable", False, 3), (400, "", False, 1)])
+def test_an_error_in_a_200_ends_the_session_as_its_http_status_does(session, tmp_path: Path, code, outage, refused, asked) -> None:
+    got, n = session(_error(code))
+    http, m = session(_reply(code, {}))
+    facts = [(r["is_error"], r["refused"], r["outage"], r["subtype"], r["total_cost_usd"], r["num_turns"]) for r in (got, http)]
+    assert facts == [(True, refused, outage, "error_error", 0, 1)] * 2 and (n, m) == (asked, asked)
+    assert f"HTTPError: {code} " in got["result"]  # what the watchdog reads
+    kept = "".join(f.read_text(errors="replace") for f in (tmp_path / "out").rglob("*.json"))
+    assert SECRET not in json.dumps(got) + kept and "upstream" not in json.dumps(got) + kept
+
+
+def test_a_server_fault_is_what_an_error_with_no_usable_code_counts_as(session) -> None:
+    for code in (None, "overloaded", True, 200, 0):
+        assert session(_error(code))[0]["outage"] == "unavailable"
+
+
+def test_a_failed_reply_that_was_billed_is_booked_and_a_retry_keeps_to_the_cap(session) -> None:
+    now = datetime.now(UTC)
+
+    def rows() -> list[dict[str, Any]]:
+        return action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1)) or []
+
+    billed = _error(502, usage={"prompt_tokens": 500_000, "completion_tokens": 0})  # $0.10 on Luna
+    res, asked = session(billed, billed, GIVE_UP)
+    assert asked == 3 and res["total_cost_usd"] == pytest.approx(0.2 + 1000 * 0.2e-6 + 200 * 1.2e-6)
+    assert sum(r["cost_usd"] for r in rows()) == pytest.approx(res["total_cost_usd"]) and len(rows()) == 3
+    assert {r["agent"] for r in rows()} == {AGENTS[LUNA]}
+    res, asked = session(billed, budget_usd=0.1)
+    assert asked == 1 and res["subtype"] == "error_budget" and res["total_cost_usd"] == pytest.approx(0.1)
+
+
+def test_a_makers_own_reply_is_read_as_before(session) -> None:
+    odd = {"choices": [{"finish_reason": "error", "message": {"content": "hm"}}]}
+    res, asked = session(odd, model=GROK)
+    assert (asked, res["subtype"], res["outage"]) == (fix_loop.MAX_NUDGES + 1, "error_silent", "")
+    for model in (GROK, LUNA):
+        res, asked = session({**GIVE_UP, "error": None}, model=model)
+        assert (asked, res["is_error"], res["result"]) == (1, False, "RESULT: gave_up false_positive")
+
+
+@pytest.mark.parametrize("code", [429, 402, 404, 502])
+def test_a_session_refused_in_the_body_before_a_paid_turn_leaves_the_pack_its_outside_try(
+        tmp_path: Path, checkout: Path, monkeypatch, keys, code) -> None:
+    out = tmp_path / "out"
+
+    class Hand:
+        base = "http://audit.invalid"
+
+        def handoff(self, _repo: str, pid: str) -> dict[str, Any]:
+            return {"ids": [pid], "prompt": ""}
+
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+    monkeypatch.setattr(requests, "post", lambda *_a, **_k: _reply(200, _error(code)))
+    monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: Api())
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": checkout})
+    monkeypatch.setattr(pack_loop, "make_worktree", lambda _repo, pid: (checkout, f"fix/{pid}"))
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
+    _index(out, [_e("p1", severity="LOW", title=PLAIN, file_path="pkg/m.py")])
+    rep = pack_loop.run(out, api=Hand(), binary="claude", limit=1, budget_usd=1, per_pack_usd=1, model=LUNA,
+                        provider_budgets={"openrouter": 5}, holds=lambda *_a: "", sync=lambda _r: "", recover_map={},
+                        ci=lambda *_a, **_k: [])
+    assert [(o.is_error, o.cost_usd) for o in rep.outcomes] == [(True, 0)]
+    [pick], _skipped = pack_loop.select(out)
+    assert (pick.outside_failed, pick.worked) == (0, 0)

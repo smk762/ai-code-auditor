@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import io
 import json
 import logging
 import os
@@ -544,6 +545,29 @@ def _turned_away(resp: Any) -> bool:
     return status in REFUSED_STATUS or (status == 400 and dead_key(resp.text))
 
 
+def _error_in_body(data: Any, url: str) -> Any:
+    """The HTTP error answer a router's 200 stands for, or None. OpenRouter sends the 200 as soon as it takes the
+    request, so what fails after that is an ``error`` ({code, message}) in the body, or on a choice cut short with
+    ``finish_reason: error``. Its code becomes the status (a server fault when it is no HTTP error code). As for any HTTP
+    error, only the status is ever quoted: the message is the body the outage rules read, cut to what they read."""
+    import requests
+
+    if not isinstance(data, dict):
+        return None
+    choices = data.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    error = data.get("error") or first.get("error")
+    if not error and first.get("finish_reason") != "error":
+        return None
+    said = error if isinstance(error, dict) else {"message": error}
+    code = said.get("code")
+    resp = requests.Response()
+    resp.status_code = code if type(code) is int and 400 <= code < 600 else 502
+    resp.url, resp.reason, resp.encoding = url, "error in the body of a 200", "utf-8"
+    resp.raw = io.BytesIO(str(said.get("message") or "")[:2000].encode("utf-8", "replace"))
+    return resp
+
+
 def _transient(exc: Exception) -> bool:
     import requests
 
@@ -594,6 +618,26 @@ class Chat:
         prompt = max(size_estimate, self.last_prompt_tokens + added)
         return cost_usd(self.model, prompt, MAX_OUTPUT_TOKENS)
 
+    def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
+        """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
+        from the cache, the output tokens, and dollars. *tail* sets a failed try's row apart from its turn's."""
+        prompt, tout = billed_tokens(usage)
+        # every turn resends the conversation, and the provider reads most of it from its cache: that part
+        # bills at the cache rate, as on the invoice (the turn's worst case assumes no cache at all).
+        # A model whose cache rate isn't written down is charged in full.
+        cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
+        tin = prompt - cached
+        try:
+            usd = get_ledger().record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
+                                      agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}{tail}")
+        except Exception:  # the ledger is accounting: the session's own count still caps it
+            logger.exception("could not record fix-loop spend for %s", self.note)
+            usd = cost_usd(self.model, tin, tout, cache_read=cached)
+        self.spent += usd
+        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
+            self.tokens_out + tout
+        return prompt, tin, cached, tout, usd
+
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Send the conversation; the model's message, as a dict. OverBudget or BudgetExceeded before anything is
         sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
@@ -614,12 +658,24 @@ class Chat:
                 "messages": secret_screen.screen_request(self.messages, where=self.note)}
         post = self.post or requests.post
 
+        failed = 0
+
         def call() -> dict[str, Any]:
+            nonlocal failed
+            if failed and self.spent + worst > self.budget_usd:  # a failed reply may have been billed
+                raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
             resp = post(ENDPOINTS[provider], json=body, timeout=300,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             self.refused = _turned_away(resp)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            if BY_ID[provider].hosted and (error := _error_in_body(data, ENDPOINTS[provider])) is not None:
+                failed += 1
+                if isinstance(data.get("usage"), dict) and any(billed_tokens(data["usage"])):
+                    self._book(data["usage"], f":failed-{failed}")
+                self.refused = _turned_away(error)
+                error.raise_for_status()
+            return data
 
         self.turns += 1
         with ledger.hold(self.lane, worst, model=self.model):
@@ -629,21 +685,7 @@ class Chat:
             served = str(data.get("model") or "")[:100]
             if served and served not in self.served:
                 self.served.append(served)
-            prompt, tout = billed_tokens(usage)
-            # every turn resends the conversation, and the provider reads most of it from its cache: that part
-            # bills at the cache rate, as on the invoice (the turn's worst case above assumes no cache at all).
-            # A model whose cache rate isn't written down is charged in full.
-            cached = cached_tokens(usage) if cache_rate_known(self.model) else 0
-            tin = prompt - cached
-            try:
-                usd = ledger.record(self.lane, self.model, tin, tout, cache_read=cached, note=self.note,
-                                    agent=self.agent, key=f"{self.lane}:{self.session}:{self.turns}")
-            except Exception:  # the ledger is accounting: the session's own count still caps it
-                logger.exception("could not record fix-loop spend for %s", self.note)
-                usd = cost_usd(self.model, tin, tout, cache_read=cached)
-        self.spent += usd
-        self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
-            self.tokens_out + tout
+            prompt, tin, cached, tout, usd = self._book(usage)
         self.last_prompt_tokens = prompt
         self.chars_at_bill = self._size()
         msg = ((data.get("choices") or [{}])[0].get("message") or {})

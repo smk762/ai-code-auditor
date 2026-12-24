@@ -2872,12 +2872,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         # A router (OpenRouter) no comparison names has a budget for its PRs' sessions, but no pack of this run is its:
         # it is no reason to go on once the others are done, and no model that is down makes room on it. A stopped arm
-        # deals nothing, so it names none.
+        # and a comparison that hasn't started deal nothing, so they name none.
         no_packs = set() if model or ci_only else {p for p in budgets if p in BY_ID and BY_ID[p].hosted}
         if no_packs:
             try:
                 today = datetime.now(UTC).date()
-                no_packs -= {provider_of(a.model) for c in comparisons.load() for a in c.arms if not a.stopped(today)}
+                no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
+                             for a in c.arms if not a.stopped(today)}
             except (ValueError, OSError):  # a broken config fails the run at the first pack to route, never before
                 logger.exception("pack-loop: couldn't read which providers the comparisons name")
         picks = [] if ci_only else rep.picks
