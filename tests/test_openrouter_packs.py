@@ -218,12 +218,15 @@ def session(tmp_path: Path, checkout: Path, monkeypatch, keys):
     """One real fix-loop session on scripted replies, the last of them for good: its result and how many were asked for."""
     monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
 
-    def work(*replies: requests.Response | dict[str, Any], model: str = LUNA, budget_usd: float = 1.0) -> tuple[dict[str, Any], int]:
+    def work(*replies: requests.Response | dict[str, Any] | BaseException, model: str = LUNA,
+             budget_usd: float = 1.0) -> tuple[dict[str, Any], int]:
         asked: list[str] = []
 
         def post(url: str, **_kw: Any) -> requests.Response:
             asked.append(url)
             got = replies[min(len(asked), len(replies)) - 1]
+            if isinstance(got, BaseException):
+                raise got
             return _reply(200, got) if isinstance(got, dict) else _reply(got.status_code, _error(got.status_code))
 
         res = fix_loop.run_pack(repo="r", pack_id="p1", title=PLAIN, finding_class="", worktree=checkout, branch="dev",
@@ -262,19 +265,30 @@ def test_a_server_fault_is_what_an_error_with_no_usable_code_counts_as(session) 
         assert session(_error(code))[0]["outage"] == "unavailable"
 
 
-def test_a_failed_reply_that_was_billed_is_booked_and_a_retry_keeps_to_the_cap(session) -> None:
+def test_a_failed_reply_that_was_billed_is_booked_and_a_retry_keeps_to_the_cap(session, set_limits) -> None:
     now = datetime.now(UTC)
 
     def rows() -> list[dict[str, Any]]:
         return action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1)) or []
 
     billed = _error(502, usage={"prompt_tokens": 500_000, "completion_tokens": 0})  # $0.10 on Luna
+    billed_429 = _error(429, usage={"prompt_tokens": 500_000, "completion_tokens": 0})
     res, asked = session(billed, billed, GIVE_UP)
     assert asked == 3 and res["total_cost_usd"] == pytest.approx(0.2 + 1000 * 0.2e-6 + 200 * 1.2e-6)
     assert sum(r["cost_usd"] for r in rows()) == pytest.approx(res["total_cost_usd"]) and len(rows()) == 3
     assert {r["agent"] for r in rows()} == {AGENTS[LUNA]}
-    res, asked = session(billed, budget_usd=0.1)
-    assert asked == 1 and res["subtype"] == "error_budget" and res["total_cost_usd"] == pytest.approx(0.1)
+    res, asked = session(billed_429, budget_usd=0.1)
+    assert (asked, res["subtype"], res["outage"], res["refused"]) == (1, "error_budget", "", False)
+    assert res["total_cost_usd"] == pytest.approx(0.1)
+    # the monthly provider cap binds a retry too, even when the session's own cap still has room
+    set_limits({"spend.providers.openrouter_usd": 0.35})  # ~$0.05 left after the $0.30 above: covers try 1, not try 2
+    res, asked = session(billed_429, budget_usd=1.0)
+    assert (asked, res["subtype"], res["outage"], res["refused"]) == (1, "error_budget", "our_budget", False)
+    assert res["total_cost_usd"] == pytest.approx(0.1)
+    # a retry that fails without a reply (a timeout) never keeps an earlier try's refusal
+    set_limits({"spend.providers.openrouter_usd": 10})
+    res, asked = session(_error(429), requests.ReadTimeout(), requests.ReadTimeout())
+    assert (asked, res["outage"], res["refused"]) == (3, "no_answer", False)
 
 
 def test_a_makers_own_reply_is_read_as_before(session) -> None:

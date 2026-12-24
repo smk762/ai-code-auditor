@@ -643,6 +643,7 @@ class Chat:
         sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
         import requests
 
+        self.refused = False
         worst = self.worst_case(tools)
         if self.spent + worst > self.budget_usd:
             raise OverBudget(f"${self.spent:.2f} spent; the next turn could cost ${worst:.2f}, past the "
@@ -662,8 +663,14 @@ class Chat:
 
         def call() -> dict[str, Any]:
             nonlocal failed
-            if failed and self.spent + worst > self.budget_usd:  # a failed reply may have been billed
-                raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
+            self.refused = False
+            if failed:  # a failed reply may have been billed
+                if self.spent + worst > self.budget_usd:
+                    raise OverBudget(f"${self.spent:.2f} spent; another try could pass the ${self.budget_usd:.2f} cap")
+                if hold_key:
+                    ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
+                else:
+                    ledger.check(self.lane, self.model)
             resp = post(ENDPOINTS[provider], json=body, timeout=300,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             self.refused = _turned_away(resp)
@@ -678,7 +685,7 @@ class Chat:
             return data
 
         self.turns += 1
-        with ledger.hold(self.lane, worst, model=self.model):
+        with ledger.hold(self.lane, worst, model=self.model) as hold_key:
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
                                 what=f"{self.model} turn {self.turns}")
             usage = data.get("usage") or {}
