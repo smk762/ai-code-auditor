@@ -114,8 +114,9 @@ HOSTED_CLAUDE = ["vertex_ai/claude-opus-5-5", "bedrock/us.anthropic.claude-opus-
 
 
 @pytest.mark.parametrize("model", HOSTED_CLAUDE)
-def test_a_claude_model_hosted_outside_anthropic_is_an_outside_model(repos, model: str) -> None:
+def test_a_claude_model_hosted_outside_anthropic_is_an_outside_model(repos, visibility, model: str) -> None:
     """#571: who hosts the call decides, not who made the model; an unknown host is outside too."""
+    visibility[0][OPEN] = "public"  # OpenRouter's public-only rule passes OPEN
     assert model_scope.provider_class(model) == "outside"
     with pytest.raises(OutsideModelRefused):
         model_scope.check(CLOSED, model)
@@ -302,3 +303,89 @@ def test_ollama_on_a_public_address_or_ollamas_cloud_is_outside(name: str, endpo
     """pack-ai-code-auditor-b30e23a497: lease-node hostnames stay local; a public IP literal or Ollama's own
     hosted API is off the operator's network."""
     assert model_scope.provider_class(name, endpoint) == cls
+
+
+@pytest.fixture
+def visibility(monkeypatch: pytest.MonkeyPatch):
+    """GitHub's answer per repo for a public-only provider (model_scope.PUBLIC_ONLY); a repo not given fails."""
+    seen: dict[str, str | None] = {}
+    asked: list[str] = []
+
+    def lookup(repo: str) -> str | None:
+        asked.append(repo)
+        return seen.get(repo)
+
+    monkeypatch.setattr(model_scope, "_VISIBILITY", {})
+    monkeypatch.setattr(model_scope, "_github_visibility", lookup)
+    return seen, asked
+
+
+def test_openrouter_sees_only_public_repos_that_opted_in(repos, visibility) -> None:
+    """OpenRouter hands the call to a host it picks: an opted-in private repo, or one GitHub didn't answer for, is
+    refused; the opt-in still binds a public repo, and other outside providers don't ask GitHub at all."""
+    seen, asked = visibility
+    repos({OPEN: "true", "argus-secret": "true", CLOSED: None})
+    model = "openrouter/particle-ai/particle-1"
+    seen.update({OPEN: "public", "argus-secret": "private", CLOSED: "public"})
+    assert model_scope.refusal(OPEN, model) is None
+    why = model_scope.refusal("argus-secret", model)
+    assert why and "public repos only" in why and "argus-secret" in why
+    assert "allow_outside_models" in (model_scope.refusal(CLOSED, model) or "")    # public, but not opted in
+    assert model_scope.refusal(None, model)                                         # a suite call involves the private one
+    assert model_scope.refusal("argus-secret", "xai/grok-4.7") is None             # Grok: the opt-in is enough
+    with pytest.raises(OutsideModelRefused):
+        model_scope.check([OPEN, "argus-secret"], model)
+    asked.clear()
+    model_scope.refusal(OPEN, model)
+    assert asked == []                                                              # a definite answer is kept
+
+
+@pytest.mark.parametrize(("name", "endpoint"), [
+    ("openai-compatible", "https://openrouter.ai/api/v1"), ("openai-compatible", "openrouter.ai/api/v1"),
+    ("openrouter", ""), ("OpenRouter/openai/gpt-5.6-luna", "")])
+def test_an_openai_compatible_endpoint_on_openrouter_sees_only_public_repos(repos, visibility, name, endpoint) -> None:
+    """The scan client and the embedder name a provider and an endpoint, not a model id: same host, same rule."""
+    seen, asked = visibility
+    repos({OPEN: "true", "argus-secret": "true"})
+    seen.update({OPEN: "public", "argus-secret": "private"})
+    assert model_scope.refusal(OPEN, name, endpoint=endpoint) is None
+    assert "public repos only" in (model_scope.refusal("argus-secret", name, endpoint=endpoint) or "")
+    asked.clear()
+    assert model_scope.refusal("argus-secret", "openai-compatible", endpoint="https://api.openai.com/v1") is None
+    assert asked == []
+
+
+def test_a_failed_visibility_lookup_refuses_and_is_asked_again(repos, visibility) -> None:
+    seen, asked = visibility
+    model = "openrouter/openai/gpt-5.6-luna"
+    assert model_scope.refusal(OPEN, model)                     # GitHub didn't answer: not public
+    seen[OPEN] = "public"
+    assert model_scope.refusal(OPEN, model) is None             # nor was the failure remembered
+    assert asked == [OPEN, OPEN]
+
+
+def test_a_profiles_repo_is_never_public_by_the_suite_owners_repo_of_that_name(repos, visibility, monkeypatch) -> None:
+    from auditor import profile
+
+    seen, asked = visibility
+    seen[OPEN] = "public"
+    monkeypatch.setattr(profile, "active", lambda: object())
+    assert "public repos only" in (model_scope.refusal(OPEN, "openrouter/openai/gpt-5.6-luna") or "")
+    assert asked == []
+
+
+def test_a_comparison_arm_on_openrouter_is_held_on_a_private_repo(repos, visibility, set_limits) -> None:
+    from auditor import pack_loop
+
+    seen, _ = visibility
+    repos({OPEN: "true", "argus-secret": "true"})
+    seen.update({OPEN: "public", "argus-secret": "private"})
+    set_limits({"spend.pack_loop_night_usd.openrouter": 3})
+    model = "openrouter/particle-ai/particle-1"
+
+    def pick(repo: str) -> Any:
+        return pack_loop.Pick(id="p1", repo=repo, severity="LOW", score=1.0, status="open", checkout="")
+
+    assert pack_loop.arm_hold_code(model, pick(OPEN), runtime=False) == ("", "")
+    code, why = pack_loop.arm_hold_code(model, pick("argus-secret"), runtime=False)
+    assert code == "public" and "argus-secret" in why

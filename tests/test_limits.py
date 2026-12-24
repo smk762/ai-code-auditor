@@ -42,13 +42,13 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["spend.lanes.pack_loop_usd"] == 950
     assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
     assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None,
-                                            "openrouter": 5.0}
-    assert limits.night_packs_per_severity()["openrouter"] == 0  # the nightly loop deals it none
+                                            "openrouter": 3.0}
+    assert limits.night_packs_per_severity()["openrouter"] == 40  # low-openrouter-1's sample, nightly
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
     assert limits.provider_caps() == {"gemini": 250.0, "xai": 850.0, "openai": 10.0,
-                                     "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 10.0}
+                                     "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 25.0}
 
 
 def test_the_checked_in_file_names_every_key_with_a_comment() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 from pathlib import Path
 
@@ -639,6 +640,22 @@ def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch)
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
     assert "argus-/../../outside" not in rep.exported
     assert not (wiki / "wiki_public" / "outside").exists()
+
+
+@pytest.mark.parametrize("reply", [http.client.IncompleteRead(b'{"vis'), http.client.BadStatusLine("garbage"), b"[]"])
+def test_a_github_reply_cut_short_or_misshapen_is_a_failed_lookup(monkeypatch, reply) -> None:
+    """The pack loop asks this while it routes a pack (model_scope.public): a raise there would end the night."""
+    import io
+
+    from auditor import http_open
+
+    def answer(_req, *, timeout):
+        if isinstance(reply, Exception):
+            raise reply
+        return io.BytesIO(reply)
+
+    monkeypatch.setattr(http_open, "urlopen", answer)
+    assert public.github_visibility("some-repo") is None
 
 
 def test_github_visibility_caps_the_response(monkeypatch) -> None:

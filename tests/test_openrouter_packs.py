@@ -369,3 +369,28 @@ def test_a_session_refused_in_the_body_before_a_paid_turn_leaves_the_pack_its_ou
     assert [(o.is_error, o.cost_usd) for o in rep.outcomes] == [(True, 0)]
     [pick], _skipped = pack_loop.select(out)
     assert (pick.outside_failed, pick.worked) == (0, 0)
+
+
+@pytest.mark.parametrize(("queued", "named"), [(True, True), (False, False)])
+def test_a_fixed_sample_names_its_openrouter_arm_only_while_one_of_its_packs_waits(
+        tmp_path: Path, monkeypatch, keys, set_comparisons, queued, named) -> None:
+    """low-openrouter-1: a sample whose packs are all worked (none in this run's queue) deals nothing more, so the night
+    leaves OpenRouter out of its hand-over room and its early stop, as if no comparison named it."""
+    from dataclasses import replace
+
+    set_comparisons(f"""{SPLIT}  - name: router-low
+    tier: LOW
+    arms:
+      - {{agent: "{AGENTS[LUNA]}", model: {LUNA}, share_pct: 1}}
+""")
+    ids = _dealt(NEON, 2)
+    sample = ((ids[0] if queued else "pack-worked-already", AGENTS[LUNA]),)
+    real = comparisons.load
+    monkeypatch.setattr(comparisons, "load", lambda *a, **k: [
+        replace(c, sample="samples/router-low.json", sample_ids=sample) if c.name == "router-low" else c
+        for c in real(*a, **k)])
+    night = Night(tmp_path, monkeypatch)
+    night.says["gemini"] = NO_CREDIT
+    night.run(_packs(ids), provider_budgets={"xai": 50, "gemini": 50, "openrouter": 5},
+              per_severity={"anthropic": 20, "xai": 20, "gemini": 20, "openrouter": 20}, hand_over_room=2)
+    assert [("openrouter" in r["providers"]) for r in night.room()] == [named]
