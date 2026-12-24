@@ -130,6 +130,13 @@ pack_loop:
   # be our network) and our own budgets or caps running out open no room. Two down are not twice the room, and the night
   # and month budgets still bind. 0 = no room. A provider whose cap above is 0 gets none.
   hand_over_packs_per_severity: 10
+  # Below HIGH, the percent of a provider's packs of each severity that are ones another provider's model could also
+  # take; the rest are those only it may do (security, a repo not opted in, one an outside model failed). CRITICAL and
+  # HIGH always do the exclusive ones first. The shared places are spread evenly: 20 is four exclusive packs, then one
+  # shared, repeating. MEDIUM and LOW count apart, each night from the start, so with fewer than five sessions of a
+  # severity a provider that has exclusive packs works no shared one of it that night. When one side runs out, the other
+  # takes its places. A whole number, 0 to 100; 0 = exclusive first throughout (the default). 20: owner's call, 2026-12-24.
+  shared_share_below_high_pct: 20
   # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
   # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
   # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is

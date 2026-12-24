@@ -106,6 +106,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in MAKERS},
     "pack_loop.hand_over_packs_per_severity": (COUNT0, 0),
+    # of 100 packs of one severity below HIGH, those kept for work another provider could also do (pack_loop.exclusive_first)
+    "pack_loop.shared_share_below_high_pct": (Kind(True, 0, 100), 0),
     "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
     "pack_loop.compare_window_minutes": (COUNT, 150),
     # sessions the nightly loop runs at once, and how many of them one provider may have
@@ -393,6 +395,12 @@ def hand_over_packs_per_severity() -> int:
     """``pack_loop.hand_over_packs_per_severity``: the packs of one severity each provider may work past that cap on a
     night another is down, all of them handed over from it (0 = none)."""
     return count("pack_loop.hand_over_packs_per_severity")
+
+
+def shared_share_below_high_pct() -> int:
+    """``pack_loop.shared_share_below_high_pct``: the percent of a provider's places in the nightly queue, per severity below
+    HIGH, that go to packs another provider could also take (0 = those only it may do first throughout)."""
+    return count("pack_loop.shared_share_below_high_pct")
 
 
 def lane_caps() -> dict[str, float | None]:
