@@ -418,15 +418,16 @@ def test_a_provider_whose_night_budget_is_none_is_forecast_at_zero(tmp_path: Pat
 
 
 def test_an_account_the_night_budgets_do_not_name_is_left_uncapped(tmp_path: Path, lim) -> None:
-    """spend.pack_loop_night_usd names only the makers; a hosted account's pack-loop spend (openrouter, vertex) is
-    bounded by no night budget, so it is forecast whole, never capped to $0 for a key the config can't have."""
+    """spend.pack_loop_night_usd names the makers and OpenRouter (providers.SESSION_PROVIDERS); another hosted
+    account's pack-loop spend (vertex) is bounded by no night budget, so it is forecast whole, never capped to $0 for
+    a key the config can't have."""
     db = _ledger(tmp_path, [(_t(6, 20), "pack_loop", "claude-opus-5-5", 14.0),
-                            (_t(6, 21), "pack_loop", "openrouter/some-model", 3.0)])
+                            (_t(6, 21), "pack_loop", "vertex_ai/some-model", 3.0)])
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]),
                      _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(6, 19), _t(6, 23))]))
     f = spend_forecast.forecast(tmp_path, now=NOW, ledger_path=db, snapshot=snap)
     loop = next(r for r in f["runs"] if r["unit"] == "ai-audit-pack-loop")
-    assert loop["stages"][0]["expected_usd"] == 13.0  # $10 Claude (capped) + $3 OpenRouter (no night budget)
+    assert loop["stages"][0]["expected_usd"] == 13.0  # $10 Claude (capped) + $3 Vertex (no night budget)
 
 
 def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: Path, lim) -> None:

@@ -67,6 +67,20 @@ comparisons:
       - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
       - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash}            # 0.75 in / 3.75 out per 1M
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite}  # 0.30 in / 2.50 out per 1M
+  # The cheap OpenRouter models on LOW (owner's go, 2026-12-24, after the model taste of #1818: all three worked 5 of 5
+  # replayed packs at under a cent a session). A fixed sample beside Haiku, as low-flash-1. OpenRouter sees public
+  # repos only (model_scope.PUBLIC_ONLY), so the draw leaves the private ones out for every arm. Its sessions come out
+  # of OpenRouter's own night budget and month cap ($10 of credit). Third, so the earlier samples keep their packs.
+  - name: low-openrouter-1
+    tier: LOW
+    start: 2026-12-25
+    sample: samples/low-openrouter-1.json
+    note: "fixed sample, 40 per arm, public repos only; read once it is worked; a gap under ~30 points can't show at n=40"
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "fix-loop:particle-1", model: openrouter/particle-ai/particle-1}                # 0.07 in / 0.50 out per 1M
+      - {agent: "fix-loop:gpt-5.6-luna", model: openrouter/openai/gpt-5.6-luna}                 # 0.20 in / 1.20 out per 1M
+      - {agent: "fix-loop:deepseek-v4.1-flash", model: openrouter/deepseek/deepseek-v4.1-flash} # 0.13 in / 0.59 out per 1M
   # Claude Opus 5.6 on 20% of LOW (owner's call, 2026-12-22: 20% of each split tier, to baseline it on real packs;
   # its MEDIUM and HIGH arms are in outside-medium and outside-high). outside-low has no 20% band left, so this is a
   # comparison of its own, dealt before it: it takes a fifth of every later arm's packs alike, and no band moves. The

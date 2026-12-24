@@ -469,11 +469,19 @@ def agent_for(model: str, harness: str = "") -> str:
     a Claude model run in the fix loop is ``fix-loop:claude-…``, never Claude Code's agent, whose track record it
     didn't earn. The model part ignores the host (#571): ``vertex_ai/claude-opus-5-5`` is ``claude-opus-5.5``. With
     no *harness* (an old run-log row, a model named without its session) the tool is inferred from who made the
-    model, as every id before the harness was passed was: an outside maker's is ``fix-loop``, any other
-    ``claude-code``."""
-    from auditor.providers import OUTSIDE_TOOL, is_outside_maker
+    model, as every id before the harness was passed was: an outside maker's is ``fix-loop``, and so is a model of a
+    maker this module doesn't know on a hosted provider that runs fix-loop sessions (OpenRouter's, which had no id
+    before the harness was passed); any other ``claude-code``."""
+    from auditor.providers import (
+        OUTSIDE_TOOL,
+        SESSION_PROVIDERS,
+        is_outside_maker,
+        model_vendor_of,
+        provider_of,
+    )
 
-    tool = harness or (OUTSIDE_TOOL if is_outside_maker(model) else CLAUDE_CODE_TOOL)
+    routed = not model_vendor_of(model) and provider_of(model) in {p.id for p in SESSION_PROVIDERS if p.hosted}
+    tool = harness or (OUTSIDE_TOOL if is_outside_maker(model) or routed else CLAUDE_CODE_TOOL)
     return agent_id(tool, model)
 
 

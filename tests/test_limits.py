@@ -41,7 +41,8 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["spend.lanes.prose_rules_usd"] == 15
     assert v["spend.lanes.pack_loop_usd"] == 950
     assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
-    assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None}
+    assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None,
+                                          "openrouter": 3.0}
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
@@ -200,8 +201,8 @@ def test_the_nightly_pack_loop_caps_each_severity_and_has_no_total(monkeypatch, 
                               json=True)
     cli._run_pack_loop(args, str(tmp_path))  # never the checkout's reports/: the night-start record is written there
     assert (seen["limit"], seen["budget_usd"]) == (None, 10)
-    assert seen["per_severity"] == {"anthropic": 7, "gemini": 20, "xai": 20, "openai": 20}
-    assert seen["provider_budgets"] == {"anthropic": 10, "xai": 2, "gemini": None, "openai": None}
+    assert seen["per_severity"] == {"anthropic": 7, "gemini": 20, "xai": 20, "openai": 20, "openrouter": 20}
+    assert seen["provider_budgets"] == {"anthropic": 10, "xai": 2, "gemini": None, "openai": None, "openrouter": None}
 
 
 def test_pack_loop_until_after_midnight_is_tomorrow(monkeypatch, tmp_path) -> None:

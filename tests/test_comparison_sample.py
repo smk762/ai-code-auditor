@@ -164,7 +164,7 @@ def test_run_works_each_sampled_pack_once_within_tonights_budgets(tmp_path, monk
     assert kw["ids"][:2] == [doc["arms"][HAIKU][1], doc["arms"][SONNET][0]]
     assert kw["budget_usd"] == 10.0  # capped by Anthropic's night budget
     assert kw["locked"] and kw["provider_budgets"] == {}
-    assert kw["per_severity"] == {"anthropic": 20, "xai": 20, "gemini": 20, "openai": 20}
+    assert kw["per_severity"] == {"anthropic": 20, "xai": 20, "gemini": 20, "openai": 20, "openrouter": 20}
     assert got["arms"][HAIKU]["attempted"] == 1 and got["spent"] == {"anthropic": 1.25}
     # the nightly loop now has that much less tonight; a run from yesterday doesn't count
     assert comparison_sample.night_budgets(tmp_path, anthropic=None, now=NOW + timedelta(hours=1))["anthropic"] == 8.75

@@ -462,12 +462,13 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
 
 # arm_hold_code's codes, for a run log's per-arm holds (#1139): which are fixed by config (endpoint, opt_in, budget;
 # "stopped" comes from the comparison itself) and which only the running loop knows (failed, key)
-HOLD_CODES = ("failed", "endpoint", "opt_in", "key", "budget")
+HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
 def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str, str]:
     """Why *pick* may not go to the comparison arm on *model*, as a :data:`HOLD_CODES` code and the words, or
-    ("", ""): an outside model's session needs the repo's opt-in (``auditor/model_scope.py``), the provider's key and night budget and a fix-loop endpoint, and gets one
+    ("", ""): an outside model's session needs the repo's opt-in (``auditor/model_scope.py``; a public repo for
+    a provider in ``model_scope.PUBLIC_ONLY``), the provider's key and night budget and a fix-loop endpoint, and gets one
     session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
@@ -484,6 +485,8 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
         return "endpoint", f"the fix loop has no endpoint for {provider}"
     if not model_scope.opted_in(pick.repo):
         return "opt_in", f"{pick.repo} hasn't set allow_outside_models"
+    if provider in model_scope.PUBLIC_ONLY and not model_scope.public(pick.repo):
+        return "public", f"{model} sees public repos only, and {pick.repo} is not public on GitHub"
     if runtime and not key_set(provider):
         return "key", f"{key_var(provider)} isn't set"
     if not limits.pack_loop_night_usd().get(provider):

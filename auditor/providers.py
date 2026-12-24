@@ -34,9 +34,10 @@ A model id answers two questions, and each has its own function (#571):
   that ran the session (``trailers.agent_for``), which the pack loop picks by host (:func:`is_outside`). Only an id
   named without its harness (an old run-log row) takes the tool from the maker (:func:`is_outside_maker`).
 
-A hosted provider (``hosted``) has no bare model names of its own and runs no pack-loop session, and its monthly cap
-defaults to 0 (``auditor/limits.py``), so nothing is spent there until a person sets one. OpenRouter alone has a chat
-endpoint (``outside_models.ENDPOINTS``), for the model taste (``auditor/model_taste.py``).
+A hosted provider (``hosted``) has no bare model names of its own, and its monthly cap defaults to 0
+(``auditor/limits.py``), so nothing is spent there until a person sets one. OpenRouter alone has a chat endpoint
+(``outside_models.ENDPOINTS``), for the model taste (``auditor/model_taste.py``) and pack-loop sessions
+(:data:`SESSION_PROVIDERS`); no other hosted provider runs one.
 """
 from __future__ import annotations
 
@@ -81,6 +82,9 @@ PROVIDERS: tuple[Provider, ...] = (
 BY_ID = {p.id: p for p in PROVIDERS}
 # Providers that make models (and run pack-loop sessions): every one but the hosted platforms.
 MAKERS: tuple[Provider, ...] = tuple(p for p in PROVIDERS if not p.hosted)
+# Providers whose models may run pack-loop sessions, each with a night budget and pack cap (auditor/limits.py): every
+# maker, and OpenRouter, the one hosted provider with a fix-loop endpoint (public repos only: model_scope.PUBLIC_ONLY).
+SESSION_PROVIDERS: tuple[Provider, ...] = (*MAKERS, BY_ID["openrouter"])
 _BY_HEAD = {h: p.id for p in PROVIDERS for h in (p.heads or (p.id,))}
 LOCAL = "local"
 LOCAL_HEADS = ("ollama/", "ollama_chat/")
