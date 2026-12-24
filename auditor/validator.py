@@ -1588,6 +1588,7 @@ _MAKEFILES = ("GNUmakefile", "makefile", "Makefile")  # make reads the first of 
 MAKEFILE_MAX_BYTES = 256 * 1024
 _MAKE_LINE_MAX = 4000  # chars of one recipe line read, and of one variable's value put into it (below)
 _MAKE_VALUE_MAX = 100
+_MAKE_TARGETS_MAX = 8  # targets read for one `make test`: itself and those it needs
 _MAKE_VAR_RE = re.compile(r"(?:(?:export|override|private)[ \t]+){0,3}([A-Za-z0-9_.-]+)[ \t]*(\?=|:{1,3}=|\+=|!=|=)(.*)")
 _MAKE_REF_RE = re.compile(r"\$(?:\(([A-Za-z0-9_.-]+)\)|\{([A-Za-z0-9_.-]+)\})")
 _WORKER_COUNT_RE = re.compile(r"auto|logical|[1-9]\d{0,3}")
@@ -1613,14 +1614,15 @@ def _makefile_text(root: Path) -> str:
     return ""
 
 
-def _make_test_recipe(text: str) -> tuple[list[tuple[str, bool]], dict[str, str | None]]:
-    """The ``test`` target's recipe lines, each with whether it always applies (it isn't inside an ``ifdef``), and the
-    file's variables. A variable whose value the text alone doesn't settle (set in a conditional, appended to, from a
-    shell command, or set for the target) is None."""
+def _make_recipe(text: str, target: str) -> tuple[list[tuple[str, bool]], dict[str, str | None], list[str]]:
+    """The recipe lines of *target*, each with whether it always applies (it isn't inside an ``ifdef``), the file's
+    variables, and the targets it needs first. A variable whose value the text alone doesn't settle (set in a
+    conditional, appended to, from a shell command, or set for the target) is None."""
+    needs: list[str] = []
     values: dict[str, str | None] = {}
     recipe: list[tuple[str, bool]] = []
     current: list[tuple[str, bool]] | None = None  # the recipe being read; None outside the test target's
-    in_rule = in_define = False
+    in_rule = in_define = every = False
     conditionals = 0
     for line in text.replace("\\\n", " ").split("\n"):
         if in_define:
@@ -1628,8 +1630,8 @@ def _make_test_recipe(text: str) -> tuple[list[tuple[str, bool]], dict[str, str 
             continue
         if line.startswith("\t") and in_rule:
             if current is not None:
-                if not current:
-                    recipe = current  # make runs the last recipe given for a target
+                if not current:  # make runs the last recipe given for a target, and every one of a `target::`
+                    current = recipe = recipe if every else current
                 current.append((line.strip(), not conditionals))
             continue
         line = line.partition("#")[0].strip()
@@ -1656,19 +1658,27 @@ def _make_test_recipe(text: str) -> tuple[list[tuple[str, bool]], dict[str, str 
         head, colon, rest = line.partition(":")
         if colon:
             in_rule = True
-            if "test" in head.split():
+            if target in head.split():
                 if var := _MAKE_VAR_RE.fullmatch(rest.lstrip(": \t")):
                     values[var.group(1)] = None
                 else:
-                    current = []
-    return recipe, values
+                    current, every = [], rest.startswith(":")
+                    needs += rest.lstrip(":").partition(";")[0].split()
+    return recipe, values, needs
 
 
 def _pytest_worker_counts(line: str) -> list[str]:
-    """The worker count each pytest command on a shell *line* is given, "" for one given none."""
+    """The worker count each pytest command on a shell *line* is given, "" for one given none. "" too for one run
+    after a ``cd``, on some other suite, and for a make of its own, whose tests this line doesn't show."""
     out: list[str] = []
+    moved = False
     for command in re.split(r"[;&|]+", re.split(r"(?:^|\s)#", line, maxsplit=1)[0]):
         toks = command.split()
+        first = toks[0].lstrip("(") if toks else ""
+        moved = moved or first == "cd"
+        if first in ("$(MAKE)", "${MAKE}", "make"):
+            out.append("")
+            continue
         at = next((i for i, t in enumerate(toks) if t in ("pytest", "py.test") or t.endswith("/pytest")), None)
         if at is None or toks[0] in ("echo", "printf") or "install" in toks[:at]:
             continue
@@ -1681,29 +1691,38 @@ def _pytest_worker_counts(line: str) -> list[str]:
                 count = tok.partition("=")[2]
             elif tok.startswith("-n"):
                 count = tok[2:].removeprefix("=")
-        out.append(count)
+        out.append("" if moved else count)
     return out
 
 
 def _make_test_splits(root: Path) -> bool:
-    """Whether ``make test`` in *root* splits its suite: every pytest its recipe runs is given ``-n`` or
-    ``--numprocesses`` with a count of 1 or more, literal or a variable's default in the file.
+    """Whether ``make test`` in *root* splits its suite: every pytest run by its recipe, or by a target it needs, is
+    given ``-n`` or ``--numprocesses`` with a count of 1 or more, literal or a variable's default in the file.
 
     The Makefile is the scanned repo's, so it is read as text and make never runs: ``$(shell ...)`` would. Whatever
     the text doesn't settle is no split. A recipe that runs part of its tests in one process says that those can't
     share a machine, and we run them all together, so it doesn't count either."""
-    recipe, values = _make_test_recipe(_makefile_text(root))
-
-    def value(ref: re.Match[str]) -> str:
-        known = values.get(ref.group(1) or ref.group(2))
-        return known if known is not None and len(known) <= _MAKE_VALUE_MAX else ref.group(0)
-
+    text = _makefile_text(root)
     counts: list[str] = []
-    for line, always in recipe:
-        if len(line) > _MAKE_LINE_MAX:
+    todo, seen = ["test"], set[str]()
+    while todo:
+        if (target := todo.pop()) in seen:
+            continue
+        seen.add(target)
+        if len(seen) > _MAKE_TARGETS_MAX:
             return False
-        found = _pytest_worker_counts(_MAKE_REF_RE.sub(value, line.lstrip("@-+ \t")))
-        counts += found if always else [""] * len(found)
+        recipe, values, needs = _make_recipe(text, target)
+        todo += needs
+
+        def value(ref: re.Match[str], values: dict[str, str | None] = values) -> str:
+            known = values.get(ref.group(1) or ref.group(2))
+            return known if known is not None and len(known) <= _MAKE_VALUE_MAX else ref.group(0)
+
+        for line, always in recipe:
+            if len(line) > _MAKE_LINE_MAX:
+                return False
+            found = _pytest_worker_counts(_MAKE_REF_RE.sub(value, line.lstrip("@-+ \t")))
+            counts += found if always else [""] * len(found)
     return bool(counts) and all(_WORKER_COUNT_RE.fullmatch(c) for c in counts)
 
 
@@ -1731,6 +1750,9 @@ def parallel_args(root: Path, python: Path) -> list[str]:
         return []
     return ["-n", str(workers)]
 
+
+# What a run of a split suite's tests in one process is given instead (_run_project_tests).
+_IN_ONE_PROCESS = ["-n", "0", "--continue-on-collection-errors"]
 
 # pytest-xdist's workers collected different tests (an id made from a set's order, a time or a random value): it
 # reports a worker as the failed test and runs none.
@@ -1782,19 +1804,24 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
                                            errors=[validate_cache.ENV_GONE],
                                            raw_output=f"ImportError: cannot run tests: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
-    # a rerun of suspects stays serial: it tells a flake from a failure
-    split = [] if only or serial else parallel_args(root, python)
+    # a rerun of suspects stays serial: it tells a flake from a failure. ``-n 0`` says so over a ``-n`` in the repo's
+    # own pytest options (addopts), and only a suite we split is known to take the option. A test file that can't be
+    # loaded stops none of the others in a split run, so it mustn't here: a run that stopped there clears no test.
+    split = parallel_args(root, python)
+    in_one = _IN_ONE_PROCESS if split else []
+    if only or serial:
+        split = []
 
-    def suite(args: list[str]) -> subprocess.CompletedProcess:
+    def suite(args: list[str], limit_s: float) -> subprocess.CompletedProcess:
         return proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
                                   *args]),
                         cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", timeout=timeout_s)
+                        errors="replace", timeout=limit_s)
 
     try:
-        proc = suite(["--", *only] if only else split)
-        if split and _WORKERS_DISAGREE_RE.search(proc.stdout):
-            proc = suite([])
+        proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
+        if split and _WORKERS_DISAGREE_RE.search(proc.stdout):  # both within the one run's limit
+            proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
                                        errors=[f"tests timed out after {timeout_s}s"], raw_output="")
@@ -2432,11 +2459,16 @@ def _against_base(
     Where either tree's suite is split across workers (:func:`parallel_args`), a test that leans on another one's
     leftovers, or on having the machine to itself, can fail for the split alone, so runs in one process decide:
 
-    - a failure on both trees is set aside only if its test file, run whole, fails it on the base tree too. Else a
-      test the split broke there would excuse a patch that really breaks it;
+    - a failure on both trees is set aside only if the base tree fails it in one process too: its test file, and then
+      the whole suite, for a test that leans on another file always fails in its own. Else a test the split broke
+      there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once;
     - a failure only the patch has is run again with its whole test file, for the test it may lean on;
-    - one that still fails, and fails that way without the patch too, leans on another file. Only then is the patched
-      suite run whole in one process, and what passes there isn't the patch's."""
+    - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
+      run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
+      what passes there isn't the patch's.
+
+    All these runs together get the time of two (*timeout_s* each): with the patched run that is the three a client
+    waits for (:func:`validate_client.request_timeout_s`). A run cut short settles nothing, so the failure stands."""
     patched = _failed_ids(res.raw_output)
     if not patched or _reported_failures(res.raw_output) > len(_failure_lines(res.raw_output)):
         # the stored output is a tail: when pytest counts more failures than it shows lines for, the
@@ -2457,8 +2489,23 @@ def _against_base(
     base_only = [t for t in only if (base_root / t).is_file()] if only else None
     if only and not base_only:  # every test file is new in the patch: nothing to compare with
         return res
+    until = time.monotonic() + 2 * timeout_s
+
+    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+        return _run_project_tests(where, python, max(1, min(timeout_s, int(until - time.monotonic()))), **how)
+
+    def keep(key: str, ran: ValidationResult) -> dict[str, set[str]]:
+        """What a whole base run failed and errored, kept under *key* when the run is complete."""
+        failed = _failed_ids(ran.raw_output)
+        errored = failed & set(_ERRORED_ID_RE.findall(ran.raw_output))
+        if kept is not None and key and _complete_run(ran) and not tripwire.tripped():
+            kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
+        return {"failed": failed - errored, "errored": errored}
+
     base_split = [] if only else parallel_args(base_root, python)
     split = bool(base_split) or not only and bool(parallel_args(root, python))
+    # A file the env lacks a module for is an env gap when run alone, and one more failure in a split run.
+    settled = ("ran", "env_gap") if split else ("ran",)
 
     def alone(where: Path, ids: list[str] | set[str]) -> list[str]:
         """What to run in one process to judge *ids*: their whole files after a split run, else just them."""
@@ -2472,33 +2519,42 @@ def _against_base(
         suspects = sorted(patched & {*prior["failed"], *prior["errored"]})
         base_res = ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
         if suspects:  # confirmed on the base tree now: a kept flake or a since-fixed test excuses nothing
-            outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=alone(base_root, suspects))
-            if outcome != "ran":
+            outcome, base_res = run(base_root, only=alone(base_root, suspects))
+            if outcome not in settled:
                 return res
         already = _failed_ids(base_res.raw_output) & set(suspects)
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
                      f"{len(already)} failed there again")
     else:
-        outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
+        outcome, base_res = run(base_root, only=base_only)
         if outcome != "ran":
             return res
         already = _failed_ids(base_res.raw_output)
-        if kept is not None and key and _complete_run(base_res) and not tripwire.tripped():
-            errored_on_base = set(_ERRORED_ID_RE.findall(base_res.raw_output)) & already
-            kept.put(key, failed=already - errored_on_base, errored=errored_on_base, duration_ms=base_res.duration_ms)
+        keep(key, base_res)
         if split and (shared := patched & already):
             spent = base_res.duration_ms
-            outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=alone(base_root, shared))
-            if outcome != "ran":
+            outcome, base_res = run(base_root, only=alone(base_root, shared))
+            if outcome not in settled:
                 return res
             base_res.duration_ms += spent
             already = _failed_ids(base_res.raw_output) & shared
     duration = res.duration_ms + base_res.duration_ms
+    if split and patched & already:
+        whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
+                             split=_IN_ONE_PROCESS) if kept else ""
+        whole = kept.get(whole_key) if kept and whole_key else None
+        if whole is None:
+            outcome, base_whole = run(base_root, serial=True)
+            duration += base_whole.duration_ms
+            if outcome not in settled:
+                return res
+            whole = keep(whole_key, base_whole)
+        already &= {*whole["failed"], *whole["errored"]}
     new = sorted(patched - already)
     flaky: list[str] = []
     if new:
-        r_outcome, rerun = _run_project_tests(root, python, timeout_s, only=alone(root, new))
+        r_outcome, rerun = run(root, only=alone(root, new))
         duration += rerun.duration_ms
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
@@ -2508,13 +2564,19 @@ def _against_base(
             # have failed, so every new failure stands
             flaky, new = sorted(set(new) - still), sorted(set(new) & still)
     if new and split and (files := _test_files(base_root, new)):
-        outcome, base_alone = _run_project_tests(base_root, python, timeout_s, only=files)
+        how: dict[str, Any]
+        outcome, base_alone = run(base_root, only=files)
         duration += base_alone.duration_ms
-        if outcome == "ran" and (leaning := _failed_ids(base_alone.raw_output) & set(new)):
-            outcome, whole = _run_project_tests(root, python, timeout_s, serial=True)
-            duration += whole.duration_ms
-            if outcome == "ran" and _complete_run(whole):
-                cleared = leaning - _failed_ids(whole.raw_output)
+        leaning = _failed_ids(base_alone.raw_output) & set(new) if outcome == "ran" else set()
+        # by themselves first (another test in the file spoils them, on the base tree too), then the whole suite
+        for how in ({"only": sorted(leaning)}, {"serial": True}):
+            if not leaning:
+                break
+            outcome, again = run(root, **how)
+            duration += again.duration_ms
+            if outcome == "ran" and _complete_run(again):
+                cleared = leaning - _failed_ids(again.raw_output)
+                leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
         res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]

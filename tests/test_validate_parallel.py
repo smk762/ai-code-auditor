@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from auditor import validator
 from auditor.config import RepoConfig
+from auditor.contracts import ValidationResult
 
 
 @pytest.fixture
@@ -52,13 +54,15 @@ def test_no_split_without_xdist_in_the_env_or_with_one_worker(project, set_limit
     assert validator.parallel_args(root, python) == []
 
 
-def _judge(tmp_path: Path, monkeypatch, args: list[str], patched: dict[str, str], base: dict[str, str]):
+def _judge(tmp_path: Path, monkeypatch, args: list[str], patched: dict[str, str], base: dict[str, str],
+           timeout_s: int = 120, addopts: str = "", kept=None):
     """validate_patch_tree of the test files *patched* over *base*, its suites run with *args*; the result and each
     pytest run as (tree, what it was limited to, split or not)."""
     for name, files in (("patched", patched), ("base", base)):
         tree = tmp_path / name
         (tree / "tests").mkdir(parents=True, exist_ok=True)
-        (tree / "pyproject.toml").write_text("[project]\nname='demo'\nversion='0'\n", encoding="utf-8")
+        (tree / "pyproject.toml").write_text("[project]\nname='demo'\nversion='0'\n[tool.pytest.ini_options]\n"
+                                             f"addopts = '{addopts}'\n", encoding="utf-8")
         for f, text in files.items():
             (tree / "tests" / f).write_text(text, encoding="utf-8")
     seen: list[tuple[str, list[str], bool]] = []
@@ -66,14 +70,15 @@ def _judge(tmp_path: Path, monkeypatch, args: list[str], patched: dict[str, str]
 
     def spy(cmd, **kw):
         if "pytest" in cmd:
-            seen.append((Path(kw["cwd"]).name, cmd[cmd.index("--") + 1:] if "--" in cmd else [], "-n" in cmd))
+            seen.append((Path(kw["cwd"]).name, cmd[cmd.index("--") + 1:] if "--" in cmd else [],
+                         "-n" in cmd and cmd[cmd.index("-n") + 1] != "0"))
         return real(cmd, **kw)
     monkeypatch.setattr(validator, "proc_run", spy)
     monkeypatch.setattr(validator, "ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
     monkeypatch.setattr(validator, "parallel_args", lambda root, python: args)
     res = validator.validate_patch_tree(RepoConfig(name="demo", path=str(tmp_path / "patched")), tmp_path / "patched",
-                                        [f"tests/{f}" for f in patched], timeout_s=120, cache_dir=tmp_path / "cache",
-                                        base_tree=lambda: tmp_path / "base")
+                                        [f"tests/{f}" for f in patched], timeout_s=timeout_s, cache_dir=tmp_path / "cache",
+                                        base_tree=lambda: tmp_path / "base", base_runs=kept)
     monkeypatch.setattr(validator, "proc_run", real)
     return res, seen
 
@@ -139,6 +144,7 @@ CI = "make test"
     ("?= 4", ":= logical"),
     ("$(UV) run --no-sync pytest", "@python -m pytest"),
     (COMMAND, COMMAND + "\n\t@echo pytest passed"),
+    ("test:  ## Run", "test: lint  ## Run"),               # a target it needs that runs no tests
 ])
 def test_a_makefile_whose_test_target_splits_is_split(project, set_limits, old: str, new: str) -> None:
     set_limits({"validate.test_workers": 6})
@@ -170,6 +176,12 @@ def test_a_makefile_whose_test_target_splits_is_split(project, set_limits, old: 
     ("\t" + COMMAND, "ifdef CI\n\t" + COMMAND + "\nelse\n\tpytest -q\nendif"),
     (COMMAND, "@echo " + COMMAND),
     (COMMAND, "$(MAKE) unit"),
+    (COMMAND, COMMAND + "\n\t$(MAKE) test-serial"),          # what that make runs isn't in this recipe
+    (COMMAND, "cd web && " + COMMAND),                       # another suite's
+    (COMMAND, "(cd web; " + COMMAND + ")"),
+    ("test:  ## Run", "unit:\n\tpytest -q -m serial\n\ntest: unit  ## Run"),       # a target it needs runs first
+    ("test:  ## Run", "test::\n\tpytest -q -m serial\n\ntest::  ## Run"),        # make runs every `test::`
+    ("test:  ## Run", "test: " + " ".join(f"t{n}" for n in range(20)) + "  ## Run"),  # more than we follow
 ])
 def test_a_makefile_that_does_not_settle_it_is_no_split(project, set_limits, old: str, new: str) -> None:
     set_limits({"validate.test_workers": 6})
@@ -279,7 +291,36 @@ def test_a_test_leaning_on_another_file_is_not_charged_to_a_good_patch(tmp_path:
     assert res.passed, res.raw_output
     assert res.base_failures == {".": {"flaky": [f"{B}::test_needs"]}}
     assert seen == [("patched", [], True), ("base", [], True), ("patched", [B], False), ("base", [B], False),
-                    ("patched", [], False)]
+                    ("patched", [f"{B}::test_needs"], False), ("patched", [], False)]
+
+
+def test_a_test_its_own_file_spoils_is_not_charged_to_a_good_patch(tmp_path: Path, monkeypatch) -> None:
+    """Split, the two landed on different workers on the base tree and on one with the patch. In one process the file
+    fails on both trees, and so does the whole suite: only the test by itself tells."""
+    test = ("import os\n\ndef test_spoils():\n    if {together} or not " + SPLIT + ":\n        os.environ['DIRTY'] = '1'\n\n"
+            "def test_clean(): assert not os.environ.get('DIRTY')\n")
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "1"], {"test_a.py": test.format(together=1)},
+                       {"test_a.py": test.format(together=0)})
+    assert res.passed and res.base_failures == {".": {"flaky": [f"{A}::test_clean"]}}, res.raw_output
+    assert seen[-1] == ("patched", [f"{A}::test_clean"], False) and ("patched", [], False) not in seen
+
+
+def test_judging_a_split_runs_failures_takes_no_longer_than_two_runs(tmp_path: Path, monkeypatch) -> None:
+    """With the patched run that is three, which is as long as a client waits (validate_client.request_timeout_s)."""
+    now, given = [0.0], []
+    out = f"FAILED {B}::test_needs - x\n1 failed, 9 passed in 9.0s\n"
+
+    def run(root, python, timeout_s, only=None, *, serial=False):
+        given.append(timeout_s)
+        now[0] += min(timeout_s, 70)
+        passed = Path(root).name == "base" and not only
+        return "ran", ValidationResult(passed=passed, tool="pytest", duration_ms=1, errors=[],
+                                       raw_output="10 passed in 9.0s\n" if passed else out)
+
+    monkeypatch.setattr(validator, "_run_project_tests", run)
+    monkeypatch.setattr(validator, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    res, _ = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_b.py": FAILS_SPLIT}, {"test_b.py": LUCKY}, timeout_s=100)
+    assert not res.passed and given == [100, 100, 100, 60, 1, 1]
 
 
 def test_a_test_leaning_on_its_own_file_is_cleared_without_a_whole_run(tmp_path: Path, monkeypatch) -> None:
@@ -307,6 +348,37 @@ def test_a_base_failure_the_split_caused_excuses_nothing(tmp_path: Path, monkeyp
     assert res.passed, res.raw_output  # the same failure, and nothing broken
 
 
+def test_a_base_failure_only_its_file_alone_shows_excuses_nothing(tmp_path: Path, monkeypatch) -> None:
+    """It leans on another file, so split or in its own file it fails on the base tree whatever the patch does. The
+    whole base suite in one process passes it, and is run once for a base commit."""
+    from auditor import validate_base_cache
+
+    monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: "env")
+    kept = validate_base_cache.BaseRuns(tmp_path / "kept", "demo", "a" * 40)
+    base = {"test_a.py": LEAVES, "test_b.py": FAILS_SPLIT}
+    broken = {"test_a.py": LEAVES, "test_b.py": NEEDS.format(ok=0, lucky=0)}
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], broken, base, kept=kept)
+    assert not res.passed and f"new failures from this patch: {B}::test_needs" in res.raw_output
+    assert seen.count(("base", [], False)) == 1
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], base, base, kept=kept)
+    assert res.passed, res.raw_output  # the split's failure, and nothing broken
+    assert not any(tree == "base" and not only for tree, only, _ in seen)
+    fails = {"test_a.py": "def test_x(): assert 0\n"}
+    res, seen = _judge(tmp_path / "fails", monkeypatch, ["-n", "2"], fails, fails)
+    assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
+
+
+@pytest.mark.parametrize("unloadable", ["import a_module_the_env_lacks\n", "raise RuntimeError\n"])
+def test_a_file_no_tree_can_load_is_not_charged_and_hides_no_other_failure(tmp_path: Path, monkeypatch, unloadable: str) -> None:
+    """A split run goes on past it, so the runs in one process that judge its failures must too."""
+    x = "def test_x(): assert {}\n"
+    base = {"test_a.py": unloadable, "test_b.py": x.format(0), "test_c.py": x.format(1)}
+    res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "2"], base, base)
+    assert res.passed and res.base_failures == {".": {"errored": [A], "failed": [f"{B}::test_x"]}}, res.raw_output
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], {**base, "test_c.py": x.format(0)}, base)
+    assert not res.passed and "new failures from this patch: tests/test_c.py::test_x\n" in res.raw_output
+
+
 def test_workers_that_collect_different_tests_fall_back_to_one_process(tmp_path: Path, monkeypatch) -> None:
     """xdist then runs no test and reports a worker (``ERROR gw0``) as the failure, on both trees: read as a failure
     the base has too, it passed a patch none of whose tests ran."""
@@ -316,3 +388,17 @@ def test_workers_that_collect_different_tests_fall_back_to_one_process(tmp_path:
     assert not res.passed and f"new failures from this patch: {A}::test_w[main]" in res.raw_output
     res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": test.format(1)}, {"test_a.py": test.format(1)})
     assert res.passed and res.tests["passed"] == 1 and seen == [("patched", [], True), ("patched", [], False)]
+
+
+def test_a_run_in_one_process_is_one_where_the_repos_own_pytest_options_split(tmp_path: Path, monkeypatch) -> None:
+    """``addopts = -n 2``: a run given no ``-n`` splits too, so it neither ran a suite whose workers disagree nor
+    cleared a test that needs its file in one process."""
+    test = ("import os, pytest\n\n@pytest.mark.parametrize('w', [os.environ.get('PYTEST_XDIST_WORKER', 'main')])\n"
+            "def test_w(w): assert {}\n")
+    for n, (ok, passed) in enumerate(((1, True), (0, False))):
+        res, _ = _judge(tmp_path / str(n), monkeypatch, ["-n", "2"], {"test_a.py": test.format(ok)},
+                        {"test_a.py": test.format(1)}, addopts="-n 2")
+        assert res.passed is passed and res.tests["passed"] == ok, res.raw_output
+    res, _ = _judge(tmp_path / "leans", monkeypatch, ["-n", "2"], {"test_a.py": LEAVES + FAILS_SPLIT},
+                    {"test_a.py": LEAVES + LUCKY}, addopts="-n 2")
+    assert res.passed, res.raw_output
