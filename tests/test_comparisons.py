@@ -379,6 +379,45 @@ def test_a_forced_session_stays_out_even_when_its_comparison_name_matches(tmp_pa
     assert (haiku["attempted"], haiku["resolved"], haiku["cost"]["usd"]) == (0, 0, None)
 
 
+def test_a_pack_an_outside_model_already_failed_is_shown_apart_from_the_arms_rate(tmp_path, set_comparisons):
+    """Only a Claude arm gets such a pack, so it would weigh on that arm's rate alone. Shown with its result."""
+    from auditor import cost_efficiency
+
+    set_comparisons(TRIAL_ONLY)
+    mine = _packs_of(HAIKU_AGENT, 5)
+    _index(tmp_path, [_e(p) for p in mine])
+    clean = [_session(mine[0], pack_loop.HAIKU, after="resolved"), _session(mine[1], pack_loop.HAIKU)]
+    failed = [_session(p, pack_loop.HAIKU, after=after, pick={"id": p, "repo": "r", "outside_failed": 1})
+              for p, after in zip(mine[2:], ("resolved", "wontfix", "open"), strict=True)]
+    # a second session of a clean pack stays with it, whatever failed in between
+    clean.append({**failed[0], "pick": {**failed[0]["pick"], "id": mine[1]}, "started_at": "2026-12-08T02:00:00+00:00"})
+    credits = [_credit(mine[0], HAIKU_AGENT), _credit(mine[2], HAIKU_AGENT)]
+
+    def haiku(sessions: list[dict]) -> dict:
+        _write(tmp_path, sessions, credits)
+        rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+        text.append(comparison_report.render(rep))
+        return next(a for a in rep["comparisons"][0]["arms"] if a["agent"] == HAIKU_AGENT)
+
+    text: list[str] = []
+    without, got = haiku(clean), haiku(clean + failed)
+    apart = got.pop("after_outside_failed")
+    assert apart == {"packs": 3, "sessions": 3, "resolved": 1, "usd": pytest.approx(0.3),
+                     "outcomes": {"resolved": 1, "wontfix": 1, "no_verdict": 1}}
+    assert without.pop("after_outside_failed")["packs"] == 0
+    assert got == without and (got["attempted"], got["resolved"], got["sessions"]) == (2, 1, 3)
+    assert "already failed by an outside model" not in text[0]
+    assert "already failed by an outside model, not in the rate: 3 packs, 1 resolved, 1 wontfix, 1 no_verdict, $0.30" in text[1]
+
+    # the cost report's randomised pairs read the same sessions
+    w = cost_efficiency.Work(kind="session", id="x", at=NOW, agent=HAIKU_AGENT, model=pack_loop.HAIKU, tier="LOW", repo="r",
+                             pack_id=mine[0], bucket="resolved", cause=None, billing="api", comparison=TRIAL)
+    trial = comparisons.by_name(TRIAL)
+    assert cost_efficiency._dealt(trial, w)
+    w.outside_failed = True
+    assert not cost_efficiency._dealt(trial, w)
+
+
 def test_a_comparison_with_no_session_says_why_from_the_run_logs(tmp_path, set_comparisons):
     """Dealt packs and no session by the deal: one line says which tiers the loop's routed sessions were at and how
     its last run stopped. Gone once a session ran by the deal."""
