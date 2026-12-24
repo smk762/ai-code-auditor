@@ -37,6 +37,7 @@ _SHELL_FILES = ("*.sh", "*.service", "*.yml", "*.yaml", "Dockerfile*")
 ALLOWED: dict[str, str] = {
     "auditor/agent_box.py": "builds the box's command and config only; pack_loop.box_command hands it the token "
                             "session_settings minted",
+    "auditor/model_taste.py": "a chat with no audit API at all: no claim, validation or PR, so no token to give",
     "scripts/fixer_eval_run.py": "offline eval: its container's network reaches the model proxy only, never the audit API",
 }
 

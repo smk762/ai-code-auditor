@@ -1,0 +1,138 @@
+"""The model taste (auditor/model_taste.py): fixed packs worked again on an outside model, chat only."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from auditor import model_scope, model_taste
+
+MODEL = "openrouter/z-ai/glm-5.3:free"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, env=env).stdout
+
+
+@pytest.fixture
+def mirror(tmp_path: Path) -> Path:
+    """A mirror whose origin/dev has: a one-pack fix, a two-pack fix and a large one-pack fix."""
+    origin = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(origin)], check=True)
+    (origin / "m.py").write_text("def pages(n, size):\n    return n // size\n")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-q", "-m", "base")
+    (origin / "m.py").write_text("def pages(n, size):\n    return -(-n // size)\n")
+    _git(origin, "commit", "-qam", "fix: round up\n\nPack: pack-r-small")
+    (origin / "n.py").write_text("x = 1\n")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-q", "-m", "fix: two\n\nPack: pack-r-a\nPack: pack-r-b")
+    (origin / "big.py").write_text("".join(f"v{i} = {i}\n" for i in range(200)))
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-q", "-m", "fix: big\n\nPack: pack-r-big")
+    m = tmp_path / "mirror"
+    subprocess.run(["git", "clone", "-q", str(origin), str(m)], check=True)
+    return m
+
+
+def _call(name: str, **args) -> dict:
+    return {"id": f"c-{name}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+class Router:
+    """A scripted OpenRouter: each turn answers with the next list of tool calls, or a status code."""
+
+    def __init__(self, *turns):
+        self.turns, self.urls, self.models = list(turns), [], []
+
+    def __call__(self, url, *, json, headers, timeout):
+        self.urls.append(url)
+        self.models.append(json["model"])
+        turn = self.turns.pop(0) if self.turns else []
+        status = turn if isinstance(turn, int) else 200
+
+        class Resp:
+            status_code = status
+            text = ""
+
+            def raise_for_status(self):
+                if status >= 400:
+                    import requests
+
+                    raise requests.HTTPError(response=self)
+
+            def json(self):
+                return {"model": "z-ai/glm-5.3", "usage": {"prompt_tokens": 900, "completion_tokens": 100},
+                        "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": turn}}]}
+
+        return Resp()
+
+
+@pytest.fixture
+def env(monkeypatch, mirror, set_limits):
+    set_limits({"spend.providers.openrouter_usd": 1})  # a hosted platform's code default is 0: every call refused
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-" + "k" * 30)
+    monkeypatch.setattr(model_taste, "brief", lambda out, pid: f"# {pid}\nThe last page is dropped in m.py.")
+    monkeypatch.setattr(model_scope, "check", lambda repo, model, **kw: None)
+    monkeypatch.setattr("auditor.fix_loop.with_retries", lambda fn, **kw: fn())
+    return lambda repo: mirror
+
+
+def test_cases_take_one_pack_fixes_under_the_size_cap(mirror):
+    got = model_taste.cases(["r"], lambda r: mirror, max_added=80)
+    assert [c.pack_id for c in got] == ["pack-r-small"]
+    assert got[0].added == 1
+
+
+def test_eligible_needs_public_and_opted_in(monkeypatch):
+    monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
+    vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}
+    assert model_taste.eligible(list(vis), visibility=vis.get) == ["pub"]
+
+
+def test_replay_works_the_case_and_sends_only_the_chat(env, mirror, tmp_path):
+    case = model_taste.cases(["r"], env)[0]
+    router = Router([_call("read_file", path="m.py")],
+                    [_call("write_file", path="m.py", content="def pages(n, size):\n    return (n + size - 1) // size\n")],
+                    [_call("validate", summary="rounds the page count up")])
+    refs = _git(mirror, "for-each-ref")
+    res = model_taste.replay(case, MODEL, output_dir=tmp_path / "out", mirror=env, post=router)
+    assert res["outcome"] == "validate" and res["usd"] == 0.0 and res["turns"] == 3
+    assert set(router.urls) == {"https://openrouter.ai/api/v1/chat/completions"}
+    assert set(router.models) == {"z-ai/glm-5.3:free"}  # the router's own id: the host prefix is ours
+    assert res["files"]["both"] == ["m.py"] and "(n + size - 1)" in res["patch"] and "-(-n" in res["reference"]
+    assert res["said"]["summary"] == "rounds the page count up"
+    assert _git(mirror, "for-each-ref") == refs and not (mirror / ".git" / "worktrees").exists()
+    assert json.loads(model_taste.result_path(tmp_path / "out", MODEL, case.pack_id).read_text())["outcome"] == "validate"
+
+
+def test_a_refusal_stops_the_model_and_keeps_the_case_for_next_time(env, tmp_path):
+    picked = model_taste.cases(["r"], env)
+    out = tmp_path / "out"
+    got = model_taste.run([MODEL], picked * 2, output_dir=out, mirror=env, post=Router(429))
+    assert got["stopped"] and MODEL in got["stopped"]
+    assert len(got["done"][MODEL]) == 1  # the second case wasn't sent
+    assert not model_taste.result_path(out, MODEL, picked[0].pack_id).exists()
+
+
+def test_a_repo_out_of_scope_is_skipped_unsent(env, monkeypatch, tmp_path):
+    def refuse(repo, model, **kw):
+        raise model_scope.OutsideModelRefused("not opted in")
+
+    monkeypatch.setattr(model_scope, "check", refuse)
+    router = Router()
+    got = model_taste.run([MODEL], model_taste.cases(["r"], env), output_dir=tmp_path, mirror=env, post=router)
+    assert got == {"done": {}, "stopped": {}} and router.urls == []
+
+
+def test_report_sums_results(env, tmp_path):
+    case = model_taste.cases(["r"], env)[0]
+    model_taste.replay(case, MODEL, output_dir=tmp_path, mirror=env,
+                       post=Router([_call("give_up", category="wrong_pack", message="the brief names no file")]))
+    (row,) = model_taste.report(tmp_path)
+    assert row["model"] == MODEL and row["outcomes"] == {"gave_up": 1} and row["same_files"] == 0

@@ -55,6 +55,9 @@ logger = logging.getLogger(__name__)
 ENDPOINTS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "xai": "https://api.x.ai/v1/chat/completions",
+    # a router for other makers' models (``openrouter/<maker>/<model>``): only a model priced in config/models.yaml
+    # is charged its own rate, and its monthly cap (config/limits.yaml) is kept small (``auditor/model_taste.py``)
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
 }
 DEFAULT_MODELS = "gemini/gemini-3.8-flash"
 
