@@ -15,8 +15,8 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   red check is the pre-merge review, though never the session that wrote what it reviews (house rules §2). An agent's
   list holds its own blocked PRs and every PR waiting on a review. Unattended, the pack loop still runs a session only as the author
   (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
-  for that agent to take it interactively, unless the fix loop runs the same model (``pr_lease.SAME_MODEL``: Grok 4.7
-  in Cursor), when the PR scanner takes it on after half an hour blocked.
+  for that agent to take it interactively, unless its model also runs unattended (a Claude Code model, or
+  ``pr_lease.SAME_MODEL``), when the PR scanner takes it on after half an hour blocked.
 * :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
   lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
   The pack loop's CI pass takes the same lease around each session it starts, so an interactive agent and the loop
@@ -33,6 +33,7 @@ import logging
 import re
 import shlex
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -41,7 +42,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pre_merge_review, untrusted, waiting_pr, work
+from auditor import check_runs, dev_blocked, pr_fixes, pr_labels, pr_progress, pre_merge_review, untrusted, waiting_pr, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -158,18 +159,54 @@ def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]
             "statusCheckRollup": [c for c in (head.get("contexts") or {}).get("nodes") or [] if isinstance(c, dict)]}
 
 
-def gh_view(url: str) -> dict[str, Any]:
-    """One PR as ``gh pr view --json`` :data:`_FIELDS` gives it. Through the GitHub API with the process's token
-    (the API's image has no ``gh``), else through ``gh`` (a host with no token in its env but a gh login)."""
+UNKNOWN_RETRIES = 2
+UNKNOWN_WAIT_S = 3.0
+_APP_READ = {"checks": "read", "statuses": "read", "pull_requests": "read", "contents": "read", "metadata": "read"}
+
+
+def _app_read_token(url: str) -> str:
+    """A read-only agent-App token for PR *url*'s repo, "" where the App isn't set up here or doesn't cover it."""
+    from auditor import agent_box, merge_app
+
+    if not (m := _PR_URL.match(url)):
+        return ""
+    try:
+        return merge_app.tokens_for(agent_box.app_settings()).token(f"{m.group(1)}/{m.group(2)}", _APP_READ)
+    except (agent_box.BoxRefused, merge_app.MintError) as exc:
+        logger.warning("unblock: no App token to read %s: %s", url, exc)
+        return ""
+
+
+def _read_view(url: str) -> dict[str, Any]:
+    """One read of PR *url*."""
     from auditor.github_auth import github_token
 
     if token := github_token():
         from auditor.pr_intel import github_graphql
 
-        return _graphql_view(url, github_graphql(token))
+        try:
+            return _graphql_view(url, github_graphql(token))
+        except RuntimeError as exc:
+            # a fine-grained token reads no check runs of a private repo; the agent App may
+            if "not accessible by" not in str(exc) or not (app := _app_read_token(url)):
+                raise
+            return _graphql_view(url, github_graphql(app))
     out = subprocess.run(["gh", "pr", "view", url, "--json", _FIELDS], capture_output=True, encoding="utf-8",
                          errors="replace", timeout=60, check=True).stdout
     return json.loads(out or "{}")
+
+
+def gh_view(url: str) -> dict[str, Any]:
+    """One PR as ``gh pr view --json`` :data:`_FIELDS` gives it. GitHub works out ``mergeable`` only once asked, so an
+    open PR it doesn't know yet is read again: a pass an hour apart would otherwise miss its conflict. Through the GitHub API with the process's token
+    (the API's image has no ``gh``), else through ``gh`` (a host with no token in its env but a gh login)."""
+    view = _read_view(url)
+    for _ in range(UNKNOWN_RETRIES):
+        if not _merge_unknown(view):
+            break
+        time.sleep(UNKNOWN_WAIT_S)
+        view = _read_view(url)
+    return view
 
 
 def state_of(view: Mapping[str, Any]) -> str:
@@ -186,7 +223,7 @@ def state_of(view: Mapping[str, Any]) -> str:
         return waiting_pr.STATE
     if pr_labels.BLOCKED_BY_DEV in names:
         return dev_blocked.STATE
-    if view.get("isDraft"):
+    if view.get("isDraft") and not pr_progress.marked(view):  # a marked draft is one a session drafted
         return "draft"
     if st == "red" and pack_loop.review_only(dict(view)):
         return "pending" if any(check_runs.pending(c) for c in view.get("statusCheckRollup") or []) else "review"
@@ -229,6 +266,11 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
         return dict(pool.map(one, urls))
 
 
+def _merge_unknown(v: Mapping[str, Any]) -> bool:
+    """Whether GitHub hasn't yet worked out if open PR *v* merges, so a state other than conflict proves nothing."""
+    return str(v.get("state") or "").upper() == "OPEN" and str(v.get("mergeable") or "").upper() == "UNKNOWN"
+
+
 def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
     agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines). A view that failed to read
@@ -248,7 +290,8 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
         st = "bad_branch"
     return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
             "fork": bool(v.get("isCrossRepository")),
-            "agents": sorted(set(named))}
+            "agents": sorted(set(named)), "marked": pr_progress.marked(v),
+            "merge_unknown": _merge_unknown(v)}
 
 
 def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max_age_s: int) -> bool:
@@ -342,7 +385,8 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
               now: datetime | None = None, max_age_s: int = CACHE_S,
               states: Sequence[str] = STATES, with_head: bool = False) -> list[dict[str, Any]]:
     """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
-    should take it and why, and its live lease (or None); with *with_head*, its head commit too. A green PR the merge
+    should take it and why, and its live lease (or None); with *with_head*, its head commit too, and whether it is
+    marked in progress (:mod:`auditor.pr_progress`). A green PR the merge
     route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one dev has the
     fix for."""
     from auditor import dev_moved
@@ -363,7 +407,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
                       "model": p["model"], "take": p["author"],
                       "why": REVIEW_WHY if st["state"] == "review" else TAKE_WHY, "lease": held.get(url),
-                      **({"head": str(st.get("head") or "")} if with_head else {})})
+                      **({"head": str(st.get("head") or ""), "marked": bool(st.get("marked"))} if with_head else {})})
     return sorted(items, key=lambda i: (i["repo"], i["number"]))
 
 

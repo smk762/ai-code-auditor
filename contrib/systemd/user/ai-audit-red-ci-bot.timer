@@ -1,5 +1,5 @@
 [Unit]
-Description=Cleanup crew red-ci-bot every 5 minutes (opt-in: install_overnight_timers.sh --cleanup-crew)
+Description=Cleanup crew red-ci-bot hourly (opt-in: install_overnight_timers.sh --cleanup-crew)
 
 [Timer]
 OnBootSec=6min

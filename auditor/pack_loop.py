@@ -166,7 +166,7 @@ from bisect import insort
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -194,6 +194,7 @@ from auditor import (
     pack_preflight,
     pr_labels,
     pr_lease,
+    pr_progress,
     pre_merge_review,
     review_findings,
     risk,
@@ -2178,6 +2179,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
             urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
+            progress: Callable[..., AbstractContextManager[None]] | None = None,
             stopping: Callable[[], bool] = lambda: False) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
@@ -2201,6 +2203,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     (``action`` ``left``): what refuses one is nearly always the host. ``watchdog.check_refusals`` tells a person.
 
     Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
+    if progress is None:  # a stand-in fixer works no real PR, so it marks none
+        progress = (lambda *_a: nullcontext()) if fixer else pr_progress.working
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
@@ -2316,8 +2320,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                             r.model = want
                             try:
                                 kw = {} if fixer else {"output_dir": out}
-                                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
-                                                      max_fixes=max_fixes, **kw)
+                                with progress(url, Path(str(p.get("checkout"))), state, v, view):
+                                    r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
+                                                          max_fixes=max_fixes, **kw)
                             except Exception as exc:  # one PR's crash must not end the pass for the others
                                 logger.exception("pack-loop: CI fix session for %s failed", url)
                                 r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]

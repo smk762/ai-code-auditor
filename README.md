@@ -136,8 +136,8 @@ Agents from several vendors work packs, each with its own token, so the server k
   to an outside model.
 - **Interactive agents** (Claude Code, Cursor, Antigravity) take the same packs through the MCP server
   ([docs/mcp.md](docs/mcp.md)) or a line copied from the Work page.
-- **The cleanup crew** looks at blocked agent PRs every five minutes: one bot resolves conflicts with `dev`, one fixes
-  red CI, one answers the pre-merge review, and `merge_bot` asks the server to merge the green ones it may.
+- **The cleanup crew** looks at blocked agent PRs every hour: one bot resolves conflicts with `dev`, one fixes
+  red CI, one answers the pre-merge review (a PR being worked is a draft labelled `<task>-in-progress`), and `merge_bot` asks the server to merge the green ones it may.
 
 Every agent follows the same house rules (`GET /audit/house-rules`): open the PR into `dev` without asking, fix red CI
 or label it `needs-human` with the reason, and merge only through the server's merge route, never `gh`.
