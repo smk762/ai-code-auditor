@@ -14,6 +14,8 @@ everything that can change its outcome:
   that resolved a newer dependency is a different env (an interpreter outside a venv has no such identity, and
   nothing is kept for it);
 - how the tests were isolated (``netns.Plan``: network, filesystem, any allowance);
+- the options that split the suite across workers (``validator.parallel_args``), none for a run in one process: a test
+  that leans on another can fail in one and pass in the other;
 - the validator's own code (this module, ``validator.py``, ``netns.py``), so a change to how a run is judged
   starts afresh.
 
@@ -90,7 +92,8 @@ class BaseRuns:
     def usable(self) -> bool:
         return bool(self.repo) and len(self.sha) in _SHA_LENGTHS and all(c in "0123456789abcdef" for c in self.sha)
 
-    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any) -> str:
+    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any,
+            split: list[str] | None = None) -> str:
         """The key for one project's base run, or "" when the run can't be identified well enough to keep."""
         if not self.usable:
             return ""
@@ -99,7 +102,7 @@ class BaseRuns:
             return ""
         parts = {
             "repo": self.repo, "sha": self.sha, "prefix": self.prefix, "project": project, "only": sorted(only) if only else None,
-            "env": env, "validator": validator_version(),
+            "env": env, "split": list(split or []), "validator": validator_version(),
             "isolation": [bool(getattr(plan, "isolate", True)), bool(getattr(plan, "fs", False)),
                           str(getattr(plan, "note", "") or "")],
         }

@@ -102,6 +102,8 @@ def test_any_change_in_commit_project_selection_env_isolation_or_validator_is_an
                                                                                              note="allowed")),
         "filesystem": runs.key(project=".", only=None, python=Path("py"), plan=SimpleNamespace(isolate=True, fs=False,
                                                                                                 note="")),
+        "split": runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=["-n", "6"]),
+        "worker count": runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=["-n", "4"]),
     }
     monkeypatch.setattr(validate_base_cache, "validator_version", lambda: "changed")
     others["validator"] = runs.key(project=".", only=None, python=Path("py"), plan=PLAN)

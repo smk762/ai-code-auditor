@@ -20,7 +20,7 @@ So only the **patched suite run** (:func:`validator.validate_patch_tree`) is kep
 It is reused only when everything that can change that run's outcome is the same: the repo, the full base commit sha
 and whether it was pinned, the repo's directory in its checkout, the patch's bytes, the test timeout, the repo's
 config entry, the validator's own code and its network plan file, whether CI's interpreter is used, whether pinned
-torch packages get their CPU builds, the network and filesystem isolation modes, and **the caller**
+torch packages get their CPU builds, how many workers a suite may be split across, the network and filesystem isolation modes, and **the caller**
 (below); and when every recorded env is still there with the same identity (an env evicted or rebuilt with other
 versions is a miss). A new ``dev`` commit is a new base sha, so reuse can never hide what a later commit broke: it
 only repeats a run on the very tree it already ran on.
@@ -259,6 +259,17 @@ def torch_cpu_flag() -> bool:
         return False
 
 
+def test_workers() -> int:
+    """``validate.test_workers`` in config/limits.yaml: a suite split across another number of workers is another run.
+    Whether the suite is split at all follows from the commit, the patch and the env (:func:`validator.parallel_args`)."""
+    from auditor import limits
+
+    try:
+        return limits.count("validate.test_workers")
+    except (OSError, ValueError, KeyError, TypeError):  # an unreadable limits file: one process
+        return 1
+
+
 def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, patch: str, timeout_s: int,
                 repo_cfg: Any, caller: str, python: str = "") -> KeptResults:
     """The kept run for this request's key ("" when the request can't be keyed: no caller, no full base sha)."""
@@ -271,7 +282,7 @@ def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, p
         "patch": hashlib.sha256(patch.encode("utf-8", "surrogateescape")).hexdigest(),
         "timeout_s": int(timeout_s), "repo_cfg": _digest(repo_cfg), "validator": validator_version(),
         "network_allowances": network_allowances(), "ci_python": ci_python_flag(), "caller": caller,
-        "torch_cpu": torch_cpu_flag(),
+        "torch_cpu": torch_cpu_flag(), "test_workers": test_workers(),
         # how the tests are isolated (netns): a run made with the network or the filesystem open isn't this one
         "isolation": [os.getenv("AI_AUDIT_VALIDATE_NETWORK", ""), os.getenv("AI_AUDIT_VALIDATE_FS", "")],
     }

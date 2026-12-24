@@ -115,6 +115,16 @@ def test_a_change_in_whether_pinned_torch_gets_its_cpu_build_is_a_miss(tmp_path,
     assert _kept(tmp_path).get() is not None
 
 
+def test_a_change_in_the_worker_count_is_a_miss(tmp_path, set_limits) -> None:
+    """A suite split across another number of workers, or not split, is another run (validator.parallel_args)."""
+    set_limits({"validate.test_workers": 1})
+    assert _kept(tmp_path).put(_passed(), [_env()])
+    set_limits({"validate.test_workers": 6})
+    assert _kept(tmp_path).get() is None
+    set_limits({"validate.test_workers": 1})
+    assert _kept(tmp_path).get() is not None
+
+
 @pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
 def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
     validate_result_cache.validator_version.cache_clear()
