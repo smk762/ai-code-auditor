@@ -396,6 +396,40 @@ def test_a_repo_that_stops_at_its_first_failure_hides_no_break(tmp_path: Path, m
     assert res.passed and res.base_failures == {".": {"failed": sorted([f"{A}::test_old", f"{other}::test_x"])}}
 
 
+def test_a_test_with_a_new_id_each_run_is_not_cleared_by_failing_under_another(tmp_path: Path, monkeypatch) -> None:
+    test = ("import os, pytest, random\n\n@pytest.mark.parametrize('n', [random.randint(1, 10**9)])\n"
+            "def test_n(n): assert {}\n")
+    # one worker, so the workers agree on what they collected
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "1"], {"test_a.py": test.format(0)}, {"test_a.py": test.format(1)})
+    assert not res.passed and f"new failures from this patch: {A}::test_n[" in res.raw_output
+    lucky = test.format(f"not {SPLIT}")  # fails only where split, and passes in one process
+    res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "1"], {"test_a.py": lucky}, {"test_a.py": test.format(1)})
+    assert res.passed, res.raw_output
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_base_failures_too_slow_to_run_again_in_one_process_are_not_charged(tmp_path: Path, monkeypatch, keep: bool) -> None:
+    from auditor import validate_base_cache
+
+    monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: "env")
+    kept = validate_base_cache.BaseRuns(tmp_path / "kept", "demo", "a" * 40) if keep else None
+    real = validator._run_project_tests
+
+    def slow(root, python, timeout_s, only=None, *, serial=False):
+        if serial or only and Path(root).name == "base":
+            return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
+                                           raw_output="")
+        return real(root, python, timeout_s, only)
+    monkeypatch.setattr(validator, "_run_project_tests", slow)
+    x = "def test_x(): assert {}\n"
+    base = {"test_a.py": x.format(0), "test_b.py": x.format(1)}
+    for _ in range(2):  # the second reads the kept base run
+        res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "2"], base, base, kept=kept)
+        assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], {**base, "test_b.py": x.format(0)}, base, kept=kept)
+    assert not res.passed and f"new failures from this patch: {B}::test_x\n" in res.raw_output
+
+
 def test_a_base_suite_too_slow_for_one_process_still_sets_its_failures_aside(tmp_path: Path, monkeypatch) -> None:
     real = validator._run_project_tests
 

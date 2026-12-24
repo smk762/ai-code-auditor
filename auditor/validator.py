@@ -2469,7 +2469,11 @@ def _against_base(
     - a failure only the patch has is run again with its whole test file, for the test it may lean on;
     - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
       run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
-      what passes there isn't the patch's.
+      what passes there isn't the patch's;
+    - a test whose id changes from run to run (a random parameter) isn't cleared by a run where it fails under another.
+
+    A new test that leans on another file still counts against its patch: the base tree can't say that it leans, and
+    the repo's own split run fails it too.
 
     All these runs together get the time of two (*timeout_s* each): with the patched run that is the three a client
     waits for (:func:`validate_client.request_timeout_s`). A run on the patched tree cut short clears nothing."""
@@ -2498,16 +2502,27 @@ def _against_base(
     def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
         return _run_project_tests(where, python, max(1, min(timeout_s, int(until - time.monotonic()))), **how)
 
-    def keep(key: str, ran: ValidationResult) -> dict[str, set[str]]:
+    def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
         failed = _failed_ids(ran.raw_output)
         errored = failed & set(_ERRORED_ID_RE.findall(ran.raw_output))
         if kept is not None and key and _complete_run(ran) and not tripwire.tripped():
             kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
-        return {"failed": failed - errored, "errored": errored}
+        return {"failed": sorted(failed - errored), "errored": sorted(errored)}
 
     base_split = [] if only else parallel_args(base_root, python)
     split = bool(base_split) or not only and bool(parallel_args(root, python))
+    cut_short = False  # the base tree's failures could not be run again in one process in the time there is
+
+    def timed_out(ran: ValidationResult) -> bool:
+        return any("timed out" in e for e in ran.errors)
+
+    def passed_there(ids: set[str], failed: set[str]) -> set[str]:
+        """Those of *ids* a complete run cleared: it neither failed them nor, after a split run, failed the same test
+        under an id no other run has."""
+        renamed = {i.partition("[")[0] for i in failed - patched - already} if split else set()
+        return {i for i in ids - failed if i.partition("[")[0] not in renamed}
+
     # A file the env lacks a module for is an env gap when run alone, and one more failure in a split run.
     settled = ("ran", "env_gap") if split else ("ran",)
 
@@ -2526,10 +2541,11 @@ def _against_base(
             outcome, base_res = run(base_root, only=alone(base_root, suspects))
             if outcome not in settled:
                 return res
-        already = _failed_ids(base_res.raw_output) & set(suspects)
+        cut_short = split and timed_out(base_res)
+        already = set(suspects) if cut_short else _failed_ids(base_res.raw_output) & set(suspects)
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
-                     f"{len(already)} failed there again")
+                     + ("which didn't finish in time" if cut_short else f"{len(already)} failed there again"))
     else:
         outcome, base_res = run(base_root, only=base_only)
         if outcome != "ran":
@@ -2542,9 +2558,13 @@ def _against_base(
             if outcome not in settled:
                 return res
             base_res.duration_ms += spent
-            already = _failed_ids(base_res.raw_output) & shared
+            cut_short = timed_out(base_res)
+            already = shared if cut_short else _failed_ids(base_res.raw_output) & shared
+            if cut_short:
+                notes.append(f"{label}: {len(shared)} failure(s) on both trees didn't finish in one process on the base "
+                             "tree, so its split run decides them")
     duration = res.duration_ms + base_res.duration_ms
-    if split and patched & already:
+    if split and patched & already and not cut_short:  # a suite holding those files wouldn't finish either
         whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
                              split=_IN_ONE_PROCESS) if kept else ""
         whole = kept.get(whole_key) if kept and whole_key else None
@@ -2570,7 +2590,8 @@ def _against_base(
               and _reported_failures(rerun.raw_output) <= len(_failure_lines(rerun.raw_output))):
             # only a complete list splits them: from a cut-off tail, a test missing from it may still
             # have failed, so every new failure stands
-            flaky, new = sorted(set(new) - still), sorted(set(new) & still)
+            cleared = passed_there(set(new), still)
+            flaky, new = sorted(cleared), sorted(set(new) - cleared)
     if new and split and (files := _test_files(base_root, new)):
         how: dict[str, Any]
         outcome, base_alone = run(base_root, only=files)
@@ -2583,7 +2604,7 @@ def _against_base(
             outcome, again = run(root, **how)
             duration += again.duration_ms
             if outcome == "ran" and _complete_run(again):
-                cleared = leaning - _failed_ids(again.raw_output)
+                cleared = passed_there(leaning, _failed_ids(again.raw_output))
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
