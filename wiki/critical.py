@@ -58,7 +58,12 @@ _IMPORT = re.compile(r"^\s*(import\s|from\s+\S+\s+import\s|export\s+\{?.*\}?\s*f
 
 def _lang(path: str) -> str:
     name = path.rsplit("/", 1)[-1].lower()
-    return "dockerfile" if name == "dockerfile" else name.rsplit(".", 1)[-1] if "." in name else ""
+    # Dockerfile variants (Dockerfile.dev, app.Dockerfile) are dockerfiles, not .dev or .app files; a dotfile
+    # (.bashrc) has no extension: rsplit would otherwise cut at its leading dot
+    if name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile"):
+        return "dockerfile"
+    stem, dot, ext = name.rpartition(".")
+    return ext if stem else ""
 
 
 def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
