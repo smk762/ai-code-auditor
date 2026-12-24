@@ -98,6 +98,15 @@ def test_tool_arguments_already_parsed_do_not_abort_the_turn(tmp_path: Path) -> 
     assert "return age >= 18" in p.requests[1]["messages"][3]["content"]
 
 
+@pytest.mark.parametrize("arguments", ["[1]", "\"text\"", "5", "null"])
+def test_json_tool_arguments_must_be_an_object(arguments: str) -> None:
+    provider = _Provider(_turn(calls=[_call("read_file", arguments)], finish="tool_calls"))
+    result = ChatMessages("grok-4.7", post=provider).create(
+        model="grok-4.7", max_tokens=100, system="", messages=[], tools=[], tool_choice={"type": "auto"})
+    assert result.content[-1]["type"] == "tool_use"
+    assert result.content[-1]["input"] == {}
+
+
 def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
     p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
     p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
