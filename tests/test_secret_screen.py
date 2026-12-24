@@ -19,6 +19,7 @@ from auditor import secret_screen
 from auditor.config import ModelProviderConfig, RepoConfig
 from auditor.contracts import CodeUnit
 from auditor.llm_client import BatchQueue, LLMClient
+from tests.fake_sdk import FakeSDK
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -409,7 +410,7 @@ def test_scan_audit_lane_batch() -> None:
     c = _anthropic_client(lambda **kw: pytest.fail("a queued review calls nothing now"))
     c._anthropic.messages.batches = SimpleNamespace(create=lambda requests: batches.append(requests)
                                                     or SimpleNamespace(id="msgbatch_1"))
-    c._anthropic.with_options = lambda **kw: c._anthropic
+    c._anthropic = FakeSDK(c._anthropic.messages)
     c.cache = SimpleNamespace(add_batch=lambda *a, **k: None, get=lambda *a: None)
     c.batch_queue = BatchQueue()
     c.analyze_code(_unit(), "/m/demo")
@@ -434,7 +435,7 @@ def test_scan_nightly_batch_prefetch(tmp_path: Path, monkeypatch: pytest.MonkeyP
     batches = SimpleNamespace(create=lambda requests: submitted.extend(requests) or SimpleNamespace(id="b1"),
                               retrieve=lambda bid: SimpleNamespace(processing_status="ended"),
                               results=lambda bid: [])
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=batches)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=batches)))
     br.prefetch_reviews([RepoConfig(name="demo", path=str(tmp_path / "demo"))])
     assert len(submitted) == 1 and _leaks(submitted) == []
 

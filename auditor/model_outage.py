@@ -18,15 +18,22 @@ that would pay for the item twice.
 """
 from __future__ import annotations
 
+import logging
+import random
 import re
+import time
+from collections.abc import Callable
 from typing import Any
 
 import requests
 
 from auditor.spend_ledger import BudgetExceeded
 
+logger = logging.getLogger(__name__)
+
 EXHAUSTED, OFFLINE = "exhausted", "offline"
 FAILURES_IN_A_ROW = 5
+SEND_TRIES, SEND_WAIT_S = 4, 240.0
 # Not "quota", "billing" or "insufficient" alone: a plain rate limit's words name all three.
 _CREDIT_SPENT = re.compile(
     r"(?i)credit balance is too low|used (?:up )?all (?:of )?(?:its |your |the )?(?:available |remaining |prepaid )?credits"
@@ -80,7 +87,7 @@ def refused(exc: BaseException) -> str:
 def not_connected(exc: BaseException) -> bool:
     """Whether the Anthropic SDK's *exc* proves that no connection was made, so nothing was sent. Its cause is read by
     name: the SDK moved from httpx to httpx2, whose errors are not httpx's, and only one of them may be installed.
-    It speaks for the SDK's last try alone: see ``batch_review.create_batch``."""
+    It speaks for the SDK's last try alone: see :func:`send_safely`."""
     import anthropic
 
     return isinstance(exc, anthropic.APIConnectionError) and any(
@@ -101,6 +108,50 @@ def never_sent(exc: BaseException) -> bool:
         cause: Any = exc.args[0] if exc.args else None
         return isinstance(getattr(cause, "reason", cause), NewConnectionError)
     return not_connected(exc)
+
+
+def told_not_to_retry(exc: BaseException) -> bool:
+    """Whether the provider's answer says that asking again is no use (Anthropic's ``x-should-retry: false``)."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    return str(headers.get("x-should-retry", "")).lower() == "false"
+
+
+def may_resend(exc: BaseException) -> bool:
+    """Whether the request that got *exc* was certainly not taken, and may be by a later try."""
+    return (_status(exc) in (409, 429, 503, 529) or not_connected(exc)) and not refused(exc) and not told_not_to_retry(exc)
+
+
+def pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _asked_wait(exc: BaseException) -> float:
+    """The seconds a refusal's ``retry-after`` asks for, 0 without one."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        return max(0.0, float(headers.get("retry-after", 0)))
+    except ValueError:  # a date: the backoff will do
+        return 0.0
+
+
+def send_safely(call: Callable[[], Any], what: str, again: Callable[[BaseException], bool] = may_resend) -> Any:
+    """*call* an Anthropic client whose own retries are off, up to :data:`SEND_TRIES` times while *again* says it may be
+    repeated, waiting as long as the provider asks but :data:`SEND_WAIT_S` at most in all. The SDK's retries would send
+    again after a lost answer, which can pay twice, and report only the last try: a lost answer and then a refused
+    connection would read as never sent."""
+    left = SEND_WAIT_S
+    for n in range(SEND_TRIES):
+        try:
+            return call()
+        except Exception as exc:
+            wait = max(5.0 * 2 ** n * random.uniform(1.0, 1.5), _asked_wait(exc))
+            if n == SEND_TRIES - 1 or wait > left or not again(exc):
+                raise
+            left -= wait
+            logger.warning("%s was not taken (%s, HTTP %s), sending it again in %.0fs", what, type(exc).__name__,
+                           _status(exc) or "none", wait)
+        pause(wait)
+    raise AssertionError("unreachable")
 
 
 def unclear(exc: BaseException) -> bool:

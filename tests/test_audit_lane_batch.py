@@ -72,7 +72,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(tmp_path / "cache.db"))
     monkeypatch.setenv("AI_AUDIT_LLM_EFFORT", "low")
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    monkeypatch.setattr("auditor.retry.time.sleep", lambda s: None)
+    monkeypatch.setattr("auditor.model_outage.pause", lambda s: None)
     return tmp_path
 
 

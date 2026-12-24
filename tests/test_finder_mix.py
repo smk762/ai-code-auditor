@@ -73,6 +73,7 @@ class _World:
         self.replies: Any = lambda out: out  # what a Gemini batch gives back of its replies
         self.claude_running = False
         self.unreadable: dict[str, Exception] = {}  # a Claude batch's id: what a look at it raises
+        self.options: list[dict[str, Any]] = []  # what the client was asked to be
         self.looks: list[str] = []  # the Claude batches looked at
         self.grok: Any = lambda req: (REPLY, "stop")  # Grok's text for a request, and why it ended
         self.gemini_running = False
@@ -82,6 +83,7 @@ class _World:
         self.messages = SimpleNamespace(batches=self, create=self._no_sync)
 
     def with_options(self, **kw: Any) -> Any:
+        self.options.append(kw)
         return self
 
     def _no_sync(self, **kw: Any) -> Any:
@@ -184,7 +186,7 @@ def world(tmp_path: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_
     monkeypatch.setattr(requests, "post", w.post)
     monkeypatch.setattr(requests, "get", w.get)
     monkeypatch.setattr(outside_models, "with_retries", lambda f, **kw: f())
-    monkeypatch.setattr(br, "with_retries", lambda f, **kw: f())
+    monkeypatch.setattr("auditor.model_outage.pause", lambda s: None)
     config = tmp_path / "ecosystem.yaml"
     config.write_text(yaml.safe_dump({"repos": [{"name": r.name, "path": r.path, "allow_outside_models": r.name == "open"}
                                                 for r in repos]}), encoding="utf-8")
@@ -914,6 +916,7 @@ def _leave_claude_running(world: SimpleNamespace) -> list[str]:
     world.w.claude_running = False
     _change(world, 1000)
     world.w.looks.clear()
+    world.w.options.clear()
     left = LLMClient().cache.pending_batches(lane=br.LANE)
     assert len(left) == len(CLAUDE)
     return left
@@ -942,7 +945,9 @@ def test_a_leftover_claude_batch_that_cannot_be_read_does_not_stop_the_night(
     assert {GROK, NEON, HELIUM} <= {m for m, _, _ in sent}
     # the send decides whether Anthropic is out: its key works, or its new units go to the others
     assert bool({m for m, _, _ in sent} & set(CLAUDE)) == (not status)
-    assert [b for b in world.w.looks if b in left] == left[:1]  # the rest would only cost their timeouts too
+    # two are enough, the second on a short timeout: the rest would only cost theirs too
+    assert [b for b in world.w.looks if b in left] == left[:2]
+    assert world.w.options[0] == {"timeout": 60, "max_retries": 1}
     assert LLMClient().cache.pending_batches(lane=br.LANE) == left
 
     world.w.unreadable, world.w.down = {}, {}
@@ -952,10 +957,10 @@ def test_a_leftover_claude_batch_that_cannot_be_read_does_not_stop_the_night(
     assert LLMClient().cache.pending_batches(lane=br.LANE) == []
 
 
-@pytest.mark.parametrize("status", [500, 404])
+@pytest.mark.parametrize("status", [500, 404, 0])
 def test_one_unreadable_leftover_batch_does_not_keep_the_others_from_being_read(world, later, status: int) -> None:
     left = _leave_claude_running(world)
-    world.w.unreadable = {left[0]: _status_error(status)}
+    world.w.unreadable = {left[0]: _status_error(status) if status else _no_connection()}
     before = len(world.w.sent)
     stats = world.night()
     assert stats.in_flight == _unchanged(world, left[0]) > 0 and len(world.w.sent) == before + 60
@@ -966,7 +971,7 @@ def test_one_unreadable_leftover_batch_does_not_keep_the_others_from_being_read(
     gone = _unchanged(world, left[0]) if status == 404 else 0
     assert stats.candidates == gone and len(world.w.sent) == before + 60 + gone
     # nor is one whose results Anthropic no longer keeps waited for
-    if status == 500:
+    if status != 404:
         later(29 * 24)
         assert world.night().candidates > 0
 
@@ -1005,6 +1010,13 @@ def test_when_anthropic_cannot_be_reached_its_units_go_to_the_others_the_same_ni
     world.w.down, world.w.unreadable = {}, {}
     world.night()
     assert len(world.w.sent) == before + 61 == len(_got(world))  # the closed unit, and nothing twice
+
+
+@pytest.mark.parametrize("one_model", [False, True])
+def test_one_brief_server_error_costs_no_model_its_night(world, one_model: bool) -> None:
+    world.w.once = {CLAUDE[0]: [503]}
+    stats = br.prefetch_reviews(world.repos, poll_s=0) if one_model else world.night()
+    assert stats.cached_new == 120 == len(world.w.sent) == len(_got(world))
 
 
 def test_outside_spend_is_recorded_at_what_each_provider_bills(world) -> None:

@@ -22,6 +22,7 @@ from auditor.llm_client import LLMClient
 from tests.test_batch_churn import _commit
 from tests.test_llm_cache import _FakeBatches
 from tests.test_nightly_repo_audit_batch4 import _harness
+from tests.fake_sdk import FakeSDK
 
 REPLY = '[{"title": "found", "severity": "LOW"}]'
 
@@ -62,7 +63,7 @@ def night(tmp_path: Path, cache_env: Path, monkeypatch, set_limits):
     import anthropic
 
     sdk = _Sdk()
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(
         batches=sdk.batches, create=sdk.create)))
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-opus-5-5")

@@ -65,7 +65,6 @@ from auditor.repo_resolver import resolve_scan_root
 from auditor.outside_models import GeminiBatches
 from auditor.providers import api_key
 from auditor.repo_scanner import scan_repo
-from auditor.retry import with_retries
 from auditor.review_arms import Reviewer
 from auditor.spend_ledger import PRICES, BudgetExceeded, cost_usd, get_ledger
 from auditor.textio import LENIENT_TEXT
@@ -388,24 +387,32 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
             ends: dict[str, tuple[str, str]] = {}
             if _harvest(api, cache, batch_id, {}, by, stats, *waits, ends=ends, **kw):
                 unread.update(k for k, (_, why) in ends.items() if why in (UNREADABLE, NO_REPLY))
-                if api is not client and (why := _nothing_readable(ends)):
+                if isinstance(api, GeminiBatches) and (why := _nothing_readable(ends)):
                     logger.error("batch prefetch: %s gets nothing tonight: %s", by, why)
                     out[Reviewer(by, "").provider] = (model_outage.OFFLINE, why)
                 _keep(stats, f"the results of batch {batch_id}", lambda: cache.add_deal_nights(ends))
 
         # Finish anything an earlier interrupted run left behind. A failure here doesn't put Anthropic out for the
         # night: the send that follows finds that out for itself, by the rules of model_outage.
-        silent = False  # Anthropic can't be reached or refuses us: each more batch asked for could cost its full timeout
+        # Two different batches that couldn't be asked for (no connection or answer, or refused outright) end the
+        # reading of Anthropic's: each could cost its full timeout. From the first on, a read gets a short one.
+        reader, unasked = client, 0
+
+        def not_read(exc: Exception) -> None:
+            nonlocal reader, unasked
+            if isinstance(exc, anthropic.APIConnectionError) or model_outage.refused(exc):
+                reader, unasked = client.with_options(timeout=60, max_retries=1), unasked + 1
+
         expired = set(cache.pending_batches(lane=LANE, before=time.time() - RESULTS_KEPT_S))
         for batch_id in cache.pending_batches(lane=LANE):
-            if not silent:
+            if unasked < 2:
                 logger.info("harvesting batch %s from an earlier run", batch_id)
                 try:
-                    ended_since(client, batch_id, model, poll_s, wait_left())
+                    ended_since(reader, batch_id, model, poll_s, wait_left())
                     continue
                 except Exception as exc:
                     logger.warning("batch %s not harvested now, its units wait: %s", batch_id, exc, exc_info=True)
-                    silent = isinstance(exc, anthropic.APIConnectionError) or bool(model_outage.refused(exc))
+                    not_read(exc)
                     if isinstance(exc, anthropic.NotFoundError):  # nothing to read: its units wait IN_FLIGHT_S at most
                         continue
             if batch_id not in expired:
@@ -425,11 +432,14 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
         # The merge refresh's batches (lane audit) are harvested by the next background audit; this nightly
         # look collects any that ended with none since (batching switched off, a quiet repo), so their spend is
         # always recorded. It never waits on one still running.
-        for batch_id in [] if silent else cache.pending_batches(lane=AUDIT_LANE):
+        for batch_id in cache.pending_batches(lane=AUDIT_LANE):
+            if unasked >= 2:
+                break
             try:
-                _harvest(client, cache, batch_id, {}, model, stats, 0, 0, quiet=True)
+                _harvest(reader, cache, batch_id, {}, model, stats, 0, 0, quiet=True)
             except Exception as exc:  # read again by the next refresh or night
                 logger.warning("audit batch %s not harvested now: %s", batch_id, exc, exc_info=True)
+                not_read(exc)
 
     in_flight = held
     for lane in (LANE, GEMINI_LANE):
@@ -559,7 +569,7 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
     stats.submitted = len(requests)
     for i in range(0, len(requests), MAX_REQUESTS_PER_BATCH):
         chunk = requests[i : i + MAX_REQUESTS_PER_BATCH]
-        batch = client.messages.batches.create(requests=chunk)
+        batch = create_batch(client, cache, chunk)
         cache.add_batch(batch.id, model, lane=LANE, keys=[r["custom_id"] for r in chunk])
         stats.batch_ids.append(batch.id)
         logger.info("submitted batch %s (%d requests)", batch.id, len(chunk))
@@ -866,12 +876,8 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
             else:
                 for i in range(0, len(mine), MAX_REQUESTS_PER_BATCH):
                     part = mine[i : i + MAX_REQUESTS_PER_BATCH]
-                    since = time.time()
-                    try:
-                        batch = create_batch(client, [{"custom_id": c.key, "params": _claude_params(c)} for c in part])
-                    except Exception as exc:
-                        if not _unanswered(exc) or (batch := _find_sent(client, night.cache, len(part), since)) is None:
-                            raise
+                    batch = create_batch(client, night.cache,
+                                         [{"custom_id": c.key, "params": _claude_params(c)} for c in part])
                     submitted(client, batch.id, part, LANE)
         except Exception as exc:
             why = f"could not be sent its units: {model_outage.key_refused(exc) or f'{type(exc).__name__}: {str(exc)[:200]}'}"
@@ -881,7 +887,7 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
                 back += rest
                 logger.warning("batch prefetch: %s has %d units our budget doesn't cover: %s", model, len(rest), exc)
                 continue
-            reason = "" if _unanswered(exc) else model_outage.out(exc)
+            reason = model_outage.out(exc)  # "" for BatchMaybeSent
             night.purse.out[mine[0].arm.provider if model_outage.refused(exc) else model] = (reason, why)
             night.arms[model].why = why
             if reason:
@@ -1122,6 +1128,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
 
 AUDIT_LANE = "audit"
 BATCH_STALE_S = 24 * 3600  # Message Batches expire at 24 h: a batch still unharvested then is treated as tried
+RESEND_AFTER_S = (30, 60)  # waits before a batch that got a server error, and isn't listed, is sent again
 _FIND_SENT_MAX_PAGES = 20  # pages of 100 read to find an unanswered send before calling it unknown
 
 
@@ -1133,24 +1140,47 @@ class BatchMaybeSent(RuntimeError):
     """The send failed without an answer, and the API's batch list doesn't settle it: the batch may exist."""
 
 
-def _unanswered(exc: Exception) -> bool:
-    """Whether *exc* leaves open that the API took the batch: no answer after connecting, or a server error.
-    A refusal (4xx), an overloaded answer (529) or a connection never made sent nothing."""
+def _unanswered(exc: BaseException) -> bool:
+    """Whether *exc* leaves open that the API took the batch: no answer after connecting, a request timeout
+    (408) or a server error. Any other refusal (4xx), an overloaded answer (529) or a connection never made sent nothing."""
     import anthropic
 
     if isinstance(exc, anthropic.APIConnectionError):  # APITimeoutError included
         return not model_outage.not_connected(exc)
-    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500 and exc.status_code != 529
+    return isinstance(exc, anthropic.APIStatusError) and (
+        exc.status_code == 408 or exc.status_code >= 500 and exc.status_code != 529)
 
 
-def create_batch(client: Any, requests: list[dict[str, Any]]) -> Any:
-    """Create a Message Batch, trying again only while the API certainly took none (as ``GeminiBatches.create`` does).
-    The SDK's own retries are off: they send again after a lost answer, which can make a second batch, and report only
-    the last try, so a lost answer and then a refused connection would read as never sent."""
-    once = client.with_options(max_retries=0)
-    return with_retries(lambda: once.messages.batches.create(requests=requests), retries=4, base_delay_s=5.0,
-                        what="message batch", retry_if=lambda exc: (
-                            model_outage.never_sent(exc) and not _unanswered(exc) and not model_outage.refused(exc)))
+def create_batch(client: Any, cache: ReviewCache, requests: list[dict[str, Any]]) -> Any:
+    """Create a Message Batch. A send that was certainly not taken is repeated by ``model_outage.send_safely``.
+
+    After a server error the API may have made the batch: it is looked for in the API's list, and only when the list
+    was read and doesn't have it is it sent again, at most ``len(RESEND_AFTER_S)`` times, after a wait and a second
+    look. A batch the API lists later than that can still be paid for twice. After no answer at all it is looked for
+    and not sent again. BatchMaybeSent: it may exist, so its units are for nobody else."""
+    once, since = client.with_options(max_retries=0), time.time()
+    maybe = False  # one of the sends may have been taken
+    for wait in (*RESEND_AFTER_S, None):
+        try:
+            return model_outage.send_safely(lambda: once.messages.batches.create(requests=requests), "a message batch",
+                                     lambda exc: model_outage.may_resend(exc) and not _unanswered(exc))
+        except Exception as exc:
+            if not maybe and not _unanswered(exc):
+                raise
+            maybe = True
+            batch = _find_sent(client, cache, len(requests), since)
+            if batch is None and (wait is None or model_outage.told_not_to_retry(exc)
+                                  or getattr(exc, "status_code", None) not in (500, 502, 503, 504)):
+                # it may still land after the listing
+                raise BatchMaybeSent(f"no clear answer and no batch listed yet: {type(exc).__name__}: {exc}") from exc
+            logger.warning("a message batch's send failed (%s): %s", exc,
+                           f"it was sent, as {batch.id}" if batch else f"not listed, looking again in {wait}s")
+        if batch is None and wait:
+            model_outage.pause(wait)
+            batch = _find_sent(client, cache, len(requests), since)
+        if batch is not None:
+            return batch
+    raise AssertionError("unreachable")
 
 
 def _find_sent(client: Any, cache: ReviewCache, n: int, since: float) -> Any:
@@ -1223,18 +1253,14 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
     token = f"send-{uuid.uuid4().hex[:12]}"  # held under this until the batch has its id
     held = {_hold_key(token, k): v for k, v in usd.items()}
     ledger.reserve(AUDIT_LANE, held, model=llm.model, ttl_s=BATCH_STALE_S + 3600)
-    started = time.time()
     try:
-        batch = create_batch(llm.anthropic_client(),
-                              [{"custom_id": k, "params": p} for k, p in queue.items.items()])
+        batch = create_batch(llm.anthropic_client(), cache,
+                             [{"custom_id": k, "params": p} for k, p in queue.items.items()])
+    except BatchMaybeSent:  # unsettled, so the hold stays
+        raise
     except Exception as exc:
-        if not _unanswered(exc):
-            ledger.release(list(held))
-            raise BatchNotSent(str(exc)) from exc
-        batch = _find_sent(llm.anthropic_client(), cache, len(queue.items), started)
-        if batch is None:  # the create may still land after the listing: unsettled, so the hold stays
-            raise BatchMaybeSent(f"no answer and no batch listed yet: {exc}") from exc
-        logger.warning("audit batch %s was sent, though its send failed: %s", batch.id, exc)
+        ledger.release(list(held))
+        raise BatchNotSent(str(exc)) from exc
     except BaseException:
         ledger.release(list(held))
         raise
