@@ -21,6 +21,7 @@ scope, as they are for the suite rules.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -101,6 +102,7 @@ def test_silent_on_the_negative_fixture() -> None:
     assert findings(FIXTURES / "guarded.py") == []
 
 
+@functools.cache  # one scan for the tests that read it
 def _repo_hits() -> dict[str, list[int]]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"

@@ -28,6 +28,7 @@ as they are for the suite rule.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
 from pathlib import Path
@@ -172,6 +173,7 @@ def test_silent_on_the_negative_fixture() -> None:
     assert findings(FIXTURES / "guarded.py") == []
 
 
+@functools.cache  # one scan for the tests that read it
 def _repo_hits() -> dict[str, list[str]]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"

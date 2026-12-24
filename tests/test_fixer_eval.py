@@ -11,6 +11,7 @@ import yaml
 
 from auditor import agent_box
 from auditor import fixer_eval as fe
+from tests.toy_env import toy_python
 
 BUGGY = "def add(a, b):\n    return a - b\n\n\ndef neg(a):\n    return a\n"
 FIXED = "def add(a, b):\n    return a + b\n\n\ndef neg(a):\n    return a\n"
@@ -40,7 +41,7 @@ def setup(tmp_path, monkeypatch):
     base = _commit(repo, {"calc.py": BUGGY, "tests/test_calc.py": OLD_TEST, "requirements.txt": ""})
     fix = _commit(repo, {"calc.py": FIXED, "tests/test_calc.py": NEW_TEST})
     _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
-    monkeypatch.setattr("auditor.validator.ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
+    monkeypatch.setattr("auditor.validator.ensure_test_venv", lambda *a, **k: (toy_python(), ""))
     task = fe.Task("pack-r-1", "r", base, "calc.py", "LOW", ["tests/test_calc.py::test_add"], fix_sha=fix)
     return repo, task, tmp_path
 
@@ -278,7 +279,7 @@ def test_warming_builds_the_env_and_runs_no_control(setup, monkeypatch):
     repo, task, tmp = setup
     monkeypatch.setattr(fe, "_hidden", lambda *a, **k: pytest.fail("warming runs no test"))
     t = fe.admit(task, repo, tmp / "w", tmp / "v", warm_only=True)
-    assert t.verdict == "warmed" and t.venv == sys.executable and t.project == ""
+    assert t.verdict == "warmed" and t.venv == str(toy_python()) and t.project == ""
 
 
 def test_a_pack_citing_a_working_checkout_or_a_non_pytest_test(tmp_path):
