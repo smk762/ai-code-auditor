@@ -196,7 +196,8 @@ def _runs(unit: dict[str, Any]) -> list[tuple[float, float]]:
 def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, float, str]],
               *, profile: str = "") -> dict[str, Estimate]:
     """Per lane of *job*: the most one of its last finished runs spent in it (*rows*: ts, lane, model, usd,
-    profile). The pack loop's is capped per provider at ``spend.pack_loop_night_usd.<provider>``."""
+    profile). The pack loop's is capped per provider at ``spend.pack_loop_night_usd.<provider>``, and
+    the nightly run's Claude share has ``spend.pack_loop_below_high_night_usd`` added."""
     from auditor.provider_credit import account_of
 
     runs = _runs(unit)
@@ -224,6 +225,11 @@ def estimates(job: Job, unit: dict[str, Any], rows: list[tuple[float, str, str, 
             if capped != acc:
                 acc, top = capped, sum(capped.values())
                 basis += ", capped at each provider's spend.pack_loop_night_usd"
+            # whole, on top of the runs before it: its first nights are in no history yet
+            if (job.unit == "ai-audit-pack-loop" and nights["anthropic"] is not None
+                    and (below := limits.usd("spend.pack_loop_below_high_night_usd"))):
+                acc, top = {**acc, "anthropic": acc.get("anthropic", 0.0) + below}, top + below
+                basis += f", plus the ${below:.2f} of spend.pack_loop_below_high_night_usd"
         out[lane] = Estimate(lane, top, acc or {"anthropic": top}, len(runs), basis)
     return out
 

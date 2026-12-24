@@ -1,4 +1,4 @@
-"""Clearing packs from an interactive session (auditor/clear_packs.py): the next pack in the nightly loop's order,
+"""Clearing packs from an interactive session (auditor/clear_packs.py): the next pack in the work order,
 nothing a fixed comparison sample is waiting for, and one loop text served alike by the MCP prompt, the route and the
 work page."""
 from __future__ import annotations

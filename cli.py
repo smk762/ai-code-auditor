@@ -873,7 +873,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity) unless given here; a null night budget skips the run. To "
+                         "pack_loop.night_packs_per_severity, pack_loop.hand_over_packs_per_severity, and for Claude's "
+                         "MEDIUM and LOW packs spend.pack_loop_below_high_night_usd) unless given here; a null night budget skips the run. To "
                          "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
                          "(its running sessions finish first)")
     pl.add_argument("--limit", type=int, default=None,
@@ -1654,10 +1655,12 @@ def _run_pack_loop(args, out: str) -> None:
         args.per_pack_usd = args.per_pack_usd or limits.number("spend.pack_loop_session_usd")
         per_severity = limits.night_packs_per_severity()
         hand_over_room = limits.hand_over_packs_per_severity()
+        below_high = limits.usd("spend.pack_loop_below_high_night_usd") or 0.0
         provider_budgets = dict(night)  # anthropic: run takes budget_usd for it
     else:
         per_severity = None
         hand_over_room = 0
+        below_high = 0.0
         provider_budgets = None
         args.limit = 3 if args.limit is None else args.limit
     if getattr(args, "claude_only", False):
@@ -1695,7 +1698,8 @@ def _run_pack_loop(args, out: str) -> None:
     # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
     with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
-                            hand_over_room=hand_over_room,
+                            hand_over_room=hand_over_room, below_high_usd=below_high,
+                            below_high_session_usd=_limits.number("spend.pack_loop_below_high_session_usd"),
                             # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
                             provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
                             budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
@@ -2312,13 +2316,20 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     if args.json:
         print(json.dumps(items, indent=2))
         return
+    def _clean(val: object, *, multiline: bool = False) -> str:
+        allowed = ("\n", "\t") if multiline else ()
+        return "".join(ch if (ch in allowed or (ch.isprintable() and ord(ch) >= 32)) else " " for ch in str(val or ""))
+
     print(f"{sum(1 for c in items if not c['label'])} waiting for a label. {untrusted.NOTE}")
     for c in items:
-        print(f"\n{c['id']}\n  {c.get('agent')} {c.get('tier')} {c.get('attribution')}"
-              f"{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {c['label'] or 'none'}")
-        print(untrusted.block(str(c.get("subject") or "")))
+        cid = _clean(c["id"])
+        lbl = _clean(c["label"] or "none")
+        meta = f"{_clean(c.get('agent'))} {_clean(c.get('tier'))} {_clean(c.get('attribution'))}".strip()
+        subj = _clean(c.get("subject") or "", multiline=True)
+        print(f"\n{cid}{'' if c['counts'] else ' (not verified: moves no rank)'}; label: {lbl}")
+        print(untrusted.block(f"{meta}\n{subj}" if meta else subj))
         if c.get("diff"):
-            print(untrusted.block(c["diff"]))
+            print(untrusted.block(_clean(c["diff"], multiline=True)))
 
 
 AGENT_SESSION_BY = "cli:agent-session"

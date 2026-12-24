@@ -907,6 +907,14 @@ class HandedOver(Shape):
     reasons: dict[str, int]
 
 
+class AfterOutsideFailed(Shape):
+    packs: int
+    sessions: int
+    resolved: int
+    outcomes: dict[str, int]
+    usd: float
+
+
 class SkippedPacks(Shape):
     runs: int
     events: int
@@ -964,6 +972,7 @@ class ArmReport(Shape):
     sessions: int
     forced_not_counted: NotCounted
     handed_over: HandedOver | None = None  # None: a report stored before hand-overs
+    after_outside_failed: AfterOutsideFailed | None = None  # None: a report stored before they were kept apart
     resolved: int
     resolve_rate: float | None
     resolve_interval: list[float] | None

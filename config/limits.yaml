@@ -90,6 +90,15 @@ spend:
   compare_night_usd: 5
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
+  # USD one night of `ai-audit pack-loop --nightly` may spend on Claude sessions on Claude's own MEDIUM and LOW packs, on
+  # top of pack_loop_night_usd.anthropic, once that has no room for the next session: HIGH packs take nearly all of it.
+  # Never HIGH, CI or handed-over sessions; what is left doesn't carry over. null: nothing on top. Default null.
+  # Owner's decision of 2026-12-24, until the end of December: to be scaled back in January (#501), by setting it to null.
+  pack_loop_below_high_night_usd: 5
+  # USD cap of one of those sessions. Of 165 API-billed Claude sessions on MEDIUM and LOW packs up to 2026-12-24 one cost
+  # more ($1.98, a PR but no resolve); the dearest that resolved its pack cost $1.38. No session starts that could pass the $5, so the
+  # $3 cap above would leave up to $3 of it unspent, this one up to $1.50. Default 1.5.
+  pack_loop_below_high_session_usd: 1.5
   # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 5
   # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;
   # it starts none that doesn't fit. Priced from 2026-12-11..17's CI sessions (reports/pack_loop/ci-*.jsonl): $8.33
@@ -121,6 +130,13 @@ pack_loop:
   # be our network) and our own budgets or caps running out open no room. Two down are not twice the room, and the night
   # and month budgets still bind. 0 = no room. A provider whose cap above is 0 gets none.
   hand_over_packs_per_severity: 10
+  # Below HIGH, the percent of a provider's packs of each severity that are ones another provider's model could also
+  # take; the rest are those only it may do (security, a repo not opted in, one an outside model failed). CRITICAL and
+  # HIGH always do the exclusive ones first. The shared places are spread evenly: 20 is four exclusive packs, then one
+  # shared, repeating. MEDIUM and LOW count apart, each night from the start, so with fewer than five sessions of a
+  # severity a provider that has exclusive packs works no shared one of it that night. When one side runs out, the other
+  # takes its places. A whole number, 0 to 100; 0 = exclusive first throughout (the default). 20: owner's call, 2026-12-24.
+  shared_share_below_high_pct: 20
   # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
   # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
   # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is

@@ -59,6 +59,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,8 +67,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_credential, http_open, model_scope, pack_feedback, review_findings,
-                     secret_screen, session_archive, trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_credential, http_open, lost_tests, model_scope, pack_feedback,
+                     review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
@@ -198,6 +199,8 @@ WRITE_TOOLS = [
         ["path", "content"]),
     _fn("replace_in_file", "Replace one exact piece of text in a file. old must occur exactly once.",
         {"path": _PATH, "old": {"type": "string"}, "new": {"type": "string"}}, ["path", "old", "new"]),
+    _fn("restore_file", "Put a file back exactly as it was before your edits. Use it, never your memory, to bring back "
+        "text you removed.", {"path": _PATH}, ["path"]),
 ]
 DIFF_TOOL = _fn("read_diff", "Read what the PR changes in one file, from a line of that diff on.",
                 {"path": _PATH, "start": {"type": "integer", "description": "first line of the diff to show, from 1"}},
@@ -217,6 +220,8 @@ PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
 CI_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
             _fn("done", "The fix is complete: the loop commits and pushes it.", {"summary": _SUMMARY}, ["summary"]),
             _fn("cant_fix", "Stop without a fix, and say why.", {"reason": {"type": "string"}}, ["reason"])]
+# in a started merge a file "as it was" is one side whole: restoring it would drop what the other side changed
+CONFLICT_TOOLS = [t for t in CI_TOOLS if t["function"]["name"] != "restore_file"]
 
 SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 REVIEW_TOOLS = [*READ_TOOLS, DIFF_TOOL, *WRITE_TOOLS,
@@ -374,6 +379,24 @@ class Worktree(RepoReader):
         if n != 1:
             raise ToolError(f"old occurs {n} times in {rel}: it must occur exactly once (give more of the text)")
         return self._write(rel, target, text.replace(old, new))
+
+    def restore_file(self, path: str) -> str:
+        """*path* as the branch has it, byte for byte; never in a started merge, where that is one side's file and
+        would drop the other's changes. A credential in it was never shown to the model, and isn't now: the bytes go
+        from git to the file."""
+        rel, target = self._target(path)
+        if self._git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode != 1:  # 1: there is none
+            raise ToolError("a merge is under way: restoring a file would drop what the other side changed in it")
+        try:
+            data = lost_tests.Tree(self.root, "HEAD", _commit_env()).read(rel)
+        except subprocess.CalledProcessError as exc:
+            raise ToolError("git couldn't read the branch's commit") from exc
+        if data is None:
+            raise ToolError(f"{rel} was not there before, so there is nothing to restore")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        self.refresh()
+        return f"restored {rel} ({len(data)} bytes)"
 
     def _was_clean(self, rel: str, clean: Sequence[str], base: str) -> bool:
         """Was *rel* clean by *clean* (ruff args) at *base*? For a file added since: its directory's other Python
@@ -683,6 +706,11 @@ def _text(args: dict[str, Any], name: str) -> str:
     return value
 
 
+def _shown(text: str, limit: int = 200) -> str:
+    """A name from the repo on one line, with bytes that are no text replaced (a request couldn't carry them)."""
+    return _one_line(text.encode("utf-8", "replace").decode(), limit)
+
+
 def _tidied_note(paths: Sequence[str]) -> str:
     """Told to the model when the loop rewrote files it will edit again: its view of them is stale."""
     if not paths:
@@ -692,7 +720,7 @@ def _tidied_note(paths: Sequence[str]) -> str:
 
 
 def file_handlers(wt: Worktree) -> dict[str, Handler]:
-    """The file tools every session gets, the two that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
+    """The file tools every session gets, those that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
     and a review session edit files too."""
     return {
         "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
@@ -700,6 +728,7 @@ def file_handlers(wt: Worktree) -> dict[str, Handler]:
         "read_file": lambda a: wt.read_once(_text(a, "path"), a.get("start"), a.get("end")),
         "write_file": lambda a: wt.write_file(_text(a, "path"), _text(a, "content")),
         "replace_in_file": lambda a: wt.replace_in_file(_text(a, "path"), _text(a, "old"), _text(a, "new")),
+        "restore_file": lambda a: wt.restore_file(_text(a, "path")),
     }
 
 
@@ -708,6 +737,31 @@ def _edited(chat: Chat) -> bool:
     few turns and were cut off before they could validate it, with the reading paid for. A pack session that succeeds
     ends a median of 2 turns after its first edit, 97% of them within 10 (245 sessions to 2026-12-20)."""
     return any(r.get("tool") in WRITE_NAMES and not r.get("error") for r in chat.trace)
+
+
+def _gone_tests(wt: Worktree, way_out: str, merging: str = "") -> list[tuple[str, str]]:
+    """The tests the session's work lost, by file and name (:mod:`auditor.lost_tests`)."""
+    try:
+        return lost_tests.in_worktree(wt.root, merging=merging, env=_commit_env())
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ToolError(f"couldn't check that every test is still there ({type(exc).__name__}): try again, or "
+                        f"{way_out}") from exc
+
+
+def _keep_tests(wt: Worktree, way_out: str, *, note: str = "") -> None:
+    """Refuse a session's work while a test it started with is gone. Not for a merge: nothing can be restored there."""
+    if gone := _gone_tests(wt, way_out):
+        # by file: the names past the first 20 come back with the file they were in
+        by_file = Counter(p for p, _ in gone)
+        files = ", ".join(f"{_shown(p)} ({n})" for p, n in list(by_file.items())[:20])
+        if len(by_file) > 20:
+            files += f" and {len(by_file) - 20} more files, named once these are back"
+        shown = "\n".join(f"{_shown(p)}: {_shown(n)}" for p, n in gone[:20])
+        more = f"\n(and {len(gone) - 20} more)" if len(gone) > 20 else ""
+        raise ToolError(f"{len(gone)} test(s) that were there are gone. Don't rewrite them from memory: call "
+                        "restore_file on each file below, then make your change again without removing a test. If one "
+                        f"really has to go or be renamed, {way_out}: that isn't this session's to decide.\n{note}"
+                        + untrusted.block(f"{files}\n\n{shown}{more}"))
 
 
 def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
@@ -963,6 +1017,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         patch = wt.patch()
         if not patch.strip():
             raise ToolError("nothing has changed: write the fix first, or give_up")
+        _keep_tests(wt, "call give_up and say which", note=_tidied_note(tidied))
         if state.validates >= max_validates:
             return End("fail", f"{state.validates} validations without resolving the pack")
         state.validates += 1
@@ -1277,6 +1332,13 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             raise ToolError(f"conflict markers are left in {', '.join(left[:10])} (<<<<<<<, ======= or >>>>>>>)")
         if gone := [p for p in conflicted if not (worktree / p).is_file()]:
             raise ToolError(f"{', '.join(gone[:10])} is gone: keep the file")
+        if not conflicted:
+            _keep_tests(wt, "call cant_fix and say which")
+        elif lost := _gone_tests(wt, "call cant_fix and say so", merging="MERGE_HEAD"):
+            # no second try: neither side's file is the merged one, so the model would have to retype the tests
+            return End("cant_fix", _one_line(f"resolving the conflict with dev lost {len(lost)} test(s), the first "
+                                             f"{_shown(lost[0][1])} in {_shown(lost[0][0])}, so nothing was pushed "
+                                             "and a person has to merge it", 500))
         said["summary"] = clean_text(a.get("summary"))
         return End("pushed")
 
@@ -1287,8 +1349,9 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             "Merging origin/dev into it conflicts in:\n\n" + untrusted.block("\n".join(conflicted)) if conflicted
             else f"CI is red. The failed checks and logs:\n\n{detail}")},
     ]
-    end = converse(chat, CI_TOOLS, {**file_handlers(wt), "done": done,
-                                    "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
+    end = converse(chat, CONFLICT_TOOLS if conflicted else CI_TOOLS, {
+        **file_handlers(wt), "done": done,
+        "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error = "", ""
     if end.outcome == "pushed":
         try:
@@ -1432,6 +1495,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         if fixed != bool(wt.changed()):
             raise ToolError("a finding is marked fixed, but no file has changed" if fixed else
                             "files have changed, but no finding is marked fixed")
+        _keep_tests(wt, "call cant_fix and say which")
         got.update(summary=clean_text(a.get("summary")), findings=findings)
         return End("reviewed")
 

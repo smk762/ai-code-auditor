@@ -410,8 +410,10 @@ def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dic
            or not isinstance(n, int | float) or isinstance(n, bool) or not n > 0
            for v, n in sides):
         return None
-    total = sum(n for _, n in sides)
-    p = sum(v * n for v, n in sides) / total
+    if running:
+        p = max(sides, key=lambda s: s[1])[0]
+    else:
+        p = sum(v * n for v, n in sides) / sum(n for _, n in sides)
     inverse = [1 / n for _, n in sides]
     spread = abs(inverse[0] - inverse[1]) if running else sum(inverse)
     return round(1.645 * math.sqrt(p * (1 - p) * spread), 4)

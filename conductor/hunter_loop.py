@@ -166,7 +166,7 @@ def run_tool_loop(
         try:
             resp, cost = tool_turn(client, model=model, system=system, messages=messages, tools=TOOLS,
                                    max_tokens=budget.max_tokens, effort=effort, tool_choice=choice, lane=lane,
-                                   note=note)
+                                   note=note, first=last is None)
         except TurnTimedOut as exc:
             trace["cost_usd"] += exc.usd  # charged, so the hunt's own figure has it too
             raise

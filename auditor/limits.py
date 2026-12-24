@@ -91,6 +91,10 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     # one night of the batch review's outside models (a mix, auditor/review_arms.py), per provider; None: it reviews nothing
     **{f"spend.finder_night_usd.{p.id}": (USD, None) for p in MAKERS if p.id in OUTSIDE_PROVIDERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
+    # the most one night's Claude sessions on MEDIUM and LOW packs may spend on top of spend.pack_loop_night_usd.anthropic
+    # (auditor/pack_loop.py), and the cap of each; None: nothing on top
+    "spend.pack_loop_below_high_night_usd": (USD, None),
+    "spend.pack_loop_below_high_session_usd": (Kind(False, 0.0, lo_open=True), 1.5),
     # the most one day of the PR scanner (auditor/pr_scanner.py) may spend, every provider's sessions together; None: no session
     "spend.pr_scanner_day_usd": (USD, 10.0),
     # the most one run of issues_audit_bot (auditor/issues_audit.py) may spend; None: it reads no issue
@@ -102,6 +106,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.warn_margin_pct": (Kind(False, 0.0, 1000.0), 25.0),
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in MAKERS},
     "pack_loop.hand_over_packs_per_severity": (COUNT0, 0),
+    # of 100 packs of one severity below HIGH, those kept for work another provider could also do (pack_loop.exclusive_first)
+    "pack_loop.shared_share_below_high_pct": (Kind(True, 0, 100), 0),
     "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
     "pack_loop.compare_window_minutes": (COUNT, 150),
     # sessions the nightly loop runs at once, and how many of them one provider may have
@@ -389,6 +395,12 @@ def hand_over_packs_per_severity() -> int:
     """``pack_loop.hand_over_packs_per_severity``: the packs of one severity each provider may work past that cap on a
     night another is down, all of them handed over from it (0 = none)."""
     return count("pack_loop.hand_over_packs_per_severity")
+
+
+def shared_share_below_high_pct() -> int:
+    """``pack_loop.shared_share_below_high_pct``: the percent of a provider's places in the nightly queue, per severity below
+    HIGH, that go to packs another provider could also take (0 = those only it may do first throughout)."""
+    return count("pack_loop.shared_share_below_high_pct")
 
 
 def lane_caps() -> dict[str, float | None]:

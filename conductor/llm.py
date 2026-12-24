@@ -16,7 +16,7 @@ from typing import Any
 import requests
 import yaml
 
-from auditor import model_scope, secret_screen
+from auditor import model_outage, model_scope, secret_screen
 from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, cost_usd, get_ledger
 from conductor.chat_messages import ChatMessages
@@ -342,6 +342,7 @@ def tool_turn(
     tool_choice: dict[str, Any] | None = None,
     lane: str,
     note: str = "",
+    first: bool = False,
 ) -> tuple[Any, float]:
     """One Messages API turn of a tool-use loop: checked against *lane*'s budget before, recorded in the ledger
     after (refusals included: they are billed). Returns (response, cost in USD).
@@ -351,6 +352,9 @@ def tool_turn(
     unless given: forced ``any``/``tool`` is a 400 on current models, ``none`` is how a loop asks for its final
     answer. Thinking is left at the model's default (it can't be disabled on Claude 5.5); effort goes in
     ``output_config``. The prompt is auto-cached, so each turn re-reads the conversation at the cache rate.
+
+    *first*: another model may get the task if this turn isn't answered, so a Claude model's is sent again only while
+    it was certainly not taken (``model_outage.send_safely``).
     """
     outside = not _is_anthropic(model)
     if outside and not isinstance(client, ChatMessages):
@@ -381,6 +385,10 @@ def tool_turn(
                                                     note=f"{note} (timed out, estimate)")
                 raise TurnTimedOut(str(exc), usd) from exc
             return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
-    resp = client.messages.create(**kwargs)
+    if first:
+        once = client.with_options(max_retries=0)
+        resp = model_outage.send_safely(lambda: once.messages.create(**kwargs), f"{name}'s first turn")
+    else:
+        resp = client.messages.create(**kwargs)
     cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
     return resp, cost

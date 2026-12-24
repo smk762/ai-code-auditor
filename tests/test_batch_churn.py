@@ -14,6 +14,7 @@ import auditor.batch_review as br
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
 from tests.test_llm_cache import _FakeBatches
+from tests.fake_sdk import FakeSDK
 
 H = 3600
 
@@ -69,7 +70,7 @@ def test_a_churning_file_waits_then_is_reviewed_after_max_defer_days(
     fake = _FakeBatches("[]")
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     repos = [RepoConfig(name="r", path=str(repo))]
 
     stats = br.prefetch_reviews(repos, poll_s=0)
@@ -128,7 +129,7 @@ def test_deferral_state_of_repos_not_scanned_tonight_is_kept(
     fake = _FakeBatches("[]")
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     state_path = cache_env.with_name(br.DEFER_STATE)
     first = time.time() - 86400
     prior = {"other::/m/a.py": first, "off::/m/b.py": first, "broken::/m/c.py": first,
@@ -158,7 +159,7 @@ def test_an_overdue_file_the_budget_cuts_keeps_its_first_date(
     fake = _FakeBatches("[]")
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     state_path = cache_env.with_name(br.DEFER_STATE)
     key = f"r::{f.resolve()}"
     first = time.time() - br.MAX_DEFER_DAYS * 86400 - 60
@@ -197,7 +198,7 @@ def test_oversize_unit_does_not_keep_overdue_churn_state_forever(
     fake = _FakeBatches("[]")
     import anthropic
 
-    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: FakeSDK(SimpleNamespace(batches=fake)))
     state_path = cache_env.with_name(br.DEFER_STATE)
     key = f"r::{f.resolve()}"
     state_path.write_text(json.dumps({key: time.time() - br.MAX_DEFER_DAYS * 86400 - 60}))

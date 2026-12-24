@@ -100,6 +100,9 @@ mirrors:
   - name: argus-survey
     url: https://github.com/smk762/argus-survey.git
     path: ~/mirrors/argus-survey
+  - name: argus-tally
+    url: https://github.com/smk762/argus-tally.git
+    path: ~/mirrors/argus-tally
   - name: agent-composer
     url: https://github.com/smk762/agent-composer.git
     path: ~/mirrors/agent-composer

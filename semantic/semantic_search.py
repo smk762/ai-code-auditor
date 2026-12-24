@@ -15,7 +15,7 @@ class SemanticSearch:
 
     @property
     def enabled(self) -> bool:
-        return bool(getattr(self.index, "meaningful", True))
+        return bool(getattr(self.index, "meaningful", False))
 
     def query(self, text: str, top_k: int = 5) -> list[dict]:
         if not self.enabled:
