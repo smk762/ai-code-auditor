@@ -60,7 +60,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from tokenize import NAME, TokenError, generate_tokens
+from tokenize import COMMENT, NAME, TokenError, generate_tokens
 from typing import Any
 
 from auditor import limits
@@ -607,7 +607,19 @@ def _distinctive(name: str) -> bool:
 
 
 def _norm_code(line: str) -> str:
-    return " ".join(line.split("#", 1)[0].split())
+    """Whitespace-collapsed *line* with a trailing comment removed. A ``#`` inside a string literal
+    is not a comment: ``color = "#fff"`` and ``color = "#000"`` must not compare equal."""
+    cut: int | None = None
+    try:
+        # One physical line, plus the break tokenize needs to finish it. A COMMENT token's column is
+        # an index into that line; ``#`` inside a string (or an unclosed one) is not a COMMENT.
+        for tok in generate_tokens(io.StringIO(line + "\n").readline):
+            if tok.type == COMMENT and tok.start[0] == 1:
+                cut = tok.start[1]
+                break
+    except (TokenError, SyntaxError):  # unclosed string or paren: keep '#' we could not prove is a comment
+        pass
+    return " ".join((line if cut is None else line[:cut]).split())
 
 
 def rule_attributed(hit: RuleHit, lines: list[str], finding_text: str, snippet: str = "") -> set[str]:

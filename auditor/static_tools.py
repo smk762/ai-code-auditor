@@ -190,8 +190,9 @@ def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) 
 def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
     """Whether a semgrep *path* is a file this named scan was asked to read.
 
-    Absolute and root-relative spellings of one file match. A blank path, or a relative path when there is
-    no *root* to place it against absolute targets, is kept: more findings, never fewer."""
+    Absolute and root-relative spellings of one file match. A blank path is kept. With no *root*, a path
+    that cannot be placed against a target of the other kind — a relative path against absolute targets, or
+    an absolute path against relative targets — is kept: more findings, never fewer."""
     if not path:
         return True
     wanted = {os.path.normpath(p) for p in file_paths}
@@ -199,7 +200,9 @@ def _semgrep_named(path: str, file_paths: list[str], root: str | None) -> bool:
     if norm in wanted:
         return True
     if not root:
-        return not os.path.isabs(path)
+        # Same-kind spellings were compared above. Different kinds cannot be joined without a root.
+        path_abs = os.path.isabs(path)
+        return any(os.path.isabs(p) != path_abs for p in file_paths)
     base = os.path.abspath(root)
 
     def placed(p: str) -> str:
@@ -525,13 +528,22 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
 def _unique_ids(findings: list[Finding]) -> list[Finding]:
     """Ids are ``<tool>:<rule>:<path>:<line>`` (the rule where ``finding_class.static_rule_id``
     reads it), so two rules on one line stay two findings. A repeat of the same rule on the same
-    line keeps the first id, and later ones get ``:2``, ``:3``. Findings and packs match on repo,
-    file, type and title, never on this id, so the scheme can't reopen or duplicate packs."""
-    seen: dict[str, int] = {}
+    line keeps the first id, and later ones get ``:2``, ``:3``, skipping a suffix already used.
+    Findings and packs match on repo, file, type and title, never on this id, so the scheme can't
+    reopen or duplicate packs."""
+    # Every assigned id is recorded, including a ``:n`` rename. A later finding may already be
+    # named that (a path or rule containing ``:2``), and a later duplicate must not be renamed
+    # onto an id already handed out.
+    seen: set[str] = set()
     for f in findings:
-        n = seen[f.id] = seen.get(f.id, 0) + 1
-        if n > 1:
-            f.id = f"{f.id}:{n}"
+        base = f.id
+        candidate = base
+        n = 1
+        while candidate in seen:
+            n += 1
+            candidate = f"{base}:{n}"
+        f.id = candidate
+        seen.add(candidate)
     return findings
 
 
