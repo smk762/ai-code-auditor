@@ -15,7 +15,7 @@ import { css, neutral, series as seriesToken, severity as severityToken, type To
 import type { Column } from "@/lib/table";
 import { PackBar } from "../parts";
 import { FindingFlow } from "./FindingFlow";
-import { change, packWork, type Point, series } from "./series";
+import { change, leftToDo, packWork, type Point, series } from "./series";
 
 const FILTERS = { run_id: "", repo: "", by: "" };
 const BY = { severity: "Severity", repo: "Repo" } as const;
@@ -159,6 +159,8 @@ export function TrendsPage() {
 
   const last = points.at(-1), before = points.at(-2);
   const s = work.status;
+  const todo = leftToDo(s, last?.total ?? 0);
+  const closed = Object.entries(todo.closed).filter(([, n]) => n).map(([k, n]) => `${int(n)} ${k}`);
   const scope = f.repo || "all repos";
   const partial = points.some((p) => p.blind);
   const columns: Column<Row>[] = [
@@ -183,10 +185,11 @@ export function TrendsPage() {
       <StaleNote error={answer.error} />
       {!last ? <Empty>No history yet.</Empty> : (
         <Card title={`Open findings · ${scope}`}
-          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. Click a column to open that run&apos;s findings.</>}>
+          info={<>After each run every repo counts with its latest audit, so a run that scanned one repo moves only that repo. The columns are every finding a run reported; the number above them leaves out the newest run&apos;s whose pack is already closed, which a scan goes on reporting. Click a column to open that run&apos;s findings.</>}>
           <div className="headline">
-            <span className="big">{int(last.total)}</span>
-            {before && <span><Delta n={change(last, before)} /> <span className="muted">since the previous run ({when(before.started_at)}){!!last.fresh.length && ", in repos it also scanned · "}</span><Added p={last} /></span>}
+            <span className="big">{int(todo.left)}</span>
+            <span>left to do <span className="muted">of {int(last.total)} reported{!!closed.length && ` (${closed.join(", ")})`}</span></span>
+            {before && <span><span className="muted">reported: </span><Delta n={change(last, before)} /> <span className="muted">since the previous run ({when(before.started_at)}){!!last.fresh.length && ", in repos it also scanned · "}</span><Added p={last} /></span>}
             {!f.repo && (
               <div className="filters" role="group" aria-label="Stack by">
                 {(Object.keys(BY) as By[]).map((k) => <button key={k} type="button" aria-pressed={by === k} onClick={() => set({ by: k === "severity" ? "" : k })}>{BY[k]}</button>)}
