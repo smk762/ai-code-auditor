@@ -331,9 +331,9 @@ def test_a_rule_worked_again_after_a_sibling_wontfix_is_listed() -> None:
 # ── isolation, API ───────────────────────────────────────────────────────────
 
 FORBIDDEN_DIRECT = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                    "provider_credit", "harness_spend", "spend_ledger", "pr_usage", "session_usage")
+                    "provider_credit", "harness_spend", "spend_ledger", "pr_usage", "session_usage", "tally_client")
 FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_dashboard", "provider_spend",
-                      "provider_credit", "pr_usage", "session_usage")
+                      "provider_credit", "pr_usage", "session_usage", "tally_client")
 
 
 def _prefixes(parts: tuple[str, ...]) -> set[str]:

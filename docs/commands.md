@@ -13,10 +13,10 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit credit` | Provider account credit: record a reading of the prepaid balance, or show credit left (the reading minus spend recorded since) |
 | `ai-audit credit set` | Record a reading of a provider account's prepaid balance, taken now |
 | `ai-audit credit show` | Budget left, credit left (or unknown) and run-out per provider |
-| `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/google_collectors.py): read them now, or show them |
-| `ai-audit provider-usage sync` | Read each configured source that is due; exits 1 when one fails |
+| `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/tally_client.py): read them now, or show them |
+| `ai-audit provider-usage sync` | Ask the usage collector to read each configured source that is due; exits 1 when one fails |
 | `ai-audit provider-usage show` | The bill, balance left, live usage and quotas last read |
-| `ai-audit provider-usage reading` | Record what a provider's own page says of a plan window, taken now: its used share and reset time (auditor/usage_windows.py) |
+| `ai-audit provider-usage reading` | Record what a provider's own page says of a plan window, taken now: its used share and reset time (auditor/tally_client.py) |
 | `ai-audit provider-usage windows` | Each plan window's burn rate against its time to reset: spare, or running out before it |
 | `ai-audit session-usage` | Interactive Claude Code sessions' tokens, kept before their transcripts are deleted (auditor/session_usage.py) |
 | `ai-audit session-usage collect` | Read every transcript on this host into the store; exits 1 when one can't be read |

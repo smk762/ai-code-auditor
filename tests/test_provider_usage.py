@@ -1,552 +1,451 @@
-"""Google's bill, live usage and Antigravity's quotas (#1019). The fakes answer with Google's own types."""
+"""Tests for the argus-tally client's Google usage, sync and CLI paths (#1837)."""
 from __future__ import annotations
 
+import io
 import json
-import sqlite3
-import stat
+import time
+import urllib.error
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from google.api import metric_pb2
-from google.api_core.datetime_helpers import DatetimeWithNanoseconds
-from google.api_core.exceptions import NotFound, PermissionDenied
-from google.cloud import monitoring_v3 as m
 
-from auditor import audit_api
-from auditor import google_collectors as gc
-from auditor.provider_usage import BillRow, LiveRow, QuotaRow, UsageStore, lines, report
-from auditor.spend_ledger import SpendLedger
+import cli
+from auditor import audit_api, tally_client, ui_contract
+from auditor.api_models.spend import GoogleUsage
+from auditor.spend_ledger import SpendLedger, budget_month_start
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
-AT = NOW.timestamp()
-HOUR = 3600
-TABLE = "my-project.billing.gcp_billing_export_v1_AAAAAA_BBBBBB_CCCCCC"
-
-
-@pytest.fixture()
-def db(tmp_path: Path) -> Path:
-    return tmp_path / "ledger.db"
-
-
-@pytest.fixture()
-def store(db: Path) -> UsageStore:
-    return UsageStore(db)
+BASE = "http://127.0.0.1:8410"
 
 
 @pytest.fixture(autouse=True)
-def _unconfigured(monkeypatch) -> None:
-    for name in ("GCP_BILLING_BQ_TABLE", "GCP_MONITORING_PROJECTS", "AGY_CLI_PATH", "AI_AUDIT_USAGE_BILLING_MINUTES"):
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "ARGUS_TALLY_URL",
+        "AI_AUDIT_TALLY_URL",
+        "ARGUS_TALLY_API_TOKEN",
+        "AI_AUDIT_TALLY_API_TOKEN",
+        "ARGUS_PLAIN_HTTP_KEY_HOSTS",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
-def _hour(day: int, hour: int) -> datetime:
-    return datetime(2026, 12, day, hour, tzinfo=UTC)
-
-
-def _line(at: datetime, amount: float, *, service="Gemini API", credit="", kind="", rate=1.0, project="p-main", unpriced=0):
-    return {"hour": at, "service": service, "project": project, "currency": "USD" if rate == 1.0 else "AUD",
-            "credit_id": credit, "credit_type": kind, "amount": amount, "usd": amount / rate, "unpriced": unpriced}
-
-
-class FakeBigQuery:
-    def __init__(self, rows: list[dict]):
-        self.rows, self.asked = rows, []
-
-    def query(self, sql, job_config, timeout):
-        self.asked.append((sql, job_config))
-        return SimpleNamespace(result=lambda timeout: iter(self.rows))
-
-
-# ── the bill ─────────────────────────────────────────────────────────────────
-
-def test_a_line_with_two_credits_counts_its_cost_once(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_BILLING_BQ_TABLE", TABLE)
-    fake = FakeBigQuery([_line(_hour(10, 5), 10.0), _line(_hour(10, 5), -2.0, credit="promo-1", kind="PROMOTION"),
-                         _line(_hour(10, 5), -1.0, credit="free", kind="FREE_TIER"),
-                         _line(_hour(10, 5), 4.0, service="Vertex AI"), _line(_hour(11, 1), 0.5, service="BigQuery")])
-    gc.collect_billing(store, now=AT, client=fake)
-    b = report(store, SpendLedger(db), now=NOW)["billing"]
-    assert {s["service"]: (s["gross"], s["credits"], s["net"]) for s in b["services"]} == {
-        "Gemini API": (10.0, -3.0, 7.0), "Vertex AI": (4.0, 0.0, 4.0), "BigQuery": (0.5, 0.0, 0.5)}
-    assert (b["gross"], b["credits"], b["net"]) == (14.5, -3.0, 11.5)
-    assert b["through"] == "2026-12-11T02:00:00Z"
-    sql, config = fake.asked[0]
-    # the cost is summed from the lines alone: UNNEST(credits) is only in the credits' own half
-    cost_half, credit_half = sql.split("UNION ALL")
-    assert "SUM(cost)" in cost_half and "UNNEST" not in cost_half
-    assert "SUM(c.amount)" in credit_half and "SUM(cost" not in credit_half
-    assert TABLE in sql and config.maximum_bytes_billed == gc.MAX_BYTES
-
-
-def test_reading_the_bill_again_changes_nothing_and_a_correction_replaces(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_BILLING_BQ_TABLE", TABLE)
-    fake = FakeBigQuery([_line(_hour(10, 5), 10.0), _line(_hour(10, 5), -2.0, credit="promo-1", kind="PROMOTION")])
-    for _ in range(3):
-        gc.collect_billing(store, now=AT, client=fake)
-    assert report(store, SpendLedger(db), now=NOW)["billing"]["net"] == 8.0
-    fake.rows = [_line(_hour(10, 5), 6.0)]  # the cost corrected, the credit withdrawn
-    gc.collect_billing(store, now=AT, client=fake)
-    assert report(store, SpendLedger(db), now=NOW)["billing"]["net"] == 6.0
-
-
-def test_another_currency_is_converted_at_its_own_rate_and_never_guessed(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_BILLING_BQ_TABLE", TABLE)
-    gc.collect_billing(store, now=AT, client=FakeBigQuery([_line(_hour(10, 5), 15.5, rate=1.55)]))
-    assert report(store, SpendLedger(db), now=NOW)["billing"]["net"] == 10.0
-    bad = FakeBigQuery([_line(_hour(10, 5), 99.0, rate=1.55, unpriced=2)])
-    with pytest.raises(gc.SourceError, match="no exchange rate"):
-        gc.collect_billing(store, now=AT, client=bad)
-    assert report(store, SpendLedger(db), now=NOW)["billing"]["net"] == 10.0
-
-
-def test_an_export_that_answers_nothing_keeps_the_bill_it_had(store, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_BILLING_BQ_TABLE", TABLE)
-    assert "no rows yet" in gc.collect_billing(store, now=AT, client=FakeBigQuery([]))
-    gc.collect_billing(store, now=AT, client=FakeBigQuery([_line(_hour(10, 5), 1.0)]))
-    with pytest.raises(gc.SourceError, match="kept"):
-        gc.collect_billing(store, now=AT, client=FakeBigQuery([]))
-    assert store.has_bill(0)
-
-
-@pytest.mark.parametrize("table", ["x`; DROP TABLE y; --", "just_a_table", "my-project.ds.t` WHERE 1=1 --", "a.b"])
-def test_a_table_name_that_is_not_one_never_reaches_the_query(store, monkeypatch, table: str) -> None:
-    monkeypatch.setenv("GCP_BILLING_BQ_TABLE", table)
-    fake = FakeBigQuery([])
-    with pytest.raises(gc.SourceError, match="project.dataset.table"):
-        gc.collect_billing(store, now=AT, client=fake)
-    assert fake.asked == []
-
-
-# ── the balance ──────────────────────────────────────────────────────────────
-
-def test_the_balance_is_the_reading_minus_the_net_bill_of_the_hours_after_it(store, db) -> None:
-    ledger = SpendLedger(db)
-    ledger.record_credit("gemini", 50.0, ts=_hour(10, 5).timestamp() + 600)
-    store.replace_bill(0, [
-        BillRow(_hour(9, 1).timestamp(), "Gemini API", "p", "USD", 30.0, 30.0),       # before the reading
-        BillRow(_hour(10, 5).timestamp(), "Gemini API", "p", "USD", 8.0, 8.0),        # the hour it was read in
-        BillRow(_hour(10, 6).timestamp(), "Gemini API", "p", "USD", 12.0, 12.0),
-        BillRow(_hour(10, 6).timestamp(), "Gemini API", "p", "USD", -2.0, -2.0, "promo", "PROMOTION"),
-        BillRow(_hour(11, 6).timestamp(), "Generative Language API", "p", "USD", 1.0, 1.0),  # its older name
-        BillRow(_hour(11, 6).timestamp(), "BigQuery", "p", "USD", 100.0, 100.0)])     # not the Gemini balance's
-    (b,) = report(store, ledger, now=NOW)["balances"]
-    assert (b["provider"], b["net_since"], b["left"]) == ("gemini", 11.0, 39.0)
-
-
-def test_a_bill_that_starts_after_the_reading_gives_no_balance(store, db) -> None:
-    ledger = SpendLedger(db)
-    ledger.record_credit("gemini", 50.0, ts=_hour(8, 5).timestamp())
-    store.replace_bill(0, [BillRow(_hour(10, 6).timestamp(), "Gemini API", "p", "USD", 12.0, 12.0)])
-    assert report(store, ledger, now=NOW)["balances"] == []  # what was used on the 8th and 9th is on no bill we have
-    ledger.record_credit("gemini", 40.0, ts=_hour(10, 7).timestamp())
-    assert [b["left"] for b in report(store, ledger, now=NOW)["balances"]] == [40.0]
-
-
-def test_nothing_read_is_null_never_zero(store, db) -> None:
-    ledger = SpendLedger(db)
-    ledger.record_credit("gemini", 50.0)
-    rep = report(store, ledger, now=NOW)
-    assert rep["billing"] is None and rep["live"] is None and rep["balances"] == [] and rep["quotas"] == []
-    assert {s["status"] for s in rep["sources"]} == {"never"}
-    assert "$0" not in "\n".join(lines(rep))
-
-
-# ── live usage ───────────────────────────────────────────────────────────────
-
-def _series(labels: dict, resource: dict, points: dict[float, int]) -> m.TimeSeries:
-    return m.TimeSeries(metric={"labels": labels}, resource={"labels": resource}, points=[
-        m.Point(interval=m.TimeInterval(end_time=DatetimeWithNanoseconds.fromtimestamp(at, UTC)),
-                value=m.TypedValue(int64_value=v)) for at, v in points.items()])
-
-
-class FakeMonitoring:
-    def __init__(self, series: dict[str, list[m.TimeSeries]], descriptors=()):
-        self.series, self.descriptors, self.asked = series, descriptors, []
-
-    def list_time_series(self, request, timeout):
-        self.asked.append(request)
-        hit = next((v for k, v in self.series.items() if f'"{k}"' in request.filter), [])
-        if isinstance(hit, Exception):
-            raise hit
-        return iter(hit)
-
-    def list_metric_descriptors(self, request, timeout):
-        if isinstance(self.descriptors, Exception):
-            raise self.descriptors
-        return iter(self.descriptors)
-
-
-REQUESTS = "serviceruntime.googleapis.com/api/request_count"
-TOKENS = "generativelanguage.googleapis.com/generate_content_usage_output_token_count"
-QUOTA = "generativelanguage.googleapis.com/quota/generate_content_paid_tier_input_token_count"
-
-
-def _live(**more) -> dict:
-    key = {"service": "generativelanguage.googleapis.com", "credential_id": "apikey:abc"}
-    return {REQUESTS: [_series({"response_code_class": "2xx"}, key, {AT - 120: 5, AT - 5 * HOUR: 20}),
-                       _series({"response_code_class": "4xx"}, key, {AT - 120: 2})],
-            TOKENS: [_series({"model": "gemini-4-neon"}, {}, {AT - 120: 900})], **more}
-
-
-def test_live_requests_and_tokens_are_stored_by_minute(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    fake = FakeMonitoring(_live())
-    for _ in range(2):  # the overlap read again must not add up
-        gc.collect_monitoring(store, now=AT, client=fake)
-    live = report(store, SpendLedger(db), now=NOW)["live"]
-    assert live["requests"] == [{"service": "generativelanguage.googleapis.com", "project": "my-project",
-                                 "credential": "apikey:abc", "day": 27.0, "hour": 7.0, "failed": 2.0}]
-    assert live["output_tokens"] == [{"model": "gemini-4-neon", "day": 900.0, "hour": 900.0}]
-    asked = fake.asked[0]
-    assert list(asked.aggregation.group_by_fields) == [
-        "resource.labels.service", "resource.labels.credential_id", "metric.labels.response_code_class"]
-
-
-def test_each_read_overlaps_the_last_and_ends_on_a_whole_minute(store, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    fake = FakeMonitoring({})
-
-    def span(now: float) -> tuple[float, float]:
-        fake.asked.clear()
-        gc.collect_monitoring(store, now=now, client=fake)
-        i = fake.asked[0].interval
-        return i.start_time.timestamp(), i.end_time.timestamp()
-
-    start, end = span(AT + 17)
-    assert end == AT and end - start == gc.FIRST_READ_S
-    start, end = span(AT + 617)
-    assert end == AT + 600 and start <= AT - gc.OVERLAP_S + 60
-    start, end = span(AT + 30 * gc.DAY)
-    assert end - start == gc.MAX_READ_S
-
-
-def _desc(metric_type: str, kind: int = metric_pb2.MetricDescriptor.MetricKind.DELTA) -> metric_pb2.MetricDescriptor:
-    """Real protobuf MetricDescriptor, where ``metric_kind`` is an int (not an Enum with ``.name``)."""
-    return metric_pb2.MetricDescriptor(type=metric_type, metric_kind=kind)
-
-
-def test_a_per_minute_limit_pairs_its_busiest_minute_with_the_latest_limit(store, db, monkeypatch) -> None:
-    """Usage is taken from the busiest minute in the last hour, paired with the latest limit."""
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
-    fake = FakeMonitoring(
-        _live(**{f"{QUOTA}/usage": [_series(per_minute, {}, {AT - 60: 400, AT - 180: 700, AT - 3 * HOUR: 999})],
-                 f"{QUOTA}/limit": [_series(per_minute, {}, {AT - 60: 1000, AT - 180: 500})],
-                 f"{QUOTA}/exceeded": [_series(per_minute, {}, {AT - 180: 3})]}),
-        [_desc(f"{QUOTA}/usage", metric_pb2.MetricDescriptor.MetricKind.DELTA),
-         _desc(f"{QUOTA}/limit", metric_pb2.MetricDescriptor.MetricKind.GAUGE)])
-    assert gc.collect_monitoring(store, now=AT, client=fake) == ""
-    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
-    assert (limit["used"], limit["limit"], limit["refused"]) == (700.0, 1000.0, 3.0)
-
-
-def test_the_paid_tiers_request_limits_are_read(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    quota = "generativelanguage.googleapis.com/quota/generate_requests_per_model"
-    per_minute = {"model": "gemini-4-neon", "limit_name": "GenerateRequestsPerMinutePerProjectPerModel"}
-    fake = FakeMonitoring(_live(**{f"{quota}/usage": [_series(per_minute, {}, {AT - 60: 12})],
-                                   f"{quota}/limit": [_series(per_minute, {}, {AT - 60: 150})]}),
-                          [_desc(t) for t in (
-                              f"{quota}/usage", f"{quota}_per_day_internal/usage",
-                              "generativelanguage.googleapis.com/quota/generate_gemini_connect_pro_tier_requests/usage")])
-    gc.collect_monitoring(store, now=AT, client=fake)
-    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
-    assert (limit["used"], limit["limit"]) == (12.0, 150.0)
-    # one filter asks for every generate_ quota; the ones with no limit of their own are never asked for
-    assert not any("_internal" in r.filter or "gemini_connect" in r.filter for r in fake.asked)
-
-
-def test_live_usage_stays_as_last_read_while_reads_fail(store, db) -> None:
-    per_day = "GenerateRequestsPerDayPerProjectPerModel"
-    store.add_live([LiveRow(AT - 120, "requests", 5, service="s", project="p", code_class="2xx")],
-                   part="usage", project="p", now=AT)
-    store.add_live([LiveRow(AT - 120, "quota_usage", 5, service="q", project="p", model="g", limit_name=per_day)],
-                   part="quotas", project="p", now=AT)
-    store.synced("monitoring", "error", "denied", now=AT + 30 * HOUR)
-    live = report(store, SpendLedger(db), now=datetime.fromtimestamp(AT + 30 * HOUR, UTC))["live"]
-    assert [(r["day"], r["hour"]) for r in live["requests"]] == [(5.0, 5.0)]
-    assert [x["used"] for x in live["limits"]] == [None]  # not read since midnight: unknown, not 0
-
-
-class DeniedIn(FakeMonitoring):
-    """Refuses the project *denied* names."""
-
-    denied = ""
-
-    def list_time_series(self, request, timeout):
-        if self.denied and self.denied in request.name:
-            raise PermissionDenied("no")
-        return super().list_time_series(request, timeout)
-
-
-def test_a_project_that_cannot_be_read_costs_no_other_its_usage(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "bad-project,my-project")
-    fake = DeniedIn(_live())
-    fake.denied = "bad-project"
-    monkeypatch.setattr(gc, "COLLECTORS", {"monitoring": partial(gc.collect_monitoring, client=fake)})
-    done = gc.sync(["monitoring"], store=store, now=AT)["monitoring"]
-    assert done["status"] == "error" and "bad-project: PermissionDenied" in done["detail"]
-    assert [r["project"] for r in report(store, SpendLedger(db), now=NOW)["live"]["requests"]] == ["my-project"]
-    # once it answers, it is read from where it stopped (here: a whole first day), the other only from its last read
-    fake.denied = ""
-    fake.asked.clear()
-    gc.collect_monitoring(store, now=AT + 600, client=fake)
-    back = {r.name: r.interval.end_time.timestamp() - r.interval.start_time.timestamp() for r in fake.asked}
-    assert back == {"projects/bad-project": gc.FIRST_READ_S, "projects/my-project": 600 + gc.OVERLAP_S}
-    # one no longer watched leaves the page
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    gc.collect_monitoring(store, now=AT + 1200, client=fake)
-    live = report(store, SpendLedger(db), now=datetime.fromtimestamp(AT + 1200, UTC))["live"]
-    assert [r["project"] for r in live["requests"]] == ["my-project"]
-
-
-def test_quota_minutes_missed_by_failed_reads_are_read_later(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    descriptors = [_desc(f"{QUOTA}/usage")]
-    fake = FakeMonitoring(_live(), descriptors)
-    gc.collect_monitoring(store, now=AT, client=fake)
-    fake.descriptors = PermissionDenied("no")
-    for n in range(1, 7):  # an hour of quota reads that fail while the usage beside them is read
-        assert "no Gemini quotas" in gc.collect_monitoring(store, now=AT + n * 600, client=fake)
-    fake.descriptors = descriptors
-    fake.asked.clear()
-    gc.collect_monitoring(store, now=AT + 4200, client=fake)
-    (start,) = {r.interval.start_time.timestamp() for r in fake.asked if QUOTA in r.filter}
-    assert start == AT - gc.OVERLAP_S
-
-
-def test_a_limit_of_zero_is_a_limit(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
-    fake = FakeMonitoring(_live(**{f"{QUOTA}/limit": [_series(per_minute, {}, {AT - 60: 0})],
-                                   f"{QUOTA}/exceeded": [_series(per_minute, {}, {AT - 60: 3})]}),
-                          [_desc(f"{QUOTA}/usage")])
-    gc.collect_monitoring(store, now=AT, client=fake)
-    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
-    assert (limit["limit"], limit["refused"]) == (0.0, 3.0)
-
-
-def test_a_per_day_limit_counts_from_midnight_pacific(store, db) -> None:
-    name = "RequestsPerDayPerModel"
-    midnight = datetime(2026, 12, 16, 8, 0, tzinfo=UTC).timestamp()
-    store.add_live([LiveRow(midnight - 60, "quota_usage", 50, service="q", model="g", limit_name=name),
-                    LiveRow(midnight + 60, "quota_usage", 4, service="q", model="g", limit_name=name)], part="quotas", project="", now=AT)
-    store.add_live([], part="usage", project="", now=AT)
-    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
-    assert limit["used"] == 4.0 and limit["limit"] is None
-
-
-def test_without_the_alpha_quota_metrics_the_rest_is_stored(store, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    note = gc.collect_monitoring(store, now=AT, client=FakeMonitoring(_live(), PermissionDenied("no")))
-    assert "no Gemini quotas for my-project" in note
-    assert (store.live(AT) or {})["requests"]
-
-
-def test_missing_optional_gemini_metrics_do_not_drop_project_usage_or_quotas(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
-    fake = FakeMonitoring(
-        _live(**{TOKENS: NotFound("no gemini api"),
-                 f"{QUOTA}/usage": [_series(per_minute, {}, {AT - 60: 250})],
-                 f"{QUOTA}/exceeded": NotFound("no exceeded"),
-                 f"{QUOTA}/limit": NotFound("no limit")}),
-        [_desc(f"{QUOTA}/usage")])
-    assert gc.collect_monitoring(store, now=AT, client=fake) == ""
-    live = report(store, SpendLedger(db), now=NOW)["live"]
-    assert len(live["requests"]) == 1 and live["output_tokens"] == []
-    assert [(x["used"], x["limit"], x["refused"]) for x in live["limits"]] == [(250.0, None, 0.0)]
-
-
-# ── Antigravity ──────────────────────────────────────────────────────────────
-
-# Verified against agy 1.5.32 (`agy usage --json`); the numbers and timestamps are made up.
-AGY = {"conversation_id": "", "status": "SUCCESS", "duration_seconds": 0, "num_turns": 0,
-       "command": {"name": "usage", "data": {"groups": [
-           {"name": "Gemini Models", "buckets": [
-               {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
-                "remaining_fraction": 0.925, "reset_time": "2026-12-21T10:54:28Z"},
-               {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
-                "remaining_fraction": 0.25, "reset_time": "2026-12-16T11:00:00Z"}]},
-           {"name": "Claude and GPT models", "buckets": [
-               {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1}]}]}}}
-
-
-def _agy(tmp_path: Path, monkeypatch, body: str) -> None:
-    exe = tmp_path / "agy"
-    exe.write_text(f"#!/bin/sh\n{body}\n")
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setenv("AGY_CLI_PATH", str(exe))
-
-
-def test_agy_quotas_and_resets_are_read(store, db, tmp_path, monkeypatch) -> None:
-    (tmp_path / "answer.json").write_text(json.dumps(AGY))
-    _agy(tmp_path, monkeypatch, f'[ "$*" = "usage --json" ] || exit 9\ncat {tmp_path}/answer.json')
-    gc.collect_antigravity(store, now=AT)
-    got = {(q["group"], q["window"]): q for q in report(store, SpendLedger(db), now=NOW)["quotas"]}
-    weekly = got["Gemini Models", "weekly"]
-    assert (weekly["remaining_pct"], weekly["resets_at"], weekly["stale"]) == (92.5, "2026-12-21T10:54:28Z", False)
-    assert got["Gemini Models", "5h"]["stale"] is True  # its window started again an hour ago
-    (text,) = [x for x in lines(report(store, SpendLedger(db), now=NOW)) if "Gemini Models 5h" in x]
-    assert "unknown" in text and "25%" not in text
-    unused = got["Claude and GPT models", "weekly"]
-    assert unused["remaining_pct"] == 100.0 and unused["resets_at"] is None and unused["stale"] is False
-
-
-def test_agy_is_not_handed_this_processs_keys(store, tmp_path, monkeypatch) -> None:
-    (tmp_path / "answer.json").write_text(json.dumps(AGY))
-    monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "work-token")
-    monkeypatch.setenv("GEMINI_API_KEY", "provider-key")
-    _agy(tmp_path, monkeypatch, f"env > {tmp_path}/env\ncat {tmp_path}/answer.json")
-    gc.collect_antigravity(store, now=AT)
-    seen = (tmp_path / "env").read_text()
-    assert "PATH=" in seen and "work-token" not in seen and "provider-key" not in seen
-
-
-def test_a_disabled_window_is_not_shown_as_full() -> None:
-    """A 5h window is switched off while the weekly one is spent, and still answers a whole share."""
-    (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
-        {"name": "g", "buckets": [{"id": "3p-5h", "window": "5h", "disabled": True, "remaining_fraction": 1}]}]}}}))
-    assert q.remaining_pct is None
-
-
-@pytest.mark.parametrize("reset", ["1970-01-01T00:00:00Z", "1970-01-01T00:00:00-05:00", "1970-01-01T01:00:00+01:00",
-                                   "1970-01-01T00:00:00"])
-def test_an_enterprise_login_has_no_reset_in_1970(reset: str) -> None:
-    (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
-        {"name": "All Models", "buckets": [{"id": "m", "remaining_fraction": 1, "reset_time": reset}]}]}}}))
-    assert q.resets_at is None and q.span == ""
-
-
-def test_a_real_reset_time_with_an_offset_is_kept() -> None:
-    (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
-        {"name": "g", "buckets": [{"id": "m", "remaining_fraction": 1, "reset_time": "2026-12-17T01:00:00-05:00"}]}]}}}))
-    assert q.resets_at == datetime(2026, 12, 17, 6, tzinfo=UTC).timestamp()
-
-
-@pytest.mark.parametrize("body", [
-    "exit 1", "echo not json", "echo '[]'", "echo '{\"status\": \"ERROR\", \"command\": {\"data\": {\"groups\": []}}}'",
-    "echo '{\"command\": {\"data\": {\"groups\": []}}}'",
-    "echo '{\"command\": {\"data\": {\"groups\": [{\"name\": \"g\", \"buckets\": [{\"id\": \"b\", \"remaining_fraction\": 7}]}]}}}'",
-    "echo '{\"command\": {\"data\": {\"groups\": [{\"name\": \"g\", \"buckets\": [{\"id\": \"b\", \"remaining_fraction\": true}]}]}}}'"])
-def test_a_failed_agy_is_an_error_that_keeps_the_last_quota(store, db, tmp_path, monkeypatch, body: str) -> None:
-    store.replace_quota("antigravity", [QuotaRow("b", "Gemini Models", "weekly", 40.0, AT + HOUR)], now=AT - HOUR)
-    _agy(tmp_path, monkeypatch, body)
-    assert gc.sync(["antigravity"], store=store, now=AT)["antigravity"]["status"] == "error"
-    (q,) = report(store, SpendLedger(db), now=NOW)["quotas"]
-    assert q["remaining_pct"] == 40.0
-
-
-def test_a_missing_agy_is_off_not_an_error(store, tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("AGY_CLI_PATH", str(tmp_path / "nope"))
-    assert gc.sync(["antigravity"], store=store, now=AT)["antigravity"]["status"] == "off"
-
-
-def test_agy_is_found_under_gemini_bin(store, tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    exe = tmp_path / ".gemini/bin/agy"
-    exe.parent.mkdir(parents=True)
-    exe.write_text(f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(AGY)}'\n")
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert gc.sync(["antigravity"], store=store, now=AT)["antigravity"]["status"] == "ok"
-
-
-# ── the run ──────────────────────────────────────────────────────────────────
-
-def test_one_source_failing_never_stops_the_next_and_the_last_success_stays(store, db, monkeypatch) -> None:
-    ran = []
-
-    def billing(_store, *, now):
-        ran.append(now)
-        if len(ran) > 1:
-            raise PermissionDenied("denied at https://user:hunter2@example.test/x")
-        return ""
-
-    monkeypatch.setattr(gc, "COLLECTORS", {"billing": billing, "monitoring": lambda s, *, now: "",
-                                           "antigravity": lambda s, *, now: ""})
-    gc.sync(store=store, now=AT - 2 * HOUR)
-    done = gc.sync(store=store, now=AT)
-    assert done["billing"]["status"] == "error" and done["monitoring"]["status"] == "ok"
-    src = {s["id"]: s for s in report(store, SpendLedger(db), now=NOW)["sources"]}["billing"]
-    assert src["status"] == "error" and src["ok_at"] == "2026-12-16T10:00:00Z"
-    assert "hunter2" not in src["detail"] and "PermissionDenied" in src["detail"]
-
-
-def test_a_source_runs_only_when_due_unless_forced(store, monkeypatch) -> None:
-    ran = []
-    monkeypatch.setattr(gc, "COLLECTORS", {"billing": lambda s, *, now: ran.append(now) or ""})
-
-    def status(now: float, **kw) -> str:
-        return gc.sync(["billing"], store=store, now=now, **kw)["billing"]["status"]
-
-    assert [status(AT), status(AT + 600), status(AT + 600, force=True), status(AT + 601 + 3600)] == ["ok", "not_due", "ok", "ok"]
-    monkeypatch.setenv("AI_AUDIT_USAGE_BILLING_MINUTES", "5")
-    assert status(AT + 601 + 3600 + 300) == "ok"
-    monkeypatch.setenv("AI_AUDIT_USAGE_BILLING_MINUTES", "often")
-    assert status(AT + 9 * HOUR) == "error"
-
-
-def test_a_slow_source_does_not_cost_the_next_one_its_turn(store, monkeypatch) -> None:
-    clock = [AT]
-    monkeypatch.setattr(gc.time, "time", lambda: clock[0])
-
-    def billing(_store, *, now):
-        clock[0] += 50
-        return ""
-
-    monkeypatch.setattr(gc, "COLLECTORS", {"billing": billing, "monitoring": lambda s, *, now: ""})
-    gc.sync(["billing", "monitoring"], store=store)
-    clock[0] = AT + 600
-    assert gc.sync(["billing", "monitoring"], store=store)["monitoring"]["status"] == "ok"
-
-
-def test_nothing_configured_is_off_and_the_command_succeeds(store, db, monkeypatch, capsys) -> None:
-    import cli
-
-    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(db))
-    monkeypatch.setattr(gc.shutil, "which", lambda *_a, **_k: None)
+class _FakeResp:
+    def __init__(self, payload: dict) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            data, self._body = self._body, b""
+            return data
+        data, self._body = self._body[:n], self._body[n:]
+        return data
+
+    read1 = read
+
+    def __enter__(self) -> _FakeResp:
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+
+def _http_error(code: int, body: dict | str, url: str = f"{BASE}/v1/sync") -> urllib.error.HTTPError:
+    raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body.encode("utf-8")
+    return urllib.error.HTTPError(url, code, f"HTTP {code}", hdrs=None, fp=io.BytesIO(raw))
+
+
+def _sample_google_payload(*, version: str = "1.0") -> dict:
+    return {
+        "tally_version": version,
+        "generated_at": "2026-12-16T12:00:00Z",
+        "sources": [
+            {
+                "id": "billing",
+                "label": "Google Cloud bill (BigQuery export)",
+                "status": "ok",
+                "detail": "",
+                "tried_at": "2026-12-16T11:55:00Z",
+                "ok_at": "2026-12-16T11:55:00Z",
+            },
+            {
+                "id": "monitoring",
+                "label": "Live API usage (Cloud Monitoring)",
+                "status": "ok",
+                "detail": "",
+                "tried_at": "2026-12-16T11:55:00Z",
+                "ok_at": "2026-12-16T11:55:00Z",
+            },
+            {
+                "id": "antigravity",
+                "label": "Antigravity quotas (agy)",
+                "status": "ok",
+                "detail": "",
+                "tried_at": "2026-12-16T11:55:00Z",
+                "ok_at": "2026-12-16T11:55:00Z",
+            },
+        ],
+        "billing": {
+            "month_start": budget_month_start(NOW.date()).isoformat(),
+            "through": "2026-12-16T11:00:00Z",
+            "services": [
+                {"service": "Gemini API", "projects": ["p-main"], "gross": 12.5, "credits": -2.5, "net": 10.0}
+            ],
+            "gross": 12.5,
+            "credits": -2.5,
+            "net": 10.0,
+            "ledger_gemini": 999.0,  # overwritten from SpendLedger
+        },
+        "balances": [
+            {
+                "provider": "gemini",
+                "reading": 100.0,
+                "read_at": "2026-12-01T00:00:00Z",
+                "net_since": 10.0,
+                "left": 90.0,
+                "through": "2026-12-16T11:00:00Z",
+            }
+        ],
+        "live": {
+            "requests": [
+                {"service": "Gemini API", "project": "p-main", "credential": "key-1", "day": 42.0, "hour": 5.0, "failed": 1.0}
+            ],
+            "output_tokens": [{"model": "gemini-2.5-pro", "day": 1234.0, "hour": 120.0}],
+            "limits": [
+                {
+                    "model": "gemini-2.5-pro",
+                    "project": "p-main",
+                    "limit_name": "rpm",
+                    "used": 5.0,
+                    "limit": 60.0,
+                    "refused": 0.0,
+                }
+            ],
+        },
+        "quotas": [
+            {
+                "group": "Gemini Models",
+                "window": "weekly",
+                "remaining_pct": 74.6,
+                "resets_at": "2026-12-20T00:00:00Z",
+                "read_at": "2026-12-16T11:55:00Z",
+                "stale": False,
+            },
+            {
+                "group": "Claude Models",
+                "window": "5h",
+                "remaining_pct": 20.0,
+                "resets_at": "2026-12-16T10:00:00Z",
+                "read_at": "2026-12-16T09:00:00Z",
+                "stale": True,
+            },
+        ],
+    }
+
+
+def _ledger_with_credits(tmp_path: Path) -> SpendLedger:
+    ledger = SpendLedger(tmp_path / "ledger.db")
+    ledger.record_credit("gemini", 100.0, ts=datetime(2026, 12, 1, 0, 0, tzinfo=UTC).timestamp())
+    ledger.record_credit("vertex", 50.0, ts=datetime(2026, 12, 2, 0, 0, tzinfo=UTC).timestamp())
+    ledger.record("scan", "gemini/gemini-2.5-flash", 1_000_000, 500_000)
+    return ledger
+
+
+def test_google_usage_sends_readings_strips_version_and_overlays_ledger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    seen: list[str] = []
+
+    def fake_open_peer(req, timeout=30.0):
+        seen.append(req.full_url)
+        return _FakeResp(_sample_google_payload())
+
+    monkeypatch.setattr(tally_client, "open_peer", fake_open_peer)
+    ledger = _ledger_with_credits(tmp_path)
+    rep = tally_client.google_usage(ledger=ledger, now=NOW)
+
+    assert len(seen) == 1
+    parsed = urlparse(seen[0])
+    assert parsed.path == "/v1/google/usage"
+    qs = parse_qs(parsed.query)
+    start = budget_month_start(NOW.date())
+    assert qs["month_start"] == [datetime(start.year, start.month, start.day).astimezone().isoformat()]
+    assert qs["gemini_reading"] == ["100.0"]
+    assert "gemini_read_at" in qs
+    assert qs["vertex_reading"] == ["50.0"]
+    assert "vertex_read_at" in qs
+
+    assert "tally_version" not in rep
+    expected_gemini = round(ledger.spent_by_provider().get("gemini", 0.0), 4) + 0.0
+    assert expected_gemini > 0
+    assert rep["billing"]["ledger_gemini"] == expected_gemini
+    # Validate strictly against GoogleUsage(Shape) (extra="forbid")
+    GoogleUsage.model_validate(rep)
+
+
+def test_the_bill_starts_when_the_ledger_month_does(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """East of UTC a bare date would leave the month's first hours off the bill but in ``ledger_gemini`` beside it."""
+    sent: list[str] = []
+
+    def get(url: str, **_: object) -> dict:
+        sent.append(parse_qs(urlparse(url).query)["month_start"][0])
+        return {"billing": None}
+
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "_get_json", get)
+    ledger = _ledger_with_credits(tmp_path)
+    monkeypatch.setenv("TZ", "Australia/Perth")
+    time.tzset()
+    try:
+        tally_client.google_usage(ledger)
+        ledger_since = ledger._since()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert sent[0].endswith("T00:00:00+08:00")
+    assert datetime.fromisoformat(sent[0]).timestamp() == ledger_since
+
+
+@pytest.mark.parametrize("url_val", [None, "off"])
+def test_google_usage_unset_or_off_fails_open_with_null_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, url_val: str | None
+) -> None:
+    if url_val is not None:
+        monkeypatch.setenv("ARGUS_TALLY_URL", url_val)
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "off" for s in rep["sources"])
+    assert rep["billing"] is None
+    assert rep["balances"] == []
+    assert rep["live"] is None
+    assert rep["quotas"] == []
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_peer_refused_returns_error_with_null_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", "http://example.invalid:8410")
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" for s in rep["sources"])
+    assert rep["billing"] is None
+    assert rep["balances"] == []
+    assert rep["live"] is None
+    assert rep["quotas"] == []
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_connection_error_redacts_secrets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    secret = "supersecret-token-value"
+
+    def boom(req, timeout=30.0):
+        raise OSError(f"boom https://user:{secret}@127.0.0.1:8410")
+
+    monkeypatch.setattr(tally_client, "open_peer", boom)
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" for s in rep["sources"])
+    assert secret not in rep["sources"][0]["detail"]
+    assert "***@" in rep["sources"][0]["detail"]
+    assert rep["billing"] is None
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_http_500_returns_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+
+    def fail(req, timeout=30.0):
+        raise _http_error(500, {"detail": "internal"}, req.full_url)
+
+    monkeypatch.setattr(tally_client, "open_peer", fail)
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" for s in rep["sources"])
+    assert rep["billing"] is None
+    assert rep["live"] is None
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_unsupported_tally_version_returns_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: _FakeResp(_sample_google_payload(version="2.0")))
+
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+    assert all(s["status"] == "error" for s in rep["sources"])
+    assert "2.0" in rep["sources"][0]["detail"]
+    assert rep["billing"] is None
+    GoogleUsage.model_validate(rep)
+
+
+def test_sync_sends_bearer_token_and_parses_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setenv("ARGUS_TALLY_API_TOKEN", "loopback-secret-token")
+    captured: list = []
+
+    def fake_open_peer(req, timeout=30.0):
+        captured.append(req)
+        return _FakeResp(
+            {
+                "tally_version": "1.0",
+                "results": {
+                    "billing": {"status": "ok", "detail": "synced"},
+                    "monitoring": {"status": "not_due", "detail": ""},
+                },
+            }
+        )
+
+    monkeypatch.setattr(tally_client, "open_peer", fake_open_peer)
+    done = tally_client.sync(["billing", "monitoring"], force=True)
+
+    assert done == {
+        "billing": {"status": "ok", "detail": "synced"},
+        "monitoring": {"status": "not_due", "detail": ""},
+    }
+    req = captured[0]
+    assert req.full_url == f"{BASE}/v1/sync"
+    assert req.get_method() == "POST"
+    assert req.get_header("Authorization") == "Bearer loopback-secret-token"
+    assert json.loads(req.data.decode("utf-8")) == {"sources": ["billing", "monitoring"], "force": True}
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 422, 503])
+def test_sync_converts_http_errors_to_redacted_value_error(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    secret = "supersecret-token-value"
+
+    def fail(req, timeout=30.0):
+        raise _http_error(code, {"detail": f"denied Authorization: Bearer {secret}"}, req.full_url)
+
+    monkeypatch.setattr(tally_client, "open_peer", fail)
+    with pytest.raises(ValueError) as exc_info:
+        tally_client.sync()
+    assert "denied" in str(exc_info.value)
+    assert secret not in str(exc_info.value)
+
+
+def test_sync_http_error_without_detail_uses_generic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(503, "down")))
+
+    with pytest.raises(ValueError, match="argus-tally HTTP 503"):
+        tally_client.sync()
+
+
+def test_google_usage_reply_cut_short_returns_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+
+    class CutShort(_FakeResp):
+        length = 100  # what the connection still owed when it dropped
+
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: CutShort({}))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" and "cut short" in s["detail"] for s in rep["sources"])
+    assert rep["billing"] is None
+    GoogleUsage.model_validate(rep)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"sources": None},
+        {"billing": {}},
+        {"billing": []},
+        {"live": {"requests": [{"service": "s", "project": "p", "credential": "c"}], "output_tokens": [], "limits": []}},
+        {"balances": [{"provider": "gemini", "left": float("nan")}]},
+        {"live": float("inf")},
+    ],
+)
+def test_google_usage_wrong_shape_is_an_error_not_a_figure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, broken: dict
+) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda *a, **k: _FakeResp({**_sample_google_payload(), **broken}))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+
+    assert all(s["status"] == "error" and s["detail"] for s in rep["sources"]) and rep["sources"]
+    assert (rep["billing"], rep["live"], rep["balances"], rep["quotas"]) == (None, None, [], [])
+    GoogleUsage.model_validate(rep)
+
+
+def test_google_usage_lets_a_new_field_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    payload = {**_sample_google_payload(version="1.1"), "added_later": 1}
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda *a, **k: _FakeResp(payload))
+    rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
+    assert rep["billing"]["net"] == payload["billing"]["net"]
+
+
+def test_cli_sync_exits_1_on_source_error_and_0_when_unset(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "sync"])
+    cli.main()  # the timer runs it on every host, so no tally is not a failure
+    assert "billing: off (ARGUS_TALLY_URL is not set)" in capsys.readouterr().out
+
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(
+        tally_client,
+        "sync",
+        lambda sources, force=False: {"billing": {"status": "error", "detail": "bq failed"}},
+    )
+    monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "sync"])
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+    assert exc_info.value.code == 1
+    assert "billing: error (bq failed)" in capsys.readouterr().out
+
+
+def test_cli_sync_http_422_exits_with_clean_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(
+        tally_client,
+        "open_peer",
+        lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(422, {"detail": "unknown source"})),
+    )
+    monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "sync"])
+    with pytest.raises(SystemExit, match="provider-usage sync: unknown source"):
+        cli.main()
+
+
+def test_google_lines_and_cli_show(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: _FakeResp(_sample_google_payload()))
+    ledger = _ledger_with_credits(tmp_path)
+    monkeypatch.setattr(tally_client, "get_ledger", lambda: ledger)
+
+    monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "show"])
     cli.main()
     out = capsys.readouterr().out
-    assert out.count(": off (") == 3
+    assert "Sources:" in out
+    assert "Google's bill" in out
+    expected_gemini = round(ledger.spent_by_provider().get("gemini", 0.0), 4) + 0.0
+    assert f"(this auditor's ledger has ${expected_gemini:,.2f} of Gemini calls)" in out
+    assert "Balance gemini: $90.00 left" in out
+    assert "74% left" in out  # floor(74.6)
+    assert "unknown, has reset since it was read" in out  # stale quota
+
+    monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "show", "--json"])
+    cli.main()
+    parsed = json.loads(capsys.readouterr().out)
+    assert "tally_version" not in parsed
+    GoogleUsage.model_validate(parsed)
 
 
-def test_an_older_ledger_gains_the_tables_and_keeps_its_rows(db) -> None:
-    ledger = SpendLedger(db)
-    ledger.record_credit("gemini", 5.0)
-    UsageStore(db)
-    assert ledger.latest_credit("gemini") is not None
-    with sqlite3.connect(db) as con:
-        assert {"gcp_bill", "live_usage", "agent_quota", "usage_sync"} <= {
-            r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+def test_google_usage_route_matches_ui_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: _FakeResp(_sample_google_payload()))
+    monkeypatch.setattr(tally_client, "get_ledger", lambda: _ledger_with_credits(tmp_path))
 
-
-def test_the_route_serves_the_report(store, db, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(db))
-    store.replace_bill(0, [BillRow(_hour(10, 5).timestamp(), "Gemini API", "p", "USD", 1.0, 1.0)])
-    body = TestClient(audit_api.app).get("/audit/usage/google.json").json()
-    assert body["billing"]["through"] == "2026-12-10T06:00:00Z" and len(body["sources"]) == 3
-
-
-def test_an_outcome_that_cannot_be_recorded_is_that_sources_error_and_the_rest_still_run(store, monkeypatch) -> None:
-    ran: list[str] = []
-    monkeypatch.setattr(gc, "COLLECTORS", {name: lambda s, *, now, name=name: ran.append(name) or ""
-                                           for name in ("billing", "monitoring", "antigravity")})
-    real = store.synced
-
-    def synced(source: str, *a, **k) -> None:
-        if source == "billing":
-            raise sqlite3.OperationalError("database is locked")
-        real(source, *a, **k)
-
-    monkeypatch.setattr(store, "synced", synced)
-    done = gc.sync(store=store, now=AT)
-    assert ran == ["billing", "monitoring", "antigravity"]
-    assert done["billing"]["status"] == "error" and "database is locked" in done["billing"]["detail"]
-    assert done["monitoring"]["status"] == done["antigravity"]["status"] == "ok"
-    assert store.last_sync("billing") is None and store.last_sync("monitoring")["status"] == "ok"
+    client = TestClient(audit_api.app)
+    resp = client.get("/audit/usage/google.json")
+    assert resp.status_code == 200
+    route = ui_contract.route_for(audit_api.app, "GET", "/audit/usage/google.json")
+    assert route is not None
+    assert ui_contract.mismatch(route, resp.json()) == ""
