@@ -73,7 +73,7 @@ comparisons:
   # of OpenRouter's own night budget and month cap ($10 of credit). Third, so the earlier samples keep their packs.
   - name: low-openrouter-1
     tier: LOW
-    start: 2026-12-25
+    start: 2026-12-24  # UTC: the nightly of 2026-12-25 00:30 AWST
     sample: samples/low-openrouter-1.json
     note: "fixed sample, 40 per arm, public repos only; read once it is worked; a gap under ~30 points can't show at n=40"
     arms:
