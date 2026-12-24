@@ -196,7 +196,7 @@ def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() ->
     assert pr_lease.unattended_model({"author": GROK, "model": "xai/grok-4.7", "state": "red"}) == ("xai/grok-4.7", "")
     assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"}) == ("xai/grok-4.7", "")
     assert pr_lease.unattended_model({"author": GROK, "model": "claude-opus-5-5", "state": "red"})[0] == ""
-    other = "antigravity:gemini-4-neon"  # an IDE agent nobody has said is the same one: no harness runs as it
+    other = "antigravity:gemini-9"  # an IDE agent nobody has said is the same one: no harness runs as it
     model, why = pr_lease.unattended_model({"author": other, "model": "", "state": "red"})
     assert model == "" and other in why
 

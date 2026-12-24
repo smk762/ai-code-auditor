@@ -15,7 +15,7 @@
 # --day-pack-loop installs only ai-audit-pack-loop-day.timer: the pack loop once a day at 15:00 (local), on Claude
 # alone, under its own $5 (the unit's --budget-usd). It spends money every day, so the default install leaves it out.
 #
-# --cleanup-crew installs only the cleanup crew's timers: every 5 minutes, a session as its author for each blocked
+# --cleanup-crew installs only the cleanup crew's timers: hourly, a session as its author for each blocked
 # agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd, and once a day a look at the open issues (auditor/issues_audit.py). It spends money every day, so the default install
 # leaves it out too.
 set -euo pipefail

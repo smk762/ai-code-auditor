@@ -28,9 +28,9 @@ from auditor.textio import read_text_lenient
 REPORT_DIR = "pack_loop"  # pack_loop.REPORT_DIR, which is this
 LEASE_NAME = "pr_leases.json"
 # Agents that are one model in two harnesses, so the fix loop's session on it is that author's own work (owner,
-# 2026-12-19: Grok 4.7 in Cursor is Grok 4.7 over the API). Agent id → the model its unattended session runs on. Only
+# 2026-12-19: Grok 4.7 in Cursor is Grok 4.7 over the API; 2026-12-24: every interactive agent's model). Agent id → the model its unattended session runs on. Only
 # who may work a PR: each id keeps its own trust record and its own suspensions.
-SAME_MODEL = {"cursor:grok-4.7": "xai/grok-4.7"}
+SAME_MODEL = {"cursor:grok-4.7": "xai/grok-4.7", "antigravity:gemini-4-neon": "gemini/gemini-4-neon"}
 LEASE_S = 2 * 3600  # a session's longest run: a fix session's cap ends it well before
 
 

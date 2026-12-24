@@ -291,6 +291,9 @@ Each primary label comes with at least one label that says why.
 | `agent-unavailable` | No agent that may work this PR can run unattended |
 | `human-only` | A person is handling this PR; agents must not push, fix or review it |
 | `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `conflict-in-progress` | A session is working the PR's conflict now; it is a draft until the session ends |
+| `ci-fix-in-progress` | A session is working the PR's red CI now; it is a draft until the session ends |
+| `review-in-progress` | A session is reviewing the PR now; it is a draft until the session ends |
 | `blocked-by-dev` | Red CI from outside this PR: `dev` needs the fix first, then `dev` is merged in here |
 | `waiting-for-pr` | Waits for the PR named in the description (`Waiting for #12`); comes back by itself once that one merges |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |

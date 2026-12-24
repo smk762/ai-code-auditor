@@ -70,7 +70,7 @@ JOBS: tuple[Job, ...] = (
     Job("ai-audit-pack-loop", "nightly pack loop", (("pack_loop", "pack-loop sessions"),)),
     # opt-in (install_overnight_timers.sh --day-pack-loop): a host without its timer has no unit in the snapshot
     Job("ai-audit-pack-loop-day", "daytime pack loop", (("pack_loop", "pack-loop sessions"),)),
-    # opt-in (install_overnight_timers.sh --cleanup-crew), every 5 minutes under spend.pr_scanner_day_usd. The crew's
+    # opt-in (install_overnight_timers.sh --cleanup-crew), hourly under spend.pr_scanner_day_usd. The crew's
     # three bots share the lane and the day cap, so one of them stands for it here: three would count it three times
     Job("ai-audit-red-ci-bot", "cleanup crew", (("pr_scanner", "the cleanup crew's sessions"),)),
     Job("ai-audit-issues-audit-bot", "issues audit", (("issues_audit", "reading the open issues"),)),  # opt-in, as the crew
