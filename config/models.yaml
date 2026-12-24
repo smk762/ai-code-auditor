@@ -202,3 +202,14 @@ jobs:
   # the mix isn't sent again. `keep_reviews_by: [models]` does the same for models a later entry no longer names.
   batch_review: {mix: finders, effort: medium}
   weekly_hunt: {mix: finders, effort: medium}
+
+# The fix loop's thinking trial (owner's go, 2026-12-24; auditor/effort_trial.py): share_pct of each model's packs, by a
+# hash of the salt and the pack id, run at this reasoning effort, and so do their PRs' CI fixes. The rest send none, which
+# is Google's default: high for Neon, Helium and Hydrogen, medium for Carbon. Thinking was an estimated 85-90% of these
+# models' fix-loop output in the week to 2026-12-24. Read it with `ai-audit compare effort`. Without this block every
+# session runs at the default. A new salt starts a new trial.
+fix_loop_effort:
+  salt: fix-effort-1
+  effort: low
+  share_pct: 50
+  models: [gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, gemini-helium]

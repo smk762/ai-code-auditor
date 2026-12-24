@@ -184,6 +184,7 @@ from auditor import (
     check_runs,
     comparisons,
     dev_blocked,
+    effort_trial,
     dev_moved,
     error_signatures,
     http_open,
@@ -663,7 +664,8 @@ class Outcome:
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     tier: str = ""
     route_why: str = ""
-    effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
+    effort: str = ""  # the effort asked for: a Claude session's --effort, an outside one's in the trial; "" none was
+    effort_arm: str = ""  # its side of the thinking trial (effort_trial.deal), "" when it isn't in it
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
     # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
@@ -748,6 +750,7 @@ class CiResult:
     model: str = ""
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
     effort: str = ""
+    effort_arm: str = ""  # as Outcome's: a CI fix runs at the effort its pack was dealt
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
@@ -1746,9 +1749,10 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     # harness that runs it (trailers.agent_for), so a Claude model in the fix loop never gets Claude Code's agent
     harness = harness_for(r.model)
     outside = harness == OUTSIDE_TOOL
+    arm = effort_trial.deal(r.model, pick.id) if outside else ""
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal,
+                route_why=r.why, effort=effort_trial.sent(arm) if outside else EFFORT, effort_arm=arm, comparison=r.comparison, deal=r.deal,
                 handed=r.handed, billing="api" if outside else billing_for(pick.id))
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
@@ -1785,7 +1789,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                                     worktree=wt, branch=branch, model=o.model,
                                     agent=o.agent, lane=LANE, harness_paths=HARNESS_PATHS,
                                     max_validates=MAX_VALIDATES, budget_usd=budget_usd, api_base=api.base,
-                                    output_dir=output_dir)
+                                    output_dir=output_dir, effort=o.effort)
         else:
             prompt = PREAMBLE.format(repo=pick.repo, branch=branch, pack_id=pick.id, agent=o.agent,
                                      max_validates=MAX_VALIDATES, validate_max_time=request_timeout_s()) + \
@@ -2511,7 +2515,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
-        r.effort = "" if outside else EFFORT
+        r.effort_arm = effort_trial.deal(model, r.pack_id) if outside and r.state != "review" else ""
+        r.effort = effort_trial.sent(r.effort_arm) if outside else EFFORT
         if outside:
             from auditor import fix_loop
 
@@ -2522,7 +2527,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
                 "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
             res = (fix_loop.run_review(**args, author=recorded_author(p)) if r.state == "review"
-                   else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
+                   else fix_loop.run_ci_fix(**args, state=r.state, detail=detail, effort=r.effort))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
             r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "",

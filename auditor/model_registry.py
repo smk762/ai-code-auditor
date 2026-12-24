@@ -82,6 +82,15 @@ JOB_SPECS = {
 
 
 @dataclass(frozen=True)
+class EffortTrial:
+    """A share of the fix loop's packs at a lower reasoning effort, for some models (``auditor/effort_trial.py``)."""
+    salt: str
+    effort: str
+    share_pct: float
+    models: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Registry:
     prices: dict[str, Rates]
     price_changes: dict[str, list[tuple[date, Rates]]]
@@ -90,6 +99,7 @@ class Registry:
     listed_models: tuple[Listed, ...]
     mixes: dict[str, Mix]
     jobs: dict[str, Job]
+    fix_loop_effort: EffortTrial | None = None  # None: every fix-loop session runs at its provider's default
 
 
 def _mapping(raw: Any, where: str, required: Iterable[str] | None = None,
@@ -242,13 +252,36 @@ def _job(name: str, raw: Any, where: str, prices: dict[str, Rates], mixes: dict[
     return Job(name, "" if mix else entry["model"], mix, entry["effort"], tuple(keep))
 
 
+def _effort_trial(raw: Any, where: str, prices: dict[str, Rates]) -> EffortTrial:
+    entry = _mapping(raw, where, ("salt", "effort", "share_pct", "models"))
+    if not isinstance(entry["salt"], str) or not entry["salt"].strip():
+        raise ModelsError(f"{where}.salt: must be text, not {entry['salt']!r}")
+    if entry["effort"] not in EFFORTS:
+        raise ModelsError(f"{where}.effort: must be one of {', '.join(EFFORTS)}, not {entry['effort']!r}")
+    share = _number(entry["share_pct"], f"{where}.share_pct")
+    if not 0 < share < 100:
+        raise ModelsError(f"{where}.share_pct: must be above 0 and below 100, not {share:g}: both sides need packs")
+    models = entry["models"]
+    if not isinstance(models, list) or not models:
+        raise ModelsError(f"{where}.models: must be a list with at least one model")
+    for model in models:
+        if not isinstance(model, str) or model not in prices:
+            raise ModelsError(f"{where}.models: {model!r} has no entry under prices")
+        if provider_of(model) != "gemini":  # whose endpoint is known to take all of EFFORTS with tools
+            raise ModelsError(f"{where}.models: {model!r} is not a Gemini model")
+    if len(set(models)) != len(models):
+        raise ModelsError(f"{where}.models: a model is listed twice")
+    return EffortTrial(entry["salt"].strip(), entry["effort"], share, tuple(models))
+
+
 def load(path: Path = PATH) -> Registry:
     """The registry in *path*, or :class:`ModelsError` naming the file and the entry it refuses."""
     try:
         raw = safe_load_unique(path.read_bytes())
     except (OSError, yaml.YAMLError, ValueError) as exc:  # ValueError: a date like 2027-13-01
         raise ModelsError(f"{path}: can't be read: {exc}") from exc
-    top = _mapping(raw, str(path), ("prices", "cache_read", "pack_loop_tiers", "listed_models", "mixes", "jobs"))
+    top = _mapping(raw, str(path), ("prices", "cache_read", "pack_loop_tiers", "listed_models", "mixes", "jobs"),
+                   ("fix_loop_effort",))
 
     prices: dict[str, Rates] = {}
     changes: dict[str, list[tuple[date, Rates]]] = {}
@@ -282,7 +315,9 @@ def load(path: Path = PATH) -> Registry:
              for name, item in _mapping(top["mixes"], f"{path}: mixes").items()}
     jobs = {name: _job(name, item, f"{path}: jobs.{name}", prices, mixes)
             for name, item in _mapping(top["jobs"], f"{path}: jobs", JOB_SPECS).items()}
-    return Registry(prices, changes, cache_read, dict(tiers), listed, mixes, jobs)
+    trial = (_effort_trial(top["fix_loop_effort"], f"{path}: fix_loop_effort", prices)
+             if "fix_loop_effort" in top else None)
+    return Registry(prices, changes, cache_read, dict(tiers), listed, mixes, jobs, trial)
 
 
 REGISTRY = load()

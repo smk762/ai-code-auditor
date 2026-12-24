@@ -48,7 +48,8 @@ def _h(salt: str, pid: str) -> int:
 
 # Arms of outside-low that are stopped, not removed, so no other band moves and their packs fall through: Neon's
 # (owner, 2026-12-13: Gemini Neon works MEDIUM and HIGH only) and Grok's (owner, 2026-12-24: to the cheap models).
-_STOPPED = frozenset({"gemini/gemini-4-neon", "xai/grok-4.7"})
+# and 3.8 Flash's (owner, 2026-12-24)
+_STOPPED = frozenset({"gemini/gemini-4-neon", "xai/grok-4.7", "gemini/gemini-3.8-flash"})
 LOW_STOPPED = {"LOW": _STOPPED, "INFO": _STOPPED}
 
 
@@ -58,8 +59,8 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, 70-90% Opus 5.6 (its
       baseline, 2026-12-22), rest Sonnet.
     - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt outside-1) 0-10% Neon and
-      10-60% Grok (both stopped, fall through), 60-72.5% 3.8 Flash, 72.5-85% 3.5 Flash-Lite; then (salt
-      low-after-grok-1, 2026-12-24) 0-5% Grok, 5-40% 3.8 Flash, 40-75% 3.5 Flash-Lite; rest Haiku (half Sonnet until
+      10-60% Grok (both stopped, fall through), 60-72.5% 3.8 Flash (stopped 2026-12-24), 72.5-85% 3.5 Flash-Lite; then (salt
+      low-after-grok-1, 2026-12-24) 0-5% Grok, 5-40% 3.8 Flash (stopped the same day: Haiku), 40-75% 3.5 Flash-Lite; rest Haiku (half Sonnet until
       its arm stopped, 2026-12-20)."""
     if severity == "HIGH":
         point = _h("outside-high", pid) % 10000 / 100
@@ -89,7 +90,7 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
         return "claude-opus-5-6" if 70.0 <= point < 90.0 else pack_loop.SONNET
     if outside_may:
         after = _h("low-after-grok-1", pid) % 10000 / 100
-        for model, top in (("xai/grok-4.7", 5.0), ("gemini/gemini-3.8-flash", 40.0),
+        for model, top in (("xai/grok-4.7", 5.0), (pack_loop.HAIKU, 40.0),
                            ("gemini/gemini-3.5-flash-lite", 75.0)):
             if after < top:
                 return model

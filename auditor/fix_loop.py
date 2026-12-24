@@ -590,6 +590,7 @@ class Chat:
     lane: str
     note: str
     post: Callable[..., Any] | None = None
+    effort: str = ""        # the reasoning_effort every turn asks for; "" sends none: the provider's default
     messages: list[dict[str, Any]] = field(default_factory=list)
     spent: float = 0.0
     turns: int = 0
@@ -658,7 +659,8 @@ class Chat:
         ledger.check(self.lane, self.model)
         # committed credentials in the repo's files are replaced in what is sent (auditor/secret_screen.py)
         body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
-                "messages": secret_screen.screen_request(self.messages, where=self.note)}
+                "messages": secret_screen.screen_request(self.messages, where=self.note),
+                **({"reasoning_effort": self.effort} if self.effort else {})}
         post = self.post or requests.post
 
         failed = 0
@@ -958,12 +960,12 @@ def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **fact
         return
     chat.archived = session_archive.save_chat(output_dir, session, {
         **facts, "model": chat.model, "agent": chat.agent, "served_models": chat.served, "prompt_sha": chat.prompt_sha,
-        "harness_commit": session_archive.harness_commit(), "max_tokens": MAX_OUTPUT_TOKENS, "tools": chat.tools,
+        "effort": chat.effort, "harness_commit": session_archive.harness_commit(), "max_tokens": MAX_OUTPUT_TOKENS, "tools": chat.tools,
         "messages": chat.messages}) if chat.messages else ""
     try:
         path = Path(output_dir) / "pack_loop" / TRACE_DIR / f"{safe_name(session, label='session')}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, json.dumps({**facts, "model": chat.model, "agent": chat.agent, "turns": chat.turns,
+        atomic_write_text(path, json.dumps({**facts, "model": chat.model, "agent": chat.agent, "effort": chat.effort, "turns": chat.turns,
                                             "usd": round(chat.spent, 6), "trace": chat.trace}, indent=1))
     except (OSError, PathRefused):
         logger.exception("could not write the fix-loop trace for %r", session)
@@ -1029,19 +1031,21 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
              agent: str, lane: str, budget_usd: float, api_base: str, harness_paths: tuple[str, ...] = (),
              max_validates: int = 3, output_dir: str | Path | None = None,
              post: Callable[..., Any] | None = None, api: AgentApi | None = None,
-             pr: Callable[..., str] = open_pr, push: bool = True, file_path: str = "", kind: str = "") -> dict[str, Any]:
+             pr: Callable[..., str] = open_pr, push: bool = True, file_path: str = "", kind: str = "",
+             effort: str = "") -> dict[str, Any]:
     """Work one pack on *model* in *worktree* (a fresh branch from ``origin/dev``). Returns the session's result
     in the shape of a Claude Code session's JSON, so :func:`pack_loop.work_one` reads both the same way. Its last
     line is ``RESULT: resolved|unverified|gave_up|blocked``, then the PR's URL when one was opened.
 
     The caller (the pack loop) says who the session is (*agent*, whose own token it gets), where its spend goes
-    (*lane*), which files need a person (*harness_paths*) and how often it may validate (*max_validates*)."""
+    (*lane*), which files need a person (*harness_paths*), how often it may validate (*max_validates*) and the reasoning
+    effort it asks for (*effort*, "" for the provider's default)."""
     try:
         token, session = _start(model, repo, agent)
     except (model_scope.OutsideModelRefused, OSError, ValueError, agent_tokens.TokenRefused) as exc:
         return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
     chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
-                note=f"pack:{pack_id}", post=post)
+                note=f"pack:{pack_id}", post=post, effort=effort)
     api = api or AgentApi(api_base, token, session)
     wt = Worktree(worktree, harness_paths=harness_paths)
     state = _PackState()
@@ -1296,7 +1300,7 @@ def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[
 def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, state: str, detail: str,
                model: str, agent: str, lane: str, budget_usd: float, harness_paths: tuple[str, ...] = (),
                output_dir: str | Path | None = None, post: Callable[..., Any] | None = None,
-               push: bool = True,
+               push: bool = True, effort: str = "",
                fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
     """One fix session on a PR this loop's *model* opened. A conflict with dev is merged here when it merges
     cleanly (no model call); when it doesn't, the model resolves the conflicted files in the started merge, and the
@@ -1372,7 +1376,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             return _result(None, token="", session="", line="",
                            error=f"ruff's fixes didn't push: {type(exc).__name__}: {exc}"[:500])
     chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
-                note=f"ci-fix:{pack_id}", post=post)
+                note=f"ci-fix:{pack_id}", post=post, effort=effort)
     said = {"summary": ""}
 
     def done(a: dict[str, Any]) -> End:
