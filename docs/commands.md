@@ -82,6 +82,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit cost-efficiency` | Cost per successful outcome by action type, model and tier, waste by cause, cheaper-model cells (#546); cost never moves a rank |
 | `ai-audit pr-usage` | Tokens, billed dollars and a list-price estimate per merged PR, from interactive and loop sessions, and what no PR accounts for (auditor/pr_usage.py) |
 | `ai-audit pr-sizes` | Size the PRs the cost report's sessions worked on (own hand-written added lines, generated files and stack parents left out) into pr_sizes.json; read-only on GitHub |
+| `ai-audit model-taste` | Work packs already fixed again on an outside model, chat only (no claim, validation or PR), on public opted-in repos; results beside the real fix |
 | `ai-audit compare` | Hash-split comparisons of agents within a tier (config/comparisons.yaml, #546): where a pack falls, the paired report, a priced sample; informs a person, moves no rank |
 | `ai-audit compare assign` | Which comparison and arm a pack falls in, and why |
 | `ai-audit compare report` | Per comparison and arm: assigned, attempted, resolved (credited), wontfix, errors, skipped and why, later outcomes, cost; per pair, the gap and what n can detect |
