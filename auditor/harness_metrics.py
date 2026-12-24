@@ -1,7 +1,8 @@
 """Manual harness-change metrics this host can compute from its own logs (``auditor/harness_changes.py``).
 
 A ``manual:<name>`` metric was read by whoever recorded the change, so most were never read again. Those in
-:data:`METRICS` are computed from the pack loop's run logs (``pack_loop/<date>.jsonl``) and the action log.
+:data:`METRICS` are computed from the pack loop's run logs (``pack_loop/<date>.jsonl``), its archived session transcripts and the action
+log.
 
 A name is not a definition: ``pack_loop_resolve_rate`` was recorded once over every session and once over API-billed
 Claude sessions only. So a formula may judge a change only when it gives the change's own recorded baseline, over the
@@ -21,9 +22,11 @@ a person's to read.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import random
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -81,6 +84,14 @@ class Logs:
                                          if r.get("route") == "/audit/validate_patch"]
         return [r for at, r in self._kept["validations"] if since <= at < until]
 
+    def transcripts(self, since: datetime, until: datetime) -> list[Row]:
+        """Archived Claude Code sessions (``auditor/session_archive.py``), one row each, at the session's first dated
+        line. The fix loop's sessions have no shell and are no rows."""
+        if "transcripts" not in self._kept:
+            files = sorted((self.out / "pack_loop" / "transcripts").glob("*.jsonl.gz"))
+            self._kept["transcripts"] = [got for f in files if (got := _transcript(f)) is not None]
+        return [r for at, r in self._kept["transcripts"] if since <= at < until]
+
     def covers(self, kind: str, since: datetime) -> bool:
         """Whether the log already ran at *since*: a window that starts before it is part empty."""
         getattr(self, kind)(since, since)
@@ -101,6 +112,43 @@ def _ran(r: Row) -> bool:
         return False
     return bool(r.get("session_id") or r.get("is_error") and (
         r.get("cost_usd") or str(r.get("error") or "").startswith("session timed out")))
+
+
+# `ai-audit prompt-gate <dir>` or `python -m auditor.prompt_gate <dir>` as a command, not as text a grep looks for
+_GATE_RUN = re.compile(r"(?:^|[;&|(\s])(?:\S*/)?(?:ai-audit\s+prompt-gate|python[\d.]*\s+-m\s+auditor\.prompt_gate)\b"
+                       r"(?![^;&|\n]*\s(?:-h|--help)\b)")
+_GATE_REFUSED = "an agent session can't do this"  # agent_tokens.refuse_agent_session
+
+
+def _transcript(path: Path) -> tuple[datetime, Row] | None:
+    """One archived session: whether it ran the prompt gate from its shell and wasn't refused (so it got a verdict, or
+    an error on the way to one). A file that can't be read, or holds no dated line, is no session."""
+    at, ran, refused = None, set(), set()
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if at is not None and "prompt-gate" not in line and "prompt_gate" not in line:
+                    continue  # the only lines that can hold a run of the gate
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                at = at or _time(row.get("timestamp") or "")
+                message = row.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for part in content if isinstance(content, list) else []:
+                    if not isinstance(part, dict):
+                        continue
+                    command = part.get("input", {}).get("command") if isinstance(part.get("input"), dict) else None
+                    if part.get("type") == "tool_use" and isinstance(command, str) and _GATE_RUN.search(command):
+                        ran.add(part.get("id"))
+                    elif part.get("type") == "tool_result" and _GATE_REFUSED in json.dumps(part.get("content")):
+                        refused.add(part.get("tool_use_id"))
+    except (OSError, EOFError, ValueError):
+        return None
+    return None if at is None else (at, {"session": path.name, "gate_verdict": bool(ran - refused)})
 
 
 def _resolved(r: Row) -> bool:
@@ -135,6 +183,9 @@ class Metric:
     min_n: int
     what: str
     read: Callable[[list[Row], datetime, datetime], Reading]  # the rows of a window, its start and its end
+    # An event that should never happen, read 0 before the change: one after it is the finding, however rare. Chance
+    # explains none of it, so its margin is 0 (it still needs both windows' days)
+    tripwire: bool = False
 
 
 _RESOLVE_USD = Metric("sessions", "down", 30, "API spend per pack resolved; n is resolved packs", _usd_per_resolve)
@@ -146,6 +197,10 @@ METRICS: dict[str, Metric] = {
     "pack_loop_usd_per_session": Metric("sessions", "down", 10, "API spend per API-billed session", _usd_per_session),
     "pack_loop_usd_per_resolve": _RESOLVE_USD,
     "pack_loop_usd_per_resolved_pack": _RESOLVE_USD,
+    # An agent session is refused the gate (prompt_gate.main), so this reads 0 unless one got past the refusal
+    "prompt_gate_agent_verdict_share": Metric(
+        "transcripts", "down", 100, "share of archived agent sessions that ran prompt-gate and were not refused",
+        lambda r, _s, _u: _share(r, lambda x: bool(x.get("gate_verdict"))), tripwire=True),
     "validate_patch_hours_per_week": Metric("validations", "down", 500, "hours of validate_patch a week",
                                             _hours_per_week),
 }
@@ -229,5 +284,7 @@ def margin(logs: Logs, name: str, before: tuple[datetime, datetime], after: tupl
     a, b = _spread(logs, name, *before), _spread(logs, name, *after)
     if a is None or b is None:
         return None
+    if METRICS[name].tripwire:
+        return 0.0
     df = a[1] + b[1] - 2
     return round(_T95[max(k for k in _T95 if k <= max(df, 4))] * math.hypot(a[0], b[0]), 4)

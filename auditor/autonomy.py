@@ -560,6 +560,13 @@ def _parse(ts: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+def _by_merged(pr: Mapping[str, Any]) -> tuple[bool, datetime]:
+    """Oldest real merge time first. String order is wrong once offsets or fractional seconds differ
+    (``.`` sorts before ``Z``). A missing or unparseable ``merged_at`` sorts first and never counts."""
+    merged = _parse(pr.get("merged_at"))
+    return (merged is not None, merged or datetime.min.replace(tzinfo=UTC))
+
+
 def came_back_counts(c: Mapping[str, Any], signal: RecurrenceRule) -> bool:
     """Whether a pack's coming back (``trust_metrics.recurrence_metric``'s ``came_back`` entry) counts under
     *signal* (:data:`RECURRENCE_RULE_MEANING`)."""
@@ -626,7 +633,7 @@ def assess(prs: Iterable[Mapping[str, Any]], cfg: Config, now: datetime,
     shows (a revert a month on still counts)."""
     labels = labels or {}
     r = Run()
-    for pr in sorted(prs, key=lambda p: str(p.get("merged_at") or "")):
+    for pr in sorted(prs, key=_by_merged):
         merged = _parse(pr.get("merged_at"))
         if pr.get("attribution") != VERIFIED or not pr.get("observed") or merged is None:
             r.not_counted += 1
@@ -664,7 +671,7 @@ def effectiveness(prs: Iterable[Mapping[str, Any]], tier: Tier, cfg: Config, now
     from auditor.binomial import interval
 
     packs: list[tuple[str, bool]] = []
-    for pr in sorted(prs, key=lambda p: str(p.get("merged_at") or "")):
+    for pr in sorted(prs, key=_by_merged):
         merged = _parse(pr.get("merged_at"))
         if (pr.get("attribution") != VERIFIED or not pr.get("observed") or merged is None
                 or now - merged < timedelta(days=cfg.mature_days)):

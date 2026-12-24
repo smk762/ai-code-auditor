@@ -615,6 +615,7 @@ def test_a_proven_draft_whose_line_names_more_than_evidence_stays_a_draft(tmp_pa
 @pytest.mark.parametrize("labels, handed", [
     ((pr_labels.NEEDS_HUMAN,), True),  # a person's or an older loop's, no reason
     ((pr_labels.NEEDS_HUMAN, pr_labels.FIX_ATTEMPTS_EXHAUSTED), True),
+    ((pr_labels.NEEDS_HUMAN, pr_labels.AGENT_CANT_FIX), True),
     ((pr_labels.NEEDS_HUMAN, pr_labels.TEST_FAILING), True),  # the re-validation's handoff
     ((pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_HARNESS), False),  # a hold on the merge only
     ((pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.AGENT_UNAVAILABLE), True),
@@ -776,8 +777,8 @@ def test_open_prs_scopes_to_suite_repos_and_one_bad_pr_does_not_abort_sweep(
     assert rep["errors"] == 1
 
 
-def test_unblock_give_up_step_adds_fix_attempts_exhausted_with_needs_human() -> None:
-    """Finding 5: unblock give-up instructions must tell agents to add fix-attempts-exhausted alongside
+def test_unblock_give_up_step_adds_agent_cant_fix_with_needs_human() -> None:
+    """Finding 5: unblock give-up instructions must tell agents to add agent-cant-fix alongside
     needs-human via REST so sensitive PRs also stop getting sessions."""
     from auditor import unblock
 
@@ -785,7 +786,8 @@ def test_unblock_give_up_step_adds_fix_attempts_exhausted_with_needs_human() -> 
         "repo": REPO, "number": 7, "url": f"https://github.com/acme/{REPO}/pull/7",
         "branch": "fix/x", "state": "red",
     }))
-    assert pr_labels.NEEDS_HUMAN in text and pr_labels.FIX_ATTEMPTS_EXHAUSTED in text
+    assert pr_labels.NEEDS_HUMAN in text and pr_labels.AGENT_CANT_FIX in text
+    assert pr_labels.FIX_ATTEMPTS_EXHAUSTED not in text  # one agent stopping is not every try used
     assert "gh api repos/" in text and "gh pr edit" not in text
 
 

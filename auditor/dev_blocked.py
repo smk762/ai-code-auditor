@@ -6,7 +6,8 @@ change among them. Each was labelled ``fix-attempts-exhausted``, which hands a P
 off. ``dev`` was fixed 70 minutes later and the five stayed where they were.
 
 ``blocked-by-dev`` says "not this PR's fault, and nothing to fix here". The loop's fix session answers it
-(``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). While it is on, no session is paid for
+(``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). A session that answers ``cant_fix`` over
+checks that are all red on ``dev`` too is taken to have said the same (:func:`red_on_dev`). While it is on, no session is paid for
 (:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot, and each whole CI pass
 of the pack loop (it parks PRs too, and goes on when the bot is off or its term has ended), asks :func:`verdict`:
 
@@ -90,19 +91,39 @@ def _checks(slug: str, ref: str, api: Api) -> list[dict[str, Any]]:
 
 
 def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
-    """When check *name* first failed with no pass since: a rerun that fails again is the same failure."""
+    """When check *name* first failed with no pass since: a rerun that fails again is the same failure.
+
+    The first red run of the streak owns that time. A missing or unreadable ``completed_at`` falls back to
+    ``started_at``; it must not leave the streak undated for a later red run to claim.
+    """
     since: datetime | None = None
+    seen = False
     for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
         if r.get("conclusion") == "success":
-            since = None
-        elif check_runs.is_red(r):
-            since = since or when(r.get("completed_at"))
+            since, seen = None, False
+        elif check_runs.is_red(r) and not seen:
+            since = when(r.get("completed_at")) or when(r.get("started_at"))
+            seen = True
     return since
 
 
 def red_checks(slug: str, head: str, api: Api) -> list[str]:
     """The names of the checks that are red at *head* now."""
     return sorted(n for n, r in _newest(_checks(slug, head, api)).items() if check_runs.is_red(r))
+
+
+def red_on_dev(url: str, head: str, *, api: Api | None = None) -> list[str]:
+    """The PR's red checks at *head*, when ``dev``'s newest run of every one of them is red too; else []. The cause is
+    then outside the PR, whatever its session made of it. [] too when the forge can't be read: nothing is known."""
+    m = _PR.match(url)
+    if not (m and head):
+        return []
+    try:
+        red = red_checks(m.group(1), head, api or gh_api)
+        return red if red and set(red) <= set(red_checks(m.group(1), "dev", api or gh_api)) else []
+    except (subprocess.SubprocessError, OSError, ValueError):
+        logger.warning("dev-blocked: couldn't compare %s with dev", url, exc_info=True)
+        return []
 
 
 def _ask(slug: str, _number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:

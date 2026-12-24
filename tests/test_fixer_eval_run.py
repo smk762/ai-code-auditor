@@ -65,7 +65,9 @@ def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
     with pytest.raises(SystemExit, match=f"docker network rm {fr.NET}"):
         fr.up(_args(tmp_path), "claude-opus-5-5")
-    assert not [c for c in calls if c[1] in ("rm", "run")]
+    # ["docker", "network", "rm", NET] has argv[1] == "network", so matching only argv[1] misses the rm
+    # named in the SystemExit. Reject the sequence, not the second token alone.
+    assert not [c for c in calls if "rm" in c or c[:2] == ["docker", "run"] or c[:3] == ["docker", "network", "rm"]]
 
 
 @pytest.mark.parametrize("flags", [[], ["--up"]])
@@ -83,7 +85,9 @@ def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.Mo
     monkeypatch.setattr(fr, "pilot_per_run", lambda *_a: [0.1])
     with pytest.raises(SystemExit, match="gives the host an address"):
         fr.main(["--tasks", str(tmp_path), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--yes", *flags])
-    assert {c[1] for c in calls} == {"version", "network"} and not (tmp_path / "o").exists()
+    # Same hole as up(): docker network rm is argv[1] == "network", which this allowlist would accept.
+    assert {tuple(c[:3]) if c[1:2] == ["network"] else tuple(c[:2]) for c in calls} == {
+        ("docker", "version"), ("docker", "network", "inspect")} and not (tmp_path / "o").exists()
 
 
 def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -229,7 +229,8 @@ def _desc(metric_type: str, kind: int = metric_pb2.MetricDescriptor.MetricKind.D
     return metric_pb2.MetricDescriptor(type=metric_type, metric_kind=kind)
 
 
-def test_a_per_minute_limit_is_held_against_its_busiest_minute(store, db, monkeypatch) -> None:
+def test_a_per_minute_limit_pairs_its_busiest_minute_with_the_latest_limit(store, db, monkeypatch) -> None:
+    """Usage is taken from the busiest minute in the last hour, paired with the latest limit."""
     monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
     per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
     fake = FakeMonitoring(

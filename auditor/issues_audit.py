@@ -287,12 +287,13 @@ class Dev:
         return "", False
 
     def commits(self, since: datetime, paths: list[str], number: int) -> dict[str, str]:
-        """Short hash → subject of the commits on dev since *since* that touch *paths* or mention issue *number*."""
+        """Short hash → subject, screened, of the commits on dev since *since* that touch *paths* or mention issue
+        *number*."""
         base = ["log", "--no-merges", f"--since={since.isoformat()}", "--format=%h %s", "--abbrev=10", f"-n{MAX_COMMITS}"]
         said = self._git(*base, "-E", _names_issue(number), REF)
         touched = self._git(*base, REF, "--", *paths) if paths else ""
         rows = [line.partition(" ") for line in (said + touched).splitlines() if line.strip()]
-        return dict([(sha, subject[:160]) for sha, _, subject in rows][:MAX_COMMITS])
+        return dict([(sha, secret_screen.screen_text(subject).text[:160]) for sha, _, subject in rows][:MAX_COMMITS])
 
     def moved(self, tip: str, paths: list[str], number: int) -> bool:
         """Whether a commit that touches *paths* or mentions issue *number* came to dev after it was at *tip*. By the
@@ -404,23 +405,24 @@ def text_sha(issue: dict[str, Any], comments: list[dict[str, Any]]) -> str:
 def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[str, Any]], dev: Dev) -> Case:
     opened = _when(issue["created_at"])
     said = "\n\n".join(str(c.get("body") or "") for c in _people(comments))
-    text = f"{issue.get('title')}\n{issue.get('body') or ''}\n{said}"
     case = Case(issue, text_sha(issue, comments))
     case.cut = len(str(issue.get("body") or "")) > MAX_ISSUE or len(said) > MAX_COMMENTS
+    # screened before anything is cut to a length or picked from it: a part of a credential doesn't look like one
+    title, issue_text, said = (secret_screen.screen_text(t).text for t in
+                               (str(issue.get("title")), str(issue.get("body") or ""), said))
+    text = f"{title}\n{issue_text}\n{said}"
     case.prs = {f"#{p['number']}": p for p in prs
                 if _when(p["merged_at"]) > opened and _mentions(p, case.number)}
     case.prs = dict(list(case.prs.items())[:MAX_PRS])
     case.paths, case.gone = dev.named(text, opened)
     case.commits = dev.commits(opened, [p for p in case.paths if p not in BUSY] + case.gone, case.number)
-    # what is cut to a length is screened first: the cut can take the part that tells a credential
-    issue_text, said = (secret_screen.screen_text(t).text for t in (str(issue.get("body") or ""), said))
     pr_text = "\n\n".join(f"{ref} {p['title']} (merged {p['merged_at'][:10]})\n"
                           f"{secret_screen.screen_text(str(p.get('body') or '')).text[:MAX_PR]}"
                           for ref, p in case.prs.items())
     commits = "\n".join(f"{sha} {subject}" for sha, subject in case.commits.items())
     part = " (cut: not all of it fits)" if case.cut else ""
     sections = (
-        (f"Issue #{case.number}, opened {opened.date()}{part}", f"{issue.get('title')}\n\n{issue_text[:MAX_ISSUE]}"),
+        (f"Issue #{case.number}, opened {opened.date()}{part}", f"{title}\n\n{issue_text[:MAX_ISSUE]}"),
         ("Comments by this repo's people, oldest first", said[-MAX_COMMENTS:]),
         ("Merged PRs that mention it", pr_text),
         ("Commits on dev since it was opened, to the files it names or mentioning it", commits),
@@ -428,7 +430,9 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
         ("The code it names, on dev now", dev.code(case.paths, identifiers(text))),
     )
     case.prompt = PROMPT.format(note=untrusted.NOTE) + "".join(
-        f"\n## {title}\n{untrusted.block(body) if body.strip() else '(none)'}\n" for title, body in sections)
+        # whole sections too: PR titles and file paths are in them as they came
+        f"\n## {head}\n{untrusted.block(secret_screen.screen_text(body).text) if body.strip() else '(none)'}\n"
+        for head, body in sections)
     return case
 
 

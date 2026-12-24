@@ -587,6 +587,45 @@ def test_a_waived_hit_is_not_a_closure(tmp_path: Path) -> None:
     assert verdict == "exception" and "still fires" in why
 
 
+def test_hash_inside_a_string_is_not_a_comment_when_hits_are_matched(tmp_path: Path) -> None:
+    """A cited snippet and a dev hit are matched through ``_norm_code``. ``#`` inside a string is not a
+    comment start, so ``palette = "#fff"`` must not compare equal to ``palette = "#000"`` — otherwise a
+    changed literal is judged still present and the child is marked an exception."""
+    text = "palette hex is a hardcoded secret"
+    cited = '  1| palette = "#fff"'
+    # a different literal shares the name but not the line; a comment-blind strip makes both ``palette = "``
+    assert cp.rule_attributed(
+        cp.RuleHit(1, "S105", 'palette = "#000"'), ["palette = \"#000\""], text, cited) == set()
+    assert cp.rule_attributed(
+        cp.RuleHit(1, "S105", 'url = "https://x/#a"'), ['url = "https://x/#b"'], text, cited) == set()
+    # the same literal still attributes, and a trailing comment does not change the key
+    assert cp.rule_attributed(
+        cp.RuleHit(1, "S105", 'palette = "#fff"  # noqa: S105'),
+        ['palette = "#fff"  # noqa: S105'], text, cited) == {"palette"}
+
+    m = tmp_path / "hashm"
+    (m / "app").mkdir(parents=True)
+    git(m, "init", "-q", "-b", "dev")
+    git(m, "config", "user.email", "t@t")
+    git(m, "config", "user.name", "t")
+    (m / "app" / "clips.py").write_text('palette = "#fff"\n')
+    git(m, "add", ".")
+    git(m, "commit", "-qm", "base")
+    (m / "app" / "clips.py").write_text('palette = "#000"\n')
+    git(m, "add", ".")
+    git(m, "commit", "-qm", "guard")
+    from auditor.pack_gc import Mirror
+
+    def runner(source, _path, _rule):
+        return [cp.RuleHit(i + 1, "S105", line) for i, line in enumerate(source.splitlines()) if line.strip()]
+
+    verdict, why = cp.judge_child(
+        view(snippet=cited), PROOF, AFTER, Mirror(m),
+        {"commit": git(m, "rev-parse", "HEAD"), "rule": {"tool": "ruff", "select": ["S105"]}},
+        text, runner=runner)
+    assert verdict == "close", why
+
+
 def test_a_deleted_file_closes_an_attributed_child(tmp_path: Path) -> None:
     z = zip_mirror(tmp_path, FIXED)
     git(z.path, "rm", "-q", "app/clips.py")

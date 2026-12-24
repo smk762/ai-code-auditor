@@ -49,7 +49,15 @@ def _status_error(status: int, text: str = "no") -> Exception:
     import httpx
 
     resp = httpx.Response(status, request=httpx.Request("POST", "https://api.anthropic.com"))
-    return anthropic.APIStatusError(text, response=resp, body=None)
+    kind = anthropic.NotFoundError if status == 404 else anthropic.APIStatusError
+    return kind(text, response=resp, body=None)
+
+
+def _no_connection() -> Exception:
+    import anthropic
+    import httpx
+
+    return anthropic.APIConnectionError(request=httpx.Request("GET", "https://api.anthropic.com"))
 
 
 class _World:
@@ -64,6 +72,8 @@ class _World:
         self.lose: set[str] = set()  # Gemini models whose next batch is taken, and the answer lost
         self.replies: Any = lambda out: out  # what a Gemini batch gives back of its replies
         self.claude_running = False
+        self.unreadable: dict[str, Exception] = {}  # a Claude batch's id: what a look at it raises
+        self.looks: list[str] = []  # the Claude batches looked at
         self.grok: Any = lambda req: (REPLY, "stop")  # Grok's text for a request, and why it ended
         self.gemini_running = False
         self.says = "unavailable"  # the text of a refusal
@@ -95,6 +105,9 @@ class _World:
 
     def retrieve(self, bid: str) -> Any:
         assert bid in self.claude, f"{bid} asked of the wrong provider"
+        self.looks.append(bid)
+        if bid in self.unreadable:
+            raise self.unreadable[bid]
         if self.claude_running:
             return SimpleNamespace(processing_status="in_progress", request_counts=SimpleNamespace(processing=1))
         return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(processing=0))
@@ -603,6 +616,34 @@ def test_a_run_that_dies_between_the_send_and_its_answer_loses_no_batch(world, l
     assert ours and len(texts) == len(set(texts)) and set(_got(world)) == set(_dealt(world))
 
 
+@pytest.mark.parametrize("fails", ["the record", "the holds"])
+def test_a_batch_google_took_is_sent_whatever_fails_after(world, monkeypatch, fails: str) -> None:
+    """pack-ai-code-auditor-0be40807bb: a locked database after the send read as a failed send, so the night never read
+    back a batch it pays for."""
+    import sqlite3
+
+    from auditor.llm_cache import ReviewCache
+    from auditor.spend_ledger import SpendLedger
+
+    owner, name = (ReviewCache, "rename_batch") if fails == "the record" else (SpendLedger, "rename_holds")
+    real, failed = getattr(owner, name), []
+
+    def locked_once(self: Any, *a: Any) -> None:
+        if not failed:
+            failed.append(a)
+            raise sqlite3.OperationalError("database is locked")
+        real(self, *a)
+
+    monkeypatch.setattr(owner, name, locked_once)
+    stats = world.night()
+    assert failed and len(world.w.gemini) == 2 and _got(world) == _dealt(world)
+    for m in (NEON, HELIUM):
+        a = stats.arms[m]
+        assert a["dealt"] == a["sent"] == a["reviewed"] > 0 == a["deferred"], m
+    assert get_ledger().reserved(br.LANE, provider="gemini") == 0
+    assert world.night().already_cached == 120
+
+
 def _no_reply(out: list[Any]) -> list[Any]:
     return []
 
@@ -744,7 +785,7 @@ def test_with_no_model_left_the_units_wait(world) -> None:
 def test_a_night_stays_inside_the_lanes_budget_with_the_units_handed_over(world, monkeypatch) -> None:
     for i in range(0, 60, 4):
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
-    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY")
+    monkeypatch.delenv("AI_AUDIT_XAI_API_KEY", raising=False)
     whole = world.night(dry_run=True)
     cap = whole.estimated_usd / 2
     world.limits({"spend.lanes.audit_batch_usd": cap})
@@ -860,6 +901,80 @@ def test_a_gemini_batch_still_running_is_read_the_next_night_and_not_sent_twice(
     assert stats.cached_new == waiting and len(world.w.sent) == n
     assert get_ledger().reserved(br.LANE, provider="gemini") == 0
     assert world.night().already_cached == 120
+
+
+def _leave_claude_running(world: SimpleNamespace) -> list[str]:
+    """A night whose Claude batches still run at its end, then new code in ``open``. Returns the batches' ids."""
+    world.w.claude_running = True
+    world.night(max_wait_s=1)
+    world.w.claude_running = False
+    _change(world, 1000)
+    world.w.looks.clear()
+    left = LLMClient().cache.pending_batches(lane=br.LANE)
+    assert len(left) == len(CLAUDE)
+    return left
+
+
+def _unchanged(world: SimpleNamespace, bid: str) -> int:
+    """How many units of a Claude batch are of ``closed``, whose code stays the same."""
+    return sum("closed_" in r["params"]["messages"][0]["content"][-1]["text"] for r in world.w.claude[bid])
+
+
+@pytest.mark.parametrize("nights", [1, 3])  # after three, the batch is older than any that could still be running
+@pytest.mark.parametrize("status", [0, 401])
+def test_a_leftover_claude_batch_that_cannot_be_read_does_not_stop_the_night(
+        world, later, status: int, nights: int) -> None:
+    left = _leave_claude_running(world)
+    waiting = sum(len(world.w.claude[b]) for b in left)
+    before = len(world.w.sent)
+    later(24 * nights)
+    world.w.unreadable = dict.fromkeys(left, _status_error(status) if status else _no_connection())
+    if status:
+        world.w.down = dict.fromkeys(CLAUDE, status)
+    stats = world.night()
+    sent = world.w.sent[before:]
+    assert stats.in_flight == sum(_unchanged(world, b) for b in left) == 60
+    assert len(sent) == stats.cached_new == 60 and all("open_" in p for _, p, _ in sent)  # the new code, all of it
+    assert {GROK, NEON, HELIUM} <= {m for m, _, _ in sent}
+    # the send decides whether Anthropic is out: its key works, or its new units go to the others
+    assert bool({m for m, _, _ in sent} & set(CLAUDE)) == (not status)
+    assert [b for b in world.w.looks if b in left] == left[:1]  # the rest would only cost their timeouts too
+    assert LLMClient().cache.pending_batches(lane=br.LANE) == left
+
+    world.w.unreadable, world.w.down = {}, {}
+    stats = world.night()
+    assert stats.cached_new == waiting and stats.candidates == 0 and len(world.w.sent) == before + 60
+    assert len(_got(world)) == len(world.w.sent)  # nothing went twice
+    assert LLMClient().cache.pending_batches(lane=br.LANE) == []
+
+
+@pytest.mark.parametrize("status", [500, 404])
+def test_one_unreadable_leftover_batch_does_not_keep_the_others_from_being_read(world, later, status: int) -> None:
+    left = _leave_claude_running(world)
+    world.w.unreadable = {left[0]: _status_error(status)}
+    before = len(world.w.sent)
+    stats = world.night()
+    assert stats.in_flight == _unchanged(world, left[0]) > 0 and len(world.w.sent) == before + 60
+    assert LLMClient().cache.pending_batches(lane=br.LANE) == left[:1]
+    # one Anthropic doesn't have any more can't be read another night either, so its units are reviewed again
+    later(72)
+    stats = world.night()
+    gone = _unchanged(world, left[0]) if status == 404 else 0
+    assert stats.candidates == gone and len(world.w.sent) == before + 60 + gone
+    # nor is one whose results Anthropic no longer keeps waited for
+    if status == 500:
+        later(29 * 24)
+        assert world.night().candidates > 0
+
+
+def test_one_model_alone_reads_the_batches_it_can(world, monkeypatch) -> None:
+    monkeypatch.setattr(br, "MAX_REQUESTS_PER_BATCH", 50)
+    world.w.unreadable = {"msgbatch_0": _no_connection()}
+    stats = br.prefetch_reviews(world.repos, poll_s=0)
+    assert len(stats.batch_ids) == 3 and stats.cached_new == 70 and len(world.w.sent) == 120
+    world.w.unreadable = {}
+    stats = br.prefetch_reviews(world.repos, poll_s=0)
+    assert stats.cached_new == 50 and stats.candidates == 0 and len(world.w.sent) == 120
 
 
 def test_outside_spend_is_recorded_at_what_each_provider_bills(world) -> None:
