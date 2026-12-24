@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { change, packWork, series, type Point, type Trends } from "./series";
+import { change, leftToDo, packWork, series, type Point, type Trends } from "./series";
 
 const run = (run_id: string, by_repo: Record<string, Record<string, number>>, more: Partial<Trends["history"][number]> = {}) => ({
   run_id, started_at: null, pipeline: "repo-audit", scanned_repos: Object.keys(by_repo), by_repo, new_repos: [], unreviewed: {}, ...more,
@@ -34,5 +34,15 @@ describe("the findings trend", () => {
     } as unknown as Trends["pack_matrix"];
     expect(packWork(matrix, "")).toEqual({ status: { open: 3, resolved: 1 }, resolved: { HIGH: 1 } });
     expect(packWork(matrix, "harbour").resolved).toEqual({});
+  });
+});
+
+describe("leftToDo", () => {
+  it("leaves out findings whose pack is closed, and keeps those with no pack", () => {
+    expect(leftToDo({ open: 282, claimed: 2, unverified: 4, resolved: 33, wontfix: 371, none: 4 }, 696))
+      .toEqual({ left: 292, closed: { wontfix: 371, resolved: 33, obsolete: 0 } });
+  });
+  it("is every finding when no pack is known", () => {
+    expect(leftToDo({}, 12).left).toBe(12);
   });
 });
