@@ -87,6 +87,9 @@ service_roles:
   # the maintainers' release broadcaster (its own loopback UI), not a UI over a worker
   - name: argus-herald
     role: tooling
+  # a local collector (polls billing APIs and model servers into its own SQLite file); it serves nothing
+  - name: argus-tally
+    role: tooling
   - name: argus-handbook
     role: tooling
   - name: argus-halo
