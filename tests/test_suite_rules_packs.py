@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import suite_rules
+from auditor import static_tools, suite_rules
 
 
 def _catalogue(tmp_path: Path, stdout: object) -> Path:
@@ -63,3 +63,58 @@ def test_failed_extraction_leaves_no_tmp_dir(tmp_path: Path, monkeypatch) -> Non
     cache = tmp_path / "cache"
     assert suite_rules.export_catalogue(m, cache) is None
     assert not [p for p in cache.iterdir() if p.name.startswith(".tmp-")]
+
+
+def _recorded(repo: Path, cdir: Path | None = None) -> tuple[list, list[str]]:
+    with static_tools.recording_failures() as failed:
+        found = suite_rules.scan("repo", repo, cdir=cdir)
+    return found, failed
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("import sys; sys.exit('semgrep failed (2)')", "exit 1: semgrep failed (2)"),
+    ("", "gave no JSON"),
+    ("print('{}')", "gave no hit list"),
+], ids=["bad_exit", "no_output", "no_hit_list"])
+def test_a_failed_scan_is_recorded_so_its_silence_proves_nothing(tmp_path: Path, body: str, why: str) -> None:
+    cdir = _catalogue(tmp_path, {})
+    (cdir / "check.py").write_text(body)
+    found, failed = _recorded(tmp_path, cdir)
+    assert found == [] and len(failed) == 1
+    assert failed[0].startswith("suite rules: ") and why in failed[0], failed
+
+
+def test_a_scan_that_times_out_is_recorded(tmp_path: Path, monkeypatch) -> None:
+    def slow(*a, **kw):
+        raise subprocess.TimeoutExpired("check.py", 900)
+
+    monkeypatch.setattr(suite_rules, "_run", slow)
+    assert _recorded(tmp_path, tmp_path) == ([], ["suite rules: timed out after 900s"])
+
+
+def test_a_catalogue_that_exists_but_cannot_be_exported_is_recorded(tmp_path: Path, monkeypatch) -> None:
+    def git(cmd, **kw):
+        bad = cmd[1] == "archive"
+        return subprocess.CompletedProcess(cmd, 128 if bad else 0, b"" if bad else "ab" * 20, b"fatal: bad object")
+
+    monkeypatch.setattr(suite_rules.subprocess, "run", git)
+    monkeypatch.setattr(suite_rules, "catalogue_dir",
+                        lambda *a, **kw: suite_rules.export_catalogue(tmp_path, tmp_path / "cache"))
+    assert _recorded(tmp_path) == ([], ["suite rules: catalogue export failed: fatal: bad object"])
+
+
+def test_a_clean_scan_and_a_setup_with_no_catalogue_record_no_failure(tmp_path: Path, monkeypatch) -> None:
+    assert _recorded(tmp_path, _catalogue(tmp_path, {"rules": {}, "hits": []})) == ([], [])
+    monkeypatch.setattr(suite_rules, "catalogue_dir", lambda *a, **kw: None)  # what an audit profile gets
+    assert _recorded(tmp_path) == ([], [])
+
+
+def test_the_nightly_static_run_carries_the_failure(tmp_path: Path, monkeypatch) -> None:
+    cdir = _catalogue(tmp_path, {})
+    (cdir / "check.py").write_text("raise SystemExit(1)")
+    monkeypatch.setattr(suite_rules, "catalogue_dir", lambda *a, **kw: cdir)
+    monkeypatch.setattr(static_tools, "_run_bandit", lambda *a, **kw: [])
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda *a, **kw: [])
+    with static_tools.recording_failures() as failed:
+        static_tools.run_static_checks("repo", str(tmp_path))
+    assert [f.split(":")[0] for f in failed] == ["suite rules"]

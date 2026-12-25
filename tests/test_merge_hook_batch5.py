@@ -486,7 +486,7 @@ def test_a_failed_scanner_names_files_as_the_mirror_does_not_as_the_discarded_co
 
     def static(repo, files, root=None, exclude=()):
         roots.append(str(root))
-        st._record("semgrep", "exit 2", f"could not read {Path(root) / 'f.py'}")
+        st.record_failure("semgrep", "exit 2", f"could not read {Path(root) / 'f.py'}")
         return []
 
     monkeypatch.setattr(da, "run_static_checks_on_files", static)

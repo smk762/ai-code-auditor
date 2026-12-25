@@ -86,11 +86,12 @@ def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Findi
     """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
     logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
                    detail)
-    _record(tool, why, detail)
+    record_failure(tool, why, detail)
     return []
 
 
-def _record(tool: str, why: str, detail: str = "") -> None:
+def record_failure(tool: str, why: str, detail: str = "") -> None:
+    """Add a failed scanner run to :func:`recording_failures`' list; nothing when no caller is recording."""
     sink = _FAILURES.get()
     if sink is not None:
         sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
@@ -507,8 +508,8 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
         # are kept either way.
         fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
         if fatal:
-            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
-                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
+            record_failure("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                           str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
         _warn_files("semgrep", [_semgrep_problem(e) for e in errors
                                 if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
     scopes = semgrep_rule_paths()
