@@ -316,8 +316,9 @@ def session_inputs(transcript_path: str) -> list[str] | None:
 
 
 def _names(text: str, token: str) -> bool:
-    """*token* in *text* as a whole path or ref, not inside a longer one."""
-    return bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
+    """*token* in *text* as a whole path or ref, not inside a longer one. The substring check only saves time: a
+    stop asks this for every worktree and every tool-call string, and the pattern can't match without the token."""
+    return token in text and bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
 
 
 def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
