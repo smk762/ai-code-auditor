@@ -57,8 +57,8 @@ each only logged a warning. So these checks look for a signal that should be the
   failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
   fails is a person's to read (``auditor/watchdog_report.py``).
 - ``bombadil``: the nightly ingest of the repos' scheduled Bombadil runs (``auditor/bombadil_nightly.py``). A failure
-  for each repo it couldn't ingest, and once it hasn't run for ``bombadil_nightly.STALE_H`` hours; a notice for a run
-  that failed on GitHub and gave no finding.
+  for each repo it couldn't ingest, when the step raised or had no mirror to look in, and once it hasn't run for
+  ``bombadil_nightly.STALE_H`` hours; a notice for a run that failed on GitHub and gave no finding.
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
