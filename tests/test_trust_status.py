@@ -302,6 +302,24 @@ def test_an_old_state_without_the_new_fields_still_renders(tmp_path: Path) -> No
     assert got["last_harm"]["kind"] == "revert"
 
 
+def test_a_stored_zero_threshold_is_the_threshold_and_to_go_counts_from_it(tmp_path: Path) -> None:
+    """``n`` and ``to_go`` are the same numbers: a stored ``n`` of 0 is a value, not a missing key."""
+    c = cfg()
+    unit = au.compute(_units([]), c, NOW)[f"{CC}/LOW"]
+    unit["run"], unit["n"] = 0, 0
+    unit.pop("to_go")
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert got["run"]["n"] == 0 and got["run"]["to_go"] == 0, "to_go comes from the stored n and run"
+    assert got["next"]["progress"]["n"] == 0
+    # a unit from before n was stored at all still takes the tier's earn, and its to_go that same earn
+    for key in ("n", "to_go"):
+        unit.pop(key, None)
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    old = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert (old["run"]["n"], old["run"]["to_go"]) == (c.earn["LOW"], c.earn["LOW"])
+
+
 def test_a_state_from_before_ranks_is_said_so(tmp_path: Path) -> None:
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"generated_at": "2026-12-08T00:00:00+00:00", "scopes": {}}))
     doc = trust_status.build(tmp_path, cfg=cfg(), now=NOW)
