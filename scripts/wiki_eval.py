@@ -26,6 +26,9 @@ Re-running when new models or prices arrive:
        python scripts/wiki_eval.py --stage all --arms opus-v2v,<new>-v2v \\
            --baseline-run reports/wiki_eval/<earlier run> --judge-arms opus-v1,opus-v2v,<new>-v2v
   Compare versions within one run only: the judge scores pages relative to each other.
+  The page and check-and-fix prompts are the live ones (wiki/pages.py). An earlier run's pages, copied in by
+  --baseline-run or kept by a re-run with --run, were written with the prompts of their time: if those changed
+  since, draft the incumbent again in a new run, or the scores compare prompts as well as models.
   Round 2 (4 arms x 12 pages + judge) cost ~$14.50; the judge is ~40% of that.
 """
 from __future__ import annotations
