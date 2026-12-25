@@ -7,7 +7,9 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -327,6 +329,29 @@ def test_get_opens_only_https(check, monkeypatch, url) -> None:
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._get(url)
     assert opened == []
+
+
+def test_a_broken_error_body_keeps_the_status_and_closes_the_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-1ad11a469a: an error body that resets mid-read raised a raw OSError past the
+    ReadFailure contract, and the HTTPError's socket was never closed."""
+    check = _script()
+    closed: list[bool] = []
+
+    class Broken(io.BytesIO):
+        def read(self, *a):
+            raise ConnectionResetError("reset by peer")
+
+    class Err(urllib.error.HTTPError):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    def fake_open(req, timeout=0):
+        raise Err(req.full_url, 500, "Server Error", {}, Broken(b"partial"))
+
+    monkeypatch.setattr(check._OPENER, "open", fake_open)
+    assert check._get(check.repo_url("o/r")) == (500, b"")
+    assert closed == [True]
 
 
 def test_flow_served_caps_the_response(monkeypatch) -> None:
