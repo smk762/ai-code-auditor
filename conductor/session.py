@@ -85,7 +85,7 @@ class SessionState:
     tasks_done: list[WorkerResult] = field(default_factory=list)
     draft_prs: list[DraftPr] = field(default_factory=list)
     draft_pr_by_pack: dict[str, str] = field(default_factory=dict)
-    # (repo, finding title) -> real draft PR url, so a top finding links only its own PR.
+    # (repo, finding id) -> real draft PR url, so a top finding links only its own PR.
     draft_pr_by_finding: dict[tuple[str, str], str] = field(default_factory=dict)
     decisions: list[DecisionNeeded] = field(default_factory=list)
     scanner_counts: dict[str, int] = field(default_factory=dict)
@@ -355,8 +355,9 @@ def run_rest_session(
                 state.draft_prs.append(draft)
                 if draft.url and not dry_run:  # dry-run URLs are placeholders
                     state.draft_pr_by_pack[pack_id] = draft.url
-                    finding_title = str(top.get("title") or top.get("symbol") or "finding")[:160]
-                    state.draft_pr_by_finding[(task.repo, finding_title)] = draft.url
+                    # Keep the URL tied to this stable finding/pack, not its potentially duplicated title.
+                    top["pack_id"] = pack_id
+                    state.draft_pr_by_finding[(task.repo, pack_id)] = draft.url
             elif pr_res.error:
                 state.decisions.append(
                     DecisionNeeded(
@@ -385,7 +386,7 @@ def run_rest_session(
     )
     # Attach a PR url only to the finding that PR was opened for (never a dry-run placeholder).
     for tf in findings.top:
-        url = state.draft_pr_by_finding.get((tf.repo, tf.title))
+        url = state.draft_pr_by_finding.get((tf.repo, tf.finding_id or ""))
         if url:
             tf.pr_url = url
 
