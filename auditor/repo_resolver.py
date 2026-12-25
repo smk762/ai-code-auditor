@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import re
@@ -320,6 +321,7 @@ def _askpass_script() -> str:
         if _ASKPASS_PATH:
             logger.warning("askpass script %s is gone or not ours; writing a new one", _ASKPASS_PATH)
         private_dir = Path(tempfile.mkdtemp(prefix="ai-audit-askpass-"))
+        atexit.register(shutil.rmtree, private_dir, ignore_errors=True)  # else every process that used a token leaves one
         script = private_dir / "askpass.sh"
         fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

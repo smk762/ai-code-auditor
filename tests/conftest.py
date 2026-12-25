@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import atexit
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,10 @@ from hypothesis import settings as _hyp
 from tests import yaml_memo
 
 yaml_memo.install()
+
+# Each pytest process, xdist's workers too, removes its own test DB directory when it ends: 11,500 of them (1.1 GB, in a
+# /tmp held in memory) piled up in six days.
+atexit.register(shutil.rmtree, os.path.dirname(os.environ["DATABASE_URL"].removeprefix("sqlite:///")), ignore_errors=True)
 
 # Fixtures other test modules share, registered once here rather than imported into each module that uses them: an
 # imported fixture is a name the test's parameter then shadows (ruff F401 + F811, a waiver per test). A module that
