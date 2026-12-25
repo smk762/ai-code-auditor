@@ -139,7 +139,10 @@ def test_every_arm_progresses_in_one_run_with_the_lanes_side_by_side(four_way, t
     assert all(lane["stopped"] == "no packs left to try" for lane in got["lanes"].values())
     assert "lane xai: 3 sessions" in comparison_sample.render_plan(got)
     row = json.loads((tmp_path / "pack_loop" / comparison_sample.RUNS_NAME).read_text().splitlines()[-1])
-    assert row["spent"] == {"anthropic": 0.6, "xai": 0.3, "gemini": 0.3} and set(row["lanes"]) == {"anthropic", "xai", "gemini"}
+    # the spend is a sum of per-session floats: six of the fake $0.10 sessions make 0.6000000000000001, not 0.6,
+    # so compare it to the dollars the run should have spent rather than bit for bit
+    assert row["spent"] == pytest.approx({"anthropic": 0.6, "xai": 0.3, "gemini": 0.3})
+    assert set(row["lanes"]) == {"anthropic", "xai", "gemini"}
     # each pack once: the next run finds the sample done and starts nothing
     again = _run(tmp_path, FakeSessions())
     assert again["complete"] and "the sample is done" in again["stopped"]
