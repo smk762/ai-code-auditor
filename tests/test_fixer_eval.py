@@ -116,6 +116,13 @@ def test_a_fixer_cannot_turn_the_hidden_tests_off(setup):
     assert r["refused"] == ["conftest.py"] and not r["fixed"]
 
 
+def test_quality_describes_only_the_applied_changes(setup):
+    # a refused steering file never reaches the judged tree, so it must not count in the quality block either
+    r = _candidate(setup, {"conftest.py": "x = 1\n", "calc.py": FIXED})
+    assert r["refused"] == ["conftest.py"]
+    assert r["quality"]["files"] == 1 and r["quality"]["off_target"] == 0
+
+
 def test_a_suite_that_did_not_run_is_never_correct(setup):
     repo, task, tmp = setup
     tree = tmp / "cand"

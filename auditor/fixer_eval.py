@@ -381,7 +381,14 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
         put(mirror, task.fix_sha, f, tree)
     hidden = _hidden(tree, task, venv_cache, timeout_s)
     ref = fixer_quality.read_reference(mirror, task.fix_sha, task.path, _git)
-    quality = fixer_quality.measure(before, after, cited=task.path, reference=ref, **({"scan": scan} if scan else {}))
+    # the quality block describes the tree the judge ran: the base plus only the changes applied to it
+    judged = dict(before)
+    for c in applied:
+        if c in after:
+            judged[c] = after[c]
+        else:
+            judged.pop(c, None)
+    quality = fixer_quality.measure(before, judged, cited=task.path, reference=ref, **({"scan": scan} if scan else {}))
     return {"pack_id": task.pack_id, "fixed": set(hidden.values()) == {"passed"}, "hidden": hidden,
             "broke": broke, "suite_ran": bool(base_out), "changed": changed, "refused": refused,
             "wrote_test": any(is_test_file(c) for c in changed),
