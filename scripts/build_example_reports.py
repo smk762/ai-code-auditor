@@ -179,7 +179,7 @@ def validate(ws: Path) -> str:
         res.raise_for_status()
         body = res.json()
         got, ev = body.get("pack") or {}, body.get("evidence") or {}
-        status = got.get("status") or "open"
+        status = got.get("status") if got and got.get("status") else "-"
         reason = got.get("reason") or ""
         if not body["passed"]:
             reason += ": " + "; ".join(body.get("failure_summary") or [])[:200]

@@ -38,3 +38,34 @@ def test_git_passes_a_subprocess_timeout(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(m.subprocess, "run", fake_run)
     assert m.git(tmp_path, "status") == "ok\n"
     assert seen and all(t is not None and t > 0 for t in seen)
+
+
+def test_validate_missing_pack_status_placeholder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-fd688b769c: missing pack in API response reports '-' instead of 'open'."""
+    m = _mod()
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "passed": False,
+                "pack": None,
+                "evidence": {},
+                "failure_summary": ["some error"],
+            }
+
+    class FakeClient:
+        def post(self, url, json):
+            return FakeResponse()
+
+    monkeypatch.setattr("fastapi.testclient.TestClient", lambda app: FakeClient())
+    monkeypatch.setattr("auditor.agent_pack.list_packs", lambda *a, **k: [{"id": "p1", "file_path": "foo.py", "severity": "HIGH", "title": "Test Pack"}])
+    monkeypatch.setattr(m, "PATCHES", [("patch1", "repo1", "foo.py", [])])
+    monkeypatch.setattr(m, "make_patch", lambda *a: "")
+    monkeypatch.setattr(m, "REPOS", ["repo1"])
+
+    res_text = m.validate(tmp_path)
+    assert "| - |" in res_text
+    assert "| open |" not in res_text
