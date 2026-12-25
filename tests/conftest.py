@@ -16,11 +16,7 @@ import pytest
 # and auditor.env_loader only setdefault()s from .env, so this must be set before any test
 # module imports auditor.*. Without it, the pipeline smoke test wrote two runs into the
 # production Postgres on every suite run from a checkout with a real .env.
-# Each pytest process, xdist's workers too, removes its own when it ends: 11,500 of them (1.1 GB, in a /tmp held in
-# memory) piled up in six days.
-_TEST_DB_DIR = tempfile.mkdtemp(prefix="ai-audit-test-db-")
-atexit.register(shutil.rmtree, _TEST_DB_DIR, ignore_errors=True)
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_TEST_DB_DIR, "audit.db")
+os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="ai-audit-test-db-"), "audit.db")
 # Nor run as an audit profile selected in the developer's shell: activation would move every state path.
 os.environ.pop("AI_AUDIT_PROFILE_DIR", None)
 # Nor read the host's Argus suite file (/etc/argus/suite.env holds real provider keys and agent tokens):
@@ -35,6 +31,10 @@ from hypothesis import settings as _hyp
 from tests import yaml_memo
 
 yaml_memo.install()
+
+# Each pytest process, xdist's workers too, removes its own test DB directory when it ends: 11,500 of them (1.1 GB, in a
+# /tmp held in memory) piled up in six days.
+atexit.register(shutil.rmtree, os.path.dirname(os.environ["DATABASE_URL"].removeprefix("sqlite:///")), ignore_errors=True)
 
 # Fixtures other test modules share, registered once here rather than imported into each module that uses them: an
 # imported fixture is a name the test's parameter then shadows (ruff F401 + F811, a waiver per test). A module that
