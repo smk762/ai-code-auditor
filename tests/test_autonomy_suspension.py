@@ -262,6 +262,13 @@ def test_a_suspension_is_due_three_days_after_it_and_its_gates_are_held(tmp_path
     assert suspension.held_gates(tmp_path) == {"evidence.seeded_recall"}
 
 
+def test_suspend_with_none_by(tmp_path: Path) -> None:
+    row = suspension.suspend(reason=REASON, by=None, output_dir=tmp_path)
+    assert row["by"] == "cli"
+    assert len(suspension.active(tmp_path)) == 1
+
+
+
 def test_an_unusable_conductor_model_does_not_abort_the_session(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 
