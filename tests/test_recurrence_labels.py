@@ -140,6 +140,21 @@ def test_a_partly_labelled_queue_is_not_biased_toward_no_misses(tmp_path: Path) 
     assert r["missed_share"] == 0.18 and r["verdict"] == "continue"
 
 
+def test_a_labels_entry_with_no_label_is_unlabelled_not_a_crash(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-ee21f2f513: ``rl.report`` indexed v["label"], so a malformed entry in
+    ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` raised KeyError and ``ai-audit embeddings labels`` died."""
+    items = [_item(f"a{i}>b{i}", d=0.1) for i in range(60)]
+    _queue(tmp_path, items, sampled=100)
+    labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(55)}
+    # written by hand, or left half-written between the lock's read and its atomic write
+    labels["a55>b55"] = {}                       # no "label" key at all
+    labels["a56>b56"] = {"label": "made_up"}     # not in LABEL_CHOICES
+    labels["a57>b57"] = "unrelated"              # not even a mapping
+    r = rl.report(tmp_path, labels)              # KeyError before the fix
+    assert r["status"] == "measured" and r["n"] == 55
+    assert r["labels"] == {"same_issue": 0, "same_area_other_issue": 0, "unrelated": 55, "unclear": 0}
+
+
 # --- in the gate's terms ----------------------------------------------------------------------------------------
 
 @dataclass
