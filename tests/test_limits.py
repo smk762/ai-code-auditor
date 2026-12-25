@@ -68,7 +68,7 @@ def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
 
 def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, monkeypatch, caplog) -> None:
     monkeypatch.setattr(limits, "SHARED", tmp_path / "absent.yaml")
-    limits._cache = None
+    monkeypatch.setattr(limits, "_cache", None)
     with caplog.at_level(logging.WARNING, logger="auditor.limits"):
         caps = SpendLedger(tmp_path / "spend.db").caps()
     assert caps["total"] == 190.0 and caps["audit"] == 15.0 and caps["recurrence"] == 0.0
