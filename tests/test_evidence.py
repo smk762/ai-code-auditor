@@ -1803,3 +1803,35 @@ def test_untouched_code_citation_blocks_docs_plus_repro_resolution() -> None:
     }
     d_root = decide(under_tests, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
     assert d_root.status == "unverified" and "cites calc.py, code" in d_root.reason
+
+
+def test_untouched_source_named_like_a_test_through_validate_patch(mono, named_source) -> None:
+    only_test = _judge(
+        mono,
+        _diff("svc/tests/test_only_check.py", "", "def test_ok():\n    assert True\n"),
+        pack_tests=["svc/tests/test_only_check.py"],
+    )
+    assert only_test["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in only_test["pack"]["reason"]
+
+    doc_test = (
+        "from pathlib import Path\n\n\n"
+        "def test_doc():\n"
+        "    assert Path(__file__).resolve().parents[1].joinpath('NOTES.md').is_file()\n"
+    )
+    docs_and_repro = _judge(
+        mono,
+        _diff("svc/NOTES.md", "", "doc\n") + _diff("svc/tests/test_doc.py", "", doc_test),
+        pack_tests=["svc/tests/test_doc.py"],
+    )
+    assert docs_and_repro["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in docs_and_repro["pack"]["reason"]
+
+    caller_fix = "from app import test_env\n\n\ndef go(n):\n    return test_env.ready(n + 1)\n"
+    caller_test = "from app.run import go\n\n\ndef test_go():\n    assert go(1)\n"
+    cross_file = _judge(
+        mono,
+        _diff("svc/app/run.py", IMPORTER, caller_fix) + _diff("svc/tests/test_go.py", "", caller_test),
+        pack_tests=["svc/tests/test_go.py"],
+    )
+    assert cross_file["pack"]["status"] == "resolved" and cross_file["pack"]["evidence"] == "repro", cross_file["pack"]

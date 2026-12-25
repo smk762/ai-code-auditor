@@ -1458,7 +1458,7 @@ def cited_rel(
         return ""
     repo_root = str((pack.get("repo") or {}).get("path") or "").replace("\\", "/").rstrip("/")
     if repo_root and cited.startswith(repo_root + "/"):
-        return cited[len(repo_root) + 1 :]
+        return cited[len(repo_root) + 1 :].lstrip("/")
     candidates = [*changed, *sources]
     return max((c for c in candidates if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
@@ -1564,7 +1564,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
     why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason.
-    *sources* are the changed files that only look like a test, read from the base (``is_test_file``)."""
+    *sources* are the files that only look like a test, read from the base (``is_test_file``)."""
     ch = classify_changes(changed, sources)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
