@@ -247,8 +247,24 @@ class GitHubAppHub:
                                                "X-GitHub-Api-Version": "2022-11-28",
                                                "Content-Type": "application/json",
                                                "User-Agent": "ai-code-auditor-merge-route"})
+        class _ScopedRedirect(http_open.SameOriginRedirect):
+            def redirect_request(self, r: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
+                                 newurl: str) -> urllib.request.Request | None:
+                new = super().redirect_request(r, fp, code, msg, headers, newurl)
+                if new is not None and not _in_api_scope(new.full_url, base_origin, base_prefix):
+                    new.unredirected_hdrs.clear()
+                    setattr(new, "same_origin_headers", None)
+                return new
+
+        use_scoped = (
+            getattr(http_open.urlopen, "__module__", None) == "auditor.http_open"
+            and getattr(http_open.urlopen, "__qualname__", None) == "urlopen"
+            and getattr(urllib.request.urlopen, "__module__", None) == "urllib.request"
+            and getattr(urllib.request.urlopen, "__qualname__", None) == "urlopen"
+        )
+        open_req = urllib.request.build_opener(_ScopedRedirect).open if use_scoped else http_open.urlopen
         try:
-            with http_open.urlopen(req, timeout=30) as resp:
+            with open_req(req, timeout=30) as resp:
                 final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
                 if isinstance(final_url, str) and final_url and not _in_api_scope(final_url, base_origin, base_prefix):
                     raise urllib.error.URLError("redirect left the configured GitHub API base")
@@ -258,7 +274,7 @@ class GitHubAppHub:
             try:
                 exc_url = exc.geturl() if hasattr(exc, "geturl") else getattr(exc, "url", None)
                 if isinstance(exc_url, str) and exc_url and not _in_api_scope(exc_url, base_origin, base_prefix):
-                    logger.info("merge app: %s %s failed: cross-origin HTTPError", method, path)
+                    logger.info("merge app: %s %s failed: out-of-scope HTTPError", method, path)
                     return 0, {}, None
                 try:
                     raw = exc.read().decode("utf-8", errors="replace")

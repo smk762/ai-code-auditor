@@ -734,3 +734,4 @@ def test_github_app_hub_joins_subpath_base_and_refuses_cross_origin_redirect() -
     assert seen[0] == ("primary", "/api/v3/app", "Bearer secret-jwt")
     assert seen[2] == ("primary", "/api/v3/app", "Bearer secret-jwt")
     assert [auth for tag, _p, auth in seen if tag == "other"] == [None]
+    assert [auth for _tag, p, auth in seen if p == "/outside-api"] == [None]
