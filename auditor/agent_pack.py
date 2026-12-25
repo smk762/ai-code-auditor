@@ -1740,11 +1740,19 @@ def build_pack_bundle(
     included: list[str] = []
     dropped: list[str] = []
     budget_exhausted = False
-    for position, (rank, entry) in enumerate(ranked, start=1):
-        data = load_pack(output_dir, str(entry.get("id") or ""))
+    position = 0  # bundle_rank over the packs that made it in, so a skipped candidate leaves no gap
+    for rank, entry in ranked:
+        entry_id = str(entry.get("id") or "")
+        data = load_pack(output_dir, entry_id)
         if data is None:
+            # A candidate whose file is torn, unreadable or gone must not vanish from the accounting: it
+            # is reported dropped by its index id and the bundle says truncated, so a consumer can tell
+            # a candidate was lost instead of reading a shorter list as the whole set.
+            truncated = True
+            dropped.append(entry_id)
             continue
-        pack = AgentCodingPack.from_dict(data, fallback_id=str(entry.get("id") or ""))
+        position += 1
+        pack = AgentCodingPack.from_dict(data, fallback_id=entry_id)
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
