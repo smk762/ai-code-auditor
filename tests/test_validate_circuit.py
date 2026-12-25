@@ -236,18 +236,19 @@ def test_circuit_lock_rejects_a_symlink_that_leaves_the_state_dir(tmp_path: Path
     outside.mkdir()
     secret = outside / "escaped.lock"
     secret.write_text("untouched")
+    stat_before = secret.stat()
     state = tmp_path / "state"
     state.mkdir()
     planted = state / "validate_circuit.json.lock"
     planted.symlink_to(secret)
-    # A cycle id with a parent segment is a key, not a path component of the lock.
     try:
-        validate_circuit.record(state, "../outside", SHA, timed_out_run=True, timeout_s=1200)
-    except (PathRefused, ValueError, OSError):
+        validate_circuit.record(state, "benign_repo", SHA, timed_out_run=True, timeout_s=1200)
+    except PathRefused:
         refused = True
     else:
         refused = False
     assert secret.read_text() == "untouched"
+    assert secret.stat().st_mtime == stat_before.st_mtime
     assert not (outside / "validate_circuit.json.lock").exists()
     assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
     if not refused:
