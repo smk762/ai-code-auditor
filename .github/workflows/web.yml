@@ -5,7 +5,11 @@ name: Web app
 on:
   push:
     branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+  # Only a PR that touches the app: 86% of merges don't. A push to dev always runs, so dev's tip never hides a broken
+  # build. If this ever becomes a required check, move the filter to a job-level `if:`: a run that a path filter
+  # skipped reports nothing and would hold the PR forever.
   pull_request:
+    paths: ["web/**", ".github/workflows/web.yml"]
 
 # One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
 # never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
