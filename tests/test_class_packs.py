@@ -185,6 +185,8 @@ def test_class_packs_are_not_findings_and_lead_the_bundle(tmp_path: Path) -> Non
     ({"commit": "3a7fa9d0"}, "full 40-char"),  # a prefix (here a mistyped one) would wait forever as pending
     ({"proof_test": "../escape.py"}, "inside the repo"),
     ({"proof_test": ""}, "required"),
+    ({"fixtures": [""]}, "blank paths"),
+    ({"fixtures": ["   "]}, "blank paths"),
 ])
 def test_record_guard_validates(tmp_path: Path, kw: dict, msg: str) -> None:
     child(tmp_path, "a", repo="r1")
