@@ -718,3 +718,10 @@ def test_an_event_switch_beside_a_state_that_is_only_read_is_not_a_target() -> N
     src = ("function describe(event) {\n  switch (this.state) {\n    case 1:\n      switch (event.type) {\n"
            "        case \"a\": return \"one\";\n      }\n  }\n  return \"\";\n}\n")
     assert _score("src/describe.js", src, "describe") < vt.MIN_SCORE
+
+
+def test_rank_returns_empty_list_when_top_is_zero_or_negative() -> None:
+    cands = [vt.Candidate("a.py", 1, "foo", "python", [vt.Signal("s", 1, 1, 1, "s")], {})]
+    assert vt.rank(cands, top=0) == []
+    assert vt.rank(cands, top=-1) == []
+
