@@ -94,6 +94,12 @@ def test_the_brief_shows_the_latest_few_newest_first() -> None:
     assert section.index("note 7") < section.index("note 3") and "note 2" not in section
 
 
+def test_the_brief_limit_zero_shows_no_feedback() -> None:
+    rows = [{"category": "other", "message": "old note"}]
+    assert pack_feedback.brief_section(rows, limit=0) == ""
+    assert pack_feedback.brief_section(rows, limit=-1) == ""
+
+
 def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(tmp_path: Path) -> None:
     import json
     from datetime import datetime, timezone

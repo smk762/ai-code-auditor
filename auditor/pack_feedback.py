@@ -141,7 +141,7 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
     A message is free text an agent wrote, often quoting the scanned repo, so each goes in an untrusted-data block
     like the brief's other quoted fields (#272). Only the category, a sanitised agent id and the date sit outside.
     """
-    if not entries:
+    if not entries or limit <= 0:
         return ""
     lines = ["", "## Agent feedback", "",
              f"{len(entries)} report(s) from agents that worked on this pack (newest first). "
