@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
   step stopped running. A scheduled Bombadil workflow whose command can't be found (its script is gone, a link or too
   long, or the command moved) is such a failure too.
+- **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
+  pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
+  as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
+  a repo, so a sample no longer waits for one session at a time. A provider's sessions share its night budget, each
+  capped at its part of what is left. Three sessions in a row without a decision end that model on a router, and the
+  router only when all its models miss. The fix loop's push now takes the repo's git lock, and a worktree that another
+  push kept from being made is tried once more, in every pack loop.
 - **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
   whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
   split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
