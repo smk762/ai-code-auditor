@@ -36,27 +36,16 @@ from argus_cortex.fs import PathRefused, safe_name
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
+from auditor.scan_failures import record_failure, recording_failures  # noqa: F401 — callers use them from here
 
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
 
-_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
 _WARNINGS: ContextVar[list[dict[str, str]] | None] = ContextVar("static_tool_warnings", default=None)
 # Files reported per tool run; the rest are counted in one entry, so a tree of unparseable files can't bloat
 # the run record.
 MAX_WARNINGS_PER_RUN = 50
-
-
-@contextmanager
-def recording_failures() -> Iterator[list[str]]:
-    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
-    sink: list[str] = []
-    token = _FAILURES.set(sink)
-    try:
-        yield sink
-    finally:
-        _FAILURES.reset(token)
 
 
 @contextmanager
@@ -88,13 +77,6 @@ def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Findi
                    detail)
     record_failure(tool, why, detail)
     return []
-
-
-def record_failure(tool: str, why: str, detail: str = "") -> None:
-    """Add a failed scanner run to :func:`recording_failures`' list; nothing when no caller is recording."""
-    sink = _FAILURES.get()
-    if sink is not None:
-        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
 
 
 def _line(value: object) -> int:

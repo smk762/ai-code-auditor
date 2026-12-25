@@ -33,14 +33,15 @@ from typing import Any
 
 from argus_cortex import fs
 
-from auditor import dropped_findings, static_tools
+from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
 from auditor.safe_paths import extract_tar
+from auditor.scan_failures import record_failure
 
 logger = logging.getLogger(__name__)
 
-TOOL = "suite rules"  # its name in static_tools.recording_failures
+TOOL = "suite rules"  # its name in scan_failures.recording_failures
 FIXTURES_NAME = "rules_fixtures.json"
 SECURITY_CLASSES = frozenset({"ssrf", "path_traversal", "secret_exposure", "injection", "info_leak", "fail_open"})
 _SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
@@ -89,8 +90,8 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
     # the two calls would otherwise cache tree Y's files under tree X's name.
     arch = git("archive", "--format=tar", "--prefix=suite-rules/", tree)
     if arch.returncode != 0:
-        static_tools.record_failure(TOOL, "catalogue export failed",
-                                    arch.stderr.decode("utf-8", "replace").strip()[-300:])
+        record_failure(TOOL, "catalogue export failed",
+                       arch.stderr.decode("utf-8", "replace").strip()[-300:])
         return None
     import io
     import tarfile
@@ -105,7 +106,7 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
         # Pruning below skips .tmp-* and the next run has another pid: never leave it behind.
         shutil.rmtree(tmp, ignore_errors=True)
         logger.warning("suite rules export of %s failed: %s", tree[:16], exc)
-        static_tools.record_failure(TOOL, "catalogue export failed", str(exc))
+        record_failure(TOOL, "catalogue export failed", str(exc))
         return None
     try:
         tmp.rename(dest)
@@ -248,10 +249,10 @@ def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None =
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
                  cdir: Path | None = None) -> list[Finding] | None:
     """Like ``scan``, but None when the scan couldn't run, so a caller can tell that from no hits. A run that failed is
-    recorded as the other scanners' are (``static_tools.recording_failures``); having no catalogue is no failure."""
+    recorded as the other scanners' are (``scan_failures.recording_failures``); having no catalogue is no failure."""
     def failed(why: str, detail: str = "") -> None:
         logger.warning("suite rules scan of %s failed (%s): %s", repo_name, why, detail)
-        static_tools.record_failure(TOOL, why, detail)
+        record_failure(TOOL, why, detail)
 
     root = Path(repo_root)
     try:
