@@ -59,6 +59,20 @@ def test_every_rank_is_shown_with_what_it_permits_and_its_old_level(policy: dict
     assert marks == {"default": cfg.default, "floor": cfg.floor, "ceiling": cfg.ceiling}
 
 
+def test_the_earned_rank_sentence_shows_the_tier_earn_values(tmp_path: Path, monkeypatch) -> None:
+    """A rank above the default is reached by a harm run of the tier's earn; the page said the literal
+    placeholder "earn[tier]" instead of the configured numbers."""
+    cfg = tmp_path / "autonomy.yaml"
+    cfg.write_text("default: report\nfloor: report\nceiling: merge\nearn: {LOW: 5, MEDIUM: 6, HIGH: 7}\n")
+    monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(cfg))
+    ranks = {r["rank"]: r for r in trust_policy.build(tmp_path)["unlocks"]["ranks"]}
+    assert "earn[tier]" not in " ".join(r["reached"] for r in ranks.values())
+    reached = ranks[autonomy.RANKS[-1]]["reached"]
+    for tier, n in autonomy.load_config().earn.items():
+        assert f"{tier} {n}" in reached, tier
+
+
 def test_every_tier_is_shown_with_its_severities_n_and_bound(policy: dict) -> None:
     from auditor import binomial, risk
 

@@ -108,7 +108,8 @@ def _ranks(cfg: Any) -> list[dict[str, Any]]:
             reached = "Where every agent starts in every tier; where harm or an effectiveness rate above tolerance "\
                       "drops a unit to."
         else:
-            reached = ("By a harm run of earn[tier] mature verified PRs in the tier with no harm and no fix-forward "
+            n = ", ".join(f"{t} {k}" for t, k in cfg.earn.items())
+            reached = (f"By a harm run of mature verified PRs in the tier ({n}) with no harm and no fix-forward "
                        "waiting for a label, and an effectiveness upper bound below the tier's tolerance.")
         out.append({"rank": rk, "order": rank(rk), "level": autonomy.LEVEL_OF_RANK[rk],
                     "permits": RANK_PERMITS.get(rk, ""), "marks": marks, "reached": reached,
