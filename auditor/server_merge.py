@@ -260,7 +260,13 @@ class GitHubMergeHub(GitHubRest):
 
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
         """The change *sha* makes against *base* (three dots: from their merge base, as a PR shows it), pinned to
-        that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list)."""
+        that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list). *base* is
+        a branch name, so it is resolved to its commit once: both reads compare against the same commit even when the
+        branch moves between them."""
+        try:
+            base = self.tip(slug, base) or base  # *base* may already be a commit sha (a test merge's parent)
+        except (OSError, ValueError):  # a base GitHub names no branch for is compared as it was given
+            logger.debug("merge route: %r names no branch for %s; comparing it as given", base, slug)
         path = f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
         diff = self._call("GET", path, accept="application/vnd.github.diff")
         # per_page paginates commits only; GitHub returns the full files list (up to COMPARE_FILES_CAP) on page 1.

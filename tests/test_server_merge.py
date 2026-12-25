@@ -1547,6 +1547,8 @@ def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(mon
     files = [{"filename": f"{i}.py", "status": "modified", "sha": str(i)} for i in range(150)]
 
     def call(method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        if path.startswith("/repos/o/d/branches/"):
+            return {"commit": {"sha": "devtip"}}
         if kw.get("accept"):
             return "diff"
         seen_paths.append(path)
@@ -1557,10 +1559,44 @@ def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(mon
     assert len(hub.change_at("o/d", "dev", "b")["files"] or []) == 150
     assert seen_paths == [
         "/repos/o/d/compare/a...b?per_page=1",
-        "/repos/o/d/compare/dev...b?per_page=1",
+        "/repos/o/d/compare/devtip...b?per_page=1",
     ]
     files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
     assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
+
+
+def test_change_at_pins_both_reads_to_the_base_commit_it_resolved_once(monkeypatch) -> None:
+    """The drop happens between the diff and the metadata read: without one resolved base they describe two
+    different comparisons, so the change *sha* makes against the base drifted mid-read."""
+    import urllib.error
+
+    hub = server_merge.GitHubMergeHub("t")
+    dev, dropped = "devtip", "devtipmoved"
+    base = {"ref": dev}  # dev's branch: it moves as soon as the diff has been read
+    paths: list[str] = []
+
+    def call(method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        paths.append(path)
+        if path == "/repos/o/d/branches/dev":
+            return {"commit": {"sha": base["ref"]}}
+        if kw.get("accept"):
+            if path == f"/repos/o/d/compare/{dev}...b":
+                base["ref"] = dropped  # a push lands on dev before the metadata request is made
+            return f"diff against {path.rsplit('/', 1)[-1].split('...')[0]}"
+        against = path.rsplit("/", 1)[-1].split("...")[0].split("?")[0]
+        if against != dev:
+            raise urllib.error.HTTPError(path, 404, "Not Found", None, None)  # this comparison no longer exists
+        return {"files": [{"filename": "a.py", "status": "modified", "sha": "aa"}]}
+
+    monkeypatch.setattr(hub, "_call", call)
+    got = hub.change_at("o/d", "dev", "b")
+    assert got["diff"] == f"diff against {dev}" and got["files"] == [
+        {"filename": "a.py", "status": "modified", "sha": "aa"}]
+    assert paths == [
+        "/repos/o/d/branches/dev",
+        f"/repos/o/d/compare/{dev}...b",
+        f"/repos/o/d/compare/{dev}...b?per_page=1",
+    ]
 
 
 def test_github_rest_refuses_oversized_response(monkeypatch) -> None:
