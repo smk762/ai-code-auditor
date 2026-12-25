@@ -528,6 +528,9 @@ def test_a_pair_says_not_enough_data_until_both_arms_have_the_minimum_and_never_
     small = comparison_report.pair(arm("a", 8, 7), arm("b", 40, 4))
     assert small["state"] == "not_enough_data" and small["gap_interval"] is None
     assert small["text"].startswith("Not enough data")
+    empty = comparison_report.pair(arm("a", 0, 0), arm("b", 0, 0))
+    assert "~0 points" not in empty["text"]
+    assert "no detectable gap can be computed" in empty["text"]
     even = comparison_report.pair(arm("a", 40, 20), arm("b", 40, 20))
     assert even["state"] == "no_gap_shown" and even["gap_interval"][0] < 0 < even["gap_interval"][1]
     assert "With 40 and 40 packs attempted, only a gap over ~31 points" in even["text"]
