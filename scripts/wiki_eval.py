@@ -56,7 +56,7 @@ from auditor.llm_client import anthropic_sdk_client, anthropic_stream
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.textio import read_text_lenient
-from wiki.pages import readme_file
+from wiki.pages import PAGE_SYSTEM, VERIFY_SYSTEM, readme_file  # the live prompts: no copy to drift
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -138,18 +138,6 @@ Repository: {repo}
 
 {file}"""
 
-PAGE_SYSTEM = """You write pages for a DeepWiki-style developer wiki of one repository in the \
-Argus ecosystem. Readers are engineers and coding agents new to the repo.
-
-Rules:
-- Every factual claim about the code must cite its source as [path:Lstart-Lend] using the \
-repo-relative paths and line numbers from the file notes. Cite the narrowest range that supports \
-the claim. Never invent a path or line number.
-- Only state what the notes and context support. If something is unclear, say so briefly rather \
-than guessing.
-- Write GitHub-flavoured markdown. Start with a level-1 heading. Prefer short sections, tables \
-for lists of routes/commands/env vars, and concrete names over generic prose.
-- Length: as long as the content warrants, typically 400-1200 words."""
 
 JUDGE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -314,6 +302,7 @@ def structure_block(repo) -> str:
              "Imports are module-level unless marked lazy (imported inside a function). "
              "`exports` is `__all__` (Python) or `export` declarations (JS/TS); "
              "null means the file declares none.\n"]
+    facts: list[str] = []  # paths and names are the repo's own text
     for f in source_files(repo):
         text = f.read_text(encoding="utf-8", errors="replace")
         if len(text) > MAX_FILE_CHARS:
@@ -321,14 +310,16 @@ def structure_block(repo) -> str:
         s = file_structure(f, text)
         if not (s["imports"] or s["exports"] or s["top_level"]):
             continue
-        lines.append(f"\n### {rel(f, root)}")
+        facts.append(f"\n### {rel(f, root)}")
         if s["imports"]:
-            lines.append("- imports: " + "; ".join(s["imports"]))
+            facts.append("- imports: " + "; ".join(s["imports"]))
         if s.get("lazy_imports"):
-            lines.append("- lazy imports: " + ", ".join(s["lazy_imports"]))
-        lines.append(f"- exports: {s['exports']}")
+            facts.append("- lazy imports: " + ", ".join(s["lazy_imports"]))
+        facts.append(f"- exports: {s['exports']}")
         if s["top_level"]:
-            lines.append("- top-level defs: " + ", ".join(s["top_level"]))
+            facts.append("- top-level defs: " + ", ".join(s["top_level"]))
+    if facts:
+        lines.append(untrusted.block("\n".join(facts)))
     return "\n".join(lines)
 
 
@@ -469,16 +460,20 @@ def repo_context(repo, notes: list[dict]) -> str:
     parts = [f"# Repository: {repo.name}\n",
              "## Ecosystem topology (shared doc)\n", eco]
     if readme:
-        parts += [f"\n## {readme.name}\n", readme.read_text(encoding="utf-8", errors="replace")[:20000]]
+        text = readme.read_text(encoding="utf-8", errors="replace")[:20000]
+        parts.append("\n" + untrusted.block(f"## {readme.name}\n\n{text}"))
     parts.append(f"\n## File notes ({len(notes)} files)\n")
+    lines: list[str] = []
     for n in notes:
-        parts.append(f"\n### {n['path']} ({n['lines']} lines) — {n['role']}\n{n['summary']}")
+        lines.append(f"\n### {n['path']} ({n['lines']} lines) — {n['role']}\n{n['summary']}")
         for s in n["key_symbols"]:
-            parts.append(f"- {s['kind']} `{s['name']}` L{s['start_line']}-L{s['end_line']}: {s['purpose']}")
+            lines.append(f"- {s['kind']} `{s['name']}` L{s['start_line']}-L{s['end_line']}: {s['purpose']}")
         if n["interfaces"]:
-            parts.append("  interfaces: " + "; ".join(n["interfaces"]))
+            lines.append("  interfaces: " + "; ".join(n["interfaces"]))
         if n["dependencies"]:
-            parts.append("  deps: " + "; ".join(n["dependencies"]))
+            lines.append("  deps: " + "; ".join(n["dependencies"]))
+    if lines:
+        parts.append(untrusted.block("\n".join(lines)))
     return "\n".join(parts)
 
 
@@ -538,22 +533,6 @@ def check_citations(md: str, repo) -> dict:
                 mismatched.append(f"`{names[-1]}` {m.group(0)}")
     return {"total": total, "valid": valid, "anchored": anchored, "named": named,
             "matched": matched, "invalid_examples": bad[:8], "mismatch_examples": mismatched[:8]}
-
-
-VERIFY_SYSTEM = """You are fact-checking a draft wiki page against the repository's actual code. \
-You are given the structure facts (imports/exports read from the code), the exact code for \
-every range the draft cites (line-numbered), and the draft.
-
-For every claim in the draft:
-- If the cited code supports it, keep it.
-- If the cited code contradicts it, or the claim over-generalises (\"all\", \"every\", \
-\"everything\", \"only\"), rewrite it to match the code exactly, or delete it.
-- If the citation points at the wrong lines, fix the line numbers using the code shown; if \
-you cannot find supporting lines in what is shown, remove the claim rather than guess.
-- Claims about imports, re-exports, dependency direction and optional dependencies must match \
-the structure facts.
-Do not add new sections or new claims. Keep the draft's structure, headings and tone. \
-Output only the corrected page markdown, nothing else."""
 
 
 def cited_code(md: str, repo, pad: int = 3, cap_chars: int = 120_000) -> str:
@@ -711,7 +690,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         md = (run / "pages" / repo.name / VERIFY_BASE[arm] / f"{page}.md").read_text(encoding="utf-8")
         system = [{"type": "text", "text": VERIFY_SYSTEM},
                   {"type": "text", "text": struct, "cache_control": {"type": "ephemeral"}}]
-        content = (f"## Cited code\n{cited_code(md, repo)}\n\n## Page brief\n{PAGES[page]}\n\n"
+        content = (f"## Cited code\n{untrusted.block(cited_code(md, repo))}\n\n## Page brief\n{PAGES[page]}\n\n"
                    f"## Draft\n{md}")
         r = call(cl, model, effort, system=system, content=content, max_tokens=32000)
         # cost of a v2v page = its draft + the check-and-fix pass

@@ -284,3 +284,64 @@ def test_a_wiki_notes_file_text_and_path_stay_inside_one_block() -> None:
     assert untrusted.NOTE in before and INJECT not in before
     assert block.endswith("\n```") and "    1| " in block
     assert not [ln for ln in block.splitlines()[:-1] if FENCE_LINE.match(ln)]  # nothing inside closes it
+
+
+def _wiki_note() -> dict:
+    return {"path": f"app/{HOSTILE}.py", "lines": 3, "role": HOSTILE, "summary": HOSTILE,
+            "key_symbols": [{"kind": "function", "name": HOSTILE, "start_line": 1, "end_line": 2, "purpose": HOSTILE}],
+            "interfaces": [HOSTILE], "dependencies": [HOSTILE]}
+
+
+@pytest.fixture
+def wiki_repo(tmp_path: Path):
+    from auditor.config import RepoConfig
+
+    (tmp_path / "README.md").write_text(HOSTILE, encoding="utf-8")
+    (tmp_path / "app.py").write_text(f"__all__ = [{HOSTILE!r}]\nX = '''\n{HOSTILE}\n'''\n", encoding="utf-8")
+    return RepoConfig("svc", str(tmp_path))
+
+
+def test_the_wikis_page_prompts_keep_the_repos_text_in_blocks_and_say_so_once(wiki_repo) -> None:
+    from wiki import citations, pages
+    from wiki.sources import structure_block
+
+    structure = structure_block(wiki_repo)
+    draft = pages.draft_params("overview", pages.context_blocks(wiki_repo, [_wiki_note()], structure, ecosystem_text=""))
+    for part in draft["system"][1:]:  # each cached block stands alone: none may leave a fence open for the next
+        if INJECT in part["text"]:
+            assert_contained(part["text"])
+    text = "\n\n".join(b["text"] for b in draft["system"])
+    assert_contained(text)
+    assert text.count(INJECT) > 10 and text.count(untrusted.NOTE) == 1
+
+    cited = citations.cited_code("x [app.py:L1-L4]", Path(wiki_repo.path))
+    assert INJECT in cited
+    check = pages.verify_params("overview", "# Draft\n", structure, cited)
+    text = "\n\n".join(b["text"] for b in check["system"]) + "\n\n" + check["messages"][0]["content"]
+    assert_contained(text)
+    assert text.count(untrusted.NOTE) == 1
+
+
+def test_the_wikis_ask_box_keeps_the_repos_text_in_blocks_and_says_so_once(wiki_repo, tmp_path: Path, monkeypatch) -> None:
+    from wiki import ask
+
+    page = tmp_path / "out" / "wiki" / "svc" / "overview.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(HOSTILE, encoding="utf-8")
+    monkeypatch.setattr(ask.notes_mod, "load_notes", lambda *_a: [_wiki_note()])
+    monkeypatch.setattr(ask.pages_mod, "ECOSYSTEM_DOC", tmp_path / "none.md")  # ours, with fences of its own
+    text = ask.ASK_SYSTEM + "\n\n" + ask._context(wiki_repo, tmp_path / "out")
+    assert_contained(text)
+    assert text.count(untrusted.NOTE) == 1
+
+
+def test_the_wiki_eval_sends_the_live_page_prompts_and_blocks(wiki_repo) -> None:
+    from scripts import wiki_eval
+    from wiki import pages
+
+    assert wiki_eval.PAGE_SYSTEM is pages.PAGE_SYSTEM and wiki_eval.VERIFY_SYSTEM is pages.VERIFY_SYSTEM
+    # from the README on: the shared ecosystem doc before it is ours, with fences of its own
+    context = wiki_eval.repo_context(wiki_repo, [_wiki_note()])
+    start = context.index(f"{untrusted.FENCE}{untrusted.LABEL}\n## README.md")
+    assert INJECT not in context[:start]
+    assert_contained(context[start:] + "\n\n" + wiki_eval.structure_block(wiki_repo))

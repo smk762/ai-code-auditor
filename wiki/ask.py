@@ -16,7 +16,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import secret_screen
+from auditor import secret_screen, untrusted
 from wiki import citations
 from wiki import notes as notes_mod
 from wiki import pages as pages_mod
@@ -26,7 +26,7 @@ LANE = "ask"
 MAX_QUESTION_CHARS = 2000
 MAX_TOKENS = 4000
 
-ASK_SYSTEM = """You answer questions about one repository of the Argus ecosystem for engineers \
+ASK_SYSTEM = f"""You answer questions about one repository of the Argus ecosystem for engineers \
 and coding agents. Below are the repository's wiki pages, per-file notes (with line ranges), \
 structure facts read from the code, and the shared ecosystem doc.
 
@@ -35,6 +35,7 @@ Rules:
 where in the repository to look.
 - Cite every factual claim about the code as [path:Lstart-Lend], using repo-relative paths and \
 line numbers from the notes or the wiki's own citations. Never invent a path or line number.
+- {untrusted.NOTE}
 - Be concise: lead with the direct answer, then the supporting detail. GitHub-flavoured markdown, \
 no level-1 heading."""
 
@@ -52,7 +53,7 @@ def _context(repo, output_dir: Path) -> str:
         if p.is_file():
             wiki.append(p.read_text(encoding="utf-8"))
     if wiki:
-        ctx = "## Wiki pages (current)\n\n" + "\n\n---\n\n".join(wiki) + "\n\n" + ctx
+        ctx = "## Wiki pages (current)\n\n" + untrusted.block("\n\n---\n\n".join(wiki)) + "\n\n" + ctx
     return ctx
 
 
