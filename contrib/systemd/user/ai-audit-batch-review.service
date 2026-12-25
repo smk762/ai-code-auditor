@@ -13,6 +13,9 @@ OnFailure=ai-audit-pack-loop.service
 
 [Service]
 Type=oneshot
+# Yields to interactive work when the host is busy; alone, it runs as fast as before.
+Nice=10
+CPUWeight=20
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 Environment=AI_AUDIT_PACKS_READY_UNIT=ai-audit-pack-loop.service

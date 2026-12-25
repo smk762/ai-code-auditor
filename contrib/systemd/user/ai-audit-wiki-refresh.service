@@ -6,6 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Yields to interactive work when the host is busy; alone, it runs as fast as before.
+Nice=10
+CPUWeight=20
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 # Rebuilds only pages with a critical change on dev (wiki/critical.py; Batch API, wiki budget lane), then
