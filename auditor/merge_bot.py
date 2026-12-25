@@ -113,10 +113,13 @@ def _why(answer: dict[str, Any]) -> str:
 
 def gh_compare(slug: str, head: str) -> tuple[str, str]:
     """``(merge base, diff)`` of *head* against ``dev`` on GitHub, read with the ``gh`` CLI as the bot's other GitHub
-    reads are. Raises :class:`Unanswered` for anything that stops it."""
-    def get(accept: str) -> str:
+    reads are. Both reads are pinned to commit SHAs: *head* is resolved to one commit first, the merge base is read
+    from the compare of ``dev`` against that commit, and the diff is the compare of that merge base against it. So a
+    dev or head push between the calls can't split the base from the diff. Raises :class:`Unanswered` for anything
+    that stops it."""
+    def get(path: str, accept: str) -> str:
         try:
-            got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/compare/dev...{head}"],
+            got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/{path}"],
                                  capture_output=True, timeout=120, check=False)  # bytes: text mode would rewrite CRLF
         except (OSError, subprocess.SubprocessError) as exc:
             raise Unanswered(f"gh api compare: {type(exc).__name__}") from exc
@@ -124,11 +127,23 @@ def gh_compare(slug: str, head: str) -> tuple[str, str]:
             raise Unanswered(f"gh api compare: {got.stderr.decode('utf-8', 'replace').strip()[:200] or got.returncode}")
         return got.stdout.decode("utf-8", "surrogateescape")
 
+    def sha_of(path: str) -> str:
+        try:
+            return str((json.loads(get(path, "application/vnd.github+json")) or {}).get("sha") or "")
+        except (ValueError, AttributeError) as exc:
+            raise Unanswered("gh api compare answered no object") from exc
+
+    commit = sha_of(f"commits/{urllib.parse.quote(head, safe='')}")
+    if not commit:
+        raise Unanswered("gh api compare: head didn't resolve to a commit")
     try:
-        base = str((json.loads(get("application/vnd.github+json")).get("merge_base_commit") or {}).get("sha") or "")
+        base = str((json.loads(get(f"compare/dev...{commit}", "application/vnd.github+json")).get("merge_base_commit")
+                    or {}).get("sha") or "")
     except (ValueError, AttributeError) as exc:
         raise Unanswered("gh api compare answered no object") from exc
-    return base, get("application/vnd.github.diff")
+    if not base:
+        raise Unanswered("gh api compare: no merge base")
+    return base, get(f"compare/{base}...{commit}", "application/vnd.github.diff")
 
 
 def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask: Api, out: Path) -> None:
