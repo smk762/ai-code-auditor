@@ -18,10 +18,9 @@
 # Leave a finding unclassified rather than guess.
 
 # Families: classes whose boundaries the gold labellers themselves call a coin toss. The precision gate
-# (classes.precision) counts an answer in the same family as right; packs keep the exact class, and the
-# eval still reports exact precision beside it. A family member is a class id or an extra model label
-# (finding_class_llm.EXTRA_LABELS). Decided before the next blind set is labelled (2026-12-10): on the
-# set the decision was read from, exact 54% vs family ~77%, so that set can't confirm it.
+# (classes.precision) counts exact precision on the current set; family precision is informational
+# until a blind set has been labelled under the rule (decision date 2026-12-10, data source: evaluation set).
+# A family member is a class id or an extra model label (finding_class_llm.EXTRA_LABELS).
 families:
   correctness: [logic_error, missing_validation, unhandled_error, data_integrity, stale_state, race_condition]
 
