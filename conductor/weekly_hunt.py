@@ -101,8 +101,10 @@ def known_or_new(finding: dict[str, Any], repo: str, index: list[dict[str, Any]]
 
 
 def _index(output_dir: Path) -> list[dict[str, Any]]:
+    from auditor.agent_pack import index_path
+
     try:
-        data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
+        data = json.loads(index_path(output_dir).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
     items = data.get("packs") if isinstance(data, dict) else data

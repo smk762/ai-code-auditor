@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from auditor.agent_pack import index_path
 from conductor import hunter_loop, rotation, weekly_hunt
 from conductor.missions import WorkerResult
 
@@ -46,8 +47,8 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repos: list[SimpleName
     import conductor.publish as pub
 
     out = tmp_path / "out"
-    out.mkdir()
-    (out / "INDEX.json").write_text(json.dumps({"packs": [
+    index_path(out).parent.mkdir(parents=True)
+    index_path(out).write_text(json.dumps({"packs": [
         {"repo": "b", "file_path": "b.py", "line": 10, "status": "open"}]}), encoding="utf-8")
     monkeypatch.setattr(ac, "load_ecosystem_config", lambda *a, **k: SimpleNamespace(output_dir=str(out), repos=repos))
     monkeypatch.setattr(pub, "public_base_url", lambda: "")
@@ -126,7 +127,7 @@ def test_a_non_list_index_payload_is_an_empty_index_not_a_crash(monkeypatch: pyt
 
     monkeypatch.setattr(hunter_loop, "run_tool_loop", fake_loop)
     for payload in (5, True, {"packs": 5}, {"packs": True}):
-        (out / "INDEX.json").write_text(json.dumps(payload), encoding="utf-8")
+        index_path(out).write_text(json.dumps(payload), encoding="utf-8")
         s = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: None)
         assert s["repos"] == ["b"]
         assert (s["findings"], s["known"], s["new"]) == (1, 0, 1)
