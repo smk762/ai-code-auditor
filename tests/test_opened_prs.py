@@ -90,6 +90,8 @@ class FakeGitHub:
     """GitHub behind the real ``GitHubHub``: every request counted by what it asks for, any of them made to fail."""
 
     def __init__(self, monkeypatch, **meta) -> None:
+        import http.client
+        import io
         import urllib.error
 
         from auditor import awaiting_evidence
@@ -120,7 +122,7 @@ class FakeGitHub:
         monkeypatch.setenv("GITHUB_TOKEN", "t")
         monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "acme/lantern")
         monkeypatch.setattr("auditor.pr_card.enabled_repos", lambda: set())  # the card reads the PR for itself
-        self.http_error = lambda code: urllib.error.HTTPError("u", code, "no", None, None)  # type: ignore[arg-type]
+        self.http_error = lambda code: urllib.error.HTTPError("u", code, "no", http.client.HTTPMessage(), io.BytesIO())
 
     def added(self) -> set[str]:
         return {n for _m, path, body in self.wrote if path.endswith("/issues/7/labels") for n in body["labels"]}
@@ -194,6 +196,18 @@ def test_a_forge_error_keeps_its_own_answer(client: TestClient, tmp_path: Path, 
         gh.fail = fail
         assert _post(client, tok).status_code == status, fail
     assert gh.wrote == [] and not (tmp_path / opened_prs.LOG_NAME).exists()
+
+
+def test_reads_that_cannot_start_are_the_forge_unavailable(monkeypatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+
+    def no_thread(*_a, **_k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(opened_prs.ThreadPoolExecutor, "submit", no_thread)
+    with pytest.raises(opened_prs.Unavailable):
+        opened_prs.lookup("lantern", 7)
+    assert gh.asked == []
 
 
 def test_a_refusal_does_not_wait_for_a_slow_diff(monkeypatch) -> None:

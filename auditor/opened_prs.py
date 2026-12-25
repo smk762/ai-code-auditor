@@ -178,7 +178,10 @@ def lookup(repo: str, number: int) -> ForgePr:
     token = github_token()
     if not token:
         raise Unavailable("the API has no GitHub token (GITHUB_TOKEN / GH_TOKEN)")
-    reads = PrReads(GitHubHub(token), slug, number, diff=enabled())
+    try:
+        reads = PrReads(GitHubHub(token), slug, number, diff=enabled())
+    except RuntimeError as exc:  # no thread to read it with: nothing was read, so nothing is recorded
+        raise Unavailable(f"GitHub: {type(exc).__name__}") from exc
     meta = reads.meta()
     judge(meta, ())  # a closed PR or a wrong base is refused as that, whatever became of the other reads
     return replace(judge(meta, reads.messages()), reads=reads)
