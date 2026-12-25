@@ -339,7 +339,6 @@
  "test_merge_hook_batch5.py": {
   "auditor.merge_hook._ZERO_SHA": 1,
   "auditor.merge_hook._is_root_commit": 1,
-  "auditor.static_tools._record": 1,
   "auditor.static_tools._warn_files": 1
  },
  "test_merge_hook_packs.py": {
