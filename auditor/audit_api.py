@@ -4102,7 +4102,7 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    labels = _label_registered(repo, body.pr)
+    labels = _label_registered(repo, body.pr, found.reads)
     card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [], card_changed=bool(card.get("changed")))
@@ -4222,15 +4222,17 @@ def _audit_registered(repo: str, pr: int, saved: dict[str, Any]) -> dict[str, An
         return {"state": "error", "problem": f"{type(exc).__name__}: {exc}"[:300]}
 
 
-def _label_registered(repo: str, pr: int) -> dict[str, Any]:
-    """Put the PR's labels on (#1456). Best effort: the registration stands whatever the forge says, the answer says
-    what went wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
+def _label_registered(repo: str, pr: int, reads: Any) -> dict[str, Any]:
+    """Put the PR's labels on (#1456), from the *reads* that confirmed the PR (``opened_prs.PrReads``, or None) when
+    they include its diff. Best effort: the registration stands whatever the forge says, the answer says what went
+    wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
     from auditor import pr_labeller
 
     if not pr_labeller.enabled():
         return {"skipped": "AI_AUDIT_PR_LABELS=0"}
     try:
-        r = pr_labeller.label_pr(repo, pr, _output_dir())
+        shared: dict[str, Any] = {"fetch": reads.pull, "current": reads.labels()} if reads and reads.has_diff else {}
+        r = pr_labeller.label_pr(repo, pr, _output_dir(), **shared)
     except Exception as exc:  # reported in the answer; the nightly sweep labels it
         logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
