@@ -150,6 +150,13 @@ def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
         assert _copied_before_installs(moved) == _COPIED_BEFORE_INSTALLS | {"auditor"}, step
 
 
+def test_the_images_semgrep_is_installed_with_its_bytecode() -> None:
+    """uv compiles none by default and the runtime uid can't write it: every semgrep start compiled its modules again."""
+    stage = _final_stage((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ") if "semgrep==" in c]
+    assert "uv pip install " in install and "--compile-bytecode" in install.split(), install
+
+
 @pytest.mark.parametrize(("flag", "installs_project"), [("--deps-only", False), ("--editable", True)])
 def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: str, installs_project: bool) -> None:
     """Both modes install the locked set by hash; the image's dependency step has no code to install yet."""
