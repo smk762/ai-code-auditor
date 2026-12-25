@@ -8,6 +8,9 @@ the first record and appends an attempt. Nothing is rewritten.
 
 Merge trust, decide, the merge route and grants do not read this file. A pack backing the PR here is what the
 PR showed on the forge, not a credit.
+
+The labels put on at registration (``pr_labeller.label_pr``) are worked out from the same read of the PR
+(:class:`PrReads`), so GitHub is asked once for both. The status card after them reads the PR again.
 """
 from __future__ import annotations
 
@@ -16,9 +19,10 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,12 +44,87 @@ class Unavailable(Exception):
     """The forge could not be read. Nothing is recorded."""
 
 
+class PrReads:
+    """One PR's GitHub reads, started together, each outcome kept apart: a method waits for the reads it needs and
+    raises only their errors, so a diff GitHub refuses can't stop a registration. *diff* False leaves out the diff and
+    the file list, which only the labels need."""
+
+    def __init__(self, hub: Any, slug: str, number: int, *, diff: bool) -> None:
+        self._where = f"{slug}#{number}"
+        path = f"/repos/{slug}/pulls/{int(number)}"
+        ex = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gh-opened")
+        self._meta = ex.submit(hub._call, "GET", path)
+        self._commits = ex.submit(hub._pr_commits, slug, number)
+        self._diff = ex.submit(hub._call, "GET", path, accept="application/vnd.github.diff") if diff else None
+        self._files = ex.submit(hub._pr_files, slug, number) if diff else None
+        ex.shutdown(wait=False)  # an answer that is ready doesn't wait for a slower read
+
+    def meta(self) -> dict[str, Any]:
+        """The PR's metadata. Raises LookupError on 404, Unavailable otherwise."""
+        meta = self._registered(self._meta)
+        if not isinstance(meta, dict):
+            raise Unavailable("GitHub returned no pull request")
+        return meta
+
+    def messages(self) -> list[str]:
+        """The commit messages; none at ``PR_COMMITS_CAP``, where GitHub lists no more: ``pack_backed`` then rests on
+        the body."""
+        if isinstance(cut := self._commits.exception(), RuntimeError):
+            logger.info("opened PR %s: commits not read: %s", self._where, cut)
+            return []
+        return _messages(self._registered(self._commits))
+
+    def _registered(self, read: Future[Any]) -> Any:
+        import urllib.error
+
+        try:
+            return read.result()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise LookupError(f"no pull request {self._where}") from exc
+            raise Unavailable(f"GitHub HTTP {exc.code}") from exc
+        except Exception as exc:
+            raise Unavailable(f"GitHub: {type(exc).__name__}") from exc
+
+    @property
+    def has_diff(self) -> bool:
+        return self._diff is not None
+
+    def labels(self) -> list[str] | None:
+        """The label names in the metadata; None when it lists none of its own, which is unknown, not "no labels"."""
+        got = self.meta().get("labels")
+        return [str(x.get("name") or "") for x in got if isinstance(x, dict)] if isinstance(got, list) else None
+
+    def pull(self, repo: str, number: int) -> dict[str, Any]:
+        """The PR as ``GitHubHub.pull`` returns it (a test holds the two equal), for ``label_pr``'s *fetch*. As
+        ``merge_trust.fetch_pr``, any failed read is PrUnavailable: labels are never judged on part of a PR."""
+        from auditor.merge_trust import PrUnavailable
+
+        if self._diff is None or self._files is None:
+            raise PrUnavailable("the PR's diff was not read")
+        try:
+            meta, commits = self._meta.result() or {}, self._commits.result()
+            diff, files = self._diff.result(), self._files.result()
+        except Exception as exc:
+            raise PrUnavailable(f"GitHub: {type(exc).__name__}: {exc}"[:300]) from exc
+        return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
+                "state": str(meta.get("state") or ""), "head": _part(meta, "head", "sha"),
+                "node_id": str(meta.get("node_id") or ""), "body": str(meta.get("body") or ""),
+                "author": _part(meta, "user", "login"), "head_ref": _part(meta, "head", "ref"),
+                "labels": self.labels() or [], "messages": _messages(commits), "diff": str(diff or ""), "files": files}
+
+
+def _messages(commits: Sequence[Any]) -> list[str]:
+    return [str((c.get("commit") or {}).get("message") or "") for c in commits if isinstance(c, dict)]
+
+
 @dataclass(frozen=True)
 class ForgePr:
-    """What the forge said about one open PR into ``dev``."""
+    """What the forge said about one open PR into ``dev``. ``reads`` is the read it came from."""
 
     head: str
     pack_backed: bool
+    reads: PrReads | None = field(default=None, compare=False, repr=False)
 
 
 def check_repo(repo: str) -> str:
@@ -84,55 +163,25 @@ def judge(meta: Mapping[str, Any], messages: Sequence[str]) -> ForgePr:
     return ForgePr(head=head, pack_backed=backed)
 
 
-def _fetch(slug: str, number: int) -> tuple[dict[str, Any], list[str]]:
-    """One PR and its commit messages from GitHub. Raises LookupError on 404, Unavailable otherwise."""
-    import urllib.error
-
+def lookup(repo: str, number: int) -> ForgePr:
+    """Read PR *number* of *repo* from the forge. LookupError when the repo or the PR is unknown, ValueError when it
+    isn't open against ``dev``, Unavailable otherwise. With PR labels on, the labels' reads start here too."""
     from auditor.awaiting_evidence import GitHubHub
     from auditor.github_auth import github_token
-
-    token = github_token()
-    if not token:
-        raise Unavailable("the API has no GitHub token (GITHUB_TOKEN / GH_TOKEN)")
-    hub = GitHubHub(token)
-    path = f"/repos/{slug}/pulls/{int(number)}"
-    try:
-        meta = hub._call("GET", path)
-        try:
-            commits = hub._pr_commits(slug, number)
-        except RuntimeError as exc:  # PR_COMMITS_CAP: GitHub lists no more; pack_backed then rests on the body
-            logger.info("opened PR %s#%s: commits not read: %s", slug, number, exc)
-            commits = []
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise LookupError(f"no pull request {slug}#{number}") from exc
-        raise Unavailable(f"GitHub HTTP {exc.code}") from exc
-    except Unavailable:
-        raise
-    except Exception as exc:
-        raise Unavailable(f"GitHub: {type(exc).__name__}") from exc
-    if not isinstance(meta, dict):
-        raise Unavailable("GitHub returned no pull request")
-    messages = [str((c.get("commit") or {}).get("message") or "") for c in commits if isinstance(c, dict)]
-    return meta, messages
-
-
-def lookup(repo: str, number: int, *,
-           fetch: Callable[[str, int], tuple[Mapping[str, Any], Sequence[str]]] | None = None) -> ForgePr:
-    """Read PR *number* of *repo* from the forge. LookupError when the repo or the PR is unknown."""
     from auditor.merge_trust import github_slug
+    from auditor.pr_labels import enabled
 
     repo = check_repo(repo)
     slug = github_slug(repo)
     if not slug:
         raise LookupError(f"{repo} has no GitHub mirror")
-    try:
-        meta, messages = (fetch or _fetch)(slug, number)
-    except (LookupError, Unavailable):
-        raise
-    except Exception as exc:
-        raise Unavailable(f"GitHub: {type(exc).__name__}") from exc
-    return judge(meta, messages)
+    token = github_token()
+    if not token:
+        raise Unavailable("the API has no GitHub token (GITHUB_TOKEN / GH_TOKEN)")
+    reads = PrReads(GitHubHub(token), slug, number, diff=enabled())
+    meta = reads.meta()
+    judge(meta, ())  # a closed PR or a wrong base is refused as that, whatever became of the other reads
+    return replace(judge(meta, reads.messages()), reads=reads)
 
 
 def path(output_dir: str | Path) -> Path:
