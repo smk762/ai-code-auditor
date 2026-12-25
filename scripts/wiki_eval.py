@@ -381,7 +381,7 @@ def stage_notes(repo_names: list[str], concurrency: int) -> dict:
             r["error"] = "parse: note is not a JSON object"
             return job, r
         try:
-            note.update(path=rp, lines=text.count("\n") + 1)
+            note.update(path=rp, lines=len(text.splitlines()))
             _write_atomic(out, json.dumps(note, indent=1))
         except Exception as exc:  # noqa: BLE001 — one bad file is an error, not the end of the stage
             r["error"] = f"{type(exc).__name__}: {exc}"
