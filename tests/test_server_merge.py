@@ -853,9 +853,11 @@ def test_the_mcp_tools_are_registered_and_in_the_tool_reference() -> None:
 class ReadHub:
     def __init__(self, answers: dict[str, tuple[int, object]]) -> None:
         self.answers = answers
+        self.requests: list[tuple[str, str]] = []
         self.paths: list[str] = []
 
     def get(self, path: str) -> tuple[int, object]:
+        self.requests.append(("GET", path))
         self.paths.append(path)
         for prefix, ans in self.answers.items():
             if path.startswith(prefix):
@@ -882,7 +884,8 @@ def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path:
     assert merge_enforcement.check_repo("d", "o/d", gone)["status"] == "unknown"
     rep = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
     assert rep["counts"] == {"restricted": 1}
-    assert all(not p.startswith(("PUT", "POST")) for p in restricted.paths)  # reads only
+    assert all(method == "GET" and not path.startswith(("PUT", "POST")) for method, path in restricted.requests)  # reads only
+    assert not any(method in ("PUT", "POST", "PATCH", "DELETE") for method, _ in restricted.requests)
 
 
 def test_the_enforcement_check_surfaces_report_write_failures(tmp_path: Path, monkeypatch, caplog) -> None:
