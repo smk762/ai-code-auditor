@@ -776,7 +776,7 @@ def record_merge_audit(output_dir: str | Path, row: dict[str, Any]) -> None:
     """Append one audited merge refresh to ``<output_dir>/merge_audits.jsonl`` (#617): the denominator of
     "introduced findings per merge", which packs alone can't give (a clean merge writes none). A refresh
     may cover several merges the debounce coalesced. A failed write is logged, never raised."""
-    line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **row}, sort_keys=True)
+    line = json.dumps({**row, "at": datetime.now(timezone.utc).isoformat()}, sort_keys=True)
     try:
         with (Path(output_dir) / MERGE_AUDITS_LOG).open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
