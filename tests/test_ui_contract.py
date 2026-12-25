@@ -158,3 +158,13 @@ def test_every_page_address_the_api_writes_is_a_page_of_the_web_app() -> None:
                 written.append((f"{f.name}:{node.lineno}", re.split(r"[?#]", text)[0]))
     assert len(written) > 12
     assert [w for w in written if not is_page(w[1])] == []
+
+
+def test_an_answer_that_does_not_fit_its_model_fails_the_test_that_reads_it(client, monkeypatch) -> None:
+    """The conftest wraps every test's client but never imports the API itself (that cost each pytest run over a
+    second), so the check must hold for an API imported at any point."""
+    path = next(r.path for r in ui_contract.ui_routes(client.app) if r.path == "/audit/runs" or "{" not in r.path
+                and "GET" in r.methods and client.get(r.path).status_code == 200)
+    monkeypatch.setattr(ui_contract, "mismatch", lambda _route, _body: "the shape changed")
+    with pytest.raises(AssertionError, match="the shape changed"):
+        client.get(path)
