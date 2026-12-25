@@ -378,11 +378,10 @@ def tool_turn(
     }
     if effort:
         kwargs["output_config"] = {"effort": effort}
-    if outside:
-        # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
-        chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
-        guess = int(chars / 3.5)
-        with ledger.hold(lane, cost_usd(name, guess, max_tokens), model=name):
+    chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
+    guess = int(chars / 3.5)
+    with ledger.hold(lane, cost_usd(name, guess, max_tokens), model=name):
+        if outside:
             try:
                 resp = client.messages.create(**kwargs)
             except requests.ReadTimeout as exc:  # sent, so it may be billed: charged as held
@@ -390,10 +389,15 @@ def tool_turn(
                                                     note=f"{note} (timed out, estimate)")
                 raise TurnTimedOut(str(exc), usd) from exc
             return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
-    if first:
-        once = client.with_options(max_retries=0)
-        resp = model_outage.send_safely(lambda: once.messages.create(**kwargs), f"{name}'s first turn")
-    else:
-        resp = client.messages.create(**kwargs)
-    cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
-    return resp, cost
+        try:
+            if first:
+                once = client.with_options(max_retries=0)
+                resp = model_outage.send_safely(lambda: once.messages.create(**kwargs), f"{name}'s first turn")
+            else:
+                resp = client.messages.create(**kwargs)
+        except Exception as exc:
+            if model_outage.unclear(exc):  # sent and possibly billed (timeout, dropped stream, 5xx): charge as held
+                ledger.record_usage_or_refuse(lane, name, {"input_tokens": guess, "output_tokens": max_tokens},
+                                              note=f"{note} (failed after send, estimate)".strip())
+            raise
+        return resp, ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)

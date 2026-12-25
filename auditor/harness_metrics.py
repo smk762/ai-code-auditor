@@ -127,8 +127,9 @@ def _transcript(path: Path) -> tuple[datetime, Row] | None:
     try:
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if at is not None and "prompt-gate" not in line and "prompt_gate" not in line:
-                    continue  # the only lines that can hold a run of the gate
+                if (at is not None and "prompt-gate" not in line
+                        and "prompt_gate" not in line and _GATE_REFUSED not in line):
+                    continue  # the only lines that can hold a run or refusal of the gate
                 try:
                     row = json.loads(line)
                 except ValueError:

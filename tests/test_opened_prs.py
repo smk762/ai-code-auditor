@@ -60,12 +60,15 @@ def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
         def __init__(self, token: str) -> None:
             self.calls = 0
 
-        def _call(self, method: str, path: str) -> dict:
+        def _call(self, method: str, path: str, accept: str = "") -> dict:
             self.calls += 1
             raise urllib.error.HTTPError(path, 404, "gone", http.client.HTTPMessage(), io.BytesIO())
 
         def _pr_commits(self, slug: str, number: int) -> list:
-            raise AssertionError("commits are not read after a 404")
+            raise AssertionError("a 404 is answered before the commits' outcome counts")
+
+        def _pr_files(self, slug: str, number: int) -> None:
+            return None
 
     monkeypatch.setattr(opened_prs, "github_token", lambda: "t", raising=False)
     monkeypatch.setattr("auditor.github_auth.github_token", lambda: "t")
@@ -76,6 +79,152 @@ def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
     monkeypatch.setattr("auditor.github_auth.github_token", lambda: "")
     with pytest.raises(opened_prs.Unavailable):
         opened_prs.lookup("lantern", 7)
+
+
+DIFF = "diff --git a/src/auth/session.py b/src/auth/session.py\n--- a/src/auth/session.py\n" \
+       "+++ b/src/auth/session.py\n@@ -1 +1 @@\n-a\n+b\n"
+SENSITIVE = {"needs-human", "touches-auth"}
+
+
+class FakeGitHub:
+    """GitHub behind the real ``GitHubHub``: every request counted by what it asks for, any of them made to fail."""
+
+    def __init__(self, monkeypatch, **meta) -> None:
+        import http.client
+        import io
+        import urllib.error
+
+        from auditor import awaiting_evidence
+
+        self.meta = {"state": "open", "base": {"ref": "dev"}, "head": {"sha": HEAD, "ref": "fix/x"}, "title": "t",
+                     "body": "b", "draft": False, "node_id": "N", "user": {"login": "someone"},
+                     "labels": [{"name": "bug"}], **meta}
+        self.commits = 1
+        self.fail: dict[str, Exception] = {}
+        self.asked: list[str] = []
+        self.wrote: list[tuple[str, str, object]] = []
+
+        def call(hub, method, path, body=None, accept="application/vnd.github+json"):
+            if method != "GET":
+                self.wrote.append((method, path, body))
+                return {}
+            what = ("diff" if "diff" in accept else "commits" if "/commits" in path else "files" if "/files" in path
+                    else "labels" if "/issues/" in path else "meta")
+            self.asked.append(what)
+            if what in self.fail:
+                raise self.fail[what]
+            if what == "commits":
+                start = (int(path.rsplit("=", 1)[1]) - 1) * 100
+                return [{"commit": {"message": "c"}}] * max(0, min(100, self.commits - start))
+            return {"diff": DIFF, "files": [], "labels": [{"name": "hold-lifted"}], "meta": self.meta}[what]
+
+        monkeypatch.setattr(awaiting_evidence.GitHubHub, "_call", call)
+        monkeypatch.setenv("GITHUB_TOKEN", "t")
+        monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "acme/lantern")
+        monkeypatch.setattr("auditor.pr_card.enabled_repos", lambda: set())  # the card reads the PR for itself
+        self.http_error = lambda code: urllib.error.HTTPError("u", code, "no", http.client.HTTPMessage(), io.BytesIO())
+
+    def added(self) -> set[str]:
+        return {n for _m, path, body in self.wrote if path.endswith("/issues/7/labels") for n in body["labels"]}
+
+
+def test_registering_and_labelling_share_one_read_of_the_pr(client: TestClient, monkeypatch) -> None:
+    """Four GitHub reads, where the registration's two were followed by the labels' five."""
+    gh = FakeGitHub(monkeypatch)
+    r = _post(client, _token(OPUS)).json()
+    assert r["recorded"] is True and r["head"] == HEAD
+    assert set(r["labels"]["added"]) == SENSITIVE == gh.added()
+    assert sorted(gh.asked) == ["commits", "diff", "files", "meta"]
+
+
+def test_the_shared_read_is_what_merge_trusts_own_read_returns(monkeypatch) -> None:
+    from auditor import merge_trust
+
+    FakeGitHub(monkeypatch, draft=True)
+    reads = opened_prs.lookup("lantern", 7).reads
+    assert reads is not None and reads.pull("lantern", 7) == merge_trust.fetch_pr("lantern", 7)
+
+
+def test_metadata_without_labels_is_unknown_so_a_lifted_hold_is_still_read(client: TestClient, monkeypatch) -> None:
+    gh = FakeGitHub(monkeypatch, labels=None)
+    r = _post(client, _token(OPUS)).json()
+    assert "labels" in gh.asked and r["labels"]["added"] == [] and gh.added() == set()  # GET says hold-lifted
+    # and one the metadata itself lists holds the same
+    gh = FakeGitHub(monkeypatch, labels=[{"name": "hold-lifted"}])
+    assert _post(client, _token(OPUS)).json()["labels"]["added"] == [] and "labels" not in gh.asked
+
+
+def test_with_labels_off_the_diff_and_files_are_not_read(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PR_LABELS", "0")
+    gh = FakeGitHub(monkeypatch)
+    r = _post(client, _token(OPUS)).json()
+    assert r["recorded"] is True and "skipped" in r["labels"] and sorted(gh.asked) == ["commits", "meta"]
+
+
+def test_a_diff_github_refuses_or_times_out_on_still_registers(client: TestClient, monkeypatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    for error in (gh.http_error(406), TimeoutError("timed out")):
+        gh.fail = {"diff": error}
+        r = _post(client, _token(OPUS))
+        assert r.status_code == 200 and type(error).__name__ in r.json()["labels"]["problem"]
+        assert r.json()["labels"]["added"] == [] and gh.wrote == []
+
+
+def test_a_pr_with_more_commits_than_github_lists_still_registers(client: TestClient, monkeypatch) -> None:
+    gh = FakeGitHub(monkeypatch, body="See\n\n| `pack-lantern-abc` | open |")
+    gh.commits = 250
+    r = _post(client, _token(OPUS)).json()
+    assert r["recorded"] is True and r["pack_backed"] is True  # from the body
+    assert "250+ commits" in r["labels"]["problem"] and gh.wrote == []
+
+
+@pytest.mark.parametrize("meta", [{"state": "closed"}, {"base": {"ref": "main"}}])
+def test_a_closed_pr_or_one_into_main_is_refused_as_that_whatever_else_fails(client: TestClient, tmp_path: Path,
+                                                                             monkeypatch, meta: dict) -> None:
+    gh = FakeGitHub(monkeypatch, **meta)
+    gh.fail = {"commits": gh.http_error(502), "diff": gh.http_error(406)}
+    assert _post(client, _token(OPUS)).status_code == 422
+    assert gh.wrote == [] and not (tmp_path / opened_prs.LOG_NAME).exists()
+
+
+def test_a_forge_error_keeps_its_own_answer(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    tok = _token(OPUS)
+    for fail, status in (({"meta": gh.http_error(404), "diff": gh.http_error(404)}, 404),
+                         ({"meta": gh.http_error(502)}, 503), ({"commits": gh.http_error(502)}, 503),
+                         ({"commits": TimeoutError()}, 503)):
+        gh.fail = fail
+        assert _post(client, tok).status_code == status, fail
+    assert gh.wrote == [] and not (tmp_path / opened_prs.LOG_NAME).exists()
+
+
+def test_a_refusal_does_not_wait_for_a_slow_diff(monkeypatch) -> None:
+    """The reads run side by side; an answer already in hand is given while GitHub still works on the diff."""
+    from auditor import awaiting_evidence
+
+    FakeGitHub(monkeypatch, state="closed")
+    release, quick = threading.Event(), awaiting_evidence.GitHubHub._call
+
+    def slow(hub, method, path, body=None, accept=""):
+        if "diff" in accept:
+            assert release.wait(30)
+        return quick(hub, method, path, body, accept)
+
+    monkeypatch.setattr(awaiting_evidence.GitHubHub, "_call", slow)
+    done = threading.Event()
+
+    def ask() -> None:
+        with pytest.raises(ValueError, match="closed"):
+            opened_prs.lookup("lantern", 7)
+        done.set()
+
+    asker = threading.Thread(target=ask)
+    asker.start()
+    try:
+        assert done.wait(10)
+    finally:
+        release.set()
+        asker.join()
 
 
 # ── the record ───────────────────────────────────────────────────────────────

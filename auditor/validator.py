@@ -2352,6 +2352,9 @@ def _against_base(
       what passes there isn't the patch's;
     - a test whose id changes from run to run (a random parameter) isn't cleared by a run where it fails under another.
 
+    With no kept base run, the files of the patch's failures run first on the base tree, in one process. Where they all
+    pass there, no failure could be set aside, so the whole base suite isn't run to learn the same.
+
     A new test that leans on another file still counts against its patch: the base tree can't say that it leans, and
     the repo's own split run fails it too.
 
@@ -2413,6 +2416,14 @@ def _against_base(
         files = _test_files(where, ids) if split else []
         return files if len(files) == len({i.partition("::")[0] for i in ids}) else sorted(ids)
 
+    def passes_alone() -> ValidationResult | None:
+        """The base tree's run of the files the patch fails, when it finished and failed none of the same tests."""
+        there = {i for i in patched if tree_file(base_root, i.partition("::")[0])}
+        if not there:  # every failing file is new in the patch
+            return ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
+        outcome, ran = run(base_root, only=alone(base_root, there))
+        return ran if outcome == "ran" and _complete_run(ran) and not _failed_ids(ran.raw_output) & patched else None
+
     key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root),
                    split=base_split) if kept else ""
     prior = kept.get(key) if kept and key else None
@@ -2428,6 +2439,9 @@ def _against_base(
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
                      + ("which didn't finish in time" if cut_short else f"{len(already)} failed there again"))
+    elif split and (alone_res := passes_alone()) is not None:
+        base_res, already = alone_res, set()
+        notes.append(f"{label}: the base tree passes the test files this patch fails, so its whole suite was not run")
     else:
         outcome, base_res = run(base_root, only=base_only)
         if outcome != "ran" or finished and not _complete_run(base_res):
