@@ -618,7 +618,7 @@ def validate_node_projects(
     """Check every npm project *files* touch, plus a syntax check of plain JS outside any project."""
     out = NodeOutcome()
     if shutil.which("npm") is None or shutil.which("node") is None:
-        out.unvalidated.append(f"node/npm not installed, so {', '.join(files[:5])} got no check")
+        out.unvalidated.append(f"node/npm not installed, so {', '.join(files)} got no check")
         return out
     roots: dict[Path, list[str]] = {}
     loose_js: list[str] = []
