@@ -673,3 +673,8 @@ def test_balance_of_nothing_is_no_difference() -> None:
     assert finder_report.balance(units, [], factors) == neutral
     assert finder_report.balance([], [], factors) == neutral
     assert finder_report.balance(units[:4], units, factors)["risk"]["off"] is False
+
+
+def test_the_to_day_is_the_inclusive_end_day(nights: Nights) -> None:
+    nights.deal(OPUS, 10)
+    assert nights.report(end=date(2027, 1, 2))["to"].startswith("2027-01-02T")

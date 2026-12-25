@@ -657,7 +657,7 @@ def build(output_dir: str | Path, *, mix: str = "finders", start: date | None = 
     pairs = [pair(sides[i], sides[j], pairs=n, factors=factors, missing=missing, now=now.timestamp())
              for i in range(len(sides)) for j in range(i + 1, len(sides))]
     return {"generated_at": now.isoformat(timespec="seconds"), "mix": mix, "from": _day(began),
-            "to": _day(min(until, now.timestamp())), "missing": missing,
+            "to": _day(min(until - 1, now.timestamp())), "missing": missing,
             "arms": [s.row for s in sides], "spend": {k: round(v, 4) for k, v in spend.items()}, "pairs": pairs, "measures": MEASURES, "hunt": _hunt(Path(output_dir), [
                 a.model for a in arms], mix), "limits": list(LIMITS)}
 
