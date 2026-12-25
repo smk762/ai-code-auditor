@@ -79,6 +79,12 @@ def deal(repo: str, pr: int) -> str:
     return AUDITED if point(SALT, f"{repo}#{pr}") < limits.number("pr_audit.share_pct") else CONTROL
 
 
+def _arm(st: State, repo: str, pr: int) -> str:
+    """The PR's arm: the one it was dealt, else the one its session was told when it was queued, else the hash's now."""
+    told = st.dealt or (st.queued[0] if st.queued else {})
+    return str(told.get("arm") or deal(repo, pr))
+
+
 def _write(output_dir: str | Path, row: dict[str, Any]) -> None:
     file = path(output_dir)
     with opened_prs._locked(file):
@@ -93,7 +99,7 @@ class State:
     done: dict[str, Any] | None = None  # the first finished audit stands
     failures: tuple[dict[str, Any], ...] = ()
     answers: dict[str, dict[str, Any]] | None = None  # finding id -> its latest answer
-    queued: tuple[dict[str, Any], ...] = ()  # the times it was queued since its last result
+    queued: tuple[dict[str, Any], ...] = ()  # the times it was queued since its last result; once dealt, from the job that dealt it
 
     @property
     def settled(self) -> bool:
@@ -115,7 +121,7 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
         elif kind == "result":
             st.queued = ()
         if kind == "dealt" and st.dealt is None:
-            st.dealt = row
+            st.dealt, st.queued = row, st.queued[-1:]
         elif kind == "result" and row.get("state") == "done" and st.done is None:
             st.done = row
         elif kind == "result" and row.get("state") == "failed":
@@ -273,7 +279,7 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     if st.dealt is None:
         floor = limits.count("pr_audit.min_added_lines")
         st.dealt = {"kind": "dealt", "repo": repo, "pr": pr, "agent": agent, "pack_backed": pack_backed,
-                    "arm": deal(repo, pr), "head": found.head, "added": found.added, "min_added": floor,
+                    "arm": _arm(st, repo, pr), "head": found.head, "added": found.added, "min_added": floor,
                     "eligible": found.added >= floor}
         _write(output_dir, st.dealt)
     if not st.dealt["eligible"]:
@@ -301,9 +307,9 @@ def start(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_backed
     if not enabled():
         return {"state": "off"}
     st = state_of(output_dir, repo, pr)
-    arm = st.dealt["arm"] if st.dealt else deal(repo, pr)
+    arm = _arm(st, repo, pr)
     if not st.settled:
-        _queue(output_dir, (repo, pr), agent, pack_backed)
+        _queue(output_dir, (repo, pr), arm, agent, pack_backed)
     if arm == CONTROL or (st.dealt is not None and not st.dealt["eligible"]):
         return {"state": "none"}
     if st.done is None and len(st.failures) >= MAX_TRIES:
@@ -314,14 +320,15 @@ def start(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_backed
                     f"fetch the result and follow it: curl -s \"{url}&format=text\""}
 
 
-def _queue(output_dir: str | Path, key: tuple[str, int], agent: str, pack_backed: bool) -> bool:
+def _queue(output_dir: str | Path, key: tuple[str, int], arm: str, agent: str, pack_backed: bool) -> bool:
     """Log and queue the PR, unless it is queued already."""
     with _guard:
         if key in in_flight:
             return False
         in_flight.add(key)
     try:
-        _write(output_dir, {"kind": "queued", "repo": key[0], "pr": key[1], "agent": agent, "pack_backed": pack_backed})
+        _write(output_dir, {"kind": "queued", "repo": key[0], "pr": key[1], "arm": arm, "agent": agent,
+                            "pack_backed": pack_backed})
         submit(_job, output_dir, key, agent, pack_backed)
     except BaseException:
         with _guard:
@@ -340,7 +347,7 @@ def resume(output_dir: str | Path) -> list[tuple[str, int]]:
     left = [(key, st) for key, st in _states(output_dir).items()
             if st.queued and not st.settled and (st.dealt is None or len(st.queued) < MAX_TRIES)]
     return [key for key, st in left
-            if _queue(output_dir, key, str(st.queued[-1].get("agent") or ""), bool(st.queued[-1].get("pack_backed")))]
+            if _queue(output_dir, key, _arm(st, *key), str(st.queued[-1].get("agent") or ""), bool(st.queued[-1].get("pack_backed")))]
 
 
 def _job(output_dir: str | Path, key: tuple[str, int], agent: str, pack_backed: bool) -> None:

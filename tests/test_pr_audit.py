@@ -148,6 +148,9 @@ def test_an_audit_cut_at_every_restart_stops_being_queued(tmp_path: Path, monkey
     _restarted(monkeypatch)
     for n in (yes, no):
         pr_audit.start(tmp_path, "lantern", n, agent=OPUS, pack_backed=False, base_url="")
+    for _ in range(pr_audit.MAX_TRIES):  # restarts before the deal cut no audit
+        _restarted(monkeypatch)
+        assert set(pr_audit.resume(tmp_path)) == {("lantern", yes), ("lantern", no)}
     with pytest.raises(SystemExit):
         _run(tmp_path, yes, review=_killed)
     got = []
@@ -156,6 +159,16 @@ def test_an_audit_cut_at_every_restart_stops_being_queued(tmp_path: Path, monkey
         got.append(set(pr_audit.resume(tmp_path)))
     assert [("lantern", yes) in g for g in got] == [True] * (pr_audit.MAX_TRIES - 1) + [False, False]
     assert all(("lantern", no) in g for g in got)  # never dealt: always tried again
+
+
+def test_a_resumed_pr_keeps_the_arm_its_session_was_told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    no, real = _pr(CONTROL), limits.number
+    _restarted(monkeypatch)
+    pr_audit.start(tmp_path, "lantern", no, agent=OPUS, pack_backed=False, base_url="")
+    monkeypatch.setattr(limits, "number", lambda k: 100.0 if k == "pr_audit.share_pct" else real(k))
+    _restarted(monkeypatch)
+    assert pr_audit.resume(tmp_path) == [("lantern", no)] and pr_audit.deal("lantern", no) == AUDITED
+    assert _run(tmp_path, no, review=_never) == CONTROL
 
 
 def test_a_trial_that_is_off_resumes_nothing_and_a_bad_log_never_stops_the_api(
