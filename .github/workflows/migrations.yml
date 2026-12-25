@@ -28,9 +28,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d audit_ci"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
     env:
       # CI uses the ephemeral Postgres service container on its default port.
       # Prod Postgres is on Jarrah (<STATEFUL_HOST>:5432; real value in the local .env); CI uses the service below.
@@ -71,9 +71,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d audit_ci"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/audit_ci
       AI_AUDIT_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/audit_ci
