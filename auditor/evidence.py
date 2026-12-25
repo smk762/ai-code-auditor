@@ -438,12 +438,53 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
     return out
 
 
+def _called_with(sources: list[tuple[str, str]], owner: str, name: str) -> bool:
+    """Whether the code itself passes the keyword *name* to *owner*, a class (its constructor) or a plain function. A
+    method is never decided: ``x.get(timeout=1)`` doesn't say whose ``get`` it is. Nor is a name the file imports from
+    outside these sources (``subprocess.run``)."""
+    import ast
+
+    path, _, last = owner.rpartition(".")
+    constructor = last in ("__init__", "__new__") and path != ""
+    target = path.rsplit(".", 1)[-1] if constructor else owner
+    if not target.isidentifier():
+        return False
+    ours = {part for rel, _src in sources for part in Path(rel).with_suffix("").parts}
+    for _rel, src in sources:
+        if target not in src or name not in src:
+            continue
+        try:
+            nodes = list(ast.walk(ast.parse(src)))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
+            continue
+        outside: set[str] = set()
+        for n in nodes:
+            if isinstance(n, ast.Import):
+                outside |= {a.asname or a.name.split(".")[0] for a in n.names if a.name.split(".")[0] not in ours}
+            elif isinstance(n, ast.ImportFrom) and not n.level and (n.module or "").split(".")[0] not in ours:
+                outside |= {a.asname or a.name for a in n.names}
+        for n in nodes:
+            if not isinstance(n, ast.Call) or name not in {k.arg for k in n.keywords}:
+                continue
+            root: ast.expr = n.func
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            called = n.func.id if isinstance(n.func, ast.Name) else (
+                n.func.attr if constructor and isinstance(n.func, ast.Attribute) else "")
+            if called == target and isinstance(root, ast.Name) and root.id not in outside:
+                return True
+    return False
+
+
 def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], owner: str, name: str) -> bool | None:
     """Whether the patch adds the keyword *name* to *owner*, each definition compared with the same one on dev: another
     class's ``__init__`` or another file's ``f`` says nothing about this one. One the patch moves to another file has no
-    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. None when the
-    sources don't show it."""
+    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. A keyword dev's
+    own code already passes to an owner that nowhere takes it is a broken call, not new. None when the sources don't
+    show it."""
     on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
+    if on_dev and not any(on_dev.values()) and _called_with(dev, owner, name):
+        return False
     if any(takes and on_dev.get(key) is False for key, takes in after.items()):
         return True
     lacking = {key for key, takes in on_dev.items() if not takes}

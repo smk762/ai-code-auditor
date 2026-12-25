@@ -1744,6 +1744,35 @@ def test_a_wrong_keyword_devs_own_code_passes_is_still_a_real_failure(tmp_path: 
     assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
 
 
+@pytest.mark.parametrize(("source", "call", "owner"), [
+    ("class C:\n    def __init__(self{}):\n        pass\n", "C(frob=1)", "C.__init__"),
+    ("@dataclass\nclass C:\n    a: int = 0{}\n", "mod.C(frob=1)", "C.__init__"),
+    ("def f(a=0{}):\n    pass\n", "f(frob=1)", "f"),
+], ids=["init", "dataclass", "function"])
+def test_a_keyword_devs_own_code_already_passes_is_a_real_failure(tmp_path: Path, source: str, call: str,
+                                                                  owner: str) -> None:
+    """dev's own call crashes, and the fix makes the owner take the keyword: a fixed bug, not a new API."""
+    added = "\n    frob: int = 0" if "dataclass" in source else ", frob=0"
+    patched_root, dev_root = _owner_trees(tmp_path, source.format(""), source.format(added),
+                                          other=f"from pkg import mod\nfrom pkg.mod import *\n\ndef use():\n    {call}\n")
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
+
+
+@pytest.mark.parametrize(("source", "caller", "owner"), [
+    ("class C:\n    def get(self{}):\n        pass\n", "import requests\nrequests.get(timeout=1)\n", "C.get"),
+    ("def run(a=0{}):\n    pass\n", "from subprocess import run\nrun(timeout=1)\n", "run"),
+    ("def run(a=0{}):\n    pass\n", "import subprocess\nsubprocess.run(timeout=1)\n", "run"),
+    ("class C:\n    def __init__(self{}):\n        pass\n", "from lib import C\nC(timeout=1)\n", "C.__init__"),
+    ("class C:\n    def __init__(self{}):\n        pass\n", "import lib\nlib.C(timeout=1)\n", "C.__init__"),
+], ids=["method", "imported", "function-of-a-module", "imported-class", "class-of-a-module"])
+def test_a_call_of_something_elses_same_name_does_not_make_a_keyword_old(tmp_path: Path, source: str, caller: str,
+                                                                         owner: str) -> None:
+    patched_root, dev_root = _owner_trees(tmp_path, source.format(""), source.format(", timeout=None"), other=caller)
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "timeout"}
+
+
 def test_a_name_neither_sides_owner_has_is_looked_up_in_the_whole_code(tmp_path: Path) -> None:
     """The patch adds it where the source doesn't show the owner taking it: new all the same when dev never says it."""
     patched_root, dev_root = _owner_trees(tmp_path, "class C:\n    pass\n",
