@@ -343,3 +343,14 @@ def test_run_outside_empty_models_returns_empty(tmp_path: Path, monkeypatch) -> 
     oe = _load(monkeypatch)
     prompts = {"u1": {"prompt": "review this", "unit": {"id": "u1"}}}
     assert oe.run_outside(tmp_path, prompts, [], 0.0) == {}
+
+
+def test_a_unit_with_no_answered_call_does_not_lower_the_average_latency(monkeypatch) -> None:
+    """pack-ai-code-auditor-29a5b792e1: a missing unit, and one whose call failed before an answer, counted as 0 s."""
+    oe = _load(monkeypatch)
+    results = {("m", "u1"): {"cached": False, "latency_s": 4.0, "attempts": 2, "parse_ok": True},
+               ("m", "u2"): {"error": "RuntimeError: no key", "parse_ok": False, "findings": []},
+               ("m", "u3"): {"cached": True, "latency_s": 0.0, "attempts": 0, "parse_ok": True}}
+    [row] = oe.arm_rows(["m"], ["u1", "u2", "u3", "missing"], results)
+    assert row["latency_s"] == 4.0
+    assert (row["units"], row["errors"], row["retried"]) == (4, 1, 1)
