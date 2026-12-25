@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The ecosystem run no longer writes a graph database:** nothing read `graph/ecosystem_graph.db`, which had grown to
   1 GB. The `graph_db_path` setting, `AI_AUDIT_GRAPH_DB_PATH` and the `./graph` mount are gone; an old value left in a
-  config file or `.env` is ignored. Delete the file after deploying. The run's stage is now named `embedding_index`.
+  config file or `.env` is ignored. The run's stage is now named `embedding_index`. Rebuild and recreate `audit-api`
+  as soon as you pull: with no database file in it, git removes the `./graph` folder the old container has mounted, and
+  its merge refreshes fail until it is recreated. Delete the file, if it is still there, after deploying.
 
 ### Changed
 
