@@ -194,6 +194,24 @@ def test_a_url_password_holding_sub_delimiters_is_replaced_with_or_without_a_use
             assert [h.kind for h in out.hits] == ["url-password"], url
 
 
+def test_a_url_password_holding_a_slots_character_is_replaced() -> None:
+    # ``$``, ``{``, ``}`` and ``%`` mark a slot only as a whole one: a literal password may hold any of them
+    for pw in ("Xk9p$Q2mZr", "Xk9p{Q2mZr", "Xk9p}Q2mZr", "Xk9p$Q2m{Zr!", "$Xk9p-Q2m!Zr", "Xk9p%Q2mZr", "Xk9pQ2mZr$",
+               "Xk9pQ2mZr${SUFFIX}"):
+        for url in (f"redis://:{pw}@cache:6379/0", f"https://user:{pw}@host/"):
+            out = secret_screen.screen_text(f'URL = "{url}"\n')
+            assert pw not in out.text and [h.kind for h in out.hits] == ["url-password"], url
+
+
+def test_a_url_password_made_of_slots_is_left() -> None:
+    for pw in ("$PW", "${PW}", "${PW:-}", "$(get_pw)", "{pw}", "{{pw}}", "${{secrets.PW}}", "{cfg.db.pw!r}", "%s", "%(pw)s",
+               "%PW%", "$PW$SUFFIX", "${ENV}-${PW}", "{env}_{pw}", "$1", "$env:PW", "<pw>", "<your-password>", "$cfg.pw",
+               "dev-${PW}", "{a:{w}}"):
+        for url in (f"redis://:{pw}@cache:6379/0", f"https://user:{pw}@host/"):
+            text = f'URL = "{url}"\n'
+            assert secret_screen.screen_text(text).text == text, url
+
+
 def test_a_url_ending_at_a_quote_or_an_escape_keeps_the_code_after_it() -> None:
     # the password run stops where code would end the URL: no later ``@`` (an email) pulls the code between into it
     for text in ("fetch('http://localhost:3000');email='a@b.c'", "['http://h:8000','admin@x.com']",

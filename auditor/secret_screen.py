@@ -128,8 +128,11 @@ _KEY_MAX = 16_384  # a footer further than this from its header belongs to somet
 _PEM_MIN_BODY = 40  # base64 characters: a key body, not a mention of the header
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
 _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
-# a URL password that is a template slot (``{pw}``, ``${PW}``, ``%s``), not a value; ``%40`` is percent-encoding, a value
-_TEMPLATE = re.compile(r"[{}$<>]|%(?![0-9A-Fa-f]{2})")
+# Template slots in a URL password, not a value: whole ones only, since a literal password may hold a lone ``$``, ``{``,
+# ``}`` or ``%``. A closed slot is one anywhere (``${PW}``, ``{pw}``, ``$(cmd)``, ``%(pw)s``, ``%PW%``, ``<pw>``); an open
+# one (``$PW``, ``$cfg.pw``, ``%s``) only where nothing but slots stands with it. ``%40`` is percent-encoding, a value.
+_SLOT = re.compile(r"\$?\{[^{}]*\}|\$\([^()]*\)|%\(\w+\)[a-z]|%(?![0-9A-Fa-f]{2})\w+%|<[^<>]*>")
+_OPEN_SLOTS = re.compile(r"(?:\$\w+(?:[.:]\w+)*|%[a-z]|[-_.:+])*")
 # A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
 # or too short to be a credential is left as it is.
 _URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
@@ -317,10 +320,11 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
 
 
 def _url_slot(value: str) -> bool:
-    """A URL password that names or marks a slot rather than holding a value."""
-    bare = value.strip(".*x")
-    return (len(value) < _URL_MIN or not bare or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
-            or bool(_TEMPLATE.search(value)))
+    """A URL password that names or marks a slot rather than holding a value: what stands beside its slots is no value."""
+    while (rest := _SLOT.sub("", value)) != value:
+        value = rest.strip("-_.")  # a nested slot (``{{pw}}``) from the inside out; ``dev-${PW}`` leaves ``dev``
+    return (len(value) < _URL_MIN or not value.strip(".*x") or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
+            or bool(_OPEN_SLOTS.fullmatch(value)))
 
 
 def _keys(text: str) -> list[tuple[int, int]]:
