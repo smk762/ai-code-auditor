@@ -325,9 +325,12 @@ def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> 
     # Whether a level counts it is the check's own word, not the old report's.
     stale = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": {**kept, "scored": True}}))
     assert next(c for c in stale if c["id"] == "doc_refs") == kept
+    before = datetime.now(UTC)
     fresh = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None)) if c["id"] == "doc_refs")
     assert fresh["status"] == FAIL and fresh["scored"] is False
-    assert datetime.fromisoformat(fresh["checked_at"]) > datetime(2026, 12, 12, tzinfo=UTC)
+    checked_at = datetime.fromisoformat(fresh["checked_at"])
+    assert checked_at >= before
+    assert fresh["checked_at"] != kept["checked_at"]
 
 
 def test_a_carried_result_takes_todays_level_and_label_not_the_old_reports() -> None:
