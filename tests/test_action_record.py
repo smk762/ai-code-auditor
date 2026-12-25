@@ -63,7 +63,7 @@ def _fixture(t0: datetime = NOW - timedelta(hours=3)) -> dict:
     packs = [{"id": PACK,
               "history": [{"status": "claimed", "at": at(1), "request": "r-claim", "agent": OPUS},
                           {"status": "open", "at": at(8), "request": "r-rel", "agent": OPUS}],
-              "attempts": [{"at": at(6), "outcome": "failed", "request": "r-val", "agent": OPUS}]}]
+              "attempts": [{"at": at(5), "outcome": "failed", "request": "r-val", "agent": OPUS}]}]
     loop = [{"pick": {"id": PACK, "repo": "r", "severity": "MEDIUM"}, "started_at": at(0), "ended_at": at(10),
              "model": "claude-sonnet-5-5", "tier": "sonnet", "billing": "api", "cost_usd": 0.9, "duration_s": 600,
              "status_after": "open", "pr_url": "", "result_line": "RESULT: gave_up", "session_id": SID,
@@ -214,9 +214,13 @@ def test_an_unreadable_ledger_prices_nothing_from_it(tmp_path: Path) -> None:
 # ── the trace (#527 task 8) ──────────────────────────────────────────────────
 
 def test_a_failed_validate_is_followed_end_to_end_by_its_ids() -> None:
-    recs, _ = _build(_fixture())
+    fx = _fixture()
+    recs, _ = _build(fx)
     by_id = {r.id: r for r in recs}
     val = by_id["request:r-val"]
+    action_at = next(a["at"] for a in fx["actions"] if a["id"] == "r-val")
+    attempt_at = next(a["at"] for a in fx["packs"][0]["attempts"] if a["request"] == "r-val")
+    assert attempt_at == action_at
     assert (val.action_type, val.outcome, val.success, val.error_class) == ("validate", "failed", False, "failed")
     assert (val.session_id, val.model, val.tier, val.repo, val.path) == (SID, "claude-sonnet-5-5", "MEDIUM", "r",
                                                                           "pkg/m.py")
