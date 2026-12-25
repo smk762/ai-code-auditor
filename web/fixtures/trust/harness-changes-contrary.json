@@ -335,7 +335,15 @@
   "contrary": 5,
   "insufficient": 5
  },
- "by_gulf": {},
+ "by_gulf": {
+  "unset": {
+   "waiting": 11,
+   "as_expected": 6,
+   "no_change": 5,
+   "contrary": 5,
+   "insufficient": 5
+  }
+ },
  "spend": {
   "usd": 56.25,
   "changes_priced": 24,
