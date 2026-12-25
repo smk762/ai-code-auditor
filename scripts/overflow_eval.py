@@ -190,7 +190,8 @@ def arm_rows(arms: list[str], uids: list[str], results: dict[tuple[str, str], di
     rows = []
     for arm in arms:
         rs = [results.get((arm, uid), {}) for uid in uids]
-        sent = [r for r in rs if not r.get("cached")]
+        # only a call that was answered has a latency: a missing unit, or one that failed before that, is no 0 s call
+        sent = [r for r in rs if not r.get("cached") and "latency_s" in r]
         cost = sum(r.get("cost", 0.0) for r in rs)
         rows.append({
             "arm": arm, "units": len(rs),
