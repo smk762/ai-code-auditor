@@ -2823,12 +2823,19 @@ def _sources_named_as_tests(
 ) -> frozenset[str]:
     """The files in *changed* or *cited* that only their name makes a test, as the untouched base has them
     (``structure.sources_named_as_tests``). The base is read only when a file's name asks for it."""
+    from auditor import evidence
     from auditor.change_kinds import named_like_a_test
     from auditor.structure import sources_named_as_tests
 
     asked = {p for p in changed if named_like_a_test(p)}
-    cited_asked = [c for c in cited if c and named_like_a_test(c.rsplit("/", 1)[-1])]
-    if not asked and not cited_asked:
+    rel_cited = {c for c in cited if c and not c.startswith("/") and named_like_a_test(c)}
+    abs_cited = [
+        c for c in cited
+        if c.startswith("/")
+        and (c.count("/") < 2 or c.rsplit("/", 2)[-2] not in ("test", "tests", "__tests__"))
+        and named_like_a_test(c.rsplit("/", 1)[-1])
+    ]
+    if not (asked or rel_cited or abs_cited):
         return frozenset()
     base = fresh_base()
     if base is None:
@@ -2836,7 +2843,7 @@ def _sources_named_as_tests(
     all_sources = sources_named_as_tests(base)
     return frozenset(
         s for s in all_sources
-        if s in asked or any(c == s or c.endswith("/" + s) for c in cited_asked)
+        if s in asked or s in rel_cited or any(evidence.suffix_match_non_test_parent(c, s) for c in abs_cited)
     )
 
 

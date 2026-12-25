@@ -1804,6 +1804,31 @@ def test_untouched_code_citation_blocks_docs_plus_repro_resolution() -> None:
     d_root = decide(under_tests, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
     assert d_root.status == "unverified" and "cites calc.py, code" in d_root.reason
 
+    anchored_by_name = {
+        **BUG,
+        "repo": {"name": "myrepo", "path": ""},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_name = decide(anchored_by_name, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_name.status == "unverified" and "cites calc.py, code" in d_name.reason
+
+    # A relative test citation (e.g. "tests/test_env.py") is never rewritten by suffix-matching a root module
+    # ("test_env.py" in sources) or a shallower changed path ("helper.py" in changed).
+    rel_test_pack = {
+        **CONTRACT,
+        "repo": {"name": "myrepo", "path": "/m/myrepo"},
+        "location": {"file_path": "tests/test_env.py"},
+    }
+    d_rel_test = decide(
+        rel_test_pack,
+        tool="pytest",
+        changed=["app/fix.py", "tests/test_other.py"],
+        repro=None,
+        tests={"passed": 3, "failed": 0},
+        sources=frozenset({"test_env.py"}),
+    )
+    assert d_rel_test.status == "unverified" and "which the patch doesn't change" in d_rel_test.reason
+
 
 def test_untouched_source_named_like_a_test_through_validate_patch(mono, named_source) -> None:
     only_test = _judge(

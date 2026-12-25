@@ -1447,20 +1447,41 @@ def cited_in_patch(pack: dict[str, Any], changed: list[str]) -> str:
     return max((c for c in changed if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
 
+def suffix_match_non_test_parent(cited: str, candidate: str) -> bool:
+    rel = candidate.lstrip("/")
+    if not rel:
+        return False
+    if cited == rel:
+        return True
+    if not cited.endswith("/" + rel):
+        return False
+    parent = cited[: -(len(rel) + 1)].rsplit("/", 1)[-1]
+    return parent not in ("test", "tests", "__tests__")
+
+
 def cited_rel(
     pack: dict[str, Any],
     changed: list[str] | tuple[str, ...] = (),
     sources: frozenset[str] = frozenset(),
 ) -> str:
     """The pack's cited path relative to its repo root when known, else matched against *changed* or *sources*."""
+    from auditor import repo_paths
+
     cited = cited_path(pack)
+    while cited.startswith("./"):
+        cited = cited[2:]
     if not cited:
         return ""
+    if not cited.startswith("/") and not re.match(r"^[A-Za-z]:/", cited):
+        return cited
     repo_root = str((pack.get("repo") or {}).get("path") or "").replace("\\", "/").rstrip("/")
     if repo_root and cited.startswith(repo_root + "/"):
         return cited[len(repo_root) + 1 :].lstrip("/")
+    repo_name = str((pack.get("repo") or {}).get("name") or "").strip()
+    if repo_name and repo_paths.anchored(repo_name, cited):
+        return repo_paths.rel_path(repo_name, cited)
     candidates = [*changed, *sources]
-    return max((c for c in candidates if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
+    return max((c for c in candidates if suffix_match_non_test_parent(cited, c)), key=len, default=cited)
 
 
 def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
