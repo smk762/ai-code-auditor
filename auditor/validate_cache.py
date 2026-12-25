@@ -384,7 +384,7 @@ def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
     now = time.time() if now is None else now
     cache_dir = Path(cache_dir)
     stamp = cache_dir / STAMP
-    out = {"removed": [], "freed_bytes": 0, "kept_bytes": 0}
+    out = {"removed": [], "freed_bytes": 0, "kept_bytes": 0, "downloads_freed_bytes": 0}
     if not cache_dir.is_dir():
         return out
     if not force:
