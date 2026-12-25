@@ -36,7 +36,6 @@ conductor/draft_pr.py: r = subprocess.run(
 conductor/draft_pr.py: r = subprocess.run(
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
 conductor/rotation.py: res = subprocess.run(
-conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
 conductor/weekly_hunt.py: res = subprocess.run(
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
 scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
