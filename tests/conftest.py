@@ -246,7 +246,7 @@ def set_limits(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mon
             node[leaf] = v
         path.write_text(yaml.safe_dump(nested), encoding="utf-8")
         monkeypatch.setattr(limits, "SHARED", path)
-        limits._cache = None
+        monkeypatch.setattr(limits, "_cache", None)  # teardown restores it, so no entry outlives this test
 
     return _set
 
