@@ -330,8 +330,6 @@ def _find_python_runner(repo_path: Path) -> list[str] | None:
 def _is_writable(path: Path) -> bool:
     """Whether a file can be created in *path*. The probe has a unique name (``O_EXCL``), so
     concurrent checks don't remove each other's probes and an existing file is never touched."""
-    import tempfile
-
     try:
         fd, name = tempfile.mkstemp(dir=path, prefix=".ai_audit_write_probe.")
     except OSError:
@@ -1621,10 +1619,6 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     *only* limits the run to those test ids (a rerun of suspected flakes), and such a run is never split across
     workers; *serial* keeps a whole run in one process too. A split run whose workers collected different tests ran
     none of them, so the suite is run again in one process, unless a module is missing too: that is an ``env_gap``."""
-    import os
-
-    from auditor import netns
-
     net = netns.plan_for(root)
     if net.skip:
         return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],

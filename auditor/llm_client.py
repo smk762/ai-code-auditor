@@ -1,8 +1,7 @@
 """The scan's model calls: one review per code unit, parsed into findings.
 
-The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another; ``repo_review`` in
-``config/prompts.yaml`` is not what the scan sends. A candidate prompt replaces the default only through the
-prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
+The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another. A candidate prompt
+replaces the default only through the prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
 
 A provider other than Anthropic or a local model is refused for a repo that hasn't opted in with
 ``allow_outside_models`` (``auditor/model_scope.py``, checked in ``generate``).
@@ -25,7 +24,6 @@ import json
 import logging
 import os
 import re
-from collections import Counter
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -298,7 +296,6 @@ class LLMClient:
         self._lease_blocked = ""  # why the scope's lease was refused: no model calls in it
         # Every lease that wasn't "off" (a cloud provider or no coordinator records nothing). Capped.
         self.lease_events: list[dict[str, Any]] = []
-        self.lease_counts: Counter[str] = Counter()
         # Effort only applies to Claude; it is part of the cache key so changing it re-reviews.
         self.effort = os.getenv("AI_AUDIT_LLM_EFFORT", "low") if self.provider == "anthropic" else ""
         self.instructions = PROMPTS.get(os.getenv("AI_AUDIT_LLM_PROMPT", "v2"), AUDIT_INSTRUCTIONS_V2)
@@ -385,7 +382,6 @@ class LLMClient:
             self.breaker = self._breaker_for(self.endpoint)
 
     def _note_lease(self, caller: str, kind: str, state: str, detail: str = "", node: str | None = None) -> None:
-        self.lease_counts[state] += 1
         if len(self.lease_events) < 200:
             event: dict[str, Any] = {"caller": caller, "kind": kind, "state": state}
             if node:

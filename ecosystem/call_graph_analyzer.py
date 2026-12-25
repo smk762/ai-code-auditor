@@ -208,7 +208,6 @@ def _find_service_calls(
                 {
                     "to_service": svc,
                     "line": node.lineno,
-                    "method": method,
                     "evidence": f"{caller.id}.{method}()",
                 }
             )

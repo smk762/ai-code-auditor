@@ -64,14 +64,12 @@ from tokenize import COMMENT, NAME, TokenError, generate_tokens
 from typing import Any
 
 from auditor import limits
-from auditor.class_coverage import (  # noqa: F401 — re-exported: the class pack API
+from auditor.class_coverage import (
     _bad_guard_record,
     _stored_affected,
     coverage,
-    coverage_brief,
     coverage_line,
     refresh_coverage,
-    validated_progress,
 )
 from auditor.finding_class import taxonomy
 

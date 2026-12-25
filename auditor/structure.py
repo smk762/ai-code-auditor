@@ -416,7 +416,6 @@ def _loop(graph: dict[str, set[str]]) -> list[tuple[str, str]]:
                         node = prev[node]
                     if not best or len(path) < len(best):
                         best = path[::-1]
-                    queue.clear()
                     break
                 if nxt not in seen:
                     seen.add(nxt)

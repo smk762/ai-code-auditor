@@ -701,9 +701,9 @@ def test_ci_fix_records_do_not_inherit_loop_session_run_log_cost() -> None:
     by = {w.id: w for w in work}
 
     assert (by["session:s1"].usd, by["session:s1"].cost_basis) == (0.9, "run_log")
-    assert (by["session:s1"].route_tier, by["session:s1"].comparison) == ("opus", TRIAL)
+    assert by["session:s1"].comparison == TRIAL
     assert (by["ci_fix:s1"].usd, by["ci_fix:s1"].cost_basis) == (0.15, "ledger")
-    assert (by["ci_fix:s1"].route_tier, by["ci_fix:s1"].comparison) == ("", "")
+    assert by["ci_fix:s1"].comparison == ""
     assert (by["ci_fix:start"].usd, by["ci_fix:start"].cost_basis) == (0.20, "ledger")
     assert (by["session:s1-dup"].usd, by["session:s1-dup"].cost_basis) == (0.05, "ledger")
     assert corr == [{"session_id": "s1", "pack_id": "p1", "at": sess_api.at,

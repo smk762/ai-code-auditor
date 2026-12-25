@@ -133,7 +133,7 @@ def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
     rep = pack_classes.run(tmp_path, runner_factory=lambda: Fake(answer))
     assert rep["packs"] == 2 and rep["written"] == 1 and rep["by_class"] == {"ssrf": 1}
     fc_ = load_pack(tmp_path, "p-ssrf")["governance"]["finding_class"]
-    assert fc_["id"] == "ssrf" and fc_["by"] == pack_classes.BY and fc_["guard"]
+    assert fc_["id"] == "ssrf" and fc_["by"] == f"consensus:cls-{llm.PROMPT_VERSION}" and fc_["guard"]
     assert "finding_class" not in (load_pack(tmp_path, "p-split")["governance"] or {})
     assert json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())["packs"]
 

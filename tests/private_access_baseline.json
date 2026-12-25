@@ -408,8 +408,7 @@
  },
  "test_pack_loop.py": {
   "auditor.pack_loop._attempts_failed": 2,
-  "auditor.pack_loop._load_prs": 2,
-  "auditor.pack_loop._outside_sessions": 1
+  "auditor.pack_loop._load_prs": 2
  },
  "test_parser_properties.py": {
   "auditor.llm_client._parse_findings_json": 1

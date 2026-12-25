@@ -2,7 +2,6 @@
 
 The briefing gives the model situational awareness without fine-tuning:
   - What this repo does and who owns it in the stack
-  - Its upstream callers and downstream dependencies (from the graph DB)
   - Its exposed API endpoints (from api_mapper)
   - Cross-repo patterns and security boundaries
 
@@ -168,8 +167,7 @@ def build_repo_briefing(
 ) -> str:
     """Return a per-repo context block for injection into audit prompts.
 
-    Includes: role in the stack, upstream callers, downstream dependencies,
-    discovered API endpoints, and relevant security notes.
+    Includes: role in the stack, discovered API endpoints, and relevant security notes.
     """
     roles = _get_repo_roles()
     head: list[str] = ["## Repo Context"]
@@ -186,15 +184,6 @@ def build_repo_briefing(
     _add_security_notes(repo_name, info, head)
 
     body: list[str] = []
-    # Graph relationships
-    if graph is not None:
-        deps = graph.query_dependencies(repo_name)
-        callers = graph.query_callers(repo_name)
-        if deps:
-            body.append(f"Depends on: {', '.join(deps)}")
-        if callers:
-            body.append(f"Called by: {', '.join(callers)}")
-
     # API endpoints
     endpoints = _discover_repo_endpoints(repo_path)
     if endpoints:

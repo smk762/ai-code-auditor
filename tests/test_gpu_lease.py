@@ -446,7 +446,7 @@ def test_an_unforeseen_error_taking_the_lease_neither_escapes_nor_leaves_the_sco
         c.generate("a")
         c.generate("b")
     assert len(posts) == 2 and all(p.startswith(LOCAL) for p in posts)  # fails open, as ollama_lease does
-    assert c.lease_counts["unleased"] == 1  # one lease attempt for the scope, on the run's record
+    assert [e["state"] for e in c.lease_events] == ["unleased"]  # one lease attempt for the scope, on the run's record
     assert "ConnectionError: iris unreachable" in c.lease_events[0]["detail"]
     c.generate("outside any scope")
-    assert c.lease_counts["unleased"] == 2 and len(posts) == 3
+    assert [e["state"] for e in c.lease_events] == ["unleased"] * 2 and len(posts) == 3

@@ -98,7 +98,6 @@ class SessionState:
     confirmed: int = 0
     dismissed: int = 0
     ended_reason: str = "completed"
-    cost_usd_est: float = 0.0
     # PRs trust-gated autonomy held back at `report` (#61): {repo, title, scope, reason}
     autonomy_held: list[dict[str, str]] = field(default_factory=list)
     # Findings from a PARTIAL result: still packs, but no PR, since the worker said it couldn't finish
@@ -415,7 +414,6 @@ def run_rest_session(
             "scanner_errors": list(state.scanner_errors),
             "repos_deferred": list(state.repos_deferred),
         },
-        cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
         scanner_errors=list(state.scanner_errors),
         previous_scanner_errors=previous_night_errors(out, run_id, rest.timezone),

@@ -124,11 +124,6 @@ def parse_answer(text: str | None) -> tuple[str, str]:
     return "", ""
 
 
-def parse_label(text: str | None) -> str:
-    """The judge's label, or "" when the reply holds no valid one."""
-    return parse_answer(text)[0]
-
-
 def _labelled(output_dir: str | Path, labels: dict[str, dict[str, str]],
               labelled_only: bool) -> list[dict[str, Any]] | None:
     q = rl.load_queue(output_dir)

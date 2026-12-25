@@ -18,9 +18,6 @@
  "auditor/bootstrap_db.py": {
   "noqa: BLE001": 1
  },
- "auditor/class_packs.py": {
-  "noqa: F401": 1
- },
  "auditor/clear_packs.py": {
   "type: ignore": 1
  },

@@ -44,7 +44,6 @@ from auditor import check_runs
 
 logger = logging.getLogger(__name__)
 
-HOOK_MODULE = "auditor.stranded"
 REPORT_NAME = "stranded.json"
 NEEDS_HUMAN = "needs-human"
 _GIT_TIMEOUT_S = 10

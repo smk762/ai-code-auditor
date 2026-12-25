@@ -22,8 +22,6 @@ from dataclasses import dataclass, field
 
 from auditor import pr_labels, secret_screen, trailers
 
-PR_SCHEMA_VERSION = 1
-ISSUE_SCHEMA_VERSION = 1
 PR_SCHEMA_MARKER = "<!-- pr-schema:v1 -->"
 ISSUE_SCHEMA_MARKER = "<!-- issue-schema:v1 -->"
 
@@ -31,13 +29,10 @@ ISSUE_SCHEMA_MARKER = "<!-- issue-schema:v1 -->"
 
 PR_KINDS: tuple[str, ...] = ("pack-fix", "class-guard", "feature", "bugfix", "docs", "chore")
 DRAFT_REASONS: tuple[str, ...] = pr_labels.DRAFT_REASONS
-SENSITIVE_LABELS: tuple[str, ...] = tuple(sorted(pr_labels.TOUCHES))
-HUMAN_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.HUMAN_REASONS))
 EVIDENCE_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.EVIDENCE_REASONS))
 
 ISSUE_TYPES: tuple[str, ...] = ("bug", "enhancement", "audit-finding", "class-guard", "ops-incident", "epic")
 ISSUE_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
-ISSUE_AREAS: tuple[str, ...] = ("packs", "evidence", "autonomy", "spend", "security", "ui")
 
 PR_REQUIRED_FIELDS: tuple[str, ...] = ("Status", "Kind", "Waiting on", "Sensitive", "Evidence")
 ISSUE_REQUIRED_FIELDS: tuple[str, ...] = ("Type", "Status")

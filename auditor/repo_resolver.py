@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # Tried in order when no branch is explicitly configured.
 BRANCH_PREFERENCE: tuple[str, ...] = ("dev", "main", "master")
 
-# Seconds before a local git query (rev-parse, diff) or a network one (clone, fetch) is abandoned.
+# Seconds before a local git query (show-ref) or a network one (clone, fetch) is abandoned.
 GIT_LOCAL_TIMEOUT_S = 60
 GIT_NETWORK_TIMEOUT_S = 600
 
@@ -29,9 +29,6 @@ GIT_NETWORK_TIMEOUT_S = 600
 # the repo catches. Anything else is a bug.
 RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError)
 
-# A cache directory name: one path segment, so ``cache_root / name`` stays inside the cache, and
-# starting with a letter or digit, so it is never ``.``/``..`` or (with a cache path of ``.``) an option.
-_SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # The userinfo of a URL (``https://user:token@host``), masked in error text, including ``@`` or ``/`` in passwords.
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/'\"<>`]+|[^\s:/'\"<>`]+:(?!\d+/)[^\s'\"<>`]+)@")
 
@@ -78,68 +75,6 @@ def select_branch(repo: RepoConfig, repo_path: Path | None = None) -> str:
                 logger.debug("repo '%s': auto-selected branch '%s'", repo.name, candidate)
                 return candidate
     return BRANCH_PREFERENCE[0]
-
-
-def detect_checked_out_branch(repo_path: Path) -> str:
-    """Return the name of the currently checked-out branch, or empty string if not a git repo / detached HEAD.
-
-    A git that doesn't finish within ``GIT_LOCAL_TIMEOUT_S`` is killed and reported as unknown. The
-    wait after that kill is timed too: a child stuck where SIGKILL doesn't reap it (or a grandchild
-    still holding the pipe) must not hang the scan the way an untimed ``wait`` would.
-    """
-    if not (repo_path / ".git").exists():
-        return ""
-    proc = subprocess.Popen(
-        ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "HEAD"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        out, _err = proc.communicate(timeout=GIT_LOCAL_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        try:
-            proc.wait(timeout=GIT_LOCAL_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            logger.warning("git rev-parse still running after kill for %s; branch unknown", repo_path)
-            return ""
-        finally:
-            for pipe in (proc.stdout, proc.stderr):
-                if pipe is not None:
-                    pipe.close()
-        logger.warning("git rev-parse timed out after %ss for %s; branch unknown",
-                       GIT_LOCAL_TIMEOUT_S, repo_path)
-        return ""
-    name = (out or "").strip()
-    return "" if name == "HEAD" else name  # "HEAD" means detached
-
-
-def diff_files(repo_path: Path, base: str, head: str = "HEAD") -> frozenset[str]:
-    """Return repo-relative paths of files that differ between *base* and *head*.
-
-    Returns an empty set if either ref is missing or the repo is not a git repo.
-    """
-    if not (repo_path / ".git").exists():
-        return frozenset()
-    if base.startswith("-") or head.startswith("-"):
-        # A leading dash would make git read the range as an option (e.g. --output=<file>).
-        logger.warning("diff_files: refusing ref that looks like a git option: %r...%r", base, head)
-        return frozenset()
-    try:
-        result = subprocess.run(
-            # quotePath off and -z: paths come back raw, not C-quoted, and need no stripping.
-            ["git", "-C", str(repo_path), "-c", "core.quotePath=false", "diff", "--name-only", "-z",
-             f"{base}...{head}"],
-            capture_output=True,
-            timeout=GIT_LOCAL_TIMEOUT_S, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return frozenset()
-    if result.returncode != 0:
-        return frozenset()
-    out = result.stdout.decode("utf-8", errors="surrogateescape")
-    return frozenset(p for p in out.split("\0") if p)
 
 
 def resolve_repo_path(repo: RepoConfig) -> Path:
