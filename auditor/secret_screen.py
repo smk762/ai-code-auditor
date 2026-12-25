@@ -136,6 +136,7 @@ _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
 _SLOT = re.compile(r"\$?\{[^{}]*\}|\$\((?:[^()]++|\([^()]*\))*+\)|%\([^()]*\)[a-z]"
                    r"|%(?![0-9A-Fa-f]{2})\w+%|%[A-Za-z_][\w.:()-]*%(?![0-9A-Fa-f]{2})")
 _OPEN_SLOTS = re.compile(r"(?:\$++\w++(?:[.:]\w++)*+|%[a-z]|[-_.:+])*+")
+_URL_END = re.compile(r"[\"'`\\]")  # what closes a URL's string in code; BasicAuthDetector's match runs past it
 _SLOT_DEPTH = 8  # slots nested deeper are no template's: a pass per level over a long run of ``{`` is quadratic
 # A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
 # or too short to be a credential is left as it is.
@@ -323,14 +324,24 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
     return end if body >= _PEM_MIN_BODY else None
 
 
+def _beside_slots(value: str) -> str:
+    """*value* without its closed slots and the separators at its ends: ``dev-${PW}`` leaves ``dev``."""
+    for _ in range(_SLOT_DEPTH):  # a nested slot (``{{pw}}``) from the inside out
+        if (rest := _SLOT.sub("", value)) == value:
+            break
+        value = rest.strip("-_.")
+    return value
+
+
 def _url_slot(value: str) -> bool:
     """A URL password that names or marks a slot rather than holding a value: what stands beside its slots is no value."""
     if "<" in value or ">" in value:
         return True  # ``<pw>``, or markup after a port (``http://h:8080<br>a@b``): no URL holds either unencoded
-    for _ in range(_SLOT_DEPTH):  # a nested slot (``{{pw}}``) from the inside out; ``dev-${PW}`` leaves ``dev``
-        if (rest := _SLOT.sub("", value)) == value:
-            break
-        value = rest.strip("-_.")
+    # a slot, then the end of the URL's string: what follows is code (``f\\"http://h:{port}\\"\\n\\n@app.get`` in JSON)
+    head = _URL_END.split(value, maxsplit=1)[0]
+    if head != value and any(c in head for c in "{$%") and _OPEN_SLOTS.fullmatch(_beside_slots(head)):
+        return True
+    value = _beside_slots(value)
     return (len(value) < _URL_MIN or not value.strip(".*x") or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
             or bool(_OPEN_SLOTS.fullmatch(value)))
 

@@ -226,10 +226,14 @@ def test_a_url_ending_at_a_quote_or_an_escape_keeps_the_code_after_it() -> None:
     # the password run stops where code would end the URL: no later ``@`` (an email) pulls the code between into it
     for text in ("fetch('http://localhost:3000');email='a@b.c'", "['http://h:8000','admin@x.com']",
                  "`http://h:81`+'x@y'", "<a href=http://h:1>a@b</a>", "http://h:8080<br>admin@x.com",
+                 json.dumps('BASE = f"http://localhost:{PORT}"\n\n@app.get("/x")'), r'f"http://{h}:{p}\nadmin@x.com"',
+                 r'printf("http://%s:%s\nadmin@x.com", h, p)',
                  "redis://:${REDIS_PASSWORD}@cache", "postgres://{user}:{password}@{host}", "amqp://%s:%s@%s",
                  "postgresql://user:<password>@host", "http://host:8080@evil.com"):
         out = secret_screen.screen_text(text)
         assert out.text == text and not out.hits, text
+    for pw in ('Xk9p"Q2mZr', 'Xk9p{a}"Q2mZr', '--"Xk9pQ2mZr'):  # no slot stands alone before the quote: still a value
+        assert pw not in secret_screen.screen_text(f"https://user:{pw}@host").text, pw
 
 
 def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
