@@ -231,11 +231,14 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
 
 def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos: int | None = None,
          public_base_url: str = "") -> dict[str, Any]:
-    """Create or refresh class packs and link (or unlink) their children. Idempotent."""
+    """Create or refresh class packs and link (or unlink) their children, in the files and the index. Idempotent."""
     from auditor.agent_pack import (
         AgentCodingPack,
         _read_pack_yaml,
+        load_pack,
+        pack_lock,
         packs_dir,
+        upsert_index_entries,
         write_pack,
     )
 
@@ -251,7 +254,7 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
         c = tax.get(cls) if cls else None
         if d.get("kind") != KIND and c and c.guard in GUARD_PLANS and d.get("status", "open") in ACTIVE:
             groups.setdefault(cls, []).append(d)
-    emitted, linked, unlinked = [], 0, 0
+    emitted, written, linked, unlinked = [], [], 0, 0
     parents: dict[str, str] = {}
     for cls, children in sorted(groups.items()):
         pid = class_pack_id(cls)
@@ -261,6 +264,7 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
         prev = by_id.get(pid)
         if prev is None or _material(prev) != _material(pack.to_dict()):
             write_pack(pack, out, preserve_status=True)
+            written.append(pid)
         emitted.append(pid)
         for ch in children:
             parents[ch["work_item_id"]] = pid
@@ -280,6 +284,10 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
             p.governance.pop("class_parent", None)
             unlinked += 1
         write_pack(p, out, preserve_status=False)
+        written.append(p.work_item_id)
+    with pack_lock(out):  # from the files as they are now: a status may have changed since each write above
+        fresh = [AgentCodingPack.from_dict(d, fallback_id=pid) for pid in written if (d := load_pack(out, pid))]
+        upsert_index_entries(out, fresh, public_base_url=public_base_url)
     return {"class_packs": emitted, "linked": linked, "unlinked": unlinked}
 
 
