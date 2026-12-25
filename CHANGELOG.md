@@ -155,6 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The usage page adds up the ledger in SQL:** building it takes about a third of the time, and it no longer stalls while
+  another job runs in the API process. Every figure is the same.
 - **The image installs its dependencies before it copies the code**, so a code-only rebuild reuses them, semgrep and
   scan-python, and successive images share those layers.
 - **A refused session no longer uses up a sampled pack's one attempt:** in a comparison's fixed sample, a session the

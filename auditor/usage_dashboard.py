@@ -15,11 +15,14 @@ are refused) or a provider's recorded credit runs out before the month resets, `
 reached (every capped call is refused).
 
 ``GET /audit/usage.json`` serves :func:`usage_json`, which keeps each range's rendered answer in memory until the
-ledger changes. Building one is about 0.3 s of Python with the GIL held, and pages poll it every few seconds from
+ledger changes. Building one still costs a few tenths of a second, and pages poll it every few seconds from
 several clients; while a merge refresh ran in the same process, one poll took 8 s. The answer is rebuilt when the
 ledger's files change (any spend, reservation or credit reading written by any process), when the local day turns,
 and at most :data:`MEMO_TTL_S` after it was built (the clock-derived fields, a ``limits.yaml`` edit, a new provider
 key). So it is never older than the last write to the ledger, and never more than that long behind anything else.
+
+The charts add up ``SpendLedger.usage_buckets``, not single calls: SQLite sums a month's calls into 15-minute buckets.
+One entry stands for several calls, so a call count adds the entry's count, never 1.
 """
 from __future__ import annotations
 
@@ -118,10 +121,11 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         r_start = today - timedelta(days=days - 1)
     since = min(r_start, m_start)
     since_ts = datetime(since.year, since.month, since.day).timestamp()
-    all_rows = ledger.rows_since(since_ts)  # the active profile's: the range, lane and process charts
     # The month figures, burn and projection are measured against the total cap, which counts every profile's
     # spend (#986), Anthropic only; outside providers have their own caps (their panels).
-    shared_rows = ledger.rows_since(since_ts, every_profile=True)
+    shared_rows = ledger.usage_buckets(since_ts)
+    scope = ledger.scope()
+    all_rows = [r for r in shared_rows if r[10] == scope]  # the active profile's: the range, lane and process charts
 
     def toward_cap(some: list[tuple]) -> list[tuple]:
         return [r for r in some if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
@@ -155,7 +159,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
     hours: dict[tuple[str, int], dict[str, Any]] = {}
     tokens_in = tokens_out = calls = 0
 
-    for ts, lane, model, note, tin, tout, batch, usd in in_range:
+    for ts, lane, model, note, tin, tout, _batch, usd, n, _last, _profile in in_range:
         dt = datetime.fromtimestamp(ts)
         d = dt.date().isoformat()
         daily[d][lane] += usd
@@ -167,17 +171,17 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         p = by_process.setdefault(proc_name, {"name": proc_name, "lane": lane, "cost": 0.0, "calls": 0,
                                               "input_tokens": 0, "output_tokens": 0})
         p["cost"] += usd
-        p["calls"] += 1
+        p["calls"] += n
         p["input_tokens"] += tin
         p["output_tokens"] += tout
         h = hours.setdefault((d, dt.hour), {"date": d, "hour": dt.hour, "cost": 0.0, "calls": 0,
                                             "lanes": defaultdict(float)})
         h["cost"] += usd
-        h["calls"] += 1
+        h["calls"] += n
         h["lanes"][lane] += usd
         tokens_in += tin
         tokens_out += tout
-        calls += 1
+        calls += n
 
     lanes = sorted(set(by_lane) | {k for k in caps if k != "total"},
                    key=lambda name: -by_lane.get(name, 0.0))
@@ -257,12 +261,13 @@ def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
               provider_caps: dict[str, float | None] | None = None,
               total_cap: float | None = None) -> list[dict[str, Any]]:
     """One entry per cloud provider whose key is set or that has spend this budget month, in
-    ``PROVIDERS`` order. A provider with neither is left out, so its panel stays hidden."""
+    ``PROVIDERS`` order. A provider with neither is left out, so its panel stays hidden. *rows* are
+    ``SpendLedger.usage_buckets``'s."""
     def blank() -> dict[str, Any]:
         return {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
 
     stats: dict[str, dict[str, Any]] = {}
-    for ts, lane, model, _note, tin, tout, _batch, usd in rows:
+    for ts, lane, model, _note, tin, tout, _batch, usd, n, last, _profile in rows:
         pid = provider_of(model)
         if not pid or pid in ("local", "manual"):
             continue
@@ -272,19 +277,19 @@ def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
         for bucket, on in (("month", d >= m_start), ("range", d >= r_start)):
             if on:
                 b = s[bucket]
-                b["calls"] += 1
+                b["calls"] += n
                 b["input_tokens"] += tin
                 b["output_tokens"] += tout
                 b["cost"] += usd
         if d >= r_start:
             m = s["models"][model]
-            m["calls"] += 1
+            m["calls"] += n
             m["input_tokens"] += tin
             m["output_tokens"] += tout
             m["cost"] += usd
             s["lanes"][lane] += usd
-        s["today_calls"] += d == today
-        s["last_used"] = max(s["last_used"] or 0.0, ts)
+        s["today_calls"] += n if d == today else 0
+        s["last_used"] = max(s["last_used"] or 0.0, last)
     out = []
     for p in PROVIDERS:
         s = stats.get(p.id)
