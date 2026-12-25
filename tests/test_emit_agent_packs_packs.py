@@ -31,13 +31,12 @@ def env(tmp_path: Path, monkeypatch):
         calls["rebuild_index"] += 1
         return {"count": 0}
 
-    cfg = SimpleNamespace(output_dir=str(tmp_path), repos=[], graph_db_path=str(tmp_path / "g.db"))
+    cfg = SimpleNamespace(output_dir=str(tmp_path), repos=[])
     monkeypatch.setattr(mod, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(mod, "public_base_url", lambda: "http://x")
     monkeypatch.setattr(mod, "pack_rag_ingest_enabled", lambda explicit=None: False)
     monkeypatch.setattr(mod, "emit_world_model_packs", lambda **kw: [SimpleNamespace(work_item_id="pack-w")])
     monkeypatch.setattr(mod, "load_architecture_rules", lambda: {})
-    monkeypatch.setattr(mod, "GraphBuilder", lambda path: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(mod, "emit_packs_from_violations", lambda *a, **kw: [])
     monkeypatch.setattr("auditor.extraction.sync_packs",
                         lambda *a, **kw: {"refreshed": 0, "closed": 0, "left": {}})
@@ -58,10 +57,10 @@ def test_a_failed_regeneration_keeps_the_existing_packs(env, monkeypatch) -> Non
             pass
 
         def evaluate(self):
-            raise RuntimeError("graph db unreadable")
+            raise RuntimeError("rules unreadable")
 
     monkeypatch.setattr(mod, "ArchitectureEngine", Engine)
-    with pytest.raises(RuntimeError, match="graph db unreadable"):
+    with pytest.raises(RuntimeError, match="rules unreadable"):
         mod.main()
     assert sorted(p.name for p in packs.glob("*.yaml")) == ["pack-n.yaml", "pack-stale.yaml", "pack-w.yaml"]
     assert yaml.safe_load((packs / "pack-w.yaml").read_text())["status"] == "claimed"
@@ -155,7 +154,6 @@ def test_packs_of_rules_only_the_ecosystem_run_evaluates_are_kept(env, monkeypat
     mod, packs, _ = env
     rules = load_architecture_rules()
     monkeypatch.setattr(mod, "load_architecture_rules", lambda: rules)
-    monkeypatch.setattr(mod, "GraphBuilder", lambda path: SimpleNamespace(close=lambda: None, all_edges=lambda: []))
     mod.load_ecosystem_config().repos = [SimpleNamespace(name="r1", enabled=True)]
     monkeypatch.setattr(mod, "scan_repo", lambda repo: [Path("app.py")])
     monkeypatch.setattr(mod, "resolve_repo_path", lambda r: Path("/nowhere") / r.name)

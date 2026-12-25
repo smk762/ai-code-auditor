@@ -18,4 +18,4 @@ def _single_repo_duplicate_cluster() -> dict:
 
 
 def test_a_cluster_listing_one_repo_twice_is_not_cross_repo() -> None:
-    assert propose_extraction_candidates([_single_repo_duplicate_cluster()], None, [], {}) == []
+    assert propose_extraction_candidates([_single_repo_duplicate_cluster()], [], {}) == []

@@ -19,7 +19,6 @@ from auditor.auth import enforce_role  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.runtime import require_auth  # noqa: E402
 from copilot.copilot_engine import CopilotEngine  # noqa: E402
-from ecosystem.graph_builder import GraphBuilder  # noqa: E402
 from pipelines.ecosystem_audit import run as run_ecosystem_audit  # noqa: E402
 from pipelines.nightly_repo_audit import run as run_repo_audit  # noqa: E402
 from qa.benchmark import run_benchmark  # noqa: E402
@@ -3402,38 +3401,34 @@ def _run_ask(
     if not search.enabled:
         print("note: code search is off: the embedder is local-hash (no meaning). Configure one in "
               "config/embedder.yaml and rebuild the index to search code by meaning.", file=sys.stderr)
-    graph = GraphBuilder(cfg.graph_db_path)
-    try:
-        engine = CopilotEngine(search=search, graph=graph)
-        if deep:
-            deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
-            if as_json:
-                print(json.dumps(deep_result, indent=2))
-            else:
-                print("Research Plan:")
-                print(deep_result["plan"])
-                print("\nUpdates:")
-                for step in deep_result["updates"]:
-                    print(f"- Iteration {step['iteration']}: {step['insight']}")
-                print("\nConclusion:")
-                print(deep_result["conclusion"])
-                if deep_result["citations"]:
-                    print("\nCitations:")
-                    for cite in deep_result["citations"][:10]:
-                        print(f"- {cite}")
-            return
-        response = engine.ask(
-            query,
-            context_profile=context_profile,
-            max_context_tokens=max_context_tokens,
-            enable_compaction=not disable_compaction,
-            enable_notes=not disable_notes,
-            enable_subagents=enable_subagents,
-            external_agent_brief=agent_brief,
-            notes_path=notes_path,
-        )
-    finally:
-        graph.close()
+    engine = CopilotEngine(search=search)
+    if deep:
+        deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
+        if as_json:
+            print(json.dumps(deep_result, indent=2))
+        else:
+            print("Research Plan:")
+            print(deep_result["plan"])
+            print("\nUpdates:")
+            for step in deep_result["updates"]:
+                print(f"- Iteration {step['iteration']}: {step['insight']}")
+            print("\nConclusion:")
+            print(deep_result["conclusion"])
+            if deep_result["citations"]:
+                print("\nCitations:")
+                for cite in deep_result["citations"][:10]:
+                    print(f"- {cite}")
+        return
+    response = engine.ask(
+        query,
+        context_profile=context_profile,
+        max_context_tokens=max_context_tokens,
+        enable_compaction=not disable_compaction,
+        enable_notes=not disable_notes,
+        enable_subagents=enable_subagents,
+        external_agent_brief=agent_brief,
+        notes_path=notes_path,
+    )
 
     if as_json:
         print(json.dumps(asdict(response), indent=2))

@@ -8,7 +8,7 @@
 # except the shared bill's keys (spend.total_usd, spend.reset_day, spend.providers).
 budget_usd: 10
 
-# Optional. Default: <this directory>/state. Reports, packs, caches, decisions, the graph and the
+# Optional. Default: <this directory>/state. Reports, packs, caches, decisions and the
 # findings DB all go here. Must be outside the auditor's checkout.
 # state_dir: ~/.local/share/ai-code-auditor/profiles/example
 

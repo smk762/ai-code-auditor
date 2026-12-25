@@ -15,7 +15,7 @@ A profile is a directory outside git, ``~/.config/ai-code-auditor/profiles/<name
 It is selected by ``AI_AUDIT_PROFILE_DIR`` or ``ai-audit --profile <name|dir>``, which sets that variable before
 anything reads the environment. ``env_loader.load_env_file`` applies it in every process (CLI, timers, API,
 scripts) before the DB engine binds: every state location's variable is overwritten so the run's reports,
-packs, caches, decisions, graph and findings DB live under the profile's state dir, and every outbound target
+packs, caches, decisions and findings DB live under the profile's state dir, and every outbound target
 of the suite (status webhooks, the public API base, RAG) is blanked unless the profile names its own.
 Without a profile nothing here changes anything: ``config_path`` returns ``config/<name>`` as before.
 
@@ -60,7 +60,6 @@ _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # Variables that name where the suite keeps state, and where a profile keeps it instead (under its state dir).
 _STATE_FILES = {
     "AI_AUDIT_OUTPUT_DIR": "reports",
-    "AI_AUDIT_GRAPH_DB_PATH": "graph/ecosystem_graph.db",
     "AI_AUDIT_EMBEDDING_INDEX_PATH": "index/code_embeddings.faiss",
     "AI_AUDIT_ARCH_MEMORY_PATH": "memory/architecture_memory.md",
     "AI_AUDIT_ARCH_RULES_PATH": "rules/architecture_rules.json",
@@ -328,7 +327,7 @@ def apply_from_env() -> Profile | None:
         os.environ.pop(k, None)
     os.environ.update(p.env())
     os.environ[PROFILE_ENV] = str(p.dir)
-    for sub in ("reports", "graph", "index", "memory", "rules", "eval"):
+    for sub in ("reports", "index", "memory", "rules", "eval"):
         (p.state_dir / sub).mkdir(parents=True, exist_ok=True)
     _APPLIED = p
     return p

@@ -2237,7 +2237,6 @@ def emit_world_model_packs(
         build_repo_briefing,
     )
     from auditor.repo_resolver import resolve_repo_path
-    from ecosystem.graph_builder import GraphBuilder
 
     from auditor.profile import active
 
@@ -2321,67 +2320,63 @@ def emit_world_model_packs(
         packs.append(mem)
 
     if include_repos:
-        graph = GraphBuilder(cfg.graph_db_path)
-        try:
-            roles = _get_repo_roles()
-            for repo in cfg.repos:
-                if not repo.enabled:
-                    continue
-                if repo_filter and repo.name.lower() not in repo_filter:
-                    continue
-                try:
-                    root = resolve_repo_path(repo)
-                except Exception as exc:  # one unresolvable repo must not stop the rest
-                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
-                    continue
-                if not root.exists():
-                    continue
-                code = Path((code_roots or {}).get(repo.name) or root)
-                briefing = build_repo_briefing(repo.name, code, graph=graph, max_chars=4000)
-                role = roles.get(repo.name, {})
-                pack_id = f"pack-world-{repo.name}"
-                tool, cmds = suggest_test_commands(code)
-                pack = AgentCodingPack(
-                    work_item_id=pack_id,
-                    kind="world_model",
-                    priority={"severity": "INFO", "score": 0.9},
-                    repo={"name": repo.name, "path": str(root), "base_branch": repo.branch or "dev"},
-                    location={
-                        "file_path": "ecosystem/ecosystem.md",
-                        "line": 0,
-                        "symbol": "",
-                        "code_snippet": "",
-                        "evidence": role.get("role", ""),
-                    },
-                    narrative={
-                        "title": f"World model: {repo.name}",
-                        "description": briefing,
-                        "recommendation": (
-                            f"Use as compressed context when working in {repo.name}. "
-                            f"Role: {role.get('label', '')} — {role.get('role', '')}"
-                        ),
-                        "acceptance_criteria": [
-                            f"Stay within {repo.name} ownership unless cross-repo pack says otherwise",
-                        ],
-                        "missing_evidence": "",
-                    },
-                    impact={"impacted_repos": [repo.name]},
-                    verification={
-                        "suggested_test_commands": cmds[:2],
-                        "tool": tool,
-                        "max_iterations": 0,
-                    },
-                    repair={"pack_url": f"{base}/audit/packs/{pack_id}" if base else ""},
-                    provenance={
-                        "source": "repo_briefing",
-                        "run_id": run_id,
-                        "detected_at": now,
-                        "handoff_path": str(root),
-                    },
-                )
-                packs.append(pack)
-        finally:
-            graph.close()
+        roles = _get_repo_roles()
+        for repo in cfg.repos:
+            if not repo.enabled:
+                continue
+            if repo_filter and repo.name.lower() not in repo_filter:
+                continue
+            try:
+                root = resolve_repo_path(repo)
+            except Exception as exc:  # one unresolvable repo must not stop the rest
+                logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
+                continue
+            if not root.exists():
+                continue
+            code = Path((code_roots or {}).get(repo.name) or root)
+            briefing = build_repo_briefing(repo.name, code, max_chars=4000)
+            role = roles.get(repo.name, {})
+            pack_id = f"pack-world-{repo.name}"
+            tool, cmds = suggest_test_commands(code)
+            pack = AgentCodingPack(
+                work_item_id=pack_id,
+                kind="world_model",
+                priority={"severity": "INFO", "score": 0.9},
+                repo={"name": repo.name, "path": str(root), "base_branch": repo.branch or "dev"},
+                location={
+                    "file_path": "ecosystem/ecosystem.md",
+                    "line": 0,
+                    "symbol": "",
+                    "code_snippet": "",
+                    "evidence": role.get("role", ""),
+                },
+                narrative={
+                    "title": f"World model: {repo.name}",
+                    "description": briefing,
+                    "recommendation": (
+                        f"Use as compressed context when working in {repo.name}. "
+                        f"Role: {role.get('label', '')} — {role.get('role', '')}"
+                    ),
+                    "acceptance_criteria": [
+                        f"Stay within {repo.name} ownership unless cross-repo pack says otherwise",
+                    ],
+                    "missing_evidence": "",
+                },
+                impact={"impacted_repos": [repo.name]},
+                verification={
+                    "suggested_test_commands": cmds[:2],
+                    "tool": tool,
+                    "max_iterations": 0,
+                },
+                repair={"pack_url": f"{base}/audit/packs/{pack_id}" if base else ""},
+                provenance={
+                    "source": "repo_briefing",
+                    "run_id": run_id,
+                    "detected_at": now,
+                    "handoff_path": str(root),
+                },
+            )
+            packs.append(pack)
 
     with pack_lock(output_dir):
         for pack in packs:

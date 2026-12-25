@@ -101,7 +101,7 @@ def _stub_world(tmp_path: Path, monkeypatch, *repos: str) -> dict[str, str]:
     for name in repos:
         (tmp_path / "src" / name).mkdir(parents=True)
     cfg = SimpleNamespace(
-        architecture_memory_path=str(tmp_path / "none.md"), graph_db_path=str(tmp_path / "g.db"),
+        architecture_memory_path=str(tmp_path / "none.md"),
         repos=[SimpleNamespace(name=n, enabled=True, branch="dev", path=str(tmp_path / "src" / n)) for n in repos])
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda repo: Path(repo.path))

@@ -240,7 +240,7 @@ ai-audit --profile <name> repo-run --sync-mirrors --batch --estimate     # price
 ```
 
 `--profile <name>` (before the command) or `AI_AUDIT_PROFILE_DIR=<dir>` selects it in any process, the API included.
-Selecting it moves every state path (reports, packs, caches, decisions, the graph and a SQLite findings DB) under the
+Selecting it moves every state path (reports, packs, caches, decisions and a SQLite findings DB) under the
 profile's `state_dir`, and overrides the `.env` values that point at the main set's state or services. Without a
 profile nothing changes.
 

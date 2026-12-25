@@ -169,7 +169,6 @@ def test_emit_world_model_layer(tmp_path: Path, monkeypatch):
     class _Cfg:
         output_dir = str(tmp_path)
         architecture_memory_path = str(mem)
-        graph_db_path = str(tmp_path / "g.db")
         repos = [_Repo()]
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
@@ -187,7 +186,6 @@ def test_emit_world_model_layer(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr("auditor.ecosystem_briefing._get_repo_roles", lambda: {"argus-cortex": {"label": "Taxonomy", "role": "foundation"}})
 
-    # GraphBuilder may touch sqlite — use real path under tmp
     world = emit_world_model_packs(
         output_dir=tmp_path,
         run_id="t",

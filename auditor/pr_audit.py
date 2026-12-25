@@ -257,7 +257,7 @@ def _price(repo: str, tree: Path, mirror: Path, units: Sequence[Any]) -> dict[st
     from auditor.llm_client import LLMClient
     from auditor.spend_ledger import cost_usd
 
-    llm = LLMClient(repo_briefing=build_repo_briefing(repo, tree, graph=None), lane=LANE)
+    llm = LLMClient(repo_briefing=build_repo_briefing(repo, tree), lane=LANE)
     usd, cached = 0.0, 0
     for u in units:
         if llm.cache and llm.cache.get(llm.cache_key(u), *llm.legacy_cache_keys(u)) is not None:
