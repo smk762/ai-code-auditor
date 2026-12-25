@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.fs import PathRefused, safe_join
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
@@ -29,7 +30,10 @@ def report_view(name: str, output_dir: str | Path) -> dict[str, Any] | None:
     """A report from output_dir, rendered; None if it isn't one."""
     if name not in report_names(output_dir):  # whitelist, so no path tricks
         return None
-    path = Path(output_dir) / name
+    try:
+        path = safe_join(output_dir, name, label="report")
+    except PathRefused:  # a link that leads out of output_dir
+        return None
     stat = path.stat()
     return {"name": name, "bytes": stat.st_size,
             "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
