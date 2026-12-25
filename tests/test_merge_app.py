@@ -409,12 +409,12 @@ def _ruleset_world(slug: str, actors: list[dict], *, classic: tuple[int, object]
             f"/repos/{slug}/branches/dev/protection": classic}
 
 
-def test_a_ruleset_naming_the_app_is_yes_though_classic_protection_is_unreadable(app, tmp_path) -> None:
-    """The first real ruleset: bypass list = the App only, classic protection behind admin read. The 403 on classic
-    protection used to make the whole answer unknown."""
+def test_a_ruleset_naming_the_app_is_unknown_while_classic_protection_is_unreadable(app, tmp_path) -> None:
+    """The first real ruleset: bypass list = the App only, classic protection behind admin read. An unread classic
+    layer may restrict updates and omit the App, so the answer is unknown (None), not a bypass (True)."""
     hub = ReadHub(_ruleset_world(SLUG, [{"actor_id": 777, "actor_type": "Integration", "bypass_mode": "always"}]))
     [row] = merge_enforcement.check(hub=hub, output_dir=tmp_path, app=app["tokens"], targets=[("demo", SLUG)])["repos"]
-    assert row["status"] == "restricted" and row["app_bypass"] is True
+    assert row["status"] == "restricted" and row["app_bypass"] is None
     assert row["rulesets_read"] is True and row["classic_read"] is False and "classic branch protection" in row["detail"]
     assert [a["text"] for a in row["bypass"]] == ["the merge App (audit-merge[bot]) (always)"]
     assert row["person_can_merge"] is False and "only the merge route can merge" in row["warning"]
