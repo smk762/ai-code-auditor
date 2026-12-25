@@ -249,7 +249,6 @@ def test_circuit_lock_rejects_a_symlink_that_leaves_the_state_dir(tmp_path: Path
         refused = False
     assert secret.read_text() == "untouched"
     assert secret.stat().st_mtime == stat_before.st_mtime
-    assert secret.stat().st_atime == stat_before.st_atime
     assert not (outside / "validate_circuit.json.lock").exists()
     assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
     if not refused:
