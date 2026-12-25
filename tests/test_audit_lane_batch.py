@@ -187,9 +187,11 @@ def test_a_batch_the_api_refused_leaves_the_files_unreviewed_and_the_retry_sync(
     assert c.batch_queue is None and not q.waiting and c.unreviewed_files == {"/m/r/a.py"}
     assert get_ledger().reserved("audit") == 0  # the hold went with it
 
+    sdk.create_error = None  # the API is healthy again: the retry must not be sparing the failed call
     retry = _client(sdk)
     retry.batch_queue = br.audit_queue(retry)
     retry.analyze_code(_unit(), "/m/r")
+    assert sdk.batches_sent == []  # never a second batch, even with batches working
     assert len(sdk.sent) == 1
 
 
