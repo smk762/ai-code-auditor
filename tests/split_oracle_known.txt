@@ -76,7 +76,6 @@ blamed needs-own-file/u-errors/remove-s/-x/slow
 blamed needs-own-file/u-fails/nothing/none/slow
 blamed needs-own-file/u-fails/rename-s/-n 2/slow
 blamed needs-own-file/u-lacks-module/add-leaning/-n 2/slow
-blamed needs-own-file/u-lacks-module/fix-base/-x/none
 blamed needs-own-file/u-unloadable/add-leaning/none/slow
 blamed needs-own-file/u-unloadable/s-hangs-split/-n 2/flaky
 blamed none/passes/add-passing/random-id-s/slow
@@ -89,7 +88,6 @@ blamed none/s-unloadable/remove-s/random-id/slow
 blamed none/s-unloadable/rename-s/random-id/slow
 blamed none/u-errors/add-leaning/-n 2/none
 blamed none/u-errors/add-leaning/none/none
-blamed none/u-fails-split/rename-s/random-id/flaky
 blamed none/u-fails/break-u/random-id-s/slow
 blamed spoiled-by-other-file/passes/add-leaning/-x/slow
 blamed spoiled-by-other-file/passes/add-spoiler-own-file/random-id-s/flaky
