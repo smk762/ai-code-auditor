@@ -49,6 +49,9 @@ _TS_DEFS = (
                r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^{;]*)?\{\s*$"),
 )
 _TS_NOT_NAMES = frozenset({"if", "for", "while", "switch", "catch", "return", "function", "with", "else", "do"})
+# One ``git grep -n -z`` hit: path, NUL, line number, NUL, the line. With -z the path is printed whole however
+# many ':' it holds, and a line of the path can't be mistaken for another hit's start.
+_GREP_HIT = re.compile(r"([^\0\n]+)\0(\d+)\0([^\n]*)")
 
 
 def is_test_path(path: str) -> bool:
@@ -116,7 +119,9 @@ def _ts_enclosing(text: str, line: int) -> str:
 def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
     """``git grep -w`` for *symbol* under *tree*: tracked files in a git tree, else the files on disk. None on a
     failure or more than :data:`MAX_RAW_HITS` hits."""
-    base = ["git", "-C", str(tree), "grep", "-n", "-w", "-I", "--full-name", "-e", symbol, "--",
+    # -z: the path, the line number and the line come back NUL-separated, so a path holding ':' (or a newline) is
+    # not split at the wrong field and a real hit cannot vanish.
+    base = ["git", "-C", str(tree), "grep", "-n", "-z", "-w", "-I", "--full-name", "-e", symbol, "--",
             *_SOURCE_GLOBS, *_EXCLUDES]
     for cmd in (base, [*base[:4], "--no-index", "--exclude-standard", *base[4:]]):
         try:
@@ -132,11 +137,7 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
         if res.returncode != 128 or "--no-index" in cmd:
             return None
     hits: list[tuple[str, int, str]] = []
-    for raw in res.stdout.splitlines():
-        path, _, rest = raw.partition(":")
-        num, _, src = rest.partition(":")
-        if not num.isdigit():
-            continue
+    for path, num, src in _GREP_HIT.findall(res.stdout):
         hits.append((path, int(num), src))
         if len(hits) > MAX_RAW_HITS:
             return None

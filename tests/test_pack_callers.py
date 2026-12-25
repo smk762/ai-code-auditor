@@ -134,6 +134,17 @@ def test_too_many_hits_lists_nothing(tmp_path: Path) -> None:
     assert callers.find_references(root_many, "popular_fn") == {}
 
 
+def test_a_path_holding_a_colon_is_not_split_at_the_wrong_field(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3ecd27e90f: ``git grep`` output was split on the first ':', so for a tracked path
+    with one in it (``pkg/a:b.py``) the path was truncated and the line number came from the path's tail: the
+    ``isdigit()`` check then dropped the hit silently and a real caller vanished from the brief. ``-z`` keeps
+    the path, the number and the line in fields of their own."""
+    root = _git_repo(tmp_path, {"lib.py": PY_LIB,
+                                "pkg/a:b.py": "from lib import resolve_target\n\n\nprint(resolve_target('x'))\n"})
+    refs = callers.find_references(root, "resolve_target")
+    assert refs["callers"] == ["pkg/a:b.py:4: print(resolve_target('x'))"], refs
+
+
 def test_a_tree_without_git_is_searched_on_disk(tmp_path: Path) -> None:
     (tmp_path / "lib.py").write_text(PY_LIB)
     (tmp_path / "app.py").write_text(PY_APP)
