@@ -216,6 +216,7 @@ class Work:
     tokens_out: int | None = None
     route_tier: str = ""  # the run log's own tier word (opus | sonnet | compare | forced)
     comparison: str = ""  # the hash-split comparison that dealt the session's pack (auditor/comparisons.py)
+    refused: bool = False  # its provider refused it outright before any work (pack_loop.refused_outright)
     outside_failed: bool = False  # an outside model had already failed the pack when this session got it
     title: str = ""
     requests: list[str] = field(default_factory=list)
@@ -341,6 +342,8 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
     """Every session and unit of interactive work in *recs*, classified, with backed cost (run log preferred over
     the ledger); and the sessions whose ledger figure the run log corrected. *ci_urls* is each CI run's PR by
     session id, *sizes* the :mod:`auditor.pr_sizes` cache."""
+    from auditor.pack_loop import refused_outright
+
     by_sid: dict[str, dict[str, Any]] = {}
     by_start: dict[tuple[str, str], dict[str, Any]] = {}
     for row in loop_runs:
@@ -395,6 +398,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
                  tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
                  comparison=str(row.get("comparison") or ""),
+                 refused=r.action_type == "session" and refused_outright(row),
                  outside_failed=bool((row.get("pick") or {}).get("outside_failed")),
                  title=str((index.get(r.pack_id or "") or {}).get("title") or ""),
                  pr_url=str(row.get("pr_url") or "") if r.action_type == "session"
@@ -700,11 +704,12 @@ def _randomised(tier: str, cheap: str, dear: str) -> Any:
 
 def _dealt(c: Any, w: Work) -> bool:
     """*w* is a session of comparison *c* on a pack *c* dealt to *w*'s own model, and no outside model had failed the
-    pack before (only a Claude arm gets those: ``comparison_report.arm_report`` keeps them apart too)."""
+    pack before (only a Claude arm gets those: ``comparison_report.arm_report`` keeps them apart too). Nor, in a fixed
+    sample, one its provider refused outright: that is no attempt there."""
     from auditor import comparisons
 
     arm = comparisons.deal(c, w.pack_id or "")
-    return w.comparison == c.name and not w.outside_failed and arm is not None and arm.model == w.model
+    return w.comparison == c.name and not w.outside_failed and not (c.sample and w.refused) and arm is not None and arm.model == w.model
 
 
 def _side(ws: list[Work]) -> dict[str, Any]:
