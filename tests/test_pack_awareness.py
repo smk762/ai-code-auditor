@@ -207,23 +207,30 @@ def test_the_block_reads_the_api_base_from_the_environment_or_suite_file_never_t
         assert "python -m argus_cortex.settings" in flat and "not this repo's `.env`" in flat
 
 
-def test_the_block_never_points_agents_at_a_credentials_file():
-    """The token and base URL come from the environment; naming the file that holds them makes it a target for a
-    prompt-injected read (pack-argus-safelight-c8944c09ee)."""
+def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file():
+    """The suite file is an explicit exception: read only this agent's token line, never another credential file."""
     text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
-    assert "settings.json" not in text
     assert "don't open any other settings or env file to find it" in text  # the base URL
-    # the token: not "env files" there, since its one line is read from the suite file just before
-    assert "don't open .env or settings files to find it" in text
-    # The one exception, at the user's request (2026-12-07): the agent's own token is one line of the Argus suite
-    # file, read with sed by its variable name. Never the whole file: no cat, no sourcing it, never printed.
+    # The only suite-file references are the documented lookup and the generated one-line sed commands.
+    assert text.count("~/.config/argus/suite.env") == 1
+    assert text.count("/etc/argus/suite.env") == 4
+    assert text.count("suite.env") == 7
+    for credential_path in ("settings.json", "credentials.json", ".aws/credentials", ".ssh", "password", "private key"):
+        assert credential_path not in text.lower(), credential_path
+    # The agent's own token is one line, read with sed by its variable name: never the whole file.
     from auditor import agent_tokens
 
     assert agent_tokens.SUITE_TOKEN_COMMAND in text and "sed -n 's/^AUDIT_WORK_OPUS=//p' " in text
+    assert "don't open .env or settings files to find it" in text
     assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
     for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
         assert reach not in text, reach
+
+
+def test_the_block_never_points_agents_at_a_credentials_file():
+    """Compatibility coverage for the historical test id; policy is named by the test above."""
+    test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file()
 
 
 @pytest.fixture(autouse=True)
