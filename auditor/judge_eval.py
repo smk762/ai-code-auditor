@@ -55,7 +55,13 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def dev_at(mirror: Path, branch: str, when: str) -> str | None:
-    """The last commit on *branch* in *mirror* at or before *when* (ISO time), or None. Read-only."""
+    """The last commit on *branch* in *mirror* at or before *when* (ISO time), or None. Read-only.
+
+    The remote-tracking ref ``refs/remotes/origin/<branch>`` is the mirror's history, and the local
+    ``refs/heads/<branch>`` stands in for it only when that ref does not exist at all. A remote ref that
+    exists but has no commit at or before *when* gives None: its history is not the local branch's, and the
+    caller would otherwise get a commit from a history it did not ask for without any sign of the switch.
+    """
     if not re.fullmatch(r"[\w./-]+", branch) or branch.startswith("-"):
         return None
     try:
@@ -64,6 +70,9 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
         return None
     for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
         try:
+            if subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                              cwd=mirror, capture_output=True, timeout=30, check=False).returncode != 0:
+                continue  # the ref is absent: only then may the next ref stand in for it
             r = subprocess.run(["git", "--no-optional-locks", "rev-list", "-1", f"--before={when}", ref, "--"],
                                cwd=mirror, capture_output=True, timeout=30, check=False, encoding="utf-8",
                                errors="replace")
@@ -72,6 +81,7 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
         sha = r.stdout.strip()
         if r.returncode == 0 and _SHA.fullmatch(sha):
             return sha
+        return None  # the ref exists but has no commit at or before *when*: never the other ref's history
     return None
 
 
