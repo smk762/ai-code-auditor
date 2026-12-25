@@ -346,8 +346,10 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         list(ex.map(judge, list(by_task)))
     with (out / "judgements.jsonl").open("w") as fh:
-        for tid, j in judgements.items():
-            fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
+        for t in tasks:
+            j = judgements.get(t.id)
+            if j is not None:
+                fh.write(json.dumps({"task_id": t.id, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
                       "spent_usd": round(run_spent(db, 0, run_id), 4),
