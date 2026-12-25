@@ -455,10 +455,17 @@ def recorded_rule(source: str, finding_id: str, title: str) -> str:
     return title.strip() if source == "semgrep" else ""
 
 
+# Semgrep's own default takes nearly every core, and the extra jobs mostly wait on each other: argus-assay took 56 CPU
+# seconds that way against 17 on 4 jobs on a busy 24-thread host, with the same findings, errors and files scanned.
+SEMGREP_JOBS = 4
+
+
 def semgrep_command(exe: str, target_args: list[str]) -> list[str]:
-    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*."""
+    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*, in at most
+    :data:`SEMGREP_JOBS` jobs."""
     rules, paths = semgrep_excludes()
-    return [exe, f"--config={semgrep_config()}", "--json",
+    jobs = min(SEMGREP_JOBS, os.cpu_count() or 1)
+    return [exe, f"--config={semgrep_config()}", "--json", f"--jobs={jobs}",
             *(f"--exclude-rule={r}" for r in rules), *(f"--exclude={p}" for p in paths), *target_args]
 
 
