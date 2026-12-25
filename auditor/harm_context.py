@@ -61,7 +61,7 @@ def _c_unquote(s: str) -> str:
                 continue
         out += ch.encode("utf-8", errors="surrogateescape")
         i += 1
-    return out.decode("utf-8", errors="replace")
+    return out.decode("utf-8", errors="surrogateescape")
 
 
 def _clean_path(raw: str, prefix: str = "") -> str:
