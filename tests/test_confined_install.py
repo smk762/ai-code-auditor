@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -502,8 +503,11 @@ def test_a_build_that_did_not_finish_is_never_handed_out(tmp_path, fs_isolate, m
         (venv / "lib").mkdir()
         (venv / "lib" / "left").write_text("x")
         if isinstance(ends, subprocess.CalledProcessError):
-            (venv / "lib").chmod(0o555)
-            venv.chmod(0o555)
+            if os.geteuid() == 0:
+                monkeypatch.setattr(shutil, "rmtree", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("mocked remove failure")))
+            else:
+                (venv / "lib").chmod(0o555)
+                venv.chmod(0o555)
         raise ends
 
     svc = _svc_with_install(tmp_path, monkeypatch, install)
@@ -513,8 +517,9 @@ def test_a_build_that_did_not_finish_is_never_handed_out(tmp_path, fs_isolate, m
             assert python is None and err
     if isinstance(ends, KeyboardInterrupt):
         assert len(installs) == 2   # built again
-    installs[0].chmod(0o700)
-    (installs[0] / "lib").chmod(0o700)
+    if os.geteuid() != 0:
+        installs[0].chmod(0o700)
+        (installs[0] / "lib").chmod(0o700)
 
 
 def test_an_env_whose_removal_was_killed_is_never_handed_out(tmp_path, fs_isolate, monkeypatch):
