@@ -720,6 +720,13 @@ def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
         profile.busy_windows(tmp_path)
 
 
+def test_empty_yaml_configs_are_treated_as_absent(tmp_path: Path) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/rest_windows.yaml").write_text("")
+    (tmp_path / "config/gpu_lease.yaml").write_text("")
+    assert profile.busy_windows(tmp_path) == []
+
+
 def test_a_uid_with_no_passwd_entry_still_runs_the_check(monkeypatch) -> None:
     # validate_patch's container runs as a bare uid with no passwd entry: getpwuid raised KeyError there, so this
     # check failed on every dev commit and each ai-code-auditor validation reran the whole suite on the base (#545).

@@ -429,11 +429,11 @@ def busy_windows(root: Path = REPO_ROOT) -> list[Busy]:
     or weekly timer in ``contrib/systemd/user`` (its start plus ``TIMER_RUN_MIN``) and the GPU lease windows
     (``config/gpu_lease.yaml`` ``windows``, mirroring argus-iris's policy). Hourly timers are minutes long and left out."""
     out: list[Busy] = []
-    rest = _yaml(root / "config" / "rest_windows.yaml") if (root / "config" / "rest_windows.yaml").exists() else {}
+    rest = _yaml(root / "config" / "rest_windows.yaml") or {} if (root / "config" / "rest_windows.yaml").exists() else {}
     for w in rest.get("windows") or []:
         s, e = _hhmm(w["start"]), _hhmm(w["end"])
         out.append(Busy(f"rest window {w.get('name', '')}".strip(), s, e if e > s else e + 1440))
-    gpu = _yaml(root / "config" / "gpu_lease.yaml") if (root / "config" / "gpu_lease.yaml").exists() else {}
+    gpu = _yaml(root / "config" / "gpu_lease.yaml") or {} if (root / "config" / "gpu_lease.yaml").exists() else {}
     for w in gpu.get("windows") or []:
         s = _hhmm(w["start"])
         out.append(Busy(f"GPU lease window {w.get('name', '')}".strip(), s, s + _minutes(w.get("duration", "1h")),
