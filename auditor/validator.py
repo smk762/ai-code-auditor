@@ -1118,9 +1118,15 @@ def _fits(spec_text: str, minor: str) -> bool:
         spec = SpecifierSet(spec_text)
     except InvalidSpecifier:
         return True
-    named = {s.version for s in spec if "*" not in s.version}
-    probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
-    return any(spec.contains(v) for v in probes)
+    # A contiguous range is met by a version just inside each of its own bounds, as well as by small patches
+    # (which is what an open bound like ``>=3.12`` leaves room for). Reading the patches out of the bounds
+    # themselves keeps a range above patch 99 (``>=3.12.150,<3.12.200``) from probing nothing that fits.
+    patches = set(range(100))
+    for bound in {s.version for s in spec if "*" not in s.version}:
+        if m := re.fullmatch(rf"{re.escape(minor)}\.(\d+)", bound):
+            patch = int(m.group(1))
+            patches |= {patch - 1, patch, patch + 1}
+    return any(spec.contains(f"{minor}.{p}") for p in patches if p >= 0)
 
 
 # PyTorch's own index of CPU-only builds. PyPI's Linux torch wheel brings the CUDA libraries with it (about 5 GB
