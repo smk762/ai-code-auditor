@@ -1692,7 +1692,18 @@ _OTHER_INITS = "class Other:\n    def __init__(self, retry_budget, **kw):\n     
     ("def make():\n    class C:\n        def __init__(self):\n            pass\n    return C\n",
      "def make():\n    class C:\n        def __init__(self, retry_budget=0):\n            pass\n    return C\n",
      "make.<locals>.C.__init__"),
-], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class"])
+    ("@dataclass\nclass C:\n    retry_budget: ClassVar[int] = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget: int = field(init=False, default=0)\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@attr.s\nclass C:\n    a = attr.ib()\n",
+     "@attr.s\nclass C:\n    a = attr.ib()\n    retry_budget = attr.ib(default=0)\n", "C.__init__"),
+    ("x = " + "1 + " * 1500 + "1\n\ndef f():\n    pass\n",
+     "x = " + "1 + " * 1500 + "1\n\ndef f(retry_budget=0):\n    pass\n", "f"),
+], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class", "classvar", "init-false",
+        "plain-attribute", "attrs", "long-expression"])
 def test_a_keyword_is_judged_on_the_class_the_message_names(tmp_path: Path, dev: str, patched: str, owner: str) -> None:
     """Another class's ``__init__`` (or ``run``) taking the name or ``**kw`` says nothing about C's: a test that
     fails on dev only for the argument the patch adds to C is no repro."""
@@ -1707,6 +1718,34 @@ def test_a_same_named_class_elsewhere_does_not_answer_for_the_one_changed(tmp_pa
                                           other="class C:\n    def __init__(self, **kw):\n        pass\n")
     msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
     assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_base_is_the_one_in_the_class_own_file(tmp_path: Path) -> None:
+    dev = "@dataclass\nclass Base:\n    a: int = 0\n\n@dataclass\nclass C(Base):\n    b: int = 0\n"
+    patched_root, dev_root = _owner_trees(tmp_path, dev, dev + "    retry_budget: int = 0\n",
+                                          other="@dataclass\nclass Base:\n    retry_budget: int = 0\n")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+@pytest.mark.parametrize("other", ["retry_budget = 1\n", "def f(**kw):\n    return kw\n\nretry_budget = 1\n"])
+def test_a_keyword_added_to_a_function_the_patch_moves_is_new_api(tmp_path: Path, other: str) -> None:
+    patched_root, dev_root = _owner_trees(tmp_path, "def f():\n    pass\n", "from pkg.new import f\n", other=other)
+    (patched_root / "pkg" / "new.py").write_text("def f(retry_budget=0):\n    pass\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: f() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_one_keyword_that_fails_many_tests_is_looked_up_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import ast
+
+    patched_root, dev_root = _owner_trees(tmp_path, "def f():\n    pass\n", "def f(frob=0):\n    pass\n")
+    parsed: list[str] = []
+    real = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda src, *a, **kw: parsed.append(src) or real(src, *a, **kw))
+    msgs = {f"t::{i}": "TypeError: f() got an unexpected keyword argument 'frob'" for i in range(20)}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == dict.fromkeys(msgs, "frob")
+    assert len(parsed) == 4  # two files on each side
 
 
 def test_a_keywords_owner_in_an_unparsable_file_does_not_decide(tmp_path: Path) -> None:

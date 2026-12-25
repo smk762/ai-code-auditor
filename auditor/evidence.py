@@ -399,50 +399,77 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
     last = owner.rsplit(".", 1)[-1]
     generated = last in ("__init__", "__new__")
     out: dict[tuple[str, str], bool] = {}
-    classes: dict[str, list[ast.ClassDef]] = {}
+    classes: dict[str, list[tuple[str, ast.ClassDef]]] = {}
     candidates: list[tuple[str, str, ast.ClassDef]] = []
 
-    def visit(rel: str, node: ast.AST, prefix: str) -> None:
-        for sub in ast.iter_child_nodes(node):
-            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qual = prefix + sub.name
-                if qual == owner or (owner == last and sub.name == last):
-                    a = sub.args
-                    takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
-                    out[rel, qual] = out.get((rel, qual), False) or takes
-                visit(rel, sub, f"{qual}.<locals>.")
-            elif isinstance(sub, ast.ClassDef):
-                classes.setdefault(sub.name, []).append(sub)
-                if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
-                    candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
-                visit(rel, sub, f"{prefix}{sub.name}.")
-            else:
-                visit(rel, sub, prefix)
+    def visit(rel: str, tree: ast.Module) -> None:
+        stack: list[tuple[ast.AST, str]] = [(tree, "")]  # no recursion: a long ``elif`` chain nests deep
+        while stack:
+            node, prefix = stack.pop()
+            for sub in ast.iter_child_nodes(node):
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qual = prefix + sub.name
+                    if qual == owner or (owner == last and sub.name == last):
+                        a = sub.args
+                        takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                        out[rel, qual] = out.get((rel, qual), False) or takes
+                    stack.append((sub, f"{qual}.<locals>."))
+                elif isinstance(sub, ast.ClassDef):
+                    classes.setdefault(sub.name, []).append((rel, sub))
+                    if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
+                        candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
+                    stack.append((sub, f"{prefix}{sub.name}."))
+                elif not isinstance(sub, ast.expr):  # an expression holds no def or class
+                    stack.append((sub, prefix))
 
-    def has_field(node: ast.ClassDef, seen: frozenset[str]) -> bool:
-        targets = [t for sub in node.body for t in (sub.targets if isinstance(sub, ast.Assign)
-                                                    else [sub.target] if isinstance(sub, ast.AnnAssign) else [])]
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+    def is_field(sub: ast.stmt) -> bool:
+        """An annotated name, or attrs' ``x = attr.ib()``; not a ``ClassVar``, a plain attribute or ``init=False``."""
+        value = sub.value if isinstance(sub, (ast.Assign, ast.AnnAssign)) else None
+        call = value if isinstance(value, ast.Call) else None
+        if call and any(k.arg == "init" and isinstance(k.value, ast.Constant) and k.value.value is False
+                        for k in call.keywords):
+            return False
+        if isinstance(sub, ast.AnnAssign):
+            return (isinstance(sub.target, ast.Name) and sub.target.id == name
+                    and "ClassVar" not in ast.unparse(sub.annotation))
+        if not isinstance(sub, ast.Assign) or call is None:
+            return False
+        made_by = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        return made_by in ("ib", "attrib", "field") and any(isinstance(t, ast.Name) and t.id == name for t in sub.targets)
+
+    def has_field(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        if any(is_field(sub) for sub in node.body):
             return True
         bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
-        return any(has_field(c, seen | {b}) for b in bases - seen for c in classes.get(b, []))
+        for base in bases - seen:
+            found = classes.get(base, [])
+            # a base defined in the class's own file is that one, not another file's class of the same name
+            if any(has_field(r, c, seen | {base}) for r, c in [x for x in found if x[0] == rel] or found):
+                return True
+        return False
 
     for rel, src in sources:
         try:
-            visit(rel, ast.parse(src), "")
+            visit(rel, ast.parse(src))
         except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
             continue
     for rel, qual, node in candidates:
         if (rel, qual) not in out:
-            out[rel, qual] = has_field(node, frozenset({node.name}))
+            out[rel, qual] = has_field(rel, node, frozenset({node.name}))
     return out
 
 
 def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], owner: str, name: str) -> bool | None:
     """Whether the patch adds the keyword *name* to *owner*, each definition compared with the same one on dev: another
-    class's ``__init__`` or another file's ``f`` says nothing about this one. None when the sources don't show it."""
+    class's ``__init__`` or another file's ``f`` says nothing about this one. One the patch moves to another file has no
+    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. None when the
+    sources don't show it."""
     on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
     if any(takes and on_dev.get(key) is False for key, takes in after.items()):
+        return True
+    lacking = {key for key, takes in on_dev.items() if not takes}
+    if any(takes and key not in on_dev for key, takes in after.items()) and lacking and (
+            lacking - after.keys() or len(lacking) == len(on_dev)):
         return True
     return False if on_dev and after and all(on_dev.values()) else None
 
@@ -605,6 +632,7 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
         # A keyword or attribute whose owner the message names is judged on that owner, not on the whole
         # codebase: "timeout" used anywhere in dev made a keyword the patch adds to f() look old (#283).
         dev_src = patched_src = None
+        judged: dict[tuple[str, str], bool | None] = {}  # one new keyword fails many tests: read the code for it once
         for tid, name in wanted.items():
             msg = messages[tid].strip()
             m = _KW_OWNER_RE.match(msg) or _ATTR_OWNER_RE.match(msg)
@@ -613,7 +641,10 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
             if dev_src is None or patched_src is None:
                 dev_src, patched_src = _py_sources(dev_root, sources), _py_sources(patched_root, sources)
             if m.re is _KW_OWNER_RE:
-                new = _new_keyword(dev_src, patched_src, m.group(1), name)
+                key = (m.group(1), name)
+                if key not in judged:
+                    judged[key] = _new_keyword(dev_src, patched_src, *key)
+                new = judged[key]
             else:
                 on_dev, patched_has = _owner_has(dev_src, m.group(1), name), _owner_has(patched_src, m.group(1), name)
                 new = None if on_dev is None or patched_has is None or not (on_dev or patched_has) else not on_dev
