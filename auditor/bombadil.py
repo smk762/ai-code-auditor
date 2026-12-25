@@ -538,6 +538,47 @@ def parse_workflow(text: str, filename: str, mirror: Path | None = None) -> Work
     )
 
 
+# A job, step, workflow or path segment that *is* the walk: "Bombadil", "Run Bombadil", "bombadil-nightly". Not
+# "Delete old Bombadil traces".
+_CALLED_BOMBADIL = re.compile(r"(?:run[ _-])?(?:nightly[ _-])?bombadil(?:[ _-](?:nightly|walk|run|tests?))?",
+                              re.IGNORECASE)
+# A command that starts it out of sight: an npm script, a make target, npx, or a variable for the binary.
+_STARTS_BOMBADIL = re.compile(
+    r"""(?:^|[;&|])[ \t]*(?:\w+=\S*[ \t]+)*(?:"""
+    r"""(?:(?:npm|pnpm|yarn)[ \t]+run|make)[ \t]+(?:-C[ \t]+[^\s-]\S*[ \t]+|-\S+[ \t]+)*(?!-)[^\s;&|/]*bombadil"""
+    r"""|npx[ \t]+(?:-\S+[ \t]+)*(?!-)[^\s;&|]*bombadil"""
+    r"""|["']?\$\{?\w+\}?["']?[ \t]+browser[ \t]+test\b)""", re.IGNORECASE | re.MULTILINE)
+
+
+def _meant_for_bombadil(text: str, filename: str) -> bool:
+    """Whether a workflow :func:`parse_workflow` found no Bombadil command in is still a Bombadil nightly: it is
+    scheduled, and its file name, or what it is called, runs or uploads, says so. A mention anywhere else (a comment,
+    a label, a path it excludes or deletes) doesn't count."""
+    data = _as_dict(yamlio.safe_load(text))
+    if not _scheduled(_trigger(data)):
+        return False
+
+    def called(*names: Any) -> bool:
+        return any(_CALLED_BOMBADIL.fullmatch(str(n or "").strip()) for n in names)
+
+    if "bombadil" in filename.lower() or called(data.get("name")):
+        return True
+    jobs = _as_dict(data.get("jobs"))
+    for job_id, job in jobs.items():
+        job = _as_dict(job)
+        if called(job_id, job.get("name")) or "bombadil" in str(job.get("uses") or "").lower():
+            return True
+        for step in map(_as_dict, _as_list(job.get("steps"))):
+            uses, with_ = str(step.get("uses") or "").lower(), _as_dict(step.get("with"))
+            if called(step.get("id"), step.get("name")) or "bombadil" in uses or (
+                    "upload-artifact" in uses and "bombadil" in f"{with_.get('name')} {with_.get('path')}".lower()):
+                return True
+            if _STARTS_BOMBADIL.search(str(step.get("run") or "")):
+                return True
+    return any(called(*Path(workdir, script).with_suffix("").parts)
+               for _, workdir, script in islice(_script_calls(data, jobs), MAX_SCRIPTS))
+
+
 def _names_bombadil(path: Path) -> bool:
     try:
         return "bombadil" in f"{path.name}\n{path.read_text(encoding='utf-8', errors='replace')}".lower()
@@ -547,7 +588,7 @@ def _names_bombadil(path: Path) -> bool:
 
 def discover(mirror: Path, unreadable: list[str] | None = None) -> list[Workflow]:
     """Scheduled Bombadil workflows under *mirror*/.github/workflows. The name of each file that names Bombadil and
-    can't be read or parsed is added to *unreadable*."""
+    can't be read or parsed, or is meant to run it by a command that wasn't found, is added to *unreadable*."""
     root = mirror / ".github" / "workflows"
     if not root.is_dir():
         return []
@@ -556,7 +597,8 @@ def discover(mirror: Path, unreadable: list[str] | None = None) -> list[Workflow
         if not path.is_file():
             continue
         try:
-            wf = parse_workflow(path.read_text(encoding="utf-8", errors="replace"), path.name, mirror)
+            text = path.read_text(encoding="utf-8", errors="replace")
+            wf = parse_workflow(text, path.name, mirror)
         except (OSError, yamlio.yaml.YAMLError) as exc:
             logger.warning("bombadil: skip %s: %s", path, exc)
             if unreadable is not None and _names_bombadil(path):
@@ -564,6 +606,11 @@ def discover(mirror: Path, unreadable: list[str] | None = None) -> list[Workflow
             continue
         if wf is not None:
             found.append(wf)
+        elif _names_bombadil(path) and _meant_for_bombadil(text, path.name):
+            logger.warning("bombadil: skip %s: a scheduled Bombadil workflow, but no command that runs it was found "
+                           "in it or in a script it starts", path)
+            if unreadable is not None:
+                unreadable.append(path.name)
     return found
 
 

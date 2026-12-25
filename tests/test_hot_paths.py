@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, audit_api, ui_topology
+from auditor import agent_pack, audit_api, ui_topology, yamlio
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -404,3 +404,41 @@ def test_selecting_the_next_pack_reads_a_pack_once_until_its_file_changes(tmp_pa
     attempts(ids[0], pack_loop.MAX_FAILED_ATTEMPTS)
     left, why = select()
     assert ids[0] not in left and len(left) == 3 and "failed validate_patch runs" in why[0] and read == [ids[0]]
+
+
+def test_the_cli_lists_packs_without_reading_their_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``ai-audit packs`` re-parsed every pack before each listing: 30 s at 19,500 packs."""
+    import sys
+    from types import SimpleNamespace
+
+    import cli
+
+    for i in range(3):
+        write_pack(_mk_pack(f"pack-l{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    reads = {"n": 0}
+    real = yamlio.safe_load
+
+    def counting(stream):
+        reads["n"] += "work_item_id" in str(stream)  # a pack, not a config file
+        return real(stream)
+
+    monkeypatch.setattr(yamlio, "safe_load", counting)
+
+    def listed(*flags: str) -> tuple[set[str], int]:
+        reads["n"] = 0
+        monkeypatch.setattr(sys, "argv", ["ai-audit", "packs", "--json", *flags])
+        cli.main()
+        out = capsys.readouterr().out
+        return {p["id"] for p in json.loads(out[out.index("{"):])["packs"]}, reads["n"]
+
+    every = {"pack-l0", "pack-l1", "pack-l2"}
+    assert listed() == (every, 0)
+    assert listed("--reindex") == (every, 3)
+    agent_pack.index_path(tmp_path).unlink()  # no index: still rebuilt, never an empty answer
+    assert listed()[0] == every
+    agent_pack.index_path(tmp_path).write_text("{torn")
+    assert listed()[0] == every
