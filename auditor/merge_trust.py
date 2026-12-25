@@ -125,7 +125,8 @@ def _path_field(text: str) -> str:
     """The path in a ``---``/``+++``/``rename``/``copy`` line's value: C-quoted or plain, before any tab."""
     if text.startswith('"'):
         return _c_unquote(text)[0]
-    return text.strip().split("\t", 1)[0]
+    # split on the TAB first: git writes one after an unquoted name, and a name's own spaces are part of the path
+    return text.split("\t", 1)[0].rstrip("\r\n")
 
 
 def _header_paths(header: str) -> list[str]:
