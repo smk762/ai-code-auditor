@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -154,11 +155,16 @@ def test_a_profiles_file_overrides_key_by_key_but_not_the_shared_bill(tmp_path: 
     _write(tmp_path, "spend:\n  total_usd: 100\n  lanes:\n    audit_usd: 7\n", monkeypatch)
     own = tmp_path / "profile" / "limits.yaml"
     own.parent.mkdir()
-    own.write_text("spend:\n  lanes:\n    audit_usd: 1\n", encoding="utf-8")
+    first = "spend:\n  lanes:\n    audit_usd: 1\n"
+    own.write_text(first, encoding="utf-8")
     monkeypatch.setattr(limits, "config_path", lambda name, default: own)
-    limits._cache = None
     assert limits.usd("spend.lanes.audit_usd") == 1 and limits.usd("spend.total_usd") == 100
-    own.write_text("spend:\n  total_usd: 1000\n", encoding="utf-8")
+    before = own.stat()
+    second = "spend:\n  total_usd: 1000\n"
+    own.write_text(second + "#" * (len(first) - len(second) - 1) + "\n", encoding="utf-8")
+    os.utime(own, ns=(before.st_atime_ns, before.st_mtime_ns))  # same size and mtime: nothing invalidates _cache
+    assert own.stat().st_size == len(first)
+    limits._cache = None  # so the rejection is read from the file, never from a cached mapping
     with pytest.raises(limits.LimitsError, match="a profile can't set spend.total_usd"):
         limits.load()
 
