@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, audit_api, ui_topology
+from auditor import agent_pack, audit_api, ui_topology, yamlio
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -384,13 +384,13 @@ def test_the_cli_lists_packs_without_reading_their_files(tmp_path: Path, monkeyp
         auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
     monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
     reads = {"n": 0}
-    real = agent_pack._load_yaml
+    real = yamlio.safe_load
 
-    def counting(text):
-        reads["n"] += 1
-        return real(text)
+    def counting(stream):
+        reads["n"] += "work_item_id" in str(stream)  # a pack, not a config file
+        return real(stream)
 
-    monkeypatch.setattr(agent_pack, "_load_yaml", counting)
+    monkeypatch.setattr(yamlio, "safe_load", counting)
 
     def listed(*flags: str) -> tuple[set[str], int]:
         reads["n"] = 0
