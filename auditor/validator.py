@@ -2043,7 +2043,7 @@ def validate_patch_tree(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
             raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
-            base_failures=base_failures,
+            base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
         )
     parts = []
     if py_labels := [lbl for lbl, r in ran if r.tool == "pytest"]:
@@ -2162,7 +2162,7 @@ def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None]
 
     It only ever refuses. The patch must be named as what broke the test (:func:`_against_base`: the base passes it,
     and it fails again on a second run), so a guard already red on the base, a flake, a timeout or a run that can't be
-    compared goes on to the whole suite."""
+    compared goes on to the whole suite. A refusal is marked ``stopped_first``: it says nothing of the suite's length."""
     first = first_tests(root)
     if not first or base_tree is None:
         return None
@@ -2170,8 +2170,11 @@ def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None]
     outcome, res = _run_project_tests(root, python, limit, only=first)
     if outcome != "ran" or res.passed:
         return None
-    judged = _against_base(root, tree, base_tree, python, limit, res, label, [], only=first)
-    return judged if not judged.passed and judged.raw_output.startswith(_NEW_FAILURES) else None
+    judged = _against_base(root, tree, base_tree, python, limit, res, label, [], only=first, finished=True)
+    if judged.passed or not judged.raw_output.startswith(_NEW_FAILURES):
+        return None
+    judged.stopped_first = True
+    return judged
 
 
 def _test_loose(
@@ -2319,9 +2322,12 @@ _NEW_FAILURES = "new failures from this patch: "
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
-    kept: BaseRuns | None = None,
+    kept: BaseRuns | None = None, finished: bool = False,
 ) -> ValidationResult:
     """Re-judge a failing run by what the patch broke: failures also present without it don't count.
+
+    *finished*: the patch is named only when the base run and the rerun both finished. Otherwise a run cut short, which
+    lists no failure, reads as a base that passes, or as a rerun that cleared nothing.
 
     A test that fails only with the patch is run once more on the patched tree, and one that then
     passes is a flake, not the patch's (#97). Tests that *error* on both trees are reported apart
@@ -2423,7 +2429,7 @@ def _against_base(
                      + ("which didn't finish in time" if cut_short else f"{len(already)} failed there again"))
     else:
         outcome, base_res = run(base_root, only=base_only)
-        if outcome != "ran":
+        if outcome != "ran" or finished and not _complete_run(base_res):
             return res
         already = _failed_ids(base_res.raw_output)
         keep(key, base_res)
@@ -2459,6 +2465,8 @@ def _against_base(
     if new:
         r_outcome, rerun = run(root, only=alone(root, new))
         duration += rerun.duration_ms
+        if finished and not (r_outcome == "ran" and _complete_run(rerun)):
+            return res
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
         elif (r_outcome == "ran" and (still := _failed_ids(rerun.raw_output))

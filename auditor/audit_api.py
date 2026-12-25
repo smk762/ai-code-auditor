@@ -3384,8 +3384,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
         if reused is None and not request.python and (
                 validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                  and not val_result.skipped_reason)):
-            # a timeout counts toward this commit's circuit; a run that finished resets the count
+                                                                  and not val_result.skipped_reason
+                                                                  and not val_result.stopped_first)):
+            # a timeout counts toward this commit's circuit; a run that finished resets the count (one refused on
+            # validate.first_tests never ran the suite: it does neither)
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
                                        pinned=bool(request.base_ref), patch_sha=action_log.patch_sha(request.patch)):

@@ -360,6 +360,19 @@ def test_a_patch_that_breaks_a_first_test_never_runs_the_whole_suite(tmp_path: P
                        {"test_a.py": PASSES, "test_b.py": PASSES})
     assert not res.passed and "new failures from this patch: tests/test_a.py::test_x" in res.raw_output
     assert seen and all(only for _, only, _ in seen), "the whole suite ran"
+    assert res.stopped_first
+
+
+@pytest.mark.parametrize("first, base_first", [
+    (BREAKS, "import time\n\ndef test_x():\n    time.sleep(30)\n    assert 0\n"),  # red on the base, too slow to show it
+    ("import pathlib, time\n\ndef test_x():\n    f = pathlib.Path(__file__).with_suffix('.ran')\n    if f.exists():\n"
+     "        time.sleep(30)\n    f.touch()\n    assert 0\n", PASSES),  # the second run never finishes
+])
+def test_a_first_test_run_cut_short_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits, first: str,
+                                                         base_first: str) -> None:
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": first}, {"test_a.py": base_first}, timeout_s=5)
+    assert ("patched", [], False) in seen and not res.stopped_first
 
 
 @pytest.mark.parametrize("first, base_first", [

@@ -158,6 +158,8 @@ class ValidationResult:
     # why each Python project (or test directory) that got lint alone ran no tests ("<label>: <cause>"). Goes into pack
     # reasons, so into public PR comments: module names only, never a path or installer output
     lint_only_why: list[str] = field(default_factory=list)
+    # refused on validate.first_tests alone: the whole suite never ran, so this says nothing about how long it takes
+    stopped_first: bool = False
 
 
 @dataclass(slots=True)

@@ -84,6 +84,24 @@ def test_a_timed_out_patched_run_never_starts_a_base_run(tmp_path) -> None:
 
 # ── the route ───────────────────────────────────────────────────────────────
 
+def test_a_patch_refused_on_the_first_tests_leaves_the_count_alone(mono, monkeypatch, set_limits) -> None:
+    """The whole suite never ran, so nothing says it finishes in time now."""
+    from auditor import audit_api
+
+    set_limits({"validate.timeout_breaker_runs": 2})
+    client = TestClient(audit_api.app)
+    timeout = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 900s"],
+                               raw_output="")
+    refused = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["E"], raw_output="FAILED t.py::t",
+                               stopped_first=True)
+    for result in (timeout, refused, timeout):
+        monkeypatch.setattr(validator, "validate_patch_tree", lambda *a, _r=result, **k: _r)
+        r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": FIX + NEW_TEST, "pack_id": mono["pack"]})
+        assert r.status_code == 200 and not r.json()["passed"], r.text
+    [counted] = validate_circuit.entries(mono["out"])
+    assert counted["timeouts"] == 2 and counted["opened_at"]
+
+
 def _timing_out(monkeypatch) -> list:
     runs: list = []
 
