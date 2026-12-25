@@ -134,6 +134,27 @@ def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(t
     assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": [], "root_examples": []}
 
 
+def test_patterns_match_an_int_index_id_with_a_string_pack_id_in_the_feedback(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-5cd2882a1e: the index held ``3`` as an int while the feedback journal held ``"3"`` as text,
+    so the false positive never left the rule's open count and the blocked repo fell back to "". Both are normalised
+    with ``str()`` now, like ``repo_of`` and the ``blocked`` lookup already were."""
+    import json
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    packs = [{"id": i, "repo": "r", "title": "a.b.noisy-rule", "status": "wontfix", "detected_at": now.isoformat()}
+             for i in range(1, 6)]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    for p in packs:
+        pack_feedback.record(tmp_path, str(p["id"]), category="false_positive", message=MSG)
+        pack_feedback.record(tmp_path, str(p["id"]), category="blocked_on_repo",
+                             message="the fix belongs in the other repo's parser, not in this pack")
+    got = pack_feedback.patterns(tmp_path, now=now)
+    assert [(r["rule"], r["false_positive"], r["open"]) for r in got["noisy_rules"]] == [("a.b.noisy-rule", 5, 0)]
+    assert [(b["category"], b["repo"], b["packs"]) for b in got["blocked"]] == [("blocked_on_repo", "r", 5)]
+
+
 def test_patterns_read_a_long_snake_case_title_in_linear_time(tmp_path: Path) -> None:
     """pack-ai-code-auditor-9b772a4be8: "a_b_c_… and prose" made the rule-id pattern backtrack exponentially
     (about 2^n tries for n separators); a title that isn't a rule id is now read in one pass."""

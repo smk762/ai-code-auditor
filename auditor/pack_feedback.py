@@ -184,7 +184,8 @@ def summary(output_dir: str | Path, *, limit: int = 100) -> dict[str, Any]:
     by_pack: dict[str, int] = {}
     for r in rows:
         by_category[r.get("category", "other")] = by_category.get(r.get("category", "other"), 0) + 1
-        by_pack[r.get("pack_id", "")] = by_pack.get(r.get("pack_id", ""), 0) + 1
+        pid = str(r.get("pack_id") or "")  # a hand-edited (or older) line can hold an int id: match it as text
+        by_pack[pid] = by_pack.get(pid, 0) + 1
     rows.sort(key=lambda r: str(r.get("at", "")), reverse=True)
     return {"count": len(rows), "by_category": by_category, "by_pack": by_pack,
             "categories": CATEGORY_HINTS, "latest": rows[:limit]}
@@ -235,16 +236,18 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
         packs = []
     root = Path(output_dir) / DIR_NAME
     rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in _read(p)]
-    wrong = {r.get("pack_id") for r in rows if r.get("category") == "false_positive"}
+    # str() on both sides: a pack id can be written as an int in an id list yet read back as a string (or the reverse)
+    wrong = {str(r.get("pack_id") or "") for r in rows if r.get("category") == "false_positive"}
     rules: dict[str, dict[str, Any]] = {}
     repo_of: dict[str, str] = {}
     for p in packs:
-        repo_of[str(p.get("id") or "")] = str(p.get("repo") or "")
+        pid = str(p.get("id") or "")
+        repo_of[pid] = str(p.get("repo") or "")
         rule = _rule_of(str(p.get("title") or ""))
         if not rule:
             continue
         r = rules.setdefault(rule, {"rule": rule, "false_positive": 0, "resolved": 0, "open": 0, "last_detected": ""})
-        if p.get("id") in wrong:
+        if pid in wrong:
             r["false_positive"] += 1
         elif p.get("status") in ("resolved", "open"):
             r[p["status"]] += 1
@@ -262,7 +265,7 @@ def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str
             continue
         repo = repo_of.get(str(e.get("pack_id") or ""), "")
         b = blocked.setdefault((e["category"], repo), {"category": e["category"], "repo": repo, "packs": set()})
-        b["packs"].add(e.get("pack_id"))
+        b["packs"].add(str(e.get("pack_id") or ""))
         b["latest"], b["at"] = str(e.get("message") or "")[:300], e.get("at")
     stuck = [{**b, "packs": len(b["packs"])} for b in blocked.values()
              if len(b["packs"]) >= PATTERN_MIN or b["category"] == "harness_problem"]
