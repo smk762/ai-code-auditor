@@ -302,6 +302,19 @@ def test_a_future_dated_readiness_report_is_not_a_merge_signal(tmp_path: Path) -
     assert skew and skew.dev_sha == "c" * 40
 
 
+def test_a_naive_now_is_read_as_utc_and_never_raises(tmp_path: Path) -> None:
+    """The report's generated_at is coerced to UTC when naive; an injected naive ``now`` must be too,
+    or the subtraction raises TypeError and a merge gate crashes instead of getting a no."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 6, 1, 12)  # naive
+    checks = {"ci_tests": PASS, "ci_green": PASS}
+    fresh = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=now.replace(tzinfo=UTC).isoformat()), now=now)
+    assert fresh and fresh.dev_sha == "c" * 40
+    stale = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now - timedelta(hours=37)).replace(tzinfo=UTC).isoformat()), now=now)
+    assert not stale and "old" in stale.reason
+
+
 # ── the mirror ───────────────────────────────────────────────────────────────
 
 def _git(cwd: Path, *a: str) -> str:
