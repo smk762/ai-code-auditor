@@ -711,6 +711,14 @@ def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, mis
 
 # ── applying ─────────────────────────────────────────────────────────────────
 
+def _landed_on_disk(output_dir: str | Path, pack_id: str, to_status: str) -> bool:
+    """True when the pack's file already holds *to_status*: a ``write_pack`` that raised after replacing the
+    YAML closed the pack anyway, so its index entry has to follow it."""
+    from auditor.agent_pack import load_pack
+
+    return str((load_pack(output_dir, pack_id) or {}).get("status") or "") == to_status
+
+
 def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: str = "") -> int:
     """Set each pack to its closure's ``to_status`` (``obsolete``, or ``open`` to recheck a wontfix) with the
     reason in its history and ``governance.gc``. A pack whose status moved off the one it was planned from is
@@ -740,7 +748,12 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
                 pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
                 pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
                                          "to": c.to_status}
-                write_pack(pack, output_dir, preserve_status=False)
+                try:
+                    write_pack(pack, output_dir, preserve_status=False)
+                except Exception:
+                    if _landed_on_disk(output_dir, c.pack_id, c.to_status):
+                        closed.append(pack)
+                    raise
                 closed.append(pack)
         finally:
             # Packs already written closed reach the index even when a later write raises: the
@@ -943,7 +956,13 @@ def close_unreported_architecture(output_dir: str | Path, reported: list[Any], s
                     else:
                         pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}")
                         pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": "open"}
-                    write_pack(pack, out, preserve_status=False)
+                    landed = "wontfix" if c.rule == "duplicate" else "obsolete"
+                    try:
+                        write_pack(pack, out, preserve_status=False)
+                    except Exception:
+                        if _landed_on_disk(out, c.pack_id, landed):
+                            closed.append(pack)
+                        raise
                     closed.append(pack)
             finally:
                 # as in apply(): the packs already written closed reach the index even when a later write raises

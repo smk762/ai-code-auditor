@@ -156,6 +156,29 @@ def test_writers_patch_the_index_instead_of_rebuilding(tmp_path: Path, monkeypat
         assert entries["pack-class-x"]["status"] == "in_progress"  # guard recorded on an open class pack
 
 
+def test_a_gc_write_that_raises_still_leaves_the_closed_pack_in_the_index(tmp_path: Path, monkeypatch) -> None:
+    """A pack written closed must reach INDEX.json even when its write raises: the next pass only picks
+    open packs out of the index, so an entry left saying "open" would never be repaired."""
+    _seed(tmp_path, "pack-a", "pack-b")
+    real_write, failed = agent_pack.write_pack, []
+
+    def write_then_fail(pack, out, **kw):
+        written = real_write(pack, out, **kw)
+        if pack.work_item_id == "pack-b" and not failed:
+            failed.append(pack.work_item_id)  # once: a retry would otherwise fail forever
+            raise OSError("disk full after the pack was replaced")
+        return written
+
+    monkeypatch.setattr(agent_pack, "write_pack", write_then_fail)
+    closures = [pack_gc.Closure(pid, "argus-cortex", "x.py", "t", "nightly", "not_rescanned", "gone")
+                for pid in ("pack-a", "pack-b")]
+    with pytest.raises(OSError):
+        pack_gc.apply(tmp_path, closures)
+    assert load_pack(tmp_path, "pack-b")["status"] == "obsolete"  # closed on disk
+    entries = {e["id"]: e for e in agent_pack.list_packs(tmp_path, limit=100)}
+    assert entries["pack-a"]["status"] == "obsolete" and entries["pack-b"]["status"] == "obsolete"
+
+
 def test_a_world_emit_leaves_the_index_a_rebuild_would_write(tmp_path: Path, monkeypatch) -> None:
     texts = _stub_world(tmp_path, monkeypatch, "argus-cortex", "argus-lens")
     write_pack(_mk_pack("pack-a"), tmp_path)
