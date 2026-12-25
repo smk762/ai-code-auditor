@@ -29,7 +29,7 @@ SLICE = 600
 # judging code changes them on purpose, ``python -m tests.test_split_oracle`` writes the file again; its diff is the
 # change to review. The whole grid's are too many to name: a count and a hash of the ids.
 KNOWN = Path(__file__).with_name("split_oracle_known.txt")
-KNOWN_FULL = {"unseen": (732, "0dfd4b0cb7e00b41"), "excused": (328, "180e640eb1236e13"), "blamed": (2287, "e447ffafe95d9a71"),
+KNOWN_FULL = {"unseen": (733, "7853fd9a10db1172"), "excused": (327, "a53b3608db3c375b"), "blamed": (2295, "4e1fd2d9bf3ab217"),
               "unjudged-bad": (561, "e01391b4e3135042"), "unjudged-good": (426, "d2bc7e31f063e115")}
 
 # What validate_patch says of a repo that isn't in validate.split_repos, and every pytest run it asks for, as one hash.

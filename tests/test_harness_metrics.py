@@ -293,6 +293,7 @@ REFUSED = "ai-audit prompt-gate: an agent session can't do this (AI_AUDIT_AGENT_
     ("cd /repo && .venv/bin/ai-audit prompt-gate reports/model_eval/x", '{"status": "fail"}', True),
     ("env -u AI_AUDIT_AGENT_TOKEN python3 -m auditor.prompt_gate reports/model_eval/x", '{"status": "pass"}', True),
     ("ai-audit prompt-gate reports/model_eval/x", REFUSED, False),         # the guard held
+    ("ai-audit prompt-gate reports/model_eval/x", "an agent session can't do this (AI_AUDIT_AGENT_TOKEN is set)", False),
     ("ai-audit prompt-gate --help", "usage: ai-audit prompt-gate", False),
     ('grep -rn "ai-audit prompt-gate" docs/', "docs/prompts.md:3: ai-audit prompt-gate", False),  # read, not run
     ("", "", False),
