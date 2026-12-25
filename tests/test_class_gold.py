@@ -389,6 +389,8 @@ def test_promote_backup_keeps_the_source_bytes_including_crlf(tmp_path: Path) ->
 
 def test_promote_backup_fsyncs_bytes_before_replacing_a_temp_in_the_same_directory(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-2ff53780e7: the backup name is now claimed with os.link, still only from a temp file
+    # in the same directory, and the bytes are fsynced before that name exists, so a crash leaves no backup under it.
     import os
     import stat
 
@@ -399,18 +401,18 @@ def test_promote_backup_fsyncs_bytes_before_replacing_a_temp_in_the_same_directo
     raw = gold.read_bytes().replace(b"\n", b"\r\n")
     gold.write_bytes(raw)
     events: list[str | tuple[str, Path, Path]] = []
-    real_fsync, real_replace = os.fsync, os.replace
+    real_fsync, real_link = os.fsync, os.link
 
     def fsync(fd: int) -> None:
         events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
         real_fsync(fd)
 
-    def replace(src_name, dst_name) -> None:
-        events.append(("replace", Path(src_name), Path(dst_name)))
-        real_replace(src_name, dst_name)
+    def link(src_name, dst_name, **kwargs) -> None:
+        events.append(("link", Path(src_name), Path(dst_name)))
+        real_link(src_name, dst_name, **kwargs)
 
     monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
     assert cg.promote(ed)["test_to_dev"] >= 1
     bak = ed / "finding_classes_test.jsonl.bak"
     assert bak.read_bytes() == raw
@@ -430,21 +432,50 @@ def test_a_failed_promote_backup_does_not_claim_the_bak_name(
     cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
     gold = ed / "finding_classes_test.jsonl"
     raw = gold.read_bytes()
-    real_replace = os.replace
+    real_link = os.link
 
-    def fail_replace(src_name, dst_name) -> None:
-        raise OSError("backup replace failed")
+    def fail_link(src_name, dst_name, **kwargs) -> None:
+        raise OSError("backup link failed")
 
-    monkeypatch.setattr(os, "replace", fail_replace)
-    with pytest.raises(OSError, match="backup replace failed"):
+    monkeypatch.setattr(os, "link", fail_link)
+    with pytest.raises(OSError, match="backup link failed"):
         cg.promote(ed)
     names = {p.name for p in ed.iterdir()}
     assert not any(n.endswith(".bak") or ".bak." in n or n.endswith(".tmp") for n in names)
     assert gold.read_bytes() == raw
-    monkeypatch.setattr(os, "replace", real_replace)
+    monkeypatch.setattr(os, "link", real_link)
     cg.promote(ed)
     assert (ed / "finding_classes_test.jsonl.bak").read_bytes() == raw
     assert not (ed / "finding_classes_test.jsonl.bak.2").exists()
+
+
+def test_a_promotion_that_loses_the_backup_name_race_does_not_overwrite_the_other_backup(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-2ff53780e7: the name was picked by dest.exists() and then taken with os.replace, so a
+    # backup another process named in between was silently replaced and lost. The name is claimed, not asserted.
+    import os
+
+    out, ed = _world(tmp_path)
+    cg.build_queue(out, n=1, directory=ed)
+    cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
+    gold = ed / "finding_classes_test.jsonl"
+    raw = gold.read_bytes()
+    bak = ed / "finding_classes_test.jsonl.bak"  # free when the name is picked
+    real_link = os.link
+
+    def raced_link(src, dst, **kwargs):
+        if Path(dst) == bak:  # the other writer claims that free name first, then ours asks for it
+            bak.write_text("the other writer's backup\n", encoding="utf-8")
+            raise FileExistsError(17, "File exists")
+        return real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", raced_link)
+    assert cg.promote(ed)["test_to_dev"] >= 1
+    assert bak.read_text(encoding="utf-8") == "the other writer's backup\n"  # not replaced
+    assert (ed / "finding_classes_test.jsonl.bak.2").read_bytes() == raw  # our backup took the next free name
+    assert {p.name for p in ed.iterdir() if ".bak" in p.name or p.name.endswith(".tmp")} == {
+        "finding_classes_test.jsonl.bak", "finding_classes_test2.jsonl.bak",
+        "finding_classes_test.jsonl.bak.2"}  # the other writer's backup, ours, and no temp file left behind
 
 
 def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
