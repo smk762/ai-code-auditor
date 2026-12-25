@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import atexit
 import importlib
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import zlib
@@ -14,7 +16,11 @@ import pytest
 # and auditor.env_loader only setdefault()s from .env, so this must be set before any test
 # module imports auditor.*. Without it, the pipeline smoke test wrote two runs into the
 # production Postgres on every suite run from a checkout with a real .env.
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="ai-audit-test-db-"), "audit.db")
+# Each pytest process, xdist's workers too, removes its own when it ends: 11,500 of them (1.1 GB, in a /tmp held in
+# memory) piled up in six days.
+_TEST_DB_DIR = tempfile.mkdtemp(prefix="ai-audit-test-db-")
+atexit.register(shutil.rmtree, _TEST_DB_DIR, ignore_errors=True)
+os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_TEST_DB_DIR, "audit.db")
 # Nor run as an audit profile selected in the developer's shell: activation would move every state path.
 os.environ.pop("AI_AUDIT_PROFILE_DIR", None)
 # Nor read the host's Argus suite file (/etc/argus/suite.env holds real provider keys and agent tokens):

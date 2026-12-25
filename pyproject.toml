@@ -95,6 +95,9 @@ warn_unused_ignores = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+# A passed test's tmp_path goes when it ends, a failed one's stays to be read. By default the last three runs are kept
+# whole, 1.3 GB each, and /tmp is often held in memory.
+tmp_path_retention_policy = "failed"
 
 [tool.setuptools]
 # Root-level `cli.py` is the console entry; it is not under an included package dir.
