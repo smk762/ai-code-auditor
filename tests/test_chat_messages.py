@@ -107,6 +107,21 @@ def test_json_tool_arguments_must_be_an_object(arguments: str) -> None:
     assert result.content[-1]["input"] == {}
 
 
+@pytest.mark.parametrize(("output_config", "sent"), [
+    (None, None),
+    ({"format": {"type": "json_schema", "schema": {}}}, None),  # e.g. auditor/issues_audit.py's output_config
+    ({"effort": "low", "format": {"type": "json_schema", "schema": {}}}, "low"),
+])
+def test_output_config_without_an_effort_does_not_abort_the_turn(
+        output_config: dict[str, Any] | None, sent: str | None) -> None:
+    """``create`` takes the whole output_config, so any caller that passes one for another purpose must not crash."""
+    p = _Provider(_turn("ok"))
+    result = ChatMessages("grok-4.7", post=p).create(
+        model="grok-4.7", max_tokens=100, system="sys", messages=[{"role": "user", "content": "hi"}],
+        tools=[], tool_choice={"type": "auto"}, output_config=output_config)
+    assert result.content[0]["type"] == "chat_message" and p.requests[0].get("reasoning_effort") == sent
+
+
 def test_a_bad_tool_call_is_answered_and_the_turn_budget_asks_for_the_final_answer(tmp_path: Path) -> None:
     p = _Provider(_turn(calls=[_call("read_file", "{not json")], finish="tool_calls"), _turn(ANSWER))
     p.turns.insert(1, _turn(calls=[_call("grep", '{"pattern": "adult"}', "c2")], finish="tool_calls"))
