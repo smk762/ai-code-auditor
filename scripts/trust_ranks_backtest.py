@@ -230,7 +230,11 @@ def simulate(o: Observed, n: int, *, rule: str, confirm: float = 1.0, label_days
     ``apart``, the two failing packs merged fewer than *n* packs apart; ``latest``, both among the last *n* packs
     merged when the second is confirmed (at high volume a label's latency pushes the first out of that window).
     *block* says which pending recurrences hold promotion back: ``run``, one on a mature unit inside the run;
-    ``any``, one on any unit since the last failure, immature ones too. Each trial runs a year plus 12 weeks from ``pr``."""
+    ``any``, one on any unit since the last failure, immature ones too. Each trial runs a year plus 12 weeks from ``pr``.
+
+    *n* must be at least 1: a run of no units is no evidence, and ``run >= 0`` holds from day one."""
+    if n < 1:
+        raise ValueError(f"n must be at least 1 (a run of evidence); got n={n}: with no runs nothing is earned")
     rng = random.Random(f"{seed}:{o.unit}:{o.tier}:{n}:{rule}:{confirm}")
     horizon = (REACH_CAP_WEEKS + HOLD_WEEKS) * 7
     lags = o.lags or [0.0]
@@ -333,9 +337,16 @@ def bound(n: int, rule: str, alpha: float = 0.05) -> float:
     """The failure rate below which holding the rank puts the unit, at 1 - *alpha*: a unit at ``merge`` under
     ``pr`` has 0 failures since a run of *n*; under ``pack`` it can hold with 1 confirmed failure in its last *n*
     (only the second demotes), so the bound is the Clopper-Pearson upper bound for 1 in *n*, and it is on
-    *confirmed* failures only."""
+    *confirmed* failures only.
+
+    *n* < 1 is rejected: ``_binom_cdf`` is 1 for every p when n = 0, so the bisection walks ``lo`` up to 1.0 and
+    this used to return the maximal bound 1.0 — a unit with no runs at all would read as "below any threshold",
+    i.e. as if it had earned the rank. No evidence is not evidence of safety, so there is no bound to state."""
     if rule not in ("pr", "pack"):
         raise ValueError(f"unknown rule {rule!r}: expected 'pr' or 'pack'")
+    if n < 1:
+        raise ValueError(f"n must be at least 1 (a run of evidence); got n={n}: with no runs there is no "
+                         f"failure-rate bound to state, it is not 1.0")
     k = 0 if rule == "pr" else 1
     lo, hi = 0.0, 1.0
     for _ in range(60):

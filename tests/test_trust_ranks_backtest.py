@@ -82,6 +82,21 @@ def test_an_unconfirmed_recurrence_never_breaks_the_pack_rule() -> None:
     assert got["reached"] == 1.0 and got["demotions_per_12w"] == 0
 
 
+@pytest.mark.parametrize("rule", ["pr", "pack"])
+@pytest.mark.parametrize("n", [0, -1])
+def test_no_evidence_has_no_bound_rather_than_the_maximal_one(n: int, rule: str) -> None:
+    """n = 0 used to return 1.0: _binom_cdf(k, 0, p) is 1 for every p, so the bisection walked lo up to hi and the
+    bound read as "below any threshold" — a unit with no runs at all looked as if it had earned the rank."""
+    with pytest.raises(ValueError, match="at least 1"):
+        bt.bound(n, rule)
+
+
+def test_a_run_of_no_units_is_rejected_rather_than_promoting_on_day_one() -> None:
+    """The same hole at the simulation: run >= 0 holds from day one, so n = 0 reached the rank with no data."""
+    with pytest.raises(ValueError, match="at least 1"):
+        bt.simulate(_obs(0.0), 0, rule="pr", trials=1)
+
+
 def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
     assert bt.rate_verdict(0, 100, 300, 0.06, mode="raw") == "short"  # fewer than W/2 packs
     assert bt.rate_verdict(3, 300, 300, 0.04, mode="raw") == "below"
