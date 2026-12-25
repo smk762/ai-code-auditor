@@ -236,6 +236,8 @@ class ClaudeCodeFixer:
                 final = json.loads(r.stdout.strip().splitlines()[-1])
             except (json.JSONDecodeError, IndexError):
                 final = {}
+            if not isinstance(final, dict):  # a bare number, string or list is not a result object
+                final = {}
         except subprocess.TimeoutExpired:
             subprocess.run(["docker", "kill", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
             exit_reason = "timeout"

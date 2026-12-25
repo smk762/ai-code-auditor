@@ -492,6 +492,34 @@ def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monke
     assert ["docker", "rm", "-f", name] in docker
 
 
+@pytest.mark.parametrize("line", ["42", '"a string"', "[1, 2]"])
+def test_a_final_stream_json_line_that_is_no_object_is_no_usage(setup, monkeypatch, line):
+    # there is no error report for this one: the container has already run, its diff must still come back
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / "r").mkdir(parents=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp, claude=Path("/bin/true"), minutes=1)
+    (tmp / "r").symlink_to(repo)
+    task.repo = "r"
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp / "state" / "proxy.key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-real")
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):  # docker is recorded, never run; git still reads the fixture repo
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 0, '{"type":"system"}\n' + line, "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tree = tmp / "w" / "fixer" / "repo"
+    fe.export(repo, task.base_sha, tree)
+    res = fr.ClaudeCodeFixer("claude-opus-5-5", "medium", "run-1", args, checker=False).fix(task, "p", tree)
+    assert res.exit_reason == "done" and res.usage["usd"] is None and res.usage["turns"] is None
+
+
 def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     """pack-ai-code-auditor-71b29a23f1: git C-quotes such a path in the header ("a/.../caf\\303\\251.py"), the
     rewrite to the repo path never matched it, and the patch named the scratch directory."""
