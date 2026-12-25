@@ -17,7 +17,8 @@ def _pr_spoken(pr: DraftPr) -> str:
     if m:
         num = next(g for g in m.groups() if g)
     if num:
-        return f"{pr.repo}#{num}"
+        # No repo name: "None#123" / "#123" reads as nonsense aloud.
+        return f"{pr.repo}#{num}" if pr.repo else f"pull request #{num}"
     return pr.repo or "a pull request"
 
 
