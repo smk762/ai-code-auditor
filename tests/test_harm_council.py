@@ -79,8 +79,11 @@ def test_the_model_a_prs_trailers_name_never_sits_when_the_server_credits_no_age
     (out / "trust.json").write_text(json.dumps(rep))
     (out / "trust_prs.json").write_text(json.dumps({"prs": [
         {"url": PR, "claimed_agents": ["claude-code:claude-sonnet-5.5"]}]}))
-    for row in harm_council.plan(out):
+    rows = harm_council.plan(out)
+    assert len(rows) == 2  # both fix-forward commits are planned: the checks below are not vacuous
+    for row in rows:
         assert row["left_out"]["claude-sonnet-5-5"] == "its own pull request is judged"
+        assert "claude-sonnet-5-5" not in row["seats"]
 
 
 def test_the_prompt_leaves_out_who_wrote_the_later_commit() -> None:
