@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The write-time guard hook no longer holds up an edit:** it runs in the background (`asyncRewake`) and its hits reach
+  the agent when they are ready. Checks of one file take turns, and only on text that held still meanwhile. Run
+  `bash scripts/install_agent_pack_awareness.sh --hook-only` to update the checkouts' settings.
+
 ### Added
 
 - **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
