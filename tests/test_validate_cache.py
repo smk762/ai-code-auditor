@@ -236,6 +236,30 @@ def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monke
     assert seen and not any(seen)  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
 
 
+def test_a_stamp_that_lands_after_eviction_took_the_marker_refuses_the_env(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-6a52e5e6bc: eviction takes ``.ready`` out of the entry (renames it) before its
+    ``rmtree``, so a stamp that succeeds while that happens says nothing: the entry is being emptied. touch()
+    must refuse the env then, or the run starts a test process inside one that is being deleted (#291)."""
+    now = time.time()
+    e = _entry(tmp_path, "raced", used_days_ago=30, now=now)
+    (e / "bin").mkdir()
+    (e / "bin" / "python").symlink_to("/usr/bin/python3")
+    real_utime = validate_cache.os.utime
+    taken: list[bool] = []
+
+    def utime_then_evict(path, *a, **kw):  # the stamp succeeds, then eviction's rename lands on that marker
+        real_utime(path, *a, **kw)
+        if not taken:
+            taken.append(True)
+            marker = Path(path)
+            marker.with_name(".ready.evicting-0").write_bytes(marker.read_bytes())
+            marker.unlink()
+
+    monkeypatch.setattr(validate_cache.os, "utime", utime_then_evict)
+    assert validate_cache.touch(e) is False
+    assert validate_cache.touch_venv(e / "bin" / "python") is False  # so a run's tests don't run from it
+
+
 def _node_entry(cache_dir):
     modules = cache_dir / "proj-abc/node_modules"
     modules.mkdir(parents=True)
