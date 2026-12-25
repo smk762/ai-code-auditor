@@ -36,7 +36,6 @@ SYNC_CALLERS: dict[str, str] = {
     "scripts/model_eval.py::call": "model_eval's --sync / AI_AUDIT_EVAL_SYNC mode; call_many batches by default",
     "scripts/model_eval.py::_main": PROMPT_ONLY,
     "scripts/judge_eval.py::_main": PROMPT_ONLY,
-    "scripts/model_eval_round2.py::main.client_for": PROMPT_ONLY,
     "scripts/overflow_eval.py::public_prompts.take": PROMPT_ONLY,
     "auditor/finder_paired.py::price": PROMPT_ONLY,
     "auditor/pr_audit.py::_price": PROMPT_ONLY,
@@ -61,11 +60,8 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/prose_rules.py::llm_pass": BY_HAND + " (prose-rules --llm, one call per repo, cached)",
     "scripts/repo_readiness.py::llm_review": BY_HAND + " (--llm)",
     "scripts/wiki_eval.py::call": BY_HAND,
-    "scripts/model_eval_round2.py::main.run_v2": BY_HAND + " (a closed round-2 experiment; use model_eval.call_many "
-                                                           "if it is run again)",
-    "scripts/model_eval_round2.py::main.run_verify": BY_HAND + " (as run_v2)",
-    "scripts/model_eval_round2.py::main.run_judge": BY_HAND + " (as run_v2)",
-    "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; as run_v2)",
+    "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; use "
+                                                            "model_eval.call_many if it is run again)",
     "scripts/overflow_eval.py::step_judge._judge": BY_HAND + " (as _baseline)",
     "scripts/overflow_eval.py::run_outside.one_model": BY_HAND + " (outside models, sync HTTP)",
     # the wrappers themselves: their callers are listed
