@@ -618,3 +618,84 @@ def test_classic_restrictions_do_not_bind_admins_unless_enforce_admins_is_on() -
     assert off["person_can_merge"] is True
     assert any(a["type"] == "Admin" and a["person"] for a in off["bypass"])
     assert row(True)["person_can_merge"] is False
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        ".evil.example/app",
+        "@evil.example/app",
+        "//evil.example/app",
+        "https://evil.example/app",
+        "/repos\\@evil.example/installation",
+        "/app\r\nHost: evil.example",
+        "/../app",
+        "/repos/owner/..//installation",
+        "/@evil.example/app",
+    ],
+)
+def test_github_app_hub_pins_the_api_host_before_attaching_bearer(
+    monkeypatch: pytest.MonkeyPatch, bad_path: str
+) -> None:
+    from auditor import http_open
+
+    sent: list[tuple[str, str | None]] = []
+
+    def spy_urlopen(req, *, timeout: float):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        auth = req.get_header("Authorization") if hasattr(req, "get_header") else None
+        sent.append((url, auth))
+        raise AssertionError(f"opened {url!r}")
+
+    monkeypatch.setattr(http_open, "urlopen", spy_urlopen)
+    hub = merge_app.GitHubAppHub("https://api.github.com")
+    with pytest.raises(ValueError):
+        hub.request("GET", bad_path, bearer="secret-app-jwt")
+    assert sent == []
+
+
+def test_github_app_hub_joins_subpath_base_and_refuses_cross_origin_redirect() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    seen: list[tuple[str, str, str | None]] = []
+    servers: list[HTTPServer] = []
+
+    def make_handler(tag: str):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append((tag, self.path, self.headers.get("Authorization")))
+                if self.path == "/api/v3/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{servers[1].server_port}/forged")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"id": 777 if tag == "primary" else 999, "slug": tag}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        return Handler
+
+    servers.append(HTTPServer(("127.0.0.1", 0), make_handler("primary")))
+    servers.append(HTTPServer(("127.0.0.1", 0), make_handler("other")))
+    for s in servers:
+        Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        hub = merge_app.GitHubAppHub(f"http://127.0.0.1:{servers[0].server_port}/api/v3")
+        code, body, _ = hub.request("GET", "/app", bearer="secret-jwt")
+        assert code == 200 and body["id"] == 777
+        code2, body2, _ = hub.request("GET", "/redirect", bearer="secret-jwt")
+        assert code2 == 0 and body2 == {}
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+    assert seen[0] == ("primary", "/api/v3/app", "Bearer secret-jwt")
+    assert all(auth is None for tag, _p, auth in seen if tag == "other")

@@ -148,13 +148,55 @@ class GitHubAppHub:
         self.api = api
 
     def request(self, method: str, path: str, *, bearer: str, body: Any = None) -> tuple[int, Any, datetime | None]:
-        from urllib.parse import urlsplit
+        from urllib.parse import urljoin, urlsplit
 
         from auditor import http_credential, http_open
 
-        url = self.api + path
-        if urlsplit(url).scheme not in ("http", "https"):
-            raise ValueError("the GitHub API base must be http(s)")
+        try:
+            base = urlsplit(self.api)
+            base_port = base.port
+        except ValueError:
+            raise ValueError("the GitHub API base URL is invalid") from None
+        if (
+            base.scheme.lower() not in ("http", "https")
+            or not base.hostname
+            or base.username is not None
+            or base.password is not None
+            or base.query
+            or base.fragment
+            or any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in self.api)
+        ):
+            raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or any(ord(c) <= 0x20 or ord(c) == 0x7F or c in ("\\", "@") for c in path)
+        ):
+            raise ValueError("the GitHub API path must be a single absolute path")
+        try:
+            rel = urlsplit(path)
+        except ValueError:
+            raise ValueError("the GitHub API path must be a single absolute path") from None
+        if (
+            rel.scheme
+            or rel.netloc
+            or rel.username is not None
+            or rel.password is not None
+            or any(seg in (".", "..") for seg in rel.path.split("/"))
+        ):
+            raise ValueError("the GitHub API path must be a single absolute path")
+        base_prefix = base.path.rstrip("/") + "/"
+        url = urljoin(self.api.rstrip("/") + "/", path.lstrip("/"))
+        target = urlsplit(url)
+        base_origin = (base.scheme.lower(), base.hostname.lower(), base_port)
+        if (
+            (target.scheme.lower(), (target.hostname or "").lower(), target.port) != base_origin
+            or target.username is not None
+            or target.password is not None
+            or not target.path.startswith(base_prefix)
+        ):
+            raise ValueError("the GitHub API request URL left the configured host")
         req = http_credential.request(url, bearer=bearer, method=method,
                                       data=None if body is None else json.dumps(body).encode(),
                                       headers={"Accept": "application/vnd.github+json",
@@ -163,6 +205,11 @@ class GitHubAppHub:
                                                "User-Agent": "ai-code-auditor-merge-route"})
         try:
             with http_open.urlopen(req, timeout=30) as resp:
+                final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
+                if isinstance(final_url, str) and final_url:
+                    landed = urlsplit(final_url)
+                    if (landed.scheme.lower(), (landed.hostname or "").lower(), landed.port) != base_origin:
+                        raise urllib.error.URLError("cross-origin redirect refused")
                 raw = resp.read().decode("utf-8", errors="replace")
                 return resp.status, _json(raw), _date(resp.headers.get("Date"))
         except urllib.error.HTTPError as exc:
