@@ -79,9 +79,10 @@ def world(tmp_path: Path, monkeypatch, memdb):
     def both(**kw) -> dict:
         """The narrowed pass's report, checked against the same pass over every pack (order included)."""
         narrowed = run(**kw)
-        with monkeypatch.context() as m:
-            m.setattr(pack_gc, "_load_repo_packs", lambda o, repo: pack_gc.load_packs(o))
-            assert run(**kw) == narrowed
+        index = index_path(out).read_text()
+        index_path(out).unlink()  # with no index every pack is loaded (counted below)
+        assert run(**kw) == narrowed
+        index_path(out).write_text(index)
         return narrowed
 
     run.out, run.both = out, both
@@ -118,8 +119,7 @@ def edit_index(out: Path, change) -> None:
 # ── the same plan ────────────────────────────────────────────────────────────
 
 def test_every_rule_plans_the_same_from_the_packs_the_index_picks(world) -> None:
-    source = inspect.getsource(pack_gc._judge) + inspect.getsource(pack_gc._judge_wontfix)
-    assert set(re.findall(r'close\("(\w+)"', source)) == set(CASES)  # a new rule needs a case here
+    assert set(re.findall(r'\bclose\("(\w+)"', inspect.getsource(pack_gc))) == set(CASES)  # a new rule needs a case here
     rep = world.both()
     assert {rule for rule in closed(rep).values()} == set(CASES)
     assert all(pid.endswith(rule) for pid, rule in closed(rep).items()) and rep["planned"] == len(CASES)
