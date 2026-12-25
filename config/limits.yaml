@@ -182,6 +182,11 @@ validate:
   # Measured 2026-12-25 on 10,795 small projects built from hard cases, so not rates to expect (#1875): of 5,325 bad
   # patches a split passed 1,089 and one process 1,037, and 549 of the split's were ones that one process catches.
   split_repos: [ai-code-auditor]
+  # Test files run before the whole suite, each as repo:path. A patch that fails one, where its base passes it, is
+  # refused at once; any other answer runs the whole suite as before, so this can refuse a patch but never pass one.
+  # Default none. The private-access guard takes 4 s, and from 2026-12-19 to 12-24 it failed 71 of the 139 failed
+  # ai-code-auditor runs, each after the whole suite: 10.6 h.
+  first_tests: ["ai-code-auditor:tests/test_private_access_guard.py"]
   # GB each cache of test envs (the venvs, and the node_modules) may hold before the least recently used are
   # evicted. Default 8. 120, from the API's log of 2026-12-21/22 (19.5 h, one night): 53 different venvs were built,
   # about 120 GB of them, while 8 held 5: one env with torch's CUDA build was 8.0 GB by itself, so every hourly pass

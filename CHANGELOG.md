@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
   step stopped running. A scheduled Bombadil workflow whose command can't be found (its script is gone, a link or too
   long, or the command moved) is such a failure too.
+- **validate_patch runs a repo's quick guard files first** (`validate.first_tests`, now: ai-code-auditor's private-access
+  guard). A patch that breaks one is refused without the whole suite; every other answer runs the whole suite as before.
 - **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
   pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
   as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
