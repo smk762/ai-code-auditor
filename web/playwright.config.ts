@@ -7,7 +7,10 @@ export default defineConfig({
   testDir: "e2e",
   forbidOnly: !!process.env.CI,
   retries: 0,
-  workers: process.env.CI ? 2 : undefined,
+  // Every test opens its own page and mocks its own calls, so the tests of one file can run side by side too: by file,
+  // the longest file held up the end of the run.
+  fullyParallel: true,
+  workers: process.env.CI ? 4 : undefined, // a GitHub runner's four cores
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: { baseURL: `http://127.0.0.1:${PORT}`, trace: "retain-on-failure", locale: "en-GB", timezoneId: "UTC" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
