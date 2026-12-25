@@ -554,12 +554,13 @@ def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(s
     the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
     scoped = _candidate(setup, {"calc.py": FIXED})
     sprawl = FIXED + "\n\n# HACK: keep the old path around until the caller is fixed\ndef add_v2(a, b):\n    return a + b\n"
-    wide = _candidate_again(setup, {"calc.py": sprawl, "requirements.txt": "six\n"})
+    wide = _candidate_again(setup, {"calc.py": "from helper import _secret\n\n" + sprawl,
+                              "helper.py": "_secret = 1\n", "requirements.txt": "six\n"})
     assert scoped["correct"] and wide["correct"]
     assert scoped["quality"]["vs_reference"] == 1.0 and scoped["quality"]["off_target"] == 0
     q = wide["quality"]
-    assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
-    assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran
+    assert q["vs_reference"] > 1 and q["off_target"] == 2 and q["new_workarounds"] == 1
+    assert q["new_cycles"] == 0 and q["new_private_imports"] == 1  # the real structure scan ran
 
 
 @pytest.mark.parametrize("link", ["conf", "conf/settings"])
