@@ -42,7 +42,7 @@ def mirror_of(repo: str) -> Path:
 def short_shas(run: dict) -> set[str]:
     """The fix commits run.yaml names. Each must be a quoted string: YAML reads an unquoted all-digit sha as a
     number (``0123456`` as octal 42798), and ``str()`` of that names another commit or none."""
-    bad = [f"{pid}: {s!r}" for pid, s in run["packs"].items() if s and not isinstance(s, str)]
+    bad = [f"{pid}: {s!r}" for pid, s in run["packs"].items() if s is not None and not isinstance(s, str)]
     if bad:
         raise SystemExit(f"quote these commit ids in run.yaml, YAML read them as numbers: {', '.join(bad)}")
     return {s for s in run["packs"].values() if s}
