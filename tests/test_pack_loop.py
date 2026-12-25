@@ -1200,11 +1200,15 @@ def test_a_session_on_a_five_minute_cache_is_priced_at_that_rate(tmp_path, monke
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
     assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
-    assert get_ledger().rows_since(0)[0][3].startswith("ci-fix:p2")
+    rows = get_ledger().rows_since(0)
+    matching = [r for r in rows if r[3].startswith("ci-fix:p2")]
+    assert len(matching) == 1
+    assert matching[0][3].startswith("ci-fix:p2")
 
 
 def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
