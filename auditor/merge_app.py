@@ -154,7 +154,13 @@ def _api_origin(url: str) -> tuple[str, str, int] | None:
         return None
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower().rstrip(".")
-    if scheme not in _DEFAULT_PORTS or not host or parts.username is not None or parts.password is not None:
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not host
+        or "%" in host
+        or parts.username is not None
+        or parts.password is not None
+    ):
         return None
     return scheme, host, _DEFAULT_PORTS[scheme] if port is None else port
 
@@ -164,6 +170,7 @@ def _in_api_scope(url: str, base_origin: tuple[str, str, int], base_prefix: str)
         return False
     parts = urllib.parse.urlsplit(url)
     decoded = urllib.parse.unquote(parts.path)
+    decoded_prefix = urllib.parse.unquote(base_prefix)
     if (
         "\\" in parts.path
         or "\\" in decoded
@@ -172,7 +179,7 @@ def _in_api_scope(url: str, base_origin: tuple[str, str, int], base_prefix: str)
         or any(seg in (".", "..") for seg in decoded.split("/"))
     ):
         return False
-    return parts.path.startswith(base_prefix) and decoded.startswith(base_prefix)
+    return parts.path.startswith(base_prefix) and decoded.startswith(decoded_prefix)
 
 
 class GitHubAppHub:
@@ -186,9 +193,10 @@ class GitHubAppHub:
 
         if not isinstance(self.api, str) or any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in self.api):
             raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
-        base_origin = _api_origin(self.api)
-        if base_origin is None:
+        maybe_origin = _api_origin(self.api)
+        if maybe_origin is None:
             raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
+        base_origin: tuple[str, str, int] = maybe_origin
         base = urlsplit(self.api)
         decoded_base = unquote(base.path)
         if (
@@ -239,37 +247,29 @@ class GitHubAppHub:
                                                "X-GitHub-Api-Version": "2022-11-28",
                                                "Content-Type": "application/json",
                                                "User-Agent": "ai-code-auditor-merge-route"})
-
-        class _PinnedRedirect(http_open.SameOriginRedirect):
-            def redirect_request(self, r: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
-                                 newurl: str) -> urllib.request.Request | None:
-                resolved = urljoin(r.full_url, newurl)
-                if not _in_api_scope(resolved, base_origin, base_prefix):
-                    raise urllib.error.URLError("redirect left the configured GitHub API base")
-                return super().redirect_request(r, fp, code, msg, headers, newurl)
-
-        use_pinned = (
-            getattr(http_open.urlopen, "__module__", None) == "auditor.http_open"
-            and getattr(urllib.request.urlopen, "__module__", None) == "urllib.request"
-        )
-        open_req = urllib.request.build_opener(_PinnedRedirect).open if use_pinned else http_open.urlopen
         try:
-            with open_req(req, timeout=30) as resp:
+            with http_open.urlopen(req, timeout=30) as resp:
                 final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
                 if isinstance(final_url, str) and final_url and not _in_api_scope(final_url, base_origin, base_prefix):
                     raise urllib.error.URLError("redirect left the configured GitHub API base")
                 raw = resp.read().decode("utf-8", errors="replace")
                 return resp.status, _json(raw), _date(resp.headers.get("Date"))
         except urllib.error.HTTPError as exc:
-            exc_url = exc.geturl() if hasattr(exc, "geturl") else getattr(exc, "url", None)
-            if isinstance(exc_url, str) and exc_url and not _in_api_scope(exc_url, base_origin, base_prefix):
-                logger.info("merge app: %s %s failed: cross-origin HTTPError", method, path)
-                return 0, {}, None
             try:
-                raw = exc.read().decode("utf-8", errors="replace")
-            except OSError:
-                raw = ""
-            return exc.code, _json(raw), _date(exc.headers.get("Date") if exc.headers else None)
+                exc_url = exc.geturl() if hasattr(exc, "geturl") else getattr(exc, "url", None)
+                if isinstance(exc_url, str) and exc_url and not _in_api_scope(exc_url, base_origin, base_prefix):
+                    logger.info("merge app: %s %s failed: cross-origin HTTPError", method, path)
+                    return 0, {}, None
+                try:
+                    raw = exc.read().decode("utf-8", errors="replace")
+                except OSError:
+                    raw = ""
+                return exc.code, _json(raw), _date(exc.headers.get("Date") if exc.headers else None)
+            finally:
+                try:
+                    exc.close()
+                except OSError:
+                    pass
         except (urllib.error.URLError, OSError) as exc:
             logger.info("merge app: %s %s failed: %s", method, path, type(exc).__name__)
             return 0, {}, None
