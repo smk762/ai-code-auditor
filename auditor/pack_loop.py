@@ -174,7 +174,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 from argus_cortex.fs import safe_name
@@ -2246,6 +2246,41 @@ def past_deadline_line(n: int) -> str:
             "hourly PR bots take them")
 
 
+def pr_state(out: Path, url: str, v: dict[str, Any]) -> str:
+    """What the CI pass calls PR *url* as *v* shows it: :func:`ci_state`, ``review`` where only the review is missing,
+    ``conflict`` where dev is to be merged in."""
+    st = ci_state(v)
+    if st == "red" and review_only(v):
+        # the review waits for the other checks: a fix after it moves the head and voids its marker
+        return "pending" if any(check_runs.pending(c) for c in v.get("statusCheckRollup") or []) else "review"
+    # conflict: the merge route refused it until dev is merged in, or dev has its fix
+    return dev_moved.shown(out, url, str(v.get("headRefOid") or ""), st)
+
+
+class Reread(NamedTuple):
+    """A PR read again just before it is acted on: its *state* ("" when it couldn't be read) and *view*, and *why*
+    nothing may be done to it on the strength of the pass's first reading; "" when that still holds."""
+    state: str
+    view: dict[str, Any]
+    why: str
+
+
+def reread(out: Path, url: str, was: str, view: Callable[[str], dict[str, Any]]) -> Reread:
+    """PR *url*, which the pass read as *was*, as the forge shows it now (one :func:`gh_view`)."""
+    try:
+        v = view(url)
+        st = pr_state(out, url, v)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        return Reread("", {}, f"it couldn't be read again before its session, so the next pass takes it: {exc}"[:500])
+    names = {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}
+    parked = names & {pr_labels.WAITING_FOR_PR, pr_labels.BLOCKED_BY_DEV}
+    if st != was:
+        return Reread(st, v, f"it was {was} when the pass began and is {st} now")
+    if parked or pr_labels.handed_off(names):
+        return Reread(st, v, "it was parked, or handed to a person, after the pass began")
+    return Reread(st, v, "")
+
+
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
@@ -2284,7 +2319,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     (``dev_blocked.red_on_dev``, ``park``): no lease, attempt or session. ``dev``'s checks are read once per repo and
     pass, and again after a session says ``cant_fix``, since ``dev`` may have moved while it ran. Where they can't be
     read, or the label won't go on, the session runs. So it does on a commit that was parked before: whoever took the
-    label off (off the PR that fixes ``dev``, say) wants the PR worked."""
+    label off (off the PR that fixes ``dev``, say) wants the PR worked.
+
+    A pass can run for hours, so a PR due a session, or due to be handed to a person, is read once more just before
+    (:func:`reread`), ahead of the deadline and ``dev`` checks, which go by that reading. One no longer blocked the
+    way the pass first read it, or that can't be read, is ``left``: no session, attempt, lease or label, and
+    ``prs.json`` gets its new state. One still blocked that way is worked at its new head, on its new failures."""
     if progress is None:  # a stand-in fixer works no real PR, so it marks none
         progress = (lambda *_a: nullcontext()) if fixer else pr_progress.working
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
@@ -2306,13 +2346,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 continue
             try:
                 v = view(url)
-                st = ci_state(v)
-                if st == "red" and review_only(v):
-                    # the review waits for the other checks: a fix after it moves the head and voids its marker
-                    st = "pending" if any(check_runs.pending(c) for c in v.get("statusCheckRollup") or []) else "review"
-                else:  # conflict: the merge route refused it until dev is merged in, or dev has its fix
-                    st = dev_moved.shown(out, url, str(v.get("headRefOid") or ""), st)
-                states[url] = (st, v)
+                states[url] = (pr_state(out, url, v), v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
         if stopping() or late() or time.monotonic() >= wait_until or not any(st == "pending" for st, _ in states.values()):
@@ -2367,13 +2401,18 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             author = pr_author(p)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
-            if int(p.get(counter) or 0) >= most:
+            tried_out = int(p.get(counter) or 0) >= most
+            nobodys = not want and author.startswith(f"{OUTSIDE_TOOL}:")
+            now = reread(out, url, state, view) if tried_out or nobodys else None
+            if now and now.why:
+                pass  # told below
+            elif tried_out:
                 r.action = "needs_human"
                 why = (f"the pre-merge review is still missing after {p.get(counter)} review attempts"
                        if state == "review" else f"still {state} after {p.get(counter)} fix attempts")
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
-            elif not want and author.startswith(f"{OUTSIDE_TOOL}:"):
+            elif nobodys:
                 # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
                 why = (f"the pack loop has no unattended {'review' if state == 'review' else 'session'} that runs as "
                        f"{author}, and no interactive agent runs as it either, so a person takes it (or runs the "
@@ -2394,9 +2433,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             elif is_outside(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
+            elif (now := reread(out, url, state, view)).why:
+                pass  # told below
             elif late():  # last, so it is said only of a PR that would have had its session
                 r.action, r.error = "left", PAST_DEADLINE
-            elif (state == "red" and (head := str(v.get("headRefOid") or "")) and p.get("parked_head") != head
+            elif (state == "red" and (head := str(now.view.get("headRefOid") or "")) and p.get("parked_head") != head
                   and (on_dev := dev_blocked.red_on_dev(url, head, known=dev_broken))
                   and dev_blocked.park(url, Path(str(p.get("checkout"))), f"{', '.join(on_dev)[:500]} fails on dev too",
                                        label=_gh_labels)):
@@ -2406,6 +2447,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["parked_head"] = head
                 _update_pr(out, url, p, fields=("parked_head",))
             else:
+                v = now.view
                 try:
                     lease = pr_lease.claim(out, url, author)
                 except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
@@ -2475,6 +2517,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                     reason=pr_labels.AGENT_CANT_FIX)
                         p["needs_human"] = True
                         r.action = "needs_human"
+            if now and now.why:
+                r.action, r.error = "left", now.why
+                if now.state:
+                    r.state = p["state"] = now.state
+                    p["checked_at"] = datetime.now(UTC).isoformat(timespec="seconds")
         results.append(r)
         _update_pr(out, url, p)
     if n := past_deadline(results):
