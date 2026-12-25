@@ -36,7 +36,7 @@ from typing import Any
 
 import yaml
 
-from auditor import limits
+from auditor import limits, yamlio
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
 from auditor.validate_client import Poster, api_poster, request_timeout_s  # moved out to break an import cycle (#546)
@@ -91,7 +91,7 @@ def candidates(output_dir: str | Path, *, repo: str = "", ids: list[str] | None 
         if wanted is not None and f.stem not in wanted:
             continue
         try:
-            d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            d = yamlio.safe_load(f.read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
             continue
         if not isinstance(d, dict):
