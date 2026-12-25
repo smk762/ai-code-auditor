@@ -119,6 +119,20 @@ def test_missing_npm_skips_instead_of_passing(tmp_path: Path, monkeypatch) -> No
     assert not r.passed and r.tool == "skipped" and "not installed" in r.skipped_reason
 
 
+def test_missing_npm_names_every_touched_file(tmp_path: Path, monkeypatch) -> None:
+    # the early return must not truncate the list: a patch touching more than five files still has all
+    # of them reported unvalidated, so none can be taken as checked
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: None)
+    _npm_project(tmp_path / "web")
+    extra = {f"web/src/s{i}.ts": "export {};\n" for i in range(7)}
+    _write(tmp_path, extra)
+    files = ["web/src/a.ts", *extra]
+    r = validate_patch_tree(_Repo(), tmp_path, files, cache_dir=tmp_path / "c")
+    assert not r.passed and r.tool == "skipped"
+    for f in files:
+        assert f in r.skipped_reason, r.skipped_reason
+
+
 def test_js_change_no_check_looked_at_is_never_a_pass(tmp_path: Path, monkeypatch) -> None:
     # npm is there, but the patch deletes a .js file outside any npm project: nothing ran on it and the
     # node side reports nothing unvalidated either, which must still be a skip, not "no checks ran" passing
