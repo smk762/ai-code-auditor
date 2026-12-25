@@ -115,17 +115,28 @@ def test_ci_pythons_reads_no_number_ci_does_not_run(tmp_path: Path, text: str, w
     assert validator.ci_pythons(_workflow(tmp_path, text)) == want
 
 
-def test_ci_pythons_reads_a_very_long_line_in_time_that_grows_with_its_length(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("text", "size"), [
+    (lambda n: "jobs:\n" + " " * n + "x\n", 20_000),
+    (lambda n: "  python-version: " + "${{" * n + "\n", 5_000),
+    (lambda n: "  python-version: [\n" * n, 1_000),
+], ids=["spaces", "open-expressions", "open-lists"])
+def test_ci_pythons_reads_a_very_long_line_in_time_that_grows_with_its_length(tmp_path: Path, text, size) -> None:
     """The workflows are read in the API's own process: a line of 100,000 spaces took a quarter of a minute there
-    (its length squared), and so did a value of unclosed expressions."""
+    (its length squared), and so did a value of unclosed expressions. Two sizes are compared, in CPU time, so a slow
+    or busy machine slows both: four times the text takes about 4 times as long, and 16 times when it is squared."""
     import time
 
-    (tmp_path / ".git").mkdir()
-    _workflow(tmp_path, "jobs:\n" + " " * 100_000 + "x\n  python-version: " + "${{" * 20_000 + '\n'
-              + "  python-version: [\n" * 20_000 + ARGUS_CI)
-    started = time.perf_counter()
-    assert validator.ci_pythons(tmp_path) == ["3.12", "3.13"]
-    assert time.perf_counter() - started < 5
+    def cost(n: int) -> float:
+        root = tmp_path / str(n)
+        (root / ".git").mkdir(parents=True, exist_ok=True)
+        _workflow(root, text(n) + ARGUS_CI)
+        started = time.process_time()
+        assert validator.ci_pythons(root) == ["3.12", "3.13"]
+        return time.process_time() - started
+
+    small = min(cost(size) for _ in range(5))
+    # one slow reading is noise, so the best of a few counts
+    assert any(cost(4 * size) < 8 * small for _ in range(5))
 
 
 def test_only_the_trees_own_workflows_let_a_request_pick(tmp_path: Path) -> None:
