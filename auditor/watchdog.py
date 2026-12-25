@@ -47,6 +47,8 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``services``: a service a scheduled job needs (the database, the API at its public address, GitHub, Redis, the report
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
+- ``dev_red`` (#1895): a check broken on a repo's ``dev`` that :data:`auditor.dev_blocked.NOTICE_AT` or more of its PRs
+  are parked for. A notice, once per repo and check: no fix session runs on them until somebody fixes ``dev``.
 - ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
   ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure, also when none was
   ever made; a warning, sent once, while the last collection left something out.
@@ -95,7 +97,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals", "interactive", "box", "bombadil")
+          "refusals", "dev_red", "interactive", "box", "bombadil")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -1112,6 +1114,21 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out
 
 
+def check_dev_red(*, output_dir: str | Path | None = None) -> list[Check]:
+    """One notice per repo and check once enough PRs are parked for it (:func:`auditor.dev_blocked.waiting`). A person
+    is told of each PR only after ``dev_blocked.WAIT``, and nothing else says that ``dev`` is broken before that."""
+    from auditor import dev_blocked
+    from auditor.pack_loop import _load_prs
+
+    prs = _load_prs(Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"))
+    out = [Check(f"dev_red:{repo}:{name.replace(': ', ':')}", "warn",  # ": " would read as a container's prefix
+                 f"{name} fails on {repo}'s dev, and {len(urls)} PRs wait for it",
+                 "Fix it in a PR into dev. Once it passes there, the parked PRs come back by themselves",
+                 alert_key="dev_red")
+           for (repo, name), urls in sorted(dev_blocked.waiting(prs).items()) if len(urls) >= dev_blocked.NOTICE_AT]
+    return out or [Check("dev_red", "ok", f"no check broken on a dev holds {dev_blocked.NOTICE_AT} or more PRs")]
+
+
 def check_interactive() -> list[Check]:
     from auditor import session_usage
 
@@ -1154,6 +1171,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "services": check_services,
     "jobs": check_jobs,
     "refusals": check_refusals,
+    "dev_red": check_dev_red,
     "interactive": check_interactive,
     "box": check_box,
     "bombadil": check_bombadil,

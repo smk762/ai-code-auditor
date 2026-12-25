@@ -157,6 +157,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"No new session after HH:MM" covers CI-fix and review sessions too:** the CI passes of `pack-loop --until` and
+  `compare run` now get the run's deadline. They stop waiting for checks and start no session once it has passed; one
+  already running finishes. The PRs left are untouched, for the next pass or the hourly PR bots, and the run prints and
+  records how many (`ci_left_past_deadline`).
 - **An agent box that refuses a session no longer uses up a PR's attempt (#1647):** a CI-fix or review session the box
   wouldn't start gives its attempt back, and the pass starts no other boxed session. The watchdog's `refusals` check
   tells a person once, for PRs and packs together.
