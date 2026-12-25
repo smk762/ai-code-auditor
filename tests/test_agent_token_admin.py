@@ -113,13 +113,19 @@ def test_an_admin_token_needs_confirmation(api: TestClient, tmp_path: Path, monk
     assert [r["agent"] for r in agent_tokens.listing()] == ["person"]
 
 
-def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(api: TestClient, set_limits) -> None:
+def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(api: TestClient, set_limits,
+                                                                                monkeypatch) -> None:
     set_limits({"tokens.max_scope_by_model": {"claude-haiku-5.5": "work", "claude-sonnet-5-5": "read"}})
     r = api.post("/audit/agents/tokens", headers=_h(SHARED),
                  json={"model": "claude-haiku-5.5", "scope": "admin", "confirm_admin": True})
     assert r.status_code == 422 and "at most 'work'" in r.json()["detail"]
-    with pytest.raises(ValueError, match="at most 'read'"):
-        agent_tokens.add("claude-code:claude-sonnet-5.5", "work")  # the API form of the name matches too
+    import cli
+
+    monkeypatch.setattr(sys, "argv", ["cli.py", "agent-token", "add", "--agent",
+                                       "claude-code:claude-sonnet-5.5", "--scope", "work"])
+    with pytest.raises(SystemExit, match=r"agent-token: .*at most 'read'"):
+        cli.main()
+    assert agent_tokens.listing() == []
     assert _issue(api, model="claude-haiku-5.5", scope="work")["scope"] == "work"
     assert _issue(api, model="claude-opus-5.5", scope="admin", confirm_admin=True)["scope"] == "admin"
     assert sorted(r["scope"] for r in agent_tokens.listing()) == ["admin", "work"]
