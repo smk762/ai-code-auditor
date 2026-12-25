@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Finding the next pack is ten times faster:** `GET /audit/work/next` (MCP `packs_next`) and the pack loop's selection
+  parsed every open pack of a repo up to three times a call. A pack is now parsed once, and again only when its file
+  changes: 3.8 s became 0.4 s for 990 open packs, 1.9 s on the first call after a restart. The answer is the same.
+
 ### Added
 
 - **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
