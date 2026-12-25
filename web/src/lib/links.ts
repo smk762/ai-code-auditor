@@ -10,6 +10,16 @@ export function safeUrl(url: string | null | undefined): string | null {
   }
 }
 
+/** A GitHub URL from the API that must be an https URL with a github.com host. */
+export function safeGitHubUrl(url: string | null | undefined): string | null {
+  try {
+    const u = new URL(String(url));
+    return u.protocol === "https:" && (u.hostname === "github.com" || u.hostname.endsWith(".github.com")) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether the app can open `href` without a page load: one of its own pages, with no id in the path. A detail page
  *  is one placeholder file served for any id, so it loads afresh (its data is what takes the time either way). */
 export function isAppPage(href: string): boolean {

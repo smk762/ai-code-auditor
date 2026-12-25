@@ -9,7 +9,7 @@ import { define, type Term } from "@/lib/glossary";
 import { useApi } from "@/lib/api";
 import { int, plural } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
-import { packUrl } from "@/lib/links";
+import { packUrl, safeGitHubUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { useTyped } from "../work/typed";
 import { EcosystemMap } from "./EcosystemMap";
@@ -131,7 +131,9 @@ const nameOf = (data: MapData, id: string) => data.nodes.find((n) => n.id === id
 /** `file:line` in the repo at the commit that was read, linked when the repo is on GitHub. */
 function Refs({ data, repo, refs }: { data: MapData; repo: string; refs: Ref[] }) {
   const n = data.nodes.find((x) => x.id === repo);
-  const at = n?.kind === "repo" && n.github && n.head ? `${n.github}/blob/${n.head}/` : null;
+  const gh = safeGitHubUrl(n?.kind === "repo" ? n.github : null);
+  const head = n?.kind === "repo" ? n.head : null;
+  const at = gh && head ? `${gh}/blob/${head}/` : null;
   return refs.map((r, i) => (
     <span key={`${r.path}:${r.line}`}>{i > 0 && " · "}
       <ExtLink href={at && `${at}${r.path.split("/").map(encodeURIComponent).join("/")}#L${r.line}`}>{r.path}:{r.line}</ExtLink>
@@ -185,7 +187,7 @@ function Details({ data, node: n, open }: { data: MapData; node: MapNode; open: 
       <p className="kv">
         {n.wiki && <><a href={`/ui/wiki/${encodeURIComponent(n.id)}`}>Wiki</a> · </>}
         <AppLink href={`/ui/repos?${new URLSearchParams({ q: n.id })}`}>Repo card</AppLink>
-        {n.github && <> · <ExtLink href={n.github}>GitHub</ExtLink></>}
+        {n.github && safeGitHubUrl(n.github) && <> · <ExtLink href={n.github}>GitHub</ExtLink></>}
         {n.violations > 0 && <> · <AppLink className="status critical" href={`/ui/architecture?${new URLSearchParams({ repo: n.id })}`}>{plural(n.violations, "violation")}</AppLink></>}
       </p>
       {n.facets.length > 0 && (
