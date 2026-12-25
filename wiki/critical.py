@@ -67,8 +67,9 @@ def _lang(path: str) -> str:
 
 
 def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
-    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string or after ``//`` is not a
-    comment, and neither is one that isn't at the start of the line or after whitespace (``dist/*`` is a glob)."""
+    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string (a backtick template
+    literal included) or after ``//`` is not a comment, and neither is one that isn't at the start of the line or
+    after whitespace (``dist/*`` is a glob)."""
     if in_block:
         end = line.find("*/")
         if end == -1:
@@ -88,7 +89,7 @@ def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
                 quote = ""
             i += 1
             continue
-        if c in "\"'":
+        if c in "\"'`":
             quote, i = c, i + 1
             out.append(c)
             continue

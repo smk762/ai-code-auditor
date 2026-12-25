@@ -461,6 +461,18 @@ def test_changes_that_alter_what_code_does_are_never_read_as_cosmetic() -> None:
     assert critical.classify_range(["x = 1", "# a", "# b"], ["x = 1"], 2, 3, "py").kind == "gone"
 
 
+def test_a_backtick_template_literal_is_a_string_not_code() -> None:
+    # pack-ai-code-auditor-9f4756a6df: "//" or "/*" inside a JS template literal is text, not a comment
+    from wiki import critical
+
+    # "//" in a template literal doesn't end the line: the code after it is still substance
+    tpl = ["const url = `${base}//api`; const limit = 10;"]
+    assert critical.classify_range(tpl, ["const url = `${base}//api`; const limit = 99;"], 1, 1, "ts").critical
+    # "/*" in a template literal opens no block, so the lines after it still count
+    glob = ["const files = `glob /*`;", "const limit = 10;"]
+    assert critical.classify_range(glob, [glob[0], "const limit = 99;"], 1, 2, "ts").critical
+
+
 def test_a_citation_keeps_the_comment_lines_it_opens_or_closes_with() -> None:
     from wiki import critical
 
