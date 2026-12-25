@@ -2121,8 +2121,6 @@ def _test_python_projects(
             if stubbed:
                 notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
             if refused := _refused_first(root, tree, base_tree, python, timeout_s, label):
-                notes.append(f"{label}: stopped at {', '.join(first_tests(root))}, which this patch breaks; the rest "
-                             "of the suite was not run")
                 ran.append((label, refused))
                 continue
             outcome, res = _run_project_tests(root, python, timeout_s)
@@ -2174,6 +2172,9 @@ def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None]
     if judged.passed or not judged.raw_output.startswith(_NEW_FAILURES):
         return None
     judged.stopped_first = True
+    # among the errors: a failed result carries no notes, and without this a refusal reads as the whole list of failures
+    judged.errors = [f"{label}: stopped at {', '.join(first)}, which this patch breaks; the rest of the suite was not "
+                     "run, so there may be more failures", *judged.errors]
     return judged
 
 

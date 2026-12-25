@@ -361,6 +361,7 @@ def test_a_patch_that_breaks_a_first_test_never_runs_the_whole_suite(tmp_path: P
     assert not res.passed and "new failures from this patch: tests/test_a.py::test_x" in res.raw_output
     assert seen and all(only for _, only, _ in seen), "the whole suite ran"
     assert res.stopped_first
+    assert any("the rest of the suite was not run" in e for e in res.errors)  # the agent must see it
 
 
 @pytest.mark.parametrize("first, base_first", [
