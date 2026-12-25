@@ -2832,7 +2832,7 @@ def _sources_named_as_tests(
     abs_cited = [
         c for c in cited
         if c.startswith("/")
-        and (c.count("/") < 2 or c.rsplit("/", 2)[-2] not in ("test", "tests", "__tests__"))
+        and not (evidence.TEST_SEGMENTS & set(c.split("/")[:-1]))
         and named_like_a_test(c.rsplit("/", 1)[-1])
     ]
     if not (asked or rel_cited or abs_cited):
@@ -2870,7 +2870,7 @@ def _judge_evidence(
     if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
         req_ids = _request_pack_ids(request) or [pid]
         cited_paths = [
-            evidence.cited_rel(p, changed)
+            evidence.cited_rel(p)
             for rid in req_ids
             if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
         ]

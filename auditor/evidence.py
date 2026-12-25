@@ -1447,16 +1447,19 @@ def cited_in_patch(pack: dict[str, Any], changed: list[str]) -> str:
     return max((c for c in changed if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
 
+TEST_SEGMENTS = frozenset({"test", "tests", "__tests__"})
+
+
 def suffix_match_non_test_parent(cited: str, candidate: str) -> bool:
-    rel = candidate.lstrip("/")
+    rel = candidate.removeprefix("./").lstrip("/")
     if not rel:
         return False
     if cited == rel:
         return True
     if not cited.endswith("/" + rel):
         return False
-    parent = cited[: -(len(rel) + 1)].rsplit("/", 1)[-1]
-    return parent not in ("test", "tests", "__tests__")
+    prefix_segs = cited[: -(len(rel) + 1)].split("/")
+    return not (TEST_SEGMENTS & set(prefix_segs))
 
 
 def cited_rel(
@@ -1472,7 +1475,7 @@ def cited_rel(
         cited = cited[2:]
     if not cited:
         return ""
-    if not cited.startswith("/") and not re.match(r"^[A-Za-z]:/", cited):
+    if not cited.startswith("/"):
         return cited
     repo_root = str((pack.get("repo") or {}).get("path") or "").replace("\\", "/").rstrip("/")
     if repo_root and cited.startswith(repo_root + "/"):
@@ -1484,10 +1487,15 @@ def cited_rel(
     return max((c for c in candidates if suffix_match_non_test_parent(cited, c)), key=len, default=cited)
 
 
-def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
+def _changes_cited(pack: dict[str, Any], changed: list[str], sources: frozenset[str] = frozenset()) -> bool:
     """Whether the patch changes the file the pack cites (its path is absolute in the scan, relative in the patch)."""
-    cited = cited_path(pack)
-    return any(cited == c or cited.endswith("/" + c.lstrip("/")) for c in changed)
+    rel = cited_rel(pack, changed, sources)
+    if not rel:
+        return False
+    norm_changed = [c.removeprefix("./").lstrip("/") for c in changed]
+    if not rel.startswith("/"):
+        return rel in norm_changed
+    return any(suffix_match_non_test_parent(rel, c) for c in norm_changed)
 
 
 def names_test(wanted: set[str], test_id: str) -> bool:
@@ -1652,7 +1660,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
         # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited
         # with three code fixes' tests).
-        if not _changes_cited(pack, changed):
+        if not _changes_cited(pack, changed, sources):
             return done("unverified", "none", f"the pack cites {cited_path(pack).rsplit('/', 1)[-1]}, which the "
                         "patch doesn't change")
         if tests_ran(tool, tests):
