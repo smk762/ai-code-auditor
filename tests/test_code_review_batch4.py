@@ -63,6 +63,23 @@ def test_failed_review_with_a_clean_verdict_is_review_failed(run: Any) -> None:
     assert missions == ["pr_review"]
 
 
+def test_failed_review_with_an_escalate_verdict_is_review_failed(run: Any) -> None:
+    # A review that didn't complete declared nothing about the PR: an "escalate" verdict left in the
+    # worker's raw text is not the reviewer's, so the status must stay review_failed.
+    raw = json.dumps({"status": "FAILED", "verdict": "escalate", "findings": []})
+    draft, missions = run(WorkerResult(task_id="t", status="FAILED", summary="timed out", raw=raw))
+    assert draft.code_review and draft.code_review.status == "review_failed"
+    assert draft.action != "merge_ready" and missions == ["pr_review"]
+
+
+def test_a_worker_escalating_without_a_verdict_still_escalates(run: Any) -> None:
+    # The worker's own ESCALATE, the only verdict in its text, is an ask for a person: not review_failed
+    # (nothing failed) and not a clean merge (#aa7c96bd33).
+    draft, _ = run(WorkerResult(task_id="t", status="ESCALATE", summary="need a person", raw="need a person"))
+    assert draft.code_review and draft.code_review.status == "escalate"
+    assert draft.action == "blocked"
+
+
 def test_partial_review_with_a_clean_verdict_escalates(run: Any) -> None:
     raw = json.dumps({"status": "PARTIAL", "verdict": "clean", "findings": []})
     draft, _ = run(WorkerResult(task_id="t", status="PARTIAL", summary="", raw=raw))
