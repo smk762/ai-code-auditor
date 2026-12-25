@@ -435,7 +435,8 @@ def recorded_rule(source: str, finding_id: str, title: str) -> str:
     if source not in ("semgrep", "bandit"):
         return ""
     if finding_id.startswith(f"{source}:"):
-        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+        if finding_id.count(":") >= 2:
+            return finding_id.split(":", 2)[1]
     return title.strip() if source == "semgrep" else ""
 
 
