@@ -1092,19 +1092,25 @@ def test_a_re_report_refreshes_detected_at_but_keeps_when_it_was_first_made(tmp_
 
 
 def test_duplicate_note_rejects_chain_longer_than_walk_limit(tmp_path: Path) -> None:
-    """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted."""
+    """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted.
+
+    The stored links are a strict, acyclic chain of 55 links that ends at pack-a56, a pack that is nobody's
+    duplicate: the walk cap alone is what refuses the link. (A short cycle's own rejection is covered by
+    ``test_link_duplicate_notes_backfills_only_on_apply_and_only_once``.)
+    """
     from auditor import agent_pack as ap
 
-    n = 55
-    for i in range(n):
-        p = _mk_pack(f"pack-c{i}")
-        if i == 0:
-            p.status = "wontfix"
-            p.status_note = "Duplicate of pack-c1"
-        else:
-            p.status = "wontfix"
-            p.governance["duplicate_of"] = f"pack-c{(i + 1) % n}"
+    links = 55  # pack-a1 -> pack-a2 -> ... -> pack-a56, where pack-a56 carries no duplicate_of
+    note = _mk_pack("pack-a0", status="wontfix")
+    note.status_note = "Duplicate of pack-a1"
+    write_pack(note, tmp_path, preserve_status=False)
+    for i in range(1, links + 1):
+        p = _mk_pack(f"pack-a{i}", status="wontfix")
+        if i < links:
+            p.governance["duplicate_of"] = f"pack-a{i + 1}"
         write_pack(p, tmp_path, preserve_status=False)
     rebuild_index(tmp_path)
     dry = ap.link_duplicate_notes(tmp_path)
     assert dry["planned"] == 0 and dry["links"] == []
+    why = [d["why"] for v in dry["skipped_detail"].values() for d in v]
+    assert len(why) == 1 and "chain longer than" in why[0], why
