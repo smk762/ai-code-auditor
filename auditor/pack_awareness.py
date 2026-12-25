@@ -121,7 +121,10 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    **fails on `dev` and passes with your fix** (validate_patch runs it on both trees); add
    `"way_in":"<where the failing input comes from, and the code that lets it through>"`. Otherwise
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
-   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
+   can exercise it, do not waive your own evidence: for a bug or security pack,
+   `"evidence_waiver":"<why>"` resolves it only after a human reviewer signs off on the reason
+   (recorded and counted), so leave the pack `unverified` and ask for that review.
+   Add `"agent":"<tool>:<model>"`
    (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
    Already fixed on `dev`? Validate the fixing commit: its diff as `patch`, its parent as `"base_ref"`.
    Behaviour that differs by Python version? Add `"python":"3.12"` (a version the repo's CI tests) to run on it.
