@@ -132,7 +132,7 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
     suspension that holds it there: a person lifts it, and an automatic one also lifts itself once its gates pass."""
     from auditor import autonomy
 
-    n = int(u.get("n") or cfg.earn[tier])
+    n = int(u["n"]) if "n" in u else cfg.earn[tier]
     run = int(u.get("run") or 0)
     if rank == "merge":
         return {"rank": None, "needs": [], "keeps": "holds merge until a harm event or an effectiveness verdict "
@@ -380,6 +380,8 @@ def _cell(agent: str, tier: str, units: Mapping[str, Any], cfg: Any, out: Path, 
     maturing = list(u.get("maturing") or [])
     cands = list(u.get("candidates") or [])
     prior = u.get("prior") if isinstance(u.get("prior"), dict) else None
+    # the state's own threshold when it stored one (0 included), else the tier's; to_go comes from the same two numbers
+    n = int(u["n"]) if "n" in u else cfg.earn[tier]
     return {
         "unit": key, "agent": agent, "tier": tier, "history": history, "in_state": bool(u),
         "rank": d.rank, "reason": d.reason, "since": u.get("since"),
@@ -392,8 +394,9 @@ def _cell(agent: str, tier: str, units: Mapping[str, Any], cfg: Any, out: Path, 
                    "suspended_everywhere": everywhere is not None,
                    "grants": grants},
         "next": _next(d.rank, u, eff, cfg, agent, tier, pinned, everywhere),
-        "run": {"run": int(u.get("run") or 0), "n": int(u.get("n") or cfg.earn[tier]),
-                "to_go": int(u.get("to_go", cfg.earn[tier]) or 0), "prs": int(u.get("prs") or 0),
+        "run": {"run": int(u.get("run") or 0), "n": n,
+                "to_go": int(u["to_go"]) if "to_go" in u else max(0, n - int(u.get("run") or 0)),
+                "prs": int(u.get("prs") or 0),
                 "harms": int(u.get("harms") or 0), "unproven": int(u.get("unproven") or 0),
                 "not_counted": int(u.get("not_counted") or 0), "fixed_forward": int(u.get("fixed_forward") or 0),
                 "bounds_harm_below": u.get("run_bounds_harm_below"),
