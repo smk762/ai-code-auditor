@@ -404,6 +404,29 @@ def test_bundle_ranks_specialists_for_repo(tmp_path: Path):
     assert narrow["specialists"][0]["work_item_id"] == "pack-high"
 
 
+def test_bundle_reports_a_ranked_specialist_that_will_not_load_as_dropped(tmp_path: Path, monkeypatch):
+    """A candidate whose file is torn or gone must not vanish from the accounting (#314): the index still ranks
+    it, so a consumer that cannot see it in ``specialists``, ``included_ids`` or ``dropped_ids`` reads the bundle
+    as the whole set."""
+    from auditor.agent_pack import build_pack_bundle, pack_file_path
+
+    _seed_world(tmp_path)
+    write_pack(_mk_pack("pack-high"), tmp_path)
+    write_pack(_mk_pack("pack-torn", severity="LOW"), tmp_path)
+    rebuild_index(tmp_path)
+    pack_file_path(tmp_path, "pack-torn").unlink()  # INDEX.json still ranks it; its file no longer loads
+
+    client = _client(tmp_path, monkeypatch)
+    body = client.get("/audit/packs/bundle", params={"repo": "argus-cortex"}).json()
+
+    assert [s["work_item_id"] for s in body["specialists"]] == ["pack-high"]
+    assert body["included_ids"] == ["pack-high"]
+    assert body["dropped_ids"] == ["pack-torn"]  # by its index id, the only name a consumer has for it
+    assert body["truncated"] is True  # the bundle is not the whole candidate set
+    assert [s["bundle_rank"] for s in body["specialists"]] == [1]  # positions stay contiguous
+    assert build_pack_bundle(tmp_path, repo="argus-cortex")["dropped_ids"] == ["pack-torn"]
+
+
 def test_bundle_offers_only_packs_a_claim_can_take_by_default(tmp_path: Path):
     """A held pack in the bundle is a 409 waiting: one agent claimed 28 held packs in a row (2026-12 action log)."""
     from auditor.agent_pack import CLAIMABLE_STATUSES, build_pack_bundle
