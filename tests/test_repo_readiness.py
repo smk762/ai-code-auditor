@@ -677,6 +677,13 @@ def test_ruff_run_by_ci_with_no_config_file_is_a_linter() -> None:
     assert _run_one("linter", only_installed, TEST_ENV_READY).status == FAIL
 
 
+def test_typecheck_test_name_does_not_match_type_substrings() -> None:
+    ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
+    for name in ("test_typical.py", "test_typed.py", "test_types_serialize.py", "test_prototype.py"):
+        files = {**ci, "a.py": "", "pyproject.toml": "[tool.mypy]\n", f"tests/{name}": 'api = pytest.importorskip("mypy.api")\n'}
+        assert rr.check_ci_type_check(DictTree(files), ctx()).status == UNKNOWN
+
+
 def test_a_type_checker_the_test_suite_runs_counts_and_an_unfound_one_is_unknown() -> None:
     ci = {".github/workflows/t.yml": "jobs:\n  t:\n    steps:\n      - run: python -m pytest tests/ -q\n"}
     suite = {**ci, "auditor/a.py": "", "pyproject.toml": "[tool.mypy]\nstrict = true\n",
