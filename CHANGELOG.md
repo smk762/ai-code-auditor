@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Finding the next pack is ten times faster:** `GET /audit/work/next` (MCP `packs_next`) and the pack loop's selection
+  parsed every open pack of a repo up to three times a call. A pack is now parsed once, and again only when its file
+  changes: 3.8 s became 0.4 s for 990 open packs, 1.9 s on the first call after a restart. The answer is the same.
 - **The write-time guard hook no longer holds up an edit:** it runs in the background (`asyncRewake`) and its hits reach
   the agent when they are ready. Checks of one file take turns, and only on text that held still meanwhile. Run
   `bash scripts/install_agent_pack_awareness.sh --hook-only` to update the checkouts' settings.

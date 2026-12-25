@@ -785,10 +785,42 @@ class CiResult:
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
 
-def _failed_attempts(output_dir: Path, pack_id: str) -> int:
-    from auditor.agent_pack import load_pack
+@dataclass(frozen=True)
+class _Tried:
+    """What a pack's file says of its validation attempts: all that a selection needs from it."""
+    failed: int = 0   # by anyone but the fix loop
+    outside: int = 0  # failed by the fix loop
+    total: int = 0
 
-    return _attempts_failed(load_pack(output_dir, pack_id) or {}, outside=False)
+
+_TRIED: dict[str, tuple[tuple[int, int, int], _Tried]] = {}  # pack file -> (its identity, what it said)
+
+
+def _tried(output_dir: Path, pack_id: str) -> _Tried:
+    """*pack_id*'s attempts, parsed again only when its file changed: a selection asks for every open pack of a repo
+    (a thousand, 4 s of YAML per ``GET /audit/work/next``). A pack is written by an atomic replace, so a new version is
+    a new inode as well as a new time."""
+    from auditor.agent_pack import load_pack, pack_file_path
+
+    path = pack_file_path(output_dir, pack_id)
+    try:
+        st = path.stat()
+    except OSError:  # named otherwise (load_pack looks it up), or gone
+        key = None
+    else:
+        key = (st.st_ino, st.st_mtime_ns, st.st_size)
+        if (kept := _TRIED.get(str(path))) and kept[0] == key:
+            return kept[1]
+    pack = load_pack(output_dir, pack_id)  # read after the stat: a write in between is read again next time
+    data = pack or {}
+    got = _Tried(_attempts_failed(data, outside=False), _attempts_failed(data, outside=True), _attempts(data))
+    if key and pack is not None:
+        _TRIED[str(path)] = (key, got)
+    return got
+
+
+def _failed_attempts(output_dir: Path, pack_id: str) -> int:
+    return _tried(output_dir, pack_id).failed
 
 
 def _attempts(pack: dict[str, Any]) -> int:
@@ -913,8 +945,6 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
            failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
     """The packs the loop may work, most severe first, and each pack it skipped with why. *interactive*: the selection
     for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
-    from auditor.agent_pack import load_pack
-
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     stale_before = now - timedelta(days=stale_days)
@@ -977,13 +1007,13 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
             skip(e, f"{n} failed validate_patch runs already")
             continue
+        tried = _tried(out, pid)
         picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
-                          outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
-                          or history.outside[pid],
-                          worked=history.worked[pid] + _attempts(load_pack(out, pid) or {}), was_handed=pid in history.handed))
+                          outside_failed=tried.outside or history.outside[pid],
+                          worked=history.worked[pid] + tried.total, was_handed=pid in history.handed))
         order[pid] = work.work_order(e)
     picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
