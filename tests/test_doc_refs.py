@@ -128,6 +128,15 @@ def test_a_route_is_read_up_to_its_first_parameter_and_in_the_repos_whose_api_it
     assert _dead(doc) == ["GET /audit/house-rules"]
 
 
+def test_a_percent_encoded_link_target_is_unquoted_before_the_tree_is_asked() -> None:
+    # Markdown writes a space or a non-ASCII character in a target percent-encoded: the file it names is the
+    # decoded one, here only, and a link that names a file nothing holds is still dead.
+    files = {"docs/my notes.md": "# notes\n", "docs/café.md": "# café\n"}
+    doc = "Read [the notes](docs/my%20notes.md) and [the café](docs/caf%C3%A9.md)."
+    assert _dead(doc, files=files) == []
+    assert _dead("Read [the gone](docs/my%20gone.md).", files=files) == ["docs/my gone.md"]
+
+
 def test_colon_or_bracket_inside_segment_not_treated_as_param() -> None:
     doc = "The run is at `GET /audit/runs/12345`."
     # Valid route parameter syntax: doc reference resolves
