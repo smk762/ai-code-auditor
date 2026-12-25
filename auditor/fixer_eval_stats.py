@@ -270,8 +270,13 @@ def pilot_costs(ledger_rows: Iterable[tuple[str, float]], run_ids: set[str]) -> 
 
 def price(n_tasks: int, *, fixers: dict[str, float], arms: int = 2, repeats: int = 2, run_cap: float,
           high: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """One row per fixer: runs, the expected cost (*fixers*: USD per run), a high case and the cap bound."""
+    """One row per fixer: runs, the expected cost (*fixers*: USD per run), a high case and the cap bound.
+
+    ``high_usd`` is ``None`` for a fixer *high* doesn't name: the expected cost is no worst case, so it is
+    never stood in for one (#b20107da06)."""
     runs = n_tasks * arms * repeats
+    h = high or {}
     return [{"fixer": f, "tasks": n_tasks, "runs": runs, "usd_per_run": round(per, 3),
-             "expected_usd": round(runs * per, 2), "high_usd": round(runs * (high or {}).get(f, per), 2),
+             "expected_usd": round(runs * per, 2),
+             "high_usd": round(runs * h[f], 2) if f in h else None,
              "cap_bound_usd": round(runs * run_cap, 2)} for f, per in fixers.items()]

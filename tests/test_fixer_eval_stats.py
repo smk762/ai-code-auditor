@@ -98,10 +98,18 @@ def test_a_row_without_repo_takes_it_from_a_hyphenated_pack_id():
                                                                "odd": ""}
 
 
+def test_a_high_case_missing_a_fixer_is_none_not_its_expected_cost():
+    """A fixer *high* doesn't name has no high case, so ``high_usd`` is None rather than its expected cost,
+    which would read as a real worst case (#b20107da06)."""
+    got = st.price(10, fixers={"a": 0.1, "b": 0.2}, high={"a": 0.3}, run_cap=1.0)
+    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", None)]
+    assert [r["high_usd"] for r in st.price(10, fixers={"a": 0.1, "b": 0.2}, run_cap=1.0)] == [None, None]
+
+
 def test_a_high_case_missing_a_fixer_falls_back_to_its_expected_cost():
     """A partial *high* mapping prices the fixers it lacks at their expected cost (#b20107da06)."""
     got = st.price(10, fixers={"a": 0.1, "b": 0.2}, high={"a": 0.3}, run_cap=1.0)
-    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", 8.0)]
+    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", None)]
 
 
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
