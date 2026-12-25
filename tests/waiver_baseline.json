@@ -170,9 +170,6 @@
  "scripts/model_eval.py": {
   "noqa: BLE001": 1
  },
- "scripts/model_eval_round2.py": {
-  "noqa: BLE001": 2
- },
  "scripts/overflow_eval.py": {
   "noqa: BLE001": 4
  },

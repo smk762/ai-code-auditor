@@ -640,7 +640,7 @@ def _usage() -> Any:
 
 
 def test_model_eval_sync_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """model_eval.call: the prompt gate's arms and judge, and model_eval_round2's, hunter_eval's and overflow_eval's
+    """model_eval.call: the prompt gate's arms and judge, and hunter_eval's and overflow_eval's
     Anthropic calls, which all go through it."""
     me = _script(monkeypatch, "model_eval")
     sent: list[Any] = []
