@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`ai-audit packs` lists from the index:** it re-read every pack file first (30 s at 19,500 packs). Every write keeps
+  the index in step, and a missing or unreadable one is still rebuilt. `--reindex` re-reads the files, after one was
+  edited by hand.
+
 ### Added
 
 - **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
