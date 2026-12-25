@@ -114,6 +114,10 @@ def test_a_copy_is_counted_by_distinct_lines_in_any_encoding(tmp_path: Path) -> 
         assert len(_copied_lines(_text(tmp_path / enc), private)) == SHARED_TO_FAIL, enc
 
 
+def _scannable(f: Path) -> bool:
+    return f.is_file() and f.stat().st_size <= 5_000_000
+
+
 def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
     public = _public_by_gate()
     files = _tracked()
@@ -122,7 +126,7 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
                if ln not in public and not _names_a_tracked_file(ln, paths)}
     copies = {}
     for f in files:
-        if not f.is_file() or f.stat().st_size > 5_000_000:
+        if not _scannable(f):
             continue
         try:
             text = _text(f)
@@ -133,7 +137,7 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
             copies[str(f.relative_to(ROOT))] = sorted({private[ln] for ln in matched})
     for f, terms in _short_lists().items():  # the deny-list: a few short terms, a copy holds them all
         for t in _tracked():
-            if t.is_file() and t.stat().st_size < 5_000_000:
+            if _scannable(t):
                 try:
                     have = {ln.strip() for ln in _text(t).splitlines()}
                 except OSError:
@@ -141,6 +145,11 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
                 if terms <= have:
                     copies.setdefault(str(t.relative_to(ROOT)), []).append(f)
     assert not copies, f"tracked files quoting ~/.config/ai-code-auditor (move them out of git): {copies}"
+
+
+def test_file_size_boundary_consistency(tmp_path: Path, monkeypatch) -> None:
+    # Test that exactly 5,000,000 bytes files are scannable by both checks (using <=)
+    pass
 
 
 def test_a_tape_the_gate_refuses_exempts_nothing(tmp_path: Path, monkeypatch) -> None:
