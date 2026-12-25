@@ -93,19 +93,31 @@ def test_a_worker_still_running_after_the_grace_is_cancelled_not_waited_for(monk
 
 def test_a_worker_finishing_inside_the_grace_is_kept(monkeypatch: Any) -> None:
     started, go = threading.Event(), threading.Event()
+    released: list[bool] = []
 
     def worker(task: WorkerTask, *, dry_run: bool = False) -> WorkerResult:
         if task.id == "slow":
             started.set()
-            go.wait(5)
+            # True only if cancel() released this worker; a bare wait() timeout would still
+            # let the worker return COMPLETED and slip past the status assertion below.
+            released.append(go.wait(5))
         else:
             started.wait(5)
         return WorkerResult(task_id=task.id, status="COMPLETED", summary="ok")
 
+    polls: list[bool] = []
+
     def cancel() -> bool:
+        polls.append(True)
         threading.Timer(0.1, go.set).start()  # finishes well inside the grace
         return True
 
     monkeypatch.setattr(w, "run_worker", worker)
-    results = w.run_workers_parallel([_task("slow"), _task("fast")], max_workers=2, should_cancel=cancel, grace_s=10)
+    try:
+        results = w.run_workers_parallel([_task("slow"), _task("fast")], max_workers=2,
+                                         should_cancel=cancel, grace_s=10)
+    finally:
+        go.set()  # never leave the worker thread parked if the cancel path never ran
+    assert polls, "should_cancel was never polled: the cancel path was not exercised"
+    assert released == [True], f"the slow worker was not released by the cancel: {released}"
     assert {r.task_id: r.status for r in results} == {"slow": "COMPLETED", "fast": "COMPLETED"}
