@@ -37,10 +37,6 @@ conductor/draft_pr.py: r = subprocess.run(
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
 conductor/rotation.py: res = subprocess.run(
 conductor/weekly_hunt.py: res = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
-scripts/mount_ecosystem_sshfs.py: r2 = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: return subprocess.run(cmd, text=True, timeout=60, **kw)
 scripts/repo_readiness.py: scripts = tomllib.loads(pyproject.read_text()).get("project", {}).get("scripts", {}) or {}
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
