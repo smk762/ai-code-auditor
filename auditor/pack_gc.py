@@ -751,15 +751,47 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
     return len(closed)
 
 
+def _load_repo_packs(output_dir: Path, repo: str) -> list[PackView]:
+    """The packs :func:`plan` reads for one repo's pass: its open and wontfix packs and the packs they duplicate, in
+    file-name order as :func:`load_packs` gives them. INDEX.json only picks the files; status, repo and duplicate_of
+    come from the parsed pack. Every pack is loaded instead when the index is missing or unreadable, or lists a
+    different number of packs than there are files. That count doesn't catch an entry with a stale status: one that
+    hides an open or wontfix pack delays its closure to the nightly pass, which reads every file, and one that names
+    a pack since closed only costs a parse."""
+    from auditor.agent_pack import index_path, packs_dir
+
+    def load(entry: dict[str, Any]) -> tuple[Path, list[PackView]]:
+        path = safe_join(output_dir, entry["path"], label="INDEX.json path")
+        return path, load_packs(output_dir, [path])
+
+    def own(entry: dict[str, Any]) -> bool:
+        return entry["repo"] == repo and entry["status"] in {"open", "wontfix"}
+
+    try:
+        entries = json.loads(index_path(output_dir).read_text(encoding="utf-8"))["packs"]
+        files = sum(1 for _ in packs_dir(output_dir).glob("*.yaml"))
+        if len(entries) != files:
+            raise ValueError(f"it lists {len(entries)} packs and there are {files} files")
+        views = dict(load(e) for e in entries if own(e))
+        keepers = {p.duplicate_of for found in views.values() for p in found if p.duplicate_of}
+        views |= dict(load(e) for e in entries if e["id"] in keepers and not own(e))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("pack gc: loading every pack for %s, INDEX.json can't pick them (%s: %s)",
+                       repo, type(exc).__name__, exc)
+        return load_packs(output_dir)
+    return [p for path in sorted(views) for p in views[path]]
+
+
 def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: bool = False, repo: str = "",
         session=None, mirrors_path: str | Path | None = None, now: datetime | None = None,
         public_base_url: str = "", report_name: str = REPORT_NAME,
         mirror_overrides: dict[str, Mirror] | None = None) -> dict[str, Any]:
     """Plan (and unless *dry_run*, apply) a GC pass; writes *report_name* (``pack_gc.json``, the nightly pass's).
-    *mirror_overrides* replaces a repo's mirror (the merge hook's fetched merge)."""
+    *mirror_overrides* replaces a repo's mirror (the merge hook's fetched merge). With *repo*, only the packs that
+    repo's plan reads are loaded (:func:`_load_repo_packs`)."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     now = now or datetime.now(UTC)
-    packs = load_packs(out)
+    packs = _load_repo_packs(out, repo) if repo else load_packs(out)
     if session is None:
         from auditor import ui
 
