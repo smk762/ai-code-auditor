@@ -147,6 +147,8 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert [s["scope"] for s in t["scopes"]] == list(agent_tokens.SCOPES)
     assert set(agent_tokens.SCOPE_PERMITS) == set(agent_tokens.SCOPES)
     assert all(s["permits"] for s in t["scopes"])
+    for s in t["scopes"]:
+        assert s["permits"] == agent_tokens.SCOPE_PERMITS[s["scope"]]
     assert {(r["method"], r["route"]) for r in t["work_routes"]} == set(agent_tokens.WORK_ROUTES)
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
