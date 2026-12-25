@@ -215,6 +215,20 @@ def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Pa
     assert not got["unlocks"]["may_open_pr"]
 
 
+def test_a_null_agent_suspension_is_consistent_in_badge_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A null suspension agent is the global suspension default in both checks."""
+    c = cfg()
+    _refresh(tmp_path, _units([]), c)
+    row = {"action": "suspend", "id": "sus-null", "at": NOW.isoformat(timespec="seconds"),
+           "agent": None, "reason": "agent was null", "by": "a person"}
+    monkeypatch.setattr(suspension, "active", lambda output_dir=None: [row])
+
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+
+    assert got["badges"]["suspended"][0]["id"] == "sus-null"
+    assert got["history"]
+
+
 def test_an_automatic_suspension_says_it_lifts_itself_when_its_gate_passes(tmp_path: Path) -> None:
     c = cfg()
     _refresh(tmp_path, _units([_pr(1)]), c)
