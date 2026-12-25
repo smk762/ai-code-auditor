@@ -508,3 +508,25 @@ def test_escaping_symlink_matching_tip_content_is_not_dropped_as_stale(repo: Pat
     wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
     items = st.check_worktree("proj", wt, base="dev", pr_lookup=no_pr)
     assert [i.kind for i in items] == ["uncommitted"]
+
+
+def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/in-main")
+    _commit(repo, "fix.py")
+    payload = _stop(tmp_path, repo, {"command": "git checkout -b feat/in-main && git commit -qm fix"})
+    answer = st.hook(payload, pr_lookup=no_pr)
+    assert answer and "branch feat/in-main were never pushed" in answer["reason"]
+
+    _git(repo, "push", "-q", "-u", "origin", "feat/in-main")
+    answer = st.hook(payload, pr_lookup=no_pr)
+    assert answer and "no PR into dev" in answer["reason"]
+    assert st.hook(payload, pr_lookup=open_pr) is None
+
+    # Another session's clean feature branch in the primary checkout does not block an unrelated session.
+    assert st.hook(_stop(tmp_path, repo, {"command": "git status"}, session_id="other"), pr_lookup=no_pr) is None
+
+    # Detached HEAD in the primary checkout with this session's unpushed commit also blocks.
+    _git(repo, "checkout", "-q", "--detach", "origin/dev")
+    _commit(repo, "detached.py")
+    det = st.hook(_stop(tmp_path, repo, {"command": "git commit -qm detached"}, session_id="det"), pr_lookup=no_pr)
+    assert det and "detached HEAD were never pushed" in det["reason"]

@@ -679,6 +679,9 @@ def test_stub_version_files_refuses_absolute_and_backslash_targets(tmp_path: Pat
 def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-6daae373e8: env-gap diagnosis must not join or probe changed paths outside tree."""
     tree = tmp_path / "tree"
+    escaped_existing = tmp_path / "outside.py"
+    escaped_existing.write_text("SECRET = 1\n", encoding="utf-8")
+    escaped_missing = tmp_path / "missing_dep.py"
     _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
     monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     monkeypatch.setattr(
@@ -687,8 +690,31 @@ def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, mo
         lambda *a, **k: (
             "env_gap",
             ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
-                             tests={"missing_modules": ["outside"]}),
+                             tests={"missing_modules": ["missing_dep"]}),
         ),
     )
-    res = validator.validate_patch_tree(_Repo(), tree, ["ok.py", "../outside.py"], cache_dir=tmp_path / "cache")
-    assert any("the env lacks outside" in reason for reason in res.lint_only_why), res.lint_only_why
+    forbidden = {escaped_existing.resolve(strict=False), escaped_missing.resolve(strict=False)}
+    probed: list[Path] = []
+    real_is_file = Path.is_file
+    real_exists = Path.exists
+
+    def checked_is_file(self: Path) -> bool:
+        resolved = self.resolve(strict=False)
+        if resolved in forbidden:
+            probed.append(resolved)
+        return real_is_file(self)
+
+    def checked_exists(self: Path) -> bool:
+        resolved = self.resolve(strict=False)
+        if resolved in forbidden:
+            probed.append(resolved)
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "is_file", checked_is_file)
+    monkeypatch.setattr(Path, "exists", checked_exists)
+    res = validator.validate_patch_tree(
+        _Repo(), tree, ["ok.py", "../outside.py", "../missing_dep.py"], cache_dir=tmp_path / "cache"
+    )
+    assert probed == []
+    assert any("the env lacks missing_dep" in reason for reason in res.lint_only_why), res.lint_only_why
+    assert not any("repo code" in reason for reason in res.lint_only_why), res.lint_only_why
