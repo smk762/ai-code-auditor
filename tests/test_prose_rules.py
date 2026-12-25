@@ -268,6 +268,19 @@ def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path)
         pr.run(tmp_path / "out", mirrors_path=cfg, repos=["typo"])
 
 
+def test_a_selected_out_repo_with_no_last_result_is_unknown_not_dropped(tmp_path: Path) -> None:
+    """`--repo demo` on a fresh output dir: `gone` has no last result, so it is unknown with a reason, not gone
+    from the report. Dropped, the summary's repo count and `unknown` list looked complete while a configured
+    repo was missing."""
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "Never push to main.\n"})  # "demo" and "gone" in the mirrors config
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, repos=["demo"])
+    assert set(rep["repos"]) == {"demo", "gone"}
+    gone = rep["repos"]["gone"]
+    assert gone["status"] == pr.UNKNOWN and gone["reason"] == "not scanned in this run"
+    assert gone["rules"] == [] and gone["docs"] == []
+    assert rep["summary"]["repos"] == 2 and rep["summary"]["unknown"] == ["gone"]
+
+
 # ── the model pass: off by default, priced dry, paid in its own lane ─────────
 
 class _Ledger:

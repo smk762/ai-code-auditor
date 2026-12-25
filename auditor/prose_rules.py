@@ -1021,8 +1021,9 @@ def _output_dir(output_dir: str | Path | None) -> Path:
 def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None, llm: bool = False, dry_run: bool = False, client: Any = None,
         model: str = DEFAULT_MODEL, ledger: Any = None, write: bool = True) -> dict[str, Any]:
-    """Read every scanned repo's agent docs (or *repos*'; the others keep their last result) and write the
-    report. *dry_run* prices the model pass and writes nothing; *llm* runs it."""
+    """Read every scanned repo's agent docs (or *repos*'; the others keep their last result, and one with none
+    is ``unknown`` "not scanned in this run" so every configured repo is in the report) and write the report.
+    *dry_run* prices the model pass and writes nothing; *llm* runs it."""
     from auditor.repo_readiness import _mirrors_config
 
     out = _output_dir(output_dir)
@@ -1035,8 +1036,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     indexes: dict[str, Index] = {}
     for name in sorted(paths):
         if repos and name not in repos:
-            if name in prev:
-                results[name] = prev[name]
+            results[name] = prev[name] if name in prev else {
+                "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [], "counts": {}}
             continue
         try:
             tree = mirrors.tree(name)
