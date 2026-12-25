@@ -159,7 +159,8 @@ def _javascript(text: str) -> list[str]:
                     at = _past(text, at)
                     if at < 0:
                         break
-                    at = _SPACE.match(text, at).end()
+                    if space := _SPACE.match(text, at):  # always matches; the guard is for the type checker
+                        at = space.end()
             else:
                 break
         if off:
