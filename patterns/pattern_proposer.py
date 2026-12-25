@@ -41,8 +41,8 @@ def propose_extraction_candidates(
     candidates: list[dict] = []
     for cluster in duplicate_clusters:
         units = cluster.get("units", [])
-        # Distinct repos, first-seen order: a repo listed twice is still one repo.
-        repos = list(dict.fromkeys(cluster.get("repos", [])))
+        # Distinct repos, sorted deterministically: a repo listed twice is still one repo.
+        repos = sorted(set(cluster.get("repos", [])))
         if len(repos) < 2:
             continue
 
