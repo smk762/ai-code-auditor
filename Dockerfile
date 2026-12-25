@@ -73,9 +73,11 @@ RUN scripts/install_locked.sh --deps-only image
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
 # skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
 # catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
+# Bytecode compiled here: uv compiles none unless told to, and the runtime uid can't write it, so every start of
+# semgrep compiled its modules again.
 ARG SEMGREP_VERSION=1.188.0
 RUN uv venv --no-cache /opt/semgrep \
-    && uv pip install --no-cache --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \
+    && uv pip install --no-cache --compile-bytecode --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \
     && chmod -R a+rX /opt/semgrep
 # semgrep writes ~/.semgrep (its log, settings) before doing anything, and the container's HOME is / (unwritable
 # for its uid): it crashed with a traceback, exit 1, which argus-ci's check.py read as "no hits". The wrapper gives
