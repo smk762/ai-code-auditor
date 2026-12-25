@@ -374,6 +374,18 @@ def test_a_ci_session_its_provider_turned_away_is_no_action_unless_it_cost_money
     assert sorted(r.session_id for r in recs) == ["s2", "s3"]
 
 
+def test_a_deeply_nested_ci_line_is_skipped_and_the_other_rows_still_load(tmp_path) -> None:
+    """A CI log line of thousands of brackets (malformed or agent-generated) makes ``json.loads`` raise
+    ``RecursionError``, which is not a ``ValueError``: one such line used to abort every CI row's load."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    deep = "[" * 200_000  # same depth as tests/test_merge_state.py: RecursionError, not JSONDecodeError
+    (out / "pack_loop" / f"ci-{NOW.date()}.jsonl").write_text(
+        json.dumps({"url": "u/1", "action": "fix"}) + "\n" + deep + "\n"
+        + json.dumps({"url": "u/2", "action": "fix"}) + "\n")
+    assert [r["url"] for r in action_record.load_ci_runs(out)] == ["u/1", "u/2"]
+
+
 def test_the_real_loader_reads_the_ledger_read_only_for_this_profile(tmp_path, monkeypatch) -> None:
     db = tmp_path / "spend.db"
     led = SpendLedger(db)
