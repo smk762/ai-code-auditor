@@ -1492,7 +1492,9 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
     def fp(pr: dict[str, Any]) -> dict[str, Any] | None:
         sha = str(pr.get("merge_sha") or "")
         hit = cache.get(str(pr.get("url") or "")) or {}
-        got = hit.get("merged")
+        # "merged" held the fingerprints before the key was named for what it holds (``attribute``): a cache written
+        # then is still read, one merge commit's diff never changing
+        got = hit.get("fingerprint", hit.get("merged"))
         kept: dict[str, Any] | None = None
         if sha and hit.get("merge_sha") == sha and isinstance(got, dict) and isinstance(got.get("fingerprint"), str):
             kept = dict(got)
@@ -1554,16 +1556,20 @@ def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
 
 def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dict[str, Any]]],
               began: datetime | None, fingerprint_of: PrFingerprint) -> dict[str, dict[str, Any]]:
-    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, merged}}`` for each merged PR (see
-    the module docstring). Only runs recorded no later than the merge count: a run on a merged diff can't have
-    made it. ``agent`` is "unknown" unless ``attribution`` is ``verified``."""
+    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, merged, fingerprint}}`` for each merged PR
+    (see the module docstring). ``merged`` is when the PR merged (None when its ``merged_at`` can't be read) and
+    ``fingerprint`` is the merged diff's fingerprints (:func:`merged_fingerprints`, None while the mirror doesn't have
+    the merge commit): the two are separate keys, on every row whatever its attribution. Only runs recorded no later
+    than the merge count: a run on a merged diff can't have made it. ``agent`` is "unknown" unless ``attribution`` is
+    ``verified``."""
     out: dict[str, dict[str, Any]] = {}
     for pr in prs:
         url, merged = str(pr.get("url") or ""), _parse_ts(pr.get("merged_at"))
         if not url:
             continue
         got: dict[str, Any] = {"agent": UNKNOWN_AGENT, "claimed_agents": claimed_agents(pr),
-                               "merge_sha": str(pr.get("merge_sha") or "")}
+                               "merge_sha": str(pr.get("merge_sha") or ""), "fingerprint": None,
+                               "merged": merged.isoformat(timespec="seconds") if merged else None}
         out[url] = got
         if merged is None:  # a merged PR with no readable merge time can't be dated against the record
             got["attribution"] = UNVERIFIED
@@ -1577,7 +1583,7 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         if fps is None:
             got["attribution"], got["problem"] = PENDING, "the mirror doesn't have the merge commit yet"
             continue
-        got["merged"] = fps
+        got["fingerprint"] = fps
         repo = str(pr.get("repo") or "")
         fp, bfp = str(fps.get("fingerprint") or ""), str(fps.get("binary_fingerprint") or "")
         blobs = fps.get("binary_blobs")
