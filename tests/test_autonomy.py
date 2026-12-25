@@ -278,9 +278,12 @@ def test_the_ceiling_holds_and_shows_what_the_run_would_earn() -> None:
 
 
 def test_one_agents_record_never_moves_another_agents_rank() -> None:
-    by_unit = {**_units([_pr(i, days_ago=40 - i) for i in range(3)]),
+    cc_prs = [_pr(i, days_ago=40 - i) for i in range(3)]
+    by_unit = {**_units(cc_prs),
                **_units([_pr(9, days_ago=40, reverts=("x",)), _pr(10, days_ago=39)], agent=CUR)}
     got = au.compute(by_unit, cfg(), NOW)
+    got_alone = au.compute(_units(cc_prs), cfg(), NOW)
+    assert got[f"{CC}/LOW"] == got_alone[f"{CC}/LOW"]
     assert got[f"{CC}/LOW"]["rank"] == "merge" and got[f"{CUR}/LOW"]["rank"] == "pr"
 
 
