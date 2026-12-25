@@ -357,11 +357,11 @@ def check_jobs(output_dir: str | Path, *, now: datetime | None = None) -> list[d
     step = {"next_step": "Take the snapshot on the host and read its error", "commands": ["ai-audit timers"]}
     if not path.is_file():
         return [{"name": "jobs:snapshot", "status": "warn", "detail": "no timers snapshot, so no job was checked",
-                 **step, "alert_key": "missing"}]
+                 **step, "alert_key": "missing", "unread": True}]
     snap = json.loads(path.read_text(encoding="utf-8"))
     at = _when(snap.get("generated_at"))
     if at is None or (now - at).total_seconds() > SNAPSHOT_STALE_S:
-        return [{"name": "jobs:snapshot", "status": "fail", **step, "alert_key": "stale",
+        return [{"name": "jobs:snapshot", "status": "fail", **step, "alert_key": "stale", "unread": True,
                  "detail": f"the timers snapshot is from {snap.get('generated_at')}, so no job was checked"}]
     units = [u for u in snap.get("units") or [] if u.get("unit") and u.get("unit") != WATCHDOG_UNIT]
     out: list[dict[str, Any]] = []

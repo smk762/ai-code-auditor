@@ -135,7 +135,7 @@ def test_an_unusable_snapshot_never_clears_a_job_failure(tmp_path: Path) -> None
     sent: list[dict] = []
     failed = watchdog.Check("jobs:ai-audit-rest", "fail", "rest: its last run failed")
     watchdog.alert([failed], tmp_path, notify=sent.append)
-    stale = watchdog.Check("jobs:snapshot", "fail", "old", alert_key="stale")
+    stale = watchdog.Check(**_jobs(tmp_path, _unit("rest"), at=NOW - timedelta(hours=4))["jobs:snapshot"])
     assert watchdog.alert([stale], tmp_path, notify=sent.append)["recovered"] == []
     got = watchdog.alert([watchdog.Check("jobs", "ok", "fine")], tmp_path, notify=sent.append)
     assert got["recovered"] == ["jobs:ai-audit-rest", "jobs:snapshot"]

@@ -165,26 +165,26 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
         stale = now - ran > timedelta(hours=STALE_H)
         rows = list(report["repos"])
     except FileNotFoundError:
-        return [{"name": "bombadil", "status": "warn", "alert_key": "never",
+        return [{"name": "bombadil", "status": "warn", "alert_key": "never", "unread": True,
                  "detail": "the nightly Bombadil ingest has no recorded run",
                  "next_step": "The nightly batch review runs it; if one has ended since this was installed, look in "
                               "its journal", "commands": [journal]}]
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return [{"name": "bombadil", "status": "fail", "alert_key": "unreadable",
+        return [{"name": "bombadil", "status": "fail", "alert_key": "unreadable", "unread": True,
                  "detail": f"{REPORT_NAME} is unreadable: {type(exc).__name__}",
                  "next_step": "The next nightly run writes it again"}]
     if stale:
-        return [{"name": "bombadil", "status": "fail", "alert_key": "stale",
+        return [{"name": "bombadil", "status": "fail", "alert_key": "stale", "unread": True,
                  "detail": f"the nightly Bombadil ingest last ran at {report['ran_at']}: a failed nightly in a repo "
                            "becomes no finding meanwhile",
                  "next_step": "See why the batch review didn't reach it", "commands": [journal]}]
     if report.get("error"):
-        return [{"name": "bombadil", "status": "fail", "alert_key": "raised",
+        return [{"name": "bombadil", "status": "fail", "alert_key": "raised", "unread": True,
                  "detail": f"the nightly Bombadil ingest ended in an error ({report['error']}) at {report['ran_at']}: "
                            "what it read, if anything, is not recorded",
                  "next_step": "See the error in the batch review's journal", "commands": [journal]}]
     if report.get("mirrors") == 0:
-        return [{"name": "bombadil", "status": "fail", "alert_key": "no-mirrors",
+        return [{"name": "bombadil", "status": "fail", "alert_key": "no-mirrors", "unread": True,
                  "detail": "the nightly Bombadil ingest had no mirror to look in: no repo's nightly was read",
                  "next_step": "Check the mirror set (repo_mirrors.yaml): it is missing, or lists no GitHub repo"}]
     out: list[dict[str, Any]] = []
