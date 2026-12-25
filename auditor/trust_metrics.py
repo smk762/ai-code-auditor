@@ -2154,7 +2154,9 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
     old_by_mirror = old_commits.get("commits_by_mirror") or {}
     new_by_mirror = new_commits.get("commits_by_mirror") or {}
     for mirror in sorted(old_by_mirror):
-        if old_by_mirror[mirror] and not new_by_mirror.get(mirror):
+        # A present mirror can legitimately have no matching commit in the rolling
+        # lookback.  Only a missing key means the mirror was not read at all.
+        if old_by_mirror[mirror] and mirror not in new_by_mirror:
             out.append(f"mirror {mirror} no longer showed a pack commit (the last report read {old_by_mirror[mirror]})")
     return out
 
