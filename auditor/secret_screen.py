@@ -134,7 +134,7 @@ _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
 # value, but ``%DB_PW%`` is a slot: its closing ``%`` starts no encoded character. The open slots match possessively:
 # ``_`` is both a name's character and a separator, so backtracking over ``$a_$a_…`` would take exponential time.
 _SLOT = re.compile(r"\$?\{[^{}]*\}|\$\((?:[^()]++|\([^()]*\))*+\)|%\([^()]*\)[a-z]"
-                   r"|%(?![0-9A-Fa-f]{2})\w+%|%[A-Za-z_][\w.:()-]*%(?![0-9A-Fa-f]{2})")
+                   r"|%(?![0-9A-Fa-f]{2})\w+%|%[A-Za-z_][\w.:()-]*%(?![0-9A-Fa-f]{2})|<[^<>]*>")
 _OPEN_SLOTS = re.compile(r"(?:\$++\w++(?:[.:]\w++)*+|%[a-z]|[-_.:+])*+")
 _URL_END = re.compile(r"[\"'`\\]")  # what closes a URL's string in code; BasicAuthDetector's match runs past it
 _SLOT_DEPTH = 8  # slots nested deeper are no template's: a pass per level over a long run of ``{`` is quadratic
@@ -335,8 +335,6 @@ def _beside_slots(value: str) -> str:
 
 def _url_slot(value: str) -> bool:
     """A URL password that names or marks a slot rather than holding a value: what stands beside its slots is no value."""
-    if "<" in value or ">" in value:
-        return True  # ``<pw>``, or markup after a port (``http://h:8080<br>a@b``): no URL holds either unencoded
     # a slot, then the end of the URL's string: what follows is code (``f\\"http://h:{port}\\"\\n\\n@app.get`` in JSON)
     head = _URL_END.split(value, maxsplit=1)[0]
     if head != value and any(c in head for c in "{$%") and _OPEN_SLOTS.fullmatch(_beside_slots(head)):
