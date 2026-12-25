@@ -131,7 +131,10 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
                 payload = json.loads(read_response(resp, MAX_GITHUB_REF_BYTES, deadline=timeout_s,
                                                    what="GitHub ref response").decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")[:200]
+            # An HTTPError is an open response too: close it or every 404 probe leaks a socket, and cap the
+            # read as the success path does.
+            with exc:
+                body = exc.read(MAX_GITHUB_REF_BYTES).decode("utf-8", "replace")[:200]
             last_err = f"GitHub {exc.code} for {slug}@{cand}: {body}"
             if exc.code == 404:
                 missing.append(cand)
