@@ -196,9 +196,16 @@ def test_a_run_other_than_quiet_needs_a_note_and_a_damaged_line_spoils_only_itse
     _record(cfg, tmp_path, "quiet", DAY2)
     log = tmp_path / standing_agents.RUNS_DIR / "job.jsonl"
     with log.open("ab") as fh:
-        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"')
+        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"\n')
+    # The damaged fragment is a line of its own, so the row recorded next starts on a fresh line and cannot be
+    # glued onto it: a whole line, damaged, spoils only itself.
+    assert log.read_bytes().endswith(b'\xff{"at"\n')
+    job = standing_agents.get("job", cfg)
+    # [] is not an object, {"at": 3} has no date, and the cut fragment is unparseable: all three are dropped
+    # whole, and nothing is glued together.
+    assert [(r["outcome"], r["note"]) for r in standing_agents.runs(job, tmp_path)] == [("quiet", "why")]
     _record(cfg, tmp_path, "messaged", DAY2 + timedelta(hours=1), note="two\nlines")
-    rows = standing_agents.runs(standing_agents.get("job", cfg), tmp_path)
+    rows = standing_agents.runs(job, tmp_path)
     assert [(r["outcome"], r["note"]) for r in rows] == [("quiet", "why"), ("messaged", "two lines")]
 
 
