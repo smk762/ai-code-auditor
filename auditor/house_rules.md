@@ -263,13 +263,16 @@ where your GitHub login would allow it.
 Once your PR has merged, confirm the merge on the forge, then remove its worktree and local branch:
 
 ```bash
-gh pr view <pr> --json state   # only when this says MERGED
+git fetch origin && gh pr view <pr> --json state,headRefOid   # only when state says MERGED
+git log --oneline origin/<branch>..HEAD                       # must print nothing: nothing of yours is only local
 git worktree remove ../<repo>-<topic> && git branch -D <type>/<topic>
 ```
 
-Use `git branch -D`, not `-d`: a repo that squash-merges PRs into `dev` never makes your branch an ancestor
-of your local HEAD, so `-d` refuses to delete it and the cleanup fails after every merge. `-D` throws away
-unmerged commits, so run it only after the `state` check says the PR merged.
+Use `git branch -D`, not the plain delete: a repo that squash-merges PRs into `dev` never makes your branch an
+ancestor of your local HEAD, so the plain delete refuses to remove it and the cleanup fails after every merge.
+`-D` throws away commits the merged PR never got, so run it only once both checks pass: the PR merged on the
+forge, and the branch holds nothing `origin/<branch>` does not. If the second check prints a commit, that work is
+in your worktree alone: push it and open a PR for it (§2) instead of deleting it.
 
 ## 8. Labels
 
