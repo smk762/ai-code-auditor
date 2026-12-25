@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The write-time guard hook no longer holds up an edit:** it runs in the background (`asyncRewake`) and its hits reach
+  the agent when they are ready. Checks of one file take turns, and only on text that held still meanwhile. Run
+  `bash scripts/install_agent_pack_awareness.sh --hook-only` to update the checkouts' settings.
 - **`ai-audit packs` lists from the index:** it re-read every pack file first (30 s at 19,500 packs). Every write keeps
   the index in step, and a missing or unreadable one is still rebuilt. `--reindex` re-reads the files, after one was
   edited by hand.
