@@ -210,6 +210,32 @@ def test_root_examples_rank_the_places_packs_copy_and_count_agent_introduced_one
     assert "3 packs (2 agent-introduced)  r  lib/http.py  lines 10, 12, 22" in text
 
 
+def test_root_examples_show_the_newest_report_message_and_time(tmp_path: Path) -> None:
+    import json
+
+    packs = [{"id": "p1", "repo": "r"}, {"id": "p2", "repo": "r"}]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    reports = [
+        ("p1", "lib/x.py:1", "p1 old report", "2026-01-01T00:00:00+00:00"),
+        ("p1", "lib/x.py:2", "p1 newest report", "2026-01-05T00:00:00+00:00"),
+        ("p2", "lib/x.py:3", "p2 middle report", "2026-01-03T00:00:00+00:00"),
+    ]
+    for pid, copied_from, message, at in reports:
+        entry = pack_feedback.record(tmp_path, pid, category="root_example", message=message,
+                                     copied_from=copied_from)
+        entry["at"] = at
+        path = tmp_path / pack_feedback.DIR_NAME / f"{pid}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[-1] = entry
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    got = pack_feedback.patterns(tmp_path)["root_examples"]
+
+    assert got[0]["latest"] == "p1 newest report"
+    assert got[0]["at"] == "2026-01-05T00:00:00+00:00"
+
+
 def test_a_root_example_never_hides_the_verdict_before_it(tmp_path: Path) -> None:
     """The brief asks for a root example fixed or not, so it often comes after the verdict that stopped the agent:
     readers of the pack's latest feedback must still see that verdict."""

@@ -293,7 +293,8 @@ def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> l
         r["introduced"] += p.get("kind") == "diff_audit" and p.get("diff_origin") == "introduced"
         if ":" in e["copied_from"]:
             r["lines"].add(e["copied_from"].split(":", 1)[1])
-        r["latest"], r["at"] = str(e.get("message") or "")[:300], e.get("at")
+        if str(e.get("at") or "") >= str(r.get("at") or ""):
+            r["latest"], r["at"] = str(e.get("message") or "")[:300], e.get("at")
     out = [{**r, "packs": sorted(r["packs"]), "lines": sorted(r["lines"], key=lambda n: int(n.split("-", 1)[0]))}
            for r in roots.values() if len(r["packs"]) >= ROOT_MIN]
     return sorted(out, key=lambda r: (-len(r["packs"]), -r["introduced"], r["repo"], r["path"]))
