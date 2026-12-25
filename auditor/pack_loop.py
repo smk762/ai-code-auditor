@@ -133,7 +133,8 @@ log. A PR whose only red check is the house rules' ``pre-merge review`` status, 
 gets a review session instead (:data:`REVIEW`, or :func:`fix_loop.run_review` for an outside model; at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
 (:mod:`auditor.unblock`; interactively, any agent may take a review), under the PR's lease; a PR no unattended harness can take as its author
 waits for that agent to take it interactively. The run's ``deadline`` holds for these sessions too: a PR it leaves
-without one is untouched, for the next pass or the hourly bots (:mod:`auditor.pr_scanner`). After
+without one is untouched, for the next pass or the hourly bots (:mod:`auditor.pr_scanner`). A red PR whose red checks
+all fail on ``dev`` too gets no session: it is parked until ``dev`` passes them (:mod:`auditor.dev_blocked`). After
 :data:`MAX_CI_FIXES` fix attempts, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
 
@@ -2094,6 +2095,13 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
     return True
 
 
+def set_dev_red(out: Path, url: str, entry: dict[str, Any], checks: list[str]) -> None:
+    """Keep on *url*'s line of ``prs.json`` which checks it is parked for (``dev_blocked.waiting``); [] once it isn't."""
+    if checks != (entry.get("dev_red") or []):
+        entry["dev_red"] = checks
+        _update_pr(out, url, entry, fields=("dev_red",))
+
+
 def _give_back(out: Path, url: str, entry: dict[str, Any], counter: str) -> None:
     """Take back the attempt *entry*'s session took: the provider or the agent box refused it, so nobody tried. When it was taken stays
     (``attempts_at``), so the next one still waits its turn."""
@@ -2270,7 +2278,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
     Nor does it once *deadline* (the run's) has passed; a session already running finishes. A PR then due one is
     ``left`` with :data:`PAST_DEADLINE`: no lease, attempt, label or draft mark was taken for it, and its entry in
-    ``prs.json`` still says red, so the next pass or the hourly bots pick it up as they would have."""
+    ``prs.json`` still says red, so the next pass or the hourly bots pick it up as they would have.
+
+    A red PR whose every red check fails on ``dev``'s head too is parked just before its session would start
+    (``dev_blocked.red_on_dev``, ``park``): no lease, attempt or session. ``dev``'s checks are read once per repo and
+    pass, and again after a session says ``cant_fix``, since ``dev`` may have moved while it ran. Where they can't be
+    read, or the label won't go on, the session runs. So it does on a commit that was parked before: whoever took the
+    label off (off the PR that fixes ``dev``, say) wants the PR worked."""
     if progress is None:  # a stand-in fixer works no real PR, so it marks none
         progress = (lambda *_a: nullcontext()) if fixer else pr_progress.working
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
@@ -2309,6 +2323,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
     synced = sync if sync is not None else MirrorSync()
     box_down = ""  # why the agent box refused a session in this pass
+    dev_broken: dict[str, frozenset[str]] = {}  # GitHub repo → the checks that fail on its dev, as this pass read them
 
     def room(*provider: str) -> float:
         return budget_left(*provider) - paid.get(provider[0] if provider else ANTHROPIC, 0.0)
@@ -2317,6 +2332,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
+        if state != "unknown" and pr_labels.BLOCKED_BY_DEV not in {str((lb or {}).get("name") or "").lower()
+                                                                   for lb in v.get("labels") or []}:
+            set_dev_red(out, url, p, [])  # whoever took the label off
         if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in v.get("labels") or []):
             # a person (or an agent, by the house rules) handed it over on the forge: no paid session while the label
             # stays. Read again each pass, not kept: a person who takes the label off hands the PR back. A touches-*
@@ -2331,6 +2349,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     out, [{"url": url, "head": str(v.get("headRefOid") or ""), "lease": read[0].get(url)}],
                     now=datetime.now(UTC), hand_over=partial(hand_over_parked, Path.home()))
                 r.error = f"{name}: {came[url]}"[:500] if url in came else r.error
+                if by is dev_blocked and url in came and not came[url].startswith("wait"):
+                    set_dev_red(out, url, p, [])
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():
@@ -2376,6 +2396,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
             elif late():  # last, so it is said only of a PR that would have had its session
                 r.action, r.error = "left", PAST_DEADLINE
+            elif (state == "red" and (head := str(v.get("headRefOid") or "")) and p.get("parked_head") != head
+                  and (on_dev := dev_blocked.red_on_dev(url, head, known=dev_broken))
+                  and dev_blocked.park(url, Path(str(p.get("checkout"))), f"{', '.join(on_dev)[:500]} fails on dev too",
+                                       label=_gh_labels)):
+                r.action = "left"
+                r.error = f"{pr_labels.BLOCKED_BY_DEV}: {', '.join(on_dev)} fails on dev too, so no session was started"[:500]
+                set_dev_red(out, url, p, on_dev)
+                p["parked_head"] = head
+                _update_pr(out, url, p, fields=("parked_head",))
             else:
                 try:
                     lease = pr_lease.claim(out, url, author)
@@ -2421,10 +2450,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     outside = ""  # why the cause is outside the PR, by the session's word or by dev's own checks
                     parked_it = False
+                    on_dev = []
+                    if r.result_line.startswith("RESULT: cant_fix"):
+                        dev_broken.clear()  # dev may have moved while the session ran
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
                         outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
-                          and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or "")))):
+                          and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or ""), known=dev_broken))):
                         said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
                         outside = (f"{', '.join(on_dev)[:250]} fails on dev too"  # no turns: the loop wrote the line
                                    + (f". The session's own words: {said}" if said else ""))[:800]
@@ -2432,6 +2464,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         if parked_it := dev_blocked.park(url, Path(str(p.get("checkout"))), outside, label=_gh_labels):
                             # nothing in the PR was tried, so the attempt is given back, once a head: a PR let go and
                             # parked again with nothing pushed would otherwise get paid sessions without end
+                            set_dev_red(out, url, p, on_dev)
                             head = str(v.get("headRefOid") or "")
                             if not head or p.get("parked_head") != head:
                                 _give_back(out, url, p, counter)
