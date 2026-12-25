@@ -85,6 +85,19 @@ class OutsideModelRefused(PermissionError):
 def _local_endpoint(endpoint: str) -> bool:
     """Whether *endpoint* is on this host or a private network: the unspecified bind address, loopback,
     RFC 1918, link-local."""
+    raw = endpoint.strip()
+    if raw:
+        for candidate in (raw, raw.lstrip("[").rstrip("]")):
+            try:
+                ip = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if ip.version == 6 and ip.ipv4_mapped is not None:  # ::ffff:a.b.c.d is a.b.c.d
+                ip = ip.ipv4_mapped
+            if ip.is_unspecified:
+                return True
+            return any(ip in net for net in _LOCAL_NETS)
+
     host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
     if host == "localhost":
         return True

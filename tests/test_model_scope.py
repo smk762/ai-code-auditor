@@ -80,6 +80,9 @@ def _scan_client(provider: str, endpoint: str, monkeypatch: pytest.MonkeyPatch) 
     ("openai-compatible", "http://localhost:8000/v1/chat/completions", "local"),
     ("openai-compatible", "http://127.0.0.1:8000/v1", "local"),
     ("openai-compatible", "http://192.168.1.20:8000/v1", "local"),
+    ("openai-compatible", "::1", "local"),
+    ("openai-compatible", "fe80::1", "local"),
+    ("openai-compatible", "[::1]:8000", "local"),
     ("openai-compatible", "https://api.openai.com/v1/chat/completions", "outside"),
     ("openai-compatible", "http://gpu-node:8000/v1", "outside"),  # a hostname could be anywhere
     ("openai-compatible", "", "outside"),
