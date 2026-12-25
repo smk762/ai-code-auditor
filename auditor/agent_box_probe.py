@@ -209,7 +209,7 @@ def _printed(proc: subprocess.CompletedProcess, key: str, kind: type) -> Any:
     for line in reversed((proc.stdout or "").splitlines()):
         try:
             got = json.loads(line)[key]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # deep nesting: CPython's decoder, not a ValueError
             continue
         if isinstance(got, kind):
             return got
