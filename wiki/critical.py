@@ -243,12 +243,7 @@ def classify_file(path: str, old_text: str, new_text: str | None, ranges: list[l
 
 
 def describe(path: str, verdicts: list[RangeVerdict]) -> str:
-    """One line for the per-page record: what happened to the cited lines of *path*."""
-    bad = [v for v in verdicts if v.critical]
-    if bad:
-        v = bad[0]
-        return (f"cited file removed or renamed: {path}" if v.kind == "gone"
-                else f"cited code changed in substance: {path} L{v.old[0]}-L{v.old[1]}")
+    """One line for the per-page record: what happened to the cited lines of *path*, none of them gone or changed."""
     moved = [v for v in verdicts if v.kind == "moved"]
     kinds = sorted({v.kind for v in verdicts} - {"unchanged", "moved"})
     bits = [f"moved {len(moved)} range(s)"] if moved else []

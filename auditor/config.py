@@ -295,14 +295,6 @@ def load_model_provider_config(path: str | Path | None = None) -> ModelProviderC
     raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
     selected = _select_provider(raw, provider, "ollama", "LLM")
-    if not selected:
-        selected = {
-            "model": "deepseek-coder-33b",
-            "endpoint": "http://localhost:11434/api/generate",
-            "timeout_s": 90,
-            "api_key_env": "",
-            "temperature": 0.1,
-        }
     return ModelProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_LLM_MODEL", selected.get("model", "deepseek-coder-33b"))),
@@ -318,12 +310,7 @@ def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderPro
     provider = str(os.getenv("AI_AUDIT_EMBEDDER_PROVIDER", raw.get("provider", "local-hash"))).lower()
     selected = _select_provider(raw, provider, "local-hash", "embedder")
     if not selected:
-        selected = {
-            "model": "local-hash",
-            "dim": 64,
-            "endpoint": "",
-            "api_key_env": "",
-        }
+        selected = {"model": "local-hash"}
     return EmbedderProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_EMBEDDER_MODEL", selected.get("model", "nomic-embed-code"))),

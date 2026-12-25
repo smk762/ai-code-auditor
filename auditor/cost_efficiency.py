@@ -65,7 +65,7 @@ import re
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -214,12 +214,10 @@ class Work:
     estimate_interval: list[float] | None = None
     tokens_in: int | None = None
     tokens_out: int | None = None
-    route_tier: str = ""  # the run log's own tier word (opus | sonnet | compare | forced)
     comparison: str = ""  # the hash-split comparison that dealt the session's pack (auditor/comparisons.py)
     refused: bool = False  # its provider refused it outright before any work (pack_loop.refused_outright)
     outside_failed: bool = False  # an outside model had already failed the pack when this session got it
     title: str = ""
-    requests: list[str] = field(default_factory=list)
     pr_url: str = ""  # the PR the session worked on, when it names one
     added: int | None = None  # that PR's own hand-written added lines (auditor/pr_sizes.py), when sized
     size_band: str | None = None
@@ -396,7 +394,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
         w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier,
                  repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
-                 tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
+                 tokens_in=r.tokens_in, tokens_out=r.tokens_out,
                  comparison=str(row.get("comparison") or ""),
                  refused=r.action_type == "session" and refused_outright(row),
                  outside_failed=bool((row.get("pick") or {}).get("outside_failed")),
@@ -445,7 +443,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                 out.append(Work(kind=INTERACTIVE, id=f"unit:{agent}:{pid}:{first.at}", at=_at(first), agent=agent,
                                 model=first.model, tier=action_record.risk_tier(e.get("severity")) if e else first.tier,
                                 repo=str(e.get("repo") or "") or first.repo, pack_id=pid, bucket=bucket, cause=cause,
-                                billing="unknown", title=str(e.get("title") or ""), requests=rids))
+                                billing="unknown", title=str(e.get("title") or "")))
                 unit = []
             if nxt is not None:
                 unit.append(nxt)

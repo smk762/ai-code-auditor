@@ -112,7 +112,6 @@ def parse(message: str) -> dict[str, list[str]]:
     if len(paras) < 2:  # a subject alone has no trailers
         return {}
     out: dict[str, list[str]] = {}
-    last_key = ""
     lines = paras[-1].splitlines()
     parsed: list[tuple[str, str]] = []
     for line in lines:
@@ -126,8 +125,7 @@ def parse(message: str) -> dict[str, list[str]]:
         parsed.append((m.group(1), m.group(2).strip()))
     canon = {k.lower(): k for k in KEYS}
     for k, v in parsed:
-        last_key = canon.get(k.lower(), k)
-        out.setdefault(last_key, []).append(v)
+        out.setdefault(canon.get(k.lower(), k), []).append(v)
     return out
 
 
@@ -443,16 +441,6 @@ def range_pack_ids(repo_path: str | Path, rev_range: str) -> list[str]:
     for msg in r.stdout.split("\x1e"):
         out += pack_ids(msg)
     return list(dict.fromkeys(out))
-
-
-def issue_fields(body: str) -> dict[str, str]:
-    """Answers from an issue filed with the audit-finding form: GitHub renders each field as
-    ``### <label>`` followed by the answer (``_No response_`` when left empty)."""
-    out: dict[str, str] = {}
-    for m in re.finditer(r"^### (.+?)\s*\n(.*?)(?=^### |\Z)", body or "", re.MULTILINE | re.DOTALL):
-        val = m.group(2).strip()
-        out[m.group(1).strip()] = "" if val == "_No response_" else val
-    return out
 
 
 CLAUDE_CODE_TOOL = "claude-code"  # the tool part of a Claude Code session's agent id

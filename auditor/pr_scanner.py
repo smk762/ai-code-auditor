@@ -90,11 +90,6 @@ class Bot:
         """Its entry in config/standing_agents.yaml."""
         return self.name.replace("_", "-")
 
-    @property
-    def status_name(self) -> str:
-        """Its last pass, in pack_loop/."""
-        return pr_fixes.scanner_status(self.name)
-
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
 # these two run no session: auditor/merge_bot.py, auditor/issues_audit.py

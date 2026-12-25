@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # first: importing auditor.config loads .env and the profile, before anything binds the findings DB
 from auditor.config import load_ecosystem_config
-from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
+from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing
 from ecosystem.api_mapper import discover_api_endpoints
 from ecosystem.graph_builder import GraphBuilder
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
@@ -138,7 +138,6 @@ def main() -> None:
         fail += 1
 
     # 2. Per-repo briefings
-    roles = _get_repo_roles()
     for repo in cfg.repos:
         print(f"Ingesting briefing for {repo.name} …")
         repo_path = resolve_repo_path(repo)
@@ -158,7 +157,6 @@ def main() -> None:
         meta = {
             "type": "repo_briefing",
             "repo": repo.name,
-            "label": roles.get(repo.name, {}).get("label", ""),
         }
         if _ingest_document(url, secret, collection, f"ecosystem::{repo.name}", briefing, meta, args.dry_run):
             ok += 1

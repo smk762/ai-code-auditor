@@ -75,8 +75,6 @@ class IssueIntel:
     number: int
     title: str
     url: str
-    created_at: str = ""
-    updated_at: str = ""
     labels: list[str] = field(default_factory=list)
     deps: list[dict[str, Any]] = field(default_factory=list)  # body: it waits on these
     dependants: list[dict[str, Any]] = field(default_factory=list)  # body: these wait on it
@@ -109,8 +107,6 @@ def issue_from_node(repo: str, slug: str, n: dict[str, Any]) -> IssueIntel:
         number=int(n.get("number") or 0),
         title=str(n.get("title") or ""),
         url=str(n.get("url") or ""),
-        created_at=str(n.get("createdAt") or ""),
-        updated_at=str(n.get("updatedAt") or ""),
         labels=[str(x.get("name")) for x in ((n.get("labels") or {}).get("nodes") or [])],
         deps=parse_dependencies(body, owner=owner, repo=name),
         dependants=parse_dependants(body, owner=owner, repo=name),

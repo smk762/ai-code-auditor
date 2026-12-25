@@ -255,9 +255,7 @@ def _splice_pr(existing: str, section: str) -> str:
 
 
 def render_issue_form() -> str:
-    """A GitHub issue form whose answers parse by heading (``trailers.issue_fields``)."""
-    import json
-
+    """A GitHub issue form for an audit finding, one field per answer."""
     from auditor.finding_class import taxonomy
 
     classes = [*taxonomy().ids, "logic_error", "other / unsure"]

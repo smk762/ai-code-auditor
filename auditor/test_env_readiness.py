@@ -62,7 +62,6 @@ COLLECT_TIMEOUT_S = 300
 _MISSING_RE = re.compile(r"ModuleNotFoundError: No module named '([^']+)'")
 _CANT_IMPORT_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 _COLLECTED_RE = re.compile(r"(\d+) tests? collected")
-_ERRORS_RE = re.compile(r"(\d+) errors?\b")
 _ERROR_FILE_RE = re.compile(r"^ERROR (\S+)", re.M)
 BAD = ("import_errors", "collect_errors", "env_failed")
 

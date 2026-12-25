@@ -54,7 +54,7 @@ def _suite(monkeypatch, tmp_path: Path) -> list[Finding]:
 def test_a_fixture_scan_accounts_for_every_candidate(monkeypatch, tmp_path: Path) -> None:
     """Candidates in = findings kept + drops by reason, at every stage and overall."""
     client = _client(monkeypatch, [REPLY, "I could not review this code, sorry."])
-    with dropped_findings.collecting("run-1") as rec:
+    with dropped_findings.recording(dropped_findings.Record(run_id="run-1")) as rec:
         model = client.analyze_code(_unit()) + client.analyze_code(_unit("u2", "/m/r/b.py"))
         suite = _suite(monkeypatch, tmp_path)
         kept = dedupe_findings(model + suite)
@@ -83,8 +83,7 @@ def test_outside_a_run_nothing_is_recorded_and_the_findings_are_the_same(monkeyp
         return [(f.id, f.file_path, f.line, f.title, f.severity, f.type, f.source) for f in found]
 
     off = scan()
-    assert dropped_findings.current() is None
-    with dropped_findings.collecting("run-1") as rec:
+    with dropped_findings.recording(dropped_findings.Record(run_id="run-1")) as rec:
         on = scan()
     assert on == off and rec.drops
 

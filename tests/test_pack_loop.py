@@ -2230,7 +2230,6 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
-    assert pack_loop._outside_sessions(tmp_path / "nowhere") == {}
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):

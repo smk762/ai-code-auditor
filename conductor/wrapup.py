@@ -10,7 +10,7 @@ from typing import Any
 
 from auditor import secret_screen
 from conductor.briefing import build_briefing
-from conductor.publish import latest_urls, public_base_url, publish_status
+from conductor.publish import latest_urls, publish_status
 from conductor.scanner_failures import describe, repeated_scanners
 from conductor.schemas import (
     _SEV_RANK,
@@ -126,7 +126,6 @@ def wrap_up(
         "webhook": webhook_result,
         "webhooks": extra_webhooks,
         "rag": rag_result,
-        "public_base_url": public_base_url(),
     }
 
 

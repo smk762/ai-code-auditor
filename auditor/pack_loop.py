@@ -912,13 +912,6 @@ def _history(out: Path) -> _History:
     return got
 
 
-def _outside_sessions(out: Path) -> Counter[str]:
-    """Per pack id, the paid fix-loop sessions the run log holds. A session that ended without a validation (its
-    budget, the turn cap, a silent model, a provider error after some turns, a ``give_up`` that doesn't block)
-    leaves no attempt on the pack, so the log is the only record that an outside model has had its one session."""
-    return _history(out).outside
-
-
 def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
     """A Python or TS/JS project holds the pack's file: a marker in its directory or one above it, up to the
     checkout (monorepos keep theirs in subprojects). Without a file, the checkout or one directory down."""

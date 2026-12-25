@@ -376,7 +376,7 @@ def test_a_validation_that_outlasts_the_call_is_not_sent_again(out: Path, monkey
     no = {"would_merge": False, "agent": GROK, "reasons": ["no validate_patch run matches yet"]}
     rep = merge_bot.run(out, WHO, ask=Server({1: no}), view=view, now=NOW + timedelta(hours=1))
     assert "no validate_patch run" in rep.left[_url(1, "a")]
-    assert not dev_moved.blocks(out, _url(1, "a"), "h1") and not dev_moved.blocks(out, _url(1, "a"), "h2")
+    assert not dev_moved.problem(out, _url(1, "a"), "h1") and not dev_moved.problem(out, _url(1, "a"), "h2")
 
 
 def test_a_call_that_fails_before_the_server_answers_is_tried_again_a_few_times_then_left(

@@ -1379,10 +1379,6 @@ def _refresh_pr_intel_quietly() -> dict:
         return {"error": str(exc)[:300]}
 
 
-def _pct(v: float | None) -> str:
-    return "  n/a" if v is None else f"{v:>5.0%}"
-
-
 def _run_eval_classes(args) -> None:
     from auditor import finding_class as fc
     from auditor import finding_class_review as review
@@ -1465,8 +1461,6 @@ def _run_eval_classes(args) -> None:
     reports = {"rules": fc.evaluate(rows)}
     priced = []
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
-        from auditor import finding_class_llm as llm
-
         system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False), freeze=not args.dry_run)
         out = llm.classify_rows(rows, model, _output_dir_default(), system=system,
                                 mode="sync" if args.sync else "batch", dry_run=args.dry_run)
@@ -1475,8 +1469,6 @@ def _run_eval_classes(args) -> None:
             llm.save_gold_preds(_output_dir_default(), rows, model, out["preds"])
             reports[model] = fc.evaluate(rows, predict=llm.predictor(rows, out["preds"]))
     if priced and all(p["preds"] is not None for p in priced):
-        from auditor import finding_class_llm as llm
-
         cp = llm.consensus_predictor(_output_dir_default())
         if cp:
             reports["consensus"] = fc.evaluate(rows, predict=cp)

@@ -14,7 +14,8 @@ def test_reindex_drops_removed_imports(tmp_path) -> None:
     try:
         graph.upsert_code_units([_unit(["os", "requests"])])
         graph.upsert_code_units([_unit(["os"])])
-        assert graph.all_edges() == [("u1", "import::r::os", "IMPORTS")]
+        assert graph.conn.execute("SELECT source_id, target_id, edge_type FROM edges").fetchall() == [
+            ("u1", "import::r::os", "IMPORTS")]
         modules = graph.conn.execute("SELECT id FROM nodes WHERE kind = 'MODULE'").fetchall()
         assert modules == [("import::r::os",)]
     finally:

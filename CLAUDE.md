@@ -34,7 +34,7 @@ local `.env`.
   why, the metric that judges it, and whether that metric should get `better` or `hold`.
 - Never tune a seed (`config/guard_seeds.yaml`, the seeded evals) until a guard or the evidence bar passes. A miss is
   a finding about the guard.
-- The scan prompt is `AUDIT_INSTRUCTIONS_V2` in `auditor/llm_client.py`, not `repo_review` in `config/prompts.yaml`.
+- The scan prompt is `AUDIT_INSTRUCTIONS_V2` in `auditor/llm_client.py`.
   A candidate prompt is promoted only through the prompt gate (`scripts/model_eval.py --compare`, `--dry-run` first),
   and switching the default stays a person's commit.
 - A new public export or suite-only target (publishing, RAG, webhooks, labels) must call `profile.refuse` at its

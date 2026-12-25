@@ -112,7 +112,7 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     did: list[str] = []
 
     def unlabel(url: str) -> None:
-        assert "person" in did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        assert "person" in did or dev_moved.problem(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
     got = dev_blocked.release(out, unblock.selection(

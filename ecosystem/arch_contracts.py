@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import ast
 import fnmatch
-import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -45,8 +44,6 @@ from typing import Any
 import yaml
 
 from auditor.contracts import RuleViolation
-
-logger = logging.getLogger(__name__)
 
 # Keys the evaluator understands. ``required_imports`` / ``forbidden_patterns`` are what the old
 # ``approve-extraction`` wrote (``use_<lib>``). No evaluator ever read them, so such a rule is a load
@@ -172,11 +169,6 @@ def evaluate_rule(rule: dict[str, Any], service_roles: list[dict[str, Any]],
             severity=str(rule.get("severity") or "MEDIUM").upper(),
         ))
     return out
-
-
-def evaluate(rules: dict[str, Any], deps: Dependencies) -> list[RuleViolation]:
-    roles = rules.get("service_roles") or []
-    return [v for r in rules.get("rules") or [] if isinstance(r, dict) for v in evaluate_rule(r, roles, deps)]
 
 
 # ── validation ───────────────────────────────────────────────────────────────

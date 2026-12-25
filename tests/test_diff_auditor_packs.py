@@ -17,8 +17,7 @@ def _unit(path: str, start: int, end: int, symbol: str = "f", text: str = "", ki
 def _fd(path: str, new_start: int, new_count: int) -> FileDiff:
     h = DiffHunk(file_path=path, old_start=new_start, old_count=new_count, new_start=new_start,
                  new_count=new_count, raw_hunk="", added_lines=[], removed_lines=[])
-    return FileDiff(old_path=path, new_path=path, hunks=[h], is_new_file=False, is_deleted=False,
-                    is_rename=False)
+    return FileDiff(old_path=path, new_path=path, hunks=[h], is_new_file=False, is_deleted=False)
 
 
 def test_match_path_prefers_the_most_specific_candidate():
