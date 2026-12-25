@@ -260,11 +260,16 @@ where your GitHub login would allow it.
 
 ## 7. Clean up
 
-Once your PR has merged, remove its worktree and local branch:
+Once your PR has merged, confirm the merge on the forge, then remove its worktree and local branch:
 
 ```bash
-git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
+gh pr view <pr> --json state   # only when this says MERGED
+git worktree remove ../<repo>-<topic> && git branch -D <type>/<topic>
 ```
+
+Use `git branch -D`, not `-d`: a repo that squash-merges PRs into `dev` never makes your branch an ancestor
+of your local HEAD, so `-d` refuses to delete it and the cleanup fails after every merge. `-D` throws away
+unmerged commits, so run it only after the `state` check says the PR merged.
 
 ## 8. Labels
 

@@ -458,6 +458,16 @@ def test_the_pre_merge_marker_does_not_cover_commits_the_reviewer_just_wrote() -
     assert "session that wrote the fixes" in text
 
 
+def test_cleanup_deletes_a_squash_merged_branch_only_after_checking_the_merge() -> None:
+    """pack-ai-code-auditor-cf1dcedb44: `git branch -d` refuses a squash-merged branch, so §7 forces `-D` after a
+    merge check."""
+    text = (Path(__file__).resolve().parents[1] / "auditor/house_rules.md").read_text(encoding="utf-8")
+    sec7 = _flat(text.split("## 7. Clean up", 1)[1].split("## 8. Labels", 1)[0])
+    assert "git branch -D" in sec7
+    assert "git branch -d" not in sec7, "§7 still removes the branch with -d, which fails on a squash merge"
+    assert "gh pr view <pr> --json state" in sec7 and "MERGED" in sec7
+
+
 def test_pre_merge_review_and_branch_maintenance_check_human_only_before_acting_or_pushing() -> None:
     """pack-ai-code-auditor-1fe992d166: human-only stops pre-merge review, CI fixes, conflict merges and branch pushes."""
     from auditor import unblock
