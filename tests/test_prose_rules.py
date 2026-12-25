@@ -444,10 +444,65 @@ _PROSE_RULES_READ_RE = re.compile(
     r"auditor\.prose_rules|\.prose_rules\b|import prose_rules|prose_rules\.json")
 
 
+def _scanned_trees(api: Path) -> list[Path]:
+    """The trees a prose-rules guard over *api* reads: *api*'s package and the two trees beside the repo root.
+
+    *api* is ``<repo>/auditor/audit_api.py``, so ``<repo>/conductor`` and ``<repo>/pipelines`` are the two
+    trees the guard names. The repo root itself is not one: it holds this file, which spells the pattern out.
+    """
+    root, repo = api.parent, api.parent.parent
+    return [root, repo / "conductor", repo / "pipelines"]
+
+
+def _guard_sources(api: Path) -> list[tuple[Path, Path]]:
+    """``(tree, file)`` for each ``*.py`` in every tree :func:`_scanned_trees` names, asserting each was scanned.
+
+    A scanned tree that is absent, or that holds no ``*.py``, fails: skipping it would shrink the guard
+    silently, and a rename or a moved path would disable it for that tree without any signal.
+    """
+    trees = _scanned_trees(api)
+    for tree in trees:
+        assert tree.is_dir(), f"{tree} is missing: the prose-rules guard no longer scans it"
+    sources = [(tree, f) for tree in trees for f in tree.rglob("*.py")]
+    for tree in trees:
+        assert any(t == tree for t, _ in sources), f"{tree} holds no .py file: the prose-rules guard passes vacuously"
+    return sources
+
+
+def test_a_moved_or_emptied_scanned_tree_fails_the_prose_rules_guard(tmp_path: Path) -> None:
+    """The guard's scan counts what it read per tree, so a path change fails it instead of passing vacuously."""
+    def tree(repo: Path, dirs: tuple[str, ...], files: tuple[str, ...]) -> Path:
+        for d in dirs:
+            (repo / d).mkdir(parents=True, exist_ok=True)
+        for rel in files:
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x = 1\n", encoding="utf-8")
+        return repo / "auditor" / "audit_api.py"
+
+    whole = ("auditor/audit_api.py", "auditor/prose_rules.py", "conductor/draft_pr.py", "pipelines/pack.py")
+    api = tree(tmp_path / "a", ("auditor", "conductor", "pipelines"), whole)
+    assert _scanned_trees(api) == [tmp_path / "a" / "auditor", tmp_path / "a" / "conductor", tmp_path / "a" / "pipelines"]
+    assert sorted(f for _, f in _guard_sources(api)) == sorted(tmp_path / "a" / r for r in whole)
+    assert [t.name for t, _ in _guard_sources(api)] == ["auditor", "auditor", "conductor", "pipelines"]
+
+    # ``conductor`` left with no .py file: its rglob yields nothing, which now fails instead of being skipped.
+    api = tree(tmp_path / "b", ("auditor", "conductor", "pipelines"),
+               ("auditor/audit_api.py", "auditor/prose_rules.py", "pipelines/pack.py"))
+    with pytest.raises(AssertionError, match="conductor.*holds no .py file"):
+        _guard_sources(api)
+
+    # ``pipelines`` moved to ``flows``, so the scanned path is gone.
+    api = tree(tmp_path / "c", ("auditor", "conductor"), ("auditor/audit_api.py", "auditor/prose_rules.py",
+                                                           "conductor/draft_pr.py", "flows/pack.py"))
+    with pytest.raises(AssertionError, match="pipelines.*is missing"):
+        _guard_sources(api)
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(pr.__file__).resolve().parent
     allowed = {root / "prose_rules.py", root / "audit_api.py"}
-    for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
+    for f in [f for _, f in _guard_sources(root / "audit_api.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
