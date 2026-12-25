@@ -181,7 +181,8 @@ def _strip_fenced_blocks(text: str) -> str:
     fence_len = 0
     for line in _norm_newlines(text).split("\n"):
         if fence_char:
-            stripped = line.lstrip(" \t")
+            # CommonMark: only spaces count as indent here; a leading tab is column 4
+            stripped = line.lstrip(" ")
             indent = len(line) - len(stripped)
             body = stripped.rstrip(" \t")
             if indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
