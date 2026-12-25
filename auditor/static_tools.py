@@ -36,7 +36,8 @@ from argus_cortex.fs import PathRefused, safe_name
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
-from auditor.scan_failures import record_failure, recording_failures  # noqa: F401 — callers use them from here
+from auditor.scan_failures import record_failure
+from auditor.scan_failures import recording_failures as recording_failures  # callers use it from here
 
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
