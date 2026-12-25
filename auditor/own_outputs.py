@@ -7,12 +7,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from auditor.guard_hook import HISTORY_NAME
+from auditor.guard_hook import HISTORY_NAME, LOCK_DIR
 
-# What the auditor writes under its own output dir, by name: the write-time hook's history and the suite-rules
-# catalogue export. Both were once written into the repo an agent was editing and committed with its fix (#543),
+# What the auditor writes under its own output dir, by name: the write-time hook's history and locks, and the
+# suite-rules catalogue export. The history and the export were once written into the repo an agent was editing and committed with its fix (#543),
 # and the scan then read the copies as that repo's code.
-OWN_OUTPUT_DIR_NAMES = frozenset({"_suite_rules"})
+OWN_OUTPUT_DIR_NAMES = frozenset({"_suite_rules", LOCK_DIR})
 OWN_OUTPUT_FILE_NAMES = frozenset({HISTORY_NAME})
 
 

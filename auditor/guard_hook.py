@@ -34,6 +34,7 @@ Hook wiring (written by ``scripts/install_agent_pack_awareness.sh`` into each re
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -271,11 +272,7 @@ def check_settled(file_path: str, cwd: str) -> tuple[list[Hit], dict[str, Any]]:
     state = out / LOCK_DIR / hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:32]
     state.parent.mkdir(parents=True, exist_ok=True)
     with state.open("a+", encoding="utf-8") as fh:
-        try:
-            import fcntl
-            fcntl.flock(fh, fcntl.LOCK_EX)  # held until the file is closed
-        except ImportError:  # pragma: no cover - non-POSIX: checks may overlap, each still on settled text
-            pass
+        fcntl.flock(fh, fcntl.LOCK_EX)  # held until the file is closed
         fh.seek(0)
         if (before := _digest(path)) == fh.read().strip():
             return [], {}
