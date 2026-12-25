@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
+  sample can fit one night. Its $3 night budget and its month cap are unchanged.
 - **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is
   dropped and named, so give it again with `--waive` if you still accept the loss.
 - **MCP `packs_list` answers in short rows:** a 20-pack answer was 1.5 MB on the wire, most of it the id of every pack
