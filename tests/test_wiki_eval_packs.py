@@ -353,3 +353,25 @@ def test_numbered_does_not_split_on_form_feed_or_unicode_line_separators(we) -> 
     assert out.splitlines()[0] == "    1| a = '\x0c'" or "    3| c = 3" in out
     assert "    3| c = 3" in out
     assert "    4|" not in out
+
+
+def test_a_note_prompt_quotes_the_file_as_untrusted_data(we, repo, tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-29a1fe1a73: the file's text followed the instructions with nothing marking it as data
+    from auditor import untrusted
+    from wiki.notes import NOTE_PROMPT
+
+    sent: list[str] = []
+    good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
+
+    def call(*_a, content, **_k):
+        sent.append(content)
+        return _note_reply(good)
+
+    _notes_env(we, repo, tmp_path, monkeypatch, call)
+    we.stage_notes(["svc"], concurrency=1)
+    assert sent
+    for content in sent:
+        before, block = content.split(f"```{untrusted.LABEL}\nFile: ", 1)
+        assert untrusted.NOTE in before and "    1| " not in before
+        assert "    1| " in block and block.endswith("\n```")
+    assert we.NOTE_PROMPT == NOTE_PROMPT  # the eval measures the prompt the wiki runs

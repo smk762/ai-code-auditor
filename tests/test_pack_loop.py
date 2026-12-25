@@ -1230,6 +1230,10 @@ def test_a_trial_splits_packs_stably_and_ends_on_its_date(monkeypatch):
     assert split == [pack_loop.billing_for(i, "trial") for i in ids]  # stable per pack
     assert 160 < split.count("plan") < 240
     assert pack_loop.billing_mode("2026-12-09") == "trial" and pack_loop.billing_mode("2026-12-10") == "api"
+    # pack-ai-code-auditor-2a11c17d62: compared as text, an end that is no date kept the trial on for good
+    for typo in ("next month", "31/12/2025", "2025-1-5"):
+        monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", typo)
+        assert pack_loop.billing_mode("2026-12-07") == "api", typo
     monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "bogus")
     assert pack_loop.billing_mode() == "api"
     monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING")
