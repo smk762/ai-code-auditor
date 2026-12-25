@@ -273,7 +273,8 @@ KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns"
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts. Refused in an agent session."""
+    """Decide a finished eval again, with waivers for MEDIUM+ losses a reviewer accepts: only those given on this run
+    count, so give every one again. Refused in an agent session."""
     ap = argparse.ArgumentParser(prog="ai-audit prompt-gate", description=main.__doc__)
     ap.add_argument("eval_dir", help="reports/model_eval/<run> written by model_eval.py --compare")
     ap.add_argument("--waive", action="append", default=[], metavar="UNIT::ISSUE=WHY",
@@ -292,25 +293,26 @@ def main(argv: list[str] | None = None) -> int:
             raise PromptGateError(f"{d / OUTCOMES_NAME} is missing: the gate can't be decided without its outcomes")
         issues, fps = read_outcomes(d)
         retention = read_retention(d)
-        waivers = dict(prev.get("waivers") or {})
-        kept = sorted(waivers)  # nothing here can tell who wrote these: every run says which it applied (below)
+        # only what this run was given: nothing here can tell who wrote a waiver kept in the file
+        waivers: dict[str, str] = {}
         for w in args.waive:
             key, sep, why = w.partition("=")
             if not sep:
                 raise PromptGateError(f"--waive {w!r}: want UNIT::ISSUE=WHY")
             waivers[key.strip()] = why.strip()
+        dropped = {str(k): v for k, v in dict(prev.get("waivers") or {}).items() if k not in waivers}
         result = decide(issues, fps, prev["incumbent"], prev["candidate"], waivers, retention,
                         rerun_failures=prev.get("rerun_failures"))
     except (OSError, ValueError, KeyError) as exc:
         print(f"prompt-gate: {exc}", file=sys.stderr)
         return 2
     write(d, issues, fps, result, extra={k: prev[k] for k in KEPT if k in prev})
-    for key in kept:
-        print(f"prompt-gate: applied a waiver kept in {d / GATE_NAME}, not given on this run: {key}: {waivers[key]}",
-              file=sys.stderr)
+    for key, why in sorted(dropped.items()):
+        print(f"prompt-gate: dropped a waiver kept in {d / GATE_NAME}: {key}: {why}. If you accept that loss, give it "
+              "again with --waive", file=sys.stderr)
     print(json.dumps({**{k: result[k] for k in ("status", "reason", "gain", "loss", "medium_known", "sample_n",
                                                  "medium_recall", "blocking") if k in result},
-                      "waivers": waivers, "waivers_from_gate_file": kept}, indent=1))
+                      "waivers": waivers, "waivers_dropped": sorted(dropped)}, indent=1))
     return 0 if result["status"] == "pass" else 1
 
 

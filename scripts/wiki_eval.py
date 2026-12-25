@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import anthropic
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import secret_screen
+from auditor import secret_screen, untrusted
 from auditor.chunker import extract_code_units
 from auditor.config import load_ecosystem_config
 from auditor.fsutil import atomic_write_text
@@ -132,11 +132,11 @@ exact start_line/end_line from the prefixes. Skip trivial helpers. At most 12.
 env vars read, queues/topics, DB tables).
 - dependencies: other ecosystem repos, external services or notable libraries this file talks to.
 Be factual; only state what the code shows.
+{note}
 
 Repository: {repo}
-File: {path}
 
-{body}"""
+{file}"""
 
 PAGE_SYSTEM = """You write pages for a DeepWiki-style developer wiki of one repository in the \
 Argus ecosystem. Readers are engineers and coding agents new to the repo.
@@ -376,7 +376,8 @@ def stage_notes(repo_names: list[str], concurrency: int) -> dict:
 
     def work(job):
         name, rp, text, out = job
-        prompt = NOTE_PROMPT.format(repo=name, path=rp, body=numbered(text))
+        prompt = NOTE_PROMPT.format(repo=name, note=untrusted.NOTE,
+                                    file=untrusted.block(f"File: {rp}\n\n{numbered(text)}"))
         r = call(cl, NOTES_MODEL, "low", content=prompt, max_tokens=8000, schema=NOTE_SCHEMA)
         if "error" in r:
             return job, r
