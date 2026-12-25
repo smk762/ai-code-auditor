@@ -303,8 +303,9 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
 
 
 def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
-    """Create or correct each label's colour and description on *slug*. A failure is logged: GitHub creates a
-    missing label on first use anyway, only without its description."""
+    """Create or correct each label's colour and description on *slug*, two writes for one that exists: what
+    :func:`add_labels` and :func:`repair` fall back on. A failure of any kind is logged, never raised: GitHub creates
+    a missing label on first use anyway, only without its description."""
     for name in names:
         lb = LABELS.get(name)
         if lb is None:
@@ -312,17 +313,58 @@ def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
         body = {"name": lb.name, "color": lb.color, "description": lb.description}
         try:
             hub._call("POST", f"/repos/{slug}/labels", body)
-        except (OSError, ValueError) as exc:  # an HTTPError 422: it exists, so make it match
+        except Exception as exc:  # an HTTPError 422: it exists, so make it match
             if getattr(exc, "code", None) != 422:
-                logger.warning("pr labels: couldn't create %s on %s: %s", name, slug, exc)
+                logger.warning("pr labels: couldn't create %s on %s", name, slug, exc_info=True)
                 continue
-            try:
-                from urllib.parse import quote
+            _correct(hub, slug, lb)
 
-                hub._call("PATCH", f"/repos/{slug}/labels/{quote(name, safe='')}",
-                          {"color": lb.color, "description": lb.description})
-            except (OSError, ValueError) as exc2:
-                logger.warning("pr labels: couldn't update %s on %s: %s", name, slug, exc2)
+
+def _correct(hub: Any, slug: str, lb: Label) -> None:
+    from urllib.parse import quote
+
+    try:
+        hub._call("PATCH", f"/repos/{slug}/labels/{quote(lb.name, safe='')}",
+                  {"color": lb.color, "description": lb.description})
+    except Exception:  # IncompleteRead is neither an OSError nor a ValueError
+        logger.warning("pr labels: couldn't update %s on %s", lb.name, slug, exc_info=True)
+
+
+def add_labels(hub: Any, slug: str, number: int, names: Sequence[str]) -> Any:
+    """Put *names* on one PR, and return GitHub's answer (the PR's labels, each with its definition) for
+    :func:`repair`. GitHub creates a label the repo lacks. Should it refuse the add (4xx), the definitions are made
+    first and the add tried once more. Raises when the labels didn't go on."""
+    path, body = f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(names)}
+    try:
+        return hub._call("POST", path, body)
+    except Exception as exc:
+        if not 400 <= (getattr(exc, "code", None) or 0) < 500:
+            raise
+        logger.warning("pr labels: %s#%s refused %s (%s); defining them, then trying once more",
+                       slug, number, list(names), exc)
+    ensure(hub, slug, names)
+    return hub._call("POST", path, body)
+
+
+def repair(hub: Any, slug: str, names: Iterable[str], answer: Any) -> None:
+    """Correct the definitions of the labels just added that differ from :data:`LABELS` in *answer*, what
+    :func:`add_labels` returned: no call when all are right, the usual case. One *answer* doesn't show goes through
+    :func:`ensure`. Never raises: the labels are on, and a wrong colour must not undo that or stop the caller."""
+    try:
+        shown = {str(x.get("name") or "").lower(): x for x in answer if isinstance(x, dict)} \
+            if isinstance(answer, list) else {}
+        for name in dict.fromkeys(names):
+            lb = LABELS.get(name)
+            if lb is None:
+                continue
+            got = shown.get(name.lower())
+            if got is None:
+                ensure(hub, slug, [name])
+            elif (str(got.get("color") or "").lower() != lb.color.lower()
+                  or (got.get("description") or "") != lb.description):
+                _correct(hub, slug, lb)
+    except Exception:
+        logger.warning("pr labels: couldn't check the label definitions on %s", slug, exc_info=True)
 
 
 def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Sequence[str] = ()) -> None:
@@ -333,8 +375,7 @@ def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Seque
     protected = {NEEDS_HUMAN, HOLD_LIFTED, *HUMAN_REASONS}
     remove = [r for r in remove if r.lower() not in protected]
     if add:
-        ensure(hub, slug, add)
-        hub._call("POST", f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(add)})
+        repair(hub, slug, add, add_labels(hub, slug, number, add))
     for name in remove:
         try:
             hub._call("DELETE", f"/repos/{slug}/issues/{int(number)}/labels/{quote(name, safe='')}")
