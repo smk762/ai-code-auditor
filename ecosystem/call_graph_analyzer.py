@@ -54,10 +54,11 @@ def analyze_call_graph(
     wildcard_senders: set[str] = {
         item["from"] for item in allowed_calls_raw if "from" in item and item.get("to") == "*"
     }
-    open_targets: set[str] = {
-        item["to"] for item in allowed_calls_raw if item.get("from") == "*" and item.get("to") not in (None, "*")
+    open_targets: dict[str, str | None] = {
+        item["to"]: item.get("exclude-role") for item in allowed_calls_raw if item.get("from") == "*" and item.get("to") not in (None, "*")
     }
     libraries = {str(r.get("name")) for r in service_roles or [] if r.get("role") == "library"}
+    service_role_map = {str(r.get("name")): str(r.get("role")) for r in service_roles or [] if r.get("name") and r.get("role")}
 
     if not env_to_service:
         return []
@@ -82,8 +83,15 @@ def analyze_call_graph(
 
     observed: list[ObservedCallEdge] = []
     for (from_repo, to_service), evidence_items in sorted(evidence_map.items()):
+        exclude_role = open_targets.get(to_service) if to_service in open_targets else None
+        sender_role = service_role_map.get(from_repo)
+        is_open_allowed = (
+            to_service in open_targets
+            and from_repo not in libraries
+            and (not exclude_role or sender_role != exclude_role)
+        )
         is_allowed = (from_repo in wildcard_senders or (from_repo, to_service) in allowed_set
-                      or (to_service in open_targets and from_repo not in libraries))
+                      or is_open_allowed)
         observed.append(
             ObservedCallEdge(
                 from_repo=from_repo,
