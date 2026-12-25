@@ -67,7 +67,8 @@ The web app shows every failure (``auditor/alerts.py``), with how long it has he
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
 to the status webhooks once per reason (``alert_key`` when set, so a figure that moves every hour doesn't re-page)
-and again after a day; a recovery is sent once; a warning with an ``alert_key`` is a notice, sent once per key.
+and again after a day; a recovery is sent once, and only when what failed was looked at again (``Check.unread``); a
+warning with an ``alert_key`` is a notice, sent once per key.
 Every threshold is in config/limits.yaml under ``watchdog`` (``tokens`` for the token check). Nothing here calls a paid model.
 """
 from __future__ import annotations
@@ -124,6 +125,9 @@ class Check:
     alert_key: str = ""
     affects: list[str] = field(default_factory=list)  # the jobs that stop or lose something while it holds
     commands: list[str] = field(default_factory=list)  # what next_step has you run on the host, each one pasteable
+    # The check couldn't look (it crashed, or what it reads is missing, stale or unreadable), so a failure of its family
+    # that this run doesn't name may still hold: alert() clears none of them.
+    unread: bool = False
 
     @property
     def step(self) -> str:
@@ -254,7 +258,7 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
     ignore = _ignored_lanes()
     db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
     if not db.is_file():
-        return [Check("lanes", "warn", f"no spend ledger at {db}", "Nothing to compare against yet")]
+        return [Check("lanes", "warn", f"no spend ledger at {db}", "Nothing to compare against yet", unread=True)]
     try:
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
         try:
@@ -268,7 +272,7 @@ def check_lanes(*, ledger_path: str | Path | None = None, now: float | None = No
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount")]
+        return [Check("lanes", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount", unread=True)]
     stamps: dict[str, list[float]] = {}
     for lane, ts in rows:
         stamps.setdefault(lane, []).append(ts)
@@ -322,7 +326,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
     now = time.time() if now is None else now
     db = Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB", DEFAULT_PATH))
     if not db.is_file():
-        return [Check("spend", "warn", f"no spend ledger at {db}", "Nothing to compare against yet")]
+        return [Check("spend", "warn", f"no spend ledger at {db}", "Nothing to compare against yet", unread=True)]
     today = datetime.fromtimestamp(now).date()
     start = budget_month_start(today)
     start_ts = datetime(start.year, start.month, start.day).timestamp()
@@ -350,7 +354,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return [Check("spend", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount")]
+        return [Check("spend", "fail", f"spend ledger {db} unreadable: {exc}", "Check the file and its mount", unread=True)]
 
     ignore = _ignored_lanes()
     one_off = provider_credit.ONE_OFF_PREFIX
@@ -559,7 +563,7 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
                 conn.close()
         except sqlite3.Error as exc:
             out.append(Check("prices:ledger", "warn", f"spend ledger {db} unreadable: {exc}",
-                             "Check the file and its mount"))
+                             "Check the file and its mount", unread=True))
     where: dict[str, list[str]] = {}
     in_use: dict[str, bool] = {}
     for w, m, u in (configured or configured_models)():
@@ -704,11 +708,11 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
     now = time.time() if now is None else now
     rep = merge_enforcement.load_reconciliation() if report is None else report
     if not rep:
-        return [Check("merges", "ok", "no merge reconciliation yet (the nightly run writes it)")]
+        return [Check("merges", "ok", "no merge reconciliation yet (the nightly run writes it)", unread=True)]
     age = _age_s(str(rep.get("at") or ""), now)
     if age is None or age < -CLOCK_SKEW_S or age > 2 * DAY:
         return [Check("merges:stale", "warn", f"the merge reconciliation is from {rep.get('at') or 'an unknown time'}",
-                      "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it")]
+                      "Run ai-audit merge-enforcement reconcile; the nightly repo audit runs it", unread=True)]
     out: list[Check] = []
     flagged = [u for u in rep.get("flagged") or [] if isinstance(u, dict)]
     stolen = [u for u in flagged if u.get("category") == "identity_unlogged"]
@@ -738,7 +742,7 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
     if bad := merge_enforcement.unread(rep):
         why = "; ".join(f"{u['repo']}: {u['error']}" for u in bad[:8]) + (f"; {len(bad) - 8} more" if len(bad) > 8 else "")
         out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read every merge into dev ({why})",
-                         merge_enforcement.fixes_text(bad)))
+                         merge_enforcement.fixes_text(bad), unread=True))
     if not out:
         share = rep.get("share_by_route")
         out.append(Check("merges", "ok", f"{rep.get('merged', 0)} merge(s) into dev in {rep.get('days')} days, "
@@ -756,17 +760,20 @@ def _age_s(stamp: str, now: float) -> float | None:
         return None
 
 
-def _state(state_path: Path | None) -> dict[str, Any]:
+def _state(state_path: Path | None) -> tuple[dict[str, Any], bool]:
+    """The poll state, and whether there is one. Raises when it can't be read: that is not an empty state."""
     from auditor.merge_state import load_state, merge_poll_state_path
 
-    return load_state(state_path or merge_poll_state_path())
+    path = Path(state_path or merge_poll_state_path())
+    return load_state(path, strict=True), path.exists()
 
 
 def check_retries(*, state_path: Path | None = None, now: float | None = None) -> list[Check]:
     from auditor.merge_state import attempts_of, batch_waiting, merge_retry_max
 
     now = time.time() if now is None else now
-    pending = dict(_state(state_path).get("pending") or {})
+    state, found = _state(state_path)
+    pending = dict(state.get("pending") or {})
     limit = merge_retry_max()
     # A merge waiting on its batch review (under 24 h) is waiting, not failing: never stuck or old.
     waiting = sorted(r for r, e in pending.items() if batch_waiting(e, now))
@@ -786,14 +793,15 @@ def check_retries(*, state_path: Path | None = None, now: float | None = None) -
                          "Read each entry's error in reports/merge_poll_state.json"))
     if not out:
         out.append(Check("retries", "ok", f"{len(pending)} merge(s) pending, none stuck"
-                         + (f"; {len(waiting)} waiting on a batch review" if waiting else "")))
+                         + (f"; {len(waiting)} waiting on a batch review" if waiting else ""), unread=not found))
     return out
 
 
 def check_poll(*, state_path: Path | None = None, now: float | None = None) -> list[Check]:
     now = time.time() if now is None else now
     hours = _int_env("AI_AUDIT_WATCHDOG_POLL_ERROR_H", 24)
-    repos = dict(_state(state_path).get("repos") or {})
+    state, found = _state(state_path)
+    repos = dict(state.get("repos") or {})
     failing = {r: e for r, e in repos.items() if e.get("error")}
     # a failure whose start can't be read (state from before failing_since, or a bad stamp) may be weeks old: it fails
     ages = {r: _age_s(e.get("failing_since", ""), now) for r, e in failing.items()}
@@ -806,7 +814,7 @@ def check_poll(*, state_path: Path | None = None, now: float | None = None) -> l
                       "drop the repo from config/repo_mirrors.yaml")]
     if failing:
         return [Check("poll", "warn", f"{len(failing)} repo(s) failed the last poll: {', '.join(sorted(failing))}")]
-    return [Check("poll", "ok", f"{len(repos)} repo(s) polled cleanly")]
+    return [Check("poll", "ok", f"{len(repos)} repo(s) polled cleanly", unread=not found)]
 
 
 # ── canary ──────────────────────────────────────────────────────────────────
@@ -833,7 +841,8 @@ def check_canary(*, which: Callable[[str], str | None] | None = None) -> list[Ch
         for tool, run in (("semgrep", static_tools._run_semgrep), ("bandit", static_tools._run_bandit)):
             if which(tool) is None:
                 out.append(Check(f"canary:{tool}", "warn", f"{tool} is not installed here, so scans never report "
-                                 f"its findings", f"Install {tool}, or stop calling it from auditor/static_tools.py"))
+                                 f"its findings", f"Install {tool}, or stop calling it from auditor/static_tools.py",
+                                 unread=True))
                 continue
             cap = _Capture()
             logging.getLogger(static_tools.__name__).addHandler(cap)
@@ -879,7 +888,8 @@ def check_container(name: str, *, runner: Callable[[list[str]], subprocess.Compl
     # The container always runs its checks (CONTAINER_CHECKS), and each reports at least one result: a payload
     # with none (an error object, `"checks": []`, a malformed entry) is a failed run, never "nothing to report".
     checks = report.get("checks") if isinstance(report, dict) else None
-    out = [Check(f"{name}: {c['name']}", str(c["status"]), str(c.get("detail") or ""), str(c.get("next_step") or ""))
+    out = [Check(f"{name}: {c['name']}", str(c["status"]), str(c.get("detail") or ""), str(c.get("next_step") or ""),
+                 unread=bool(c.get("unread")))
            for c in (checks if isinstance(checks, list) else []) if isinstance(c, dict) and c.get("name") and c.get("status")]
     if not isinstance(checks, list) or not out or len(out) != len(checks):
         why = (report.get("error") if isinstance(report, dict) else None) or (proc.stderr or "").strip()[-300:]
@@ -897,6 +907,9 @@ def check_circuits(*, output_dir: str | Path | None = None) -> list[Check]:
     from auditor import validate_circuit
 
     out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if why := validate_circuit.unreadable(out_dir):
+        return [Check("circuits", "fail", f"the timeout circuits can't be read ({why}), so none holds",
+                      "Move the file aside: a repo that still times out opens its circuit again", unread=True)]
     out = [Check(f"circuits:{e['repo']}", "fail",
                  f"validate_patch refuses {e['repo']} on base commit {str(e['sha'])[:12]}: its tests timed out "
                  f"{e.get('timeouts')} run(s) in a row there (limit {e.get('timeout_s')} s), since {e.get('opened_at')}",
@@ -995,7 +1008,7 @@ def check_suspensions(*, output_dir: str | Path | None = None, now: datetime | N
         scope = f"{s.get('repo')}/{s.get('finding_class')}/{s.get('agent')}"
         if s["id"] == suspension.UNREADABLE:
             out.append(Check("suspension:unreadable", "fail", f"everything is suspended: {s['reason']}",
-                             "Repair the suspension log by hand (auditor/authority_log.py)"))
+                             "Repair the suspension log by hand (auditor/authority_log.py)", unread=True))
             continue
         due = suspension.due(s)
         late = due is None or when > due
@@ -1186,7 +1199,7 @@ def run_checks(only: list[str] | tuple[str, ...] = CHECKS, *, container: str = "
         except Exception as exc:  # one broken check is a failure to report, not a stopped watchdog
             logger.exception("watchdog check %s crashed", key)
             out.append(Check(key, "fail", f"the check crashed: {type(exc).__name__}: {str(exc)[:300]}",
-                             "Run ai-audit watchdog by hand to see the traceback"))
+                             "Run ai-audit watchdog by hand to see the traceback", unread=True))
     if container:
         out.extend(check_container(container))
     return out
@@ -1216,6 +1229,8 @@ def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool =
     except (OSError, ValueError, KeyError, TypeError):
         shown = {}
     rows = [{**asdict(c), "since": "" if c.status == "ok" else before.get(c.name) or ran_at} for c in checks]
+    for row in rows:
+        del row["unread"]  # alert()'s, not the page's
     if partial:
         ran = {_ran_group(c.name) for c in checks}
         rows += [c for c in last["checks"] if _ran_group(c["name"]) not in ran]
@@ -1231,7 +1246,8 @@ def _family(name: str) -> str:
     if ": " in name:
         where, rest = name.split(": ", 1)
         return f"{where}: {rest.split(':', 1)[0]}"
-    return name.split(":", 1)[0]
+    family = name.split(":", 1)[0]
+    return "suspension" if family == "suspensions" else family  # a crash is named for the check, its results aren't
 
 
 def _reason(c: Check) -> str:
@@ -1253,16 +1269,12 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
            if (seen.get(n) or {}).get("reason") != _reason(c) or now - float((seen.get(n) or {}).get("at") or 0)
            >= ALERT_EVERY_S]
     notes = [c for n, c in notices.items() if (seen.get(n) or {}).get("reason") != _reason(c)]
-    # A remembered failure whose family ran this time without it has recovered; a family that didn't run (an
-    # --only run) is left as it was. A notice that is gone is forgotten without a message.
-    ran = {_family(c.name) for c in checks}
-    if any(c.name == "jobs:snapshot" for c in checks):  # no usable timers snapshot: no job was re-checked
-        ran.discard("jobs")
-    if any(c.name == "box" and c.status == "fail" for c in checks):  # the box probe didn't run: no property re-tried
-        ran.discard("box")
-    if any(c.name == "bombadil" and c.status != "ok" for c in checks):  # no fresh ingest report: no repo re-tried
-        ran.discard("bombadil")
-    gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
+    # A remembered failure has recovered when this run looked at it again and it isn't failing: a check of its own name
+    # says so, or its family ran, looked at everything (no ``unread``) and doesn't name it. A family that didn't run
+    # (an --only run) is left as it was. A notice that is gone is forgotten without a message.
+    looked = {c.name for c in checks if not c.unread}
+    whole = {_family(c.name) for c in checks} - {_family(c.name) for c in checks if c.unread}
+    gone = [n for n in seen if n not in failing and n not in notices and (n in looked or _family(n) in whole)]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:
         lines = [f"FAIL {c.name}: {c.detail}" + (f" → {c.step}" if c.step else "") for c in new]

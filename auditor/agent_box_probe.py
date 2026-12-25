@@ -382,7 +382,7 @@ def checks(report: dict[str, Any]) -> list[dict[str, Any]]:
         why = str(report.get("why") or "no result")
         return [{"name": "box", "status": "fail", "detail": f"the agent box's isolation could not be probed: {why}",
                  "next_step": "Run ai-audit agent-box check (it sets the network, images and proxy up), then "
-                              "ai-audit agent-box probe", "alert_key": f"unprobed:{why}",
+                              "ai-audit agent-box probe", "alert_key": f"unprobed:{why}", "unread": True,
                  "affects": ["pack-loop"]}]
     return [{"name": f"box:{p}", "status": "fail",
              "detail": (f"the agent box's isolation probe failed: {PROPERTIES[p][1]}" if outcome == "fail" else
