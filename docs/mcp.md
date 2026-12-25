@@ -64,7 +64,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_bundle(repo, token_budget, q, limit_specialists)`
 
-**Read-only.** Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and claim it with pack_set_status before you start.
+**Read-only.** Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs, capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief if it isn't in the briefs, and claim it with pack_set_status before you start.
 
 ### `packs_list(repo, status, kind, q, limit)`
 
