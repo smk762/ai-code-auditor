@@ -31,6 +31,12 @@ def _fields(body: str) -> dict[str, str]:
     return {k: v.replace("`", "") for k, v in github_schema.parse_pr_body(body).fields.items()}
 
 
+def test_unknown_waiting_labels_are_case_insensitively_deduplicated() -> None:
+    body = github_schema.render_pr_body(github_schema.PrDocument(summary="x", waiting_on=("Foo", "foo")))
+    got = _fields(pr_card.new_body(body, pr_card.Facts()))
+    assert got["Waiting on"] == "foo"
+
+
 # ── the body ─────────────────────────────────────────────────────────────────
 
 def test_a_body_with_no_card_gets_one_and_keeps_its_text_byte_for_byte() -> None:

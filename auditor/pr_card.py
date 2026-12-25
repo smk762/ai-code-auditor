@@ -248,7 +248,7 @@ def _waiting(have: set[str], mine: Sequence[str]) -> tuple[str, ...]:
         low = w.lower()
         if low in out or (low in known and low not in claims) or (low == pr_labels.NEEDS_HUMAN and held):
             continue  # another label's name is the labels' to say
-        out.append(low if low in known else w)
+        out.append(low)
     return tuple(out)
 
 
