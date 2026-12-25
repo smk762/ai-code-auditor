@@ -121,9 +121,17 @@ def test_generic_or_unsafe_names_are_skipped(repo: Path, name: str) -> None:
 
 
 def test_too_many_hits_lists_nothing(tmp_path: Path) -> None:
-    body = "".join(f"popular_fn({i})\n" for i in range(callers.MAX_RAW_HITS + 5))
-    root = _git_repo(tmp_path, {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body})
-    assert callers.find_references(root, "popular_fn") == {}
+    # Control case: fewer than MAX_RAW_HITS call sites returns non-empty mapping
+    body_few = "popular_fn(1)\n"
+    root_few = _git_repo(tmp_path / "few", {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body_few})
+    res_few = callers.find_references(root_few, "popular_fn")
+    assert res_few != {}
+    assert len(res_few.get("callers", [])) > 0
+
+    # Over-limit case: more than MAX_RAW_HITS call sites returns {}
+    body_many = "".join(f"popular_fn({i})\n" for i in range(callers.MAX_RAW_HITS + 5))
+    root_many = _git_repo(tmp_path / "many", {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body_many})
+    assert callers.find_references(root_many, "popular_fn") == {}
 
 
 def test_a_tree_without_git_is_searched_on_disk(tmp_path: Path) -> None:
