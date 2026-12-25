@@ -461,24 +461,35 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     for wt in trees:
         try:
             mine = _attributed(wt, main, others, inputs, base=base)
-            if isinstance(mine, list) and wt.branch in (base, "main", "master"):
-                try:
-                    n = _ahead(wt.path, base)
-                except (subprocess.SubprocessError, OSError):
-                    n = None  # unknown: do not treat a failed comparison as zero commits ahead
-                if n and _unpushed(wt.path) and any(
-                        "git commit" in t and _runs_in_main(t, main, others) for t in inputs):
-                    found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
-                                      f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
-            if mine is False or mine == []:
+            if isinstance(mine, list):  # the shared main checkout: only work this session touched
+                on_default = wt.branch in (base, "main", "master")
+                committed_here = any("git commit" in t and _runs_in_main(t, main, others) for t in inputs)
+                named_branch = bool(wt.branch and not on_default and any(_names(t, wt.branch) for t in inputs))
+                if live := _live_files(wt.path, base, mine):
+                    shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
+                    found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
+                                      files=live))
+                if on_default:
+                    try:
+                        n = _ahead(wt.path, base)
+                    except (subprocess.SubprocessError, OSError):
+                        n = None  # unknown: do not treat a failed comparison as zero commits ahead
+                    if n and _unpushed(wt.path) and committed_here:
+                        found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                          f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+                elif committed_here or named_branch:
+                    try:
+                        if n := _unpushed(wt.path):
+                            what = f"branch {wt.branch}" if wt.branch else "a detached HEAD"
+                            found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                              f"{n} commit(s) on {what} were never pushed"))
+                        elif wt.branch and _ahead(wt.path, base) and pr_lookup(wt.path, wt.branch) is None:
+                            found.append(Item("no_pr", main.name, str(wt.path), wt.branch,
+                                              f"pushed, but no PR into {base}"))
+                    except (subprocess.SubprocessError, OSError):
+                        pass
                 continue
-            if isinstance(mine, list):  # the shared main checkout: only this session's files
-                live = _live_files(wt.path, base, mine)
-                if not live:
-                    continue
-                shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
-                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
-                                  files=live))
+            if mine is False:
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
