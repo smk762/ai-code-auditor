@@ -234,6 +234,7 @@ call_graph_rules:
     # `from: "*"`: any repo may call it, except a library (argus-cortex calls no service; #346)
     - from: "*"
       to: agent-composer
+      exclude-role: library
       note: "Suite consumes chat/RAG via agent-composer"
     # No edge to argus-cortex: it is a library on PyPI, runs no server and has no image. Callers import
     # it; its CORTEX_*_URL settings are store URLs (Postgres, Qdrant, S3), not a cortex service (#346).
