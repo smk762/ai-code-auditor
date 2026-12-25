@@ -210,6 +210,23 @@ def test_github_ci_status_reads_the_rollup_and_without_a_token_or_remote_is_unkn
     assert len(asked) == 1 + 3  # after 3 failures the run stops asking
 
 
+def test_github_ci_status_counts_malformed_rollup_responses_as_failures(monkeypatch) -> None:
+    from auditor import merge_poll
+
+    monkeypatch.setattr(merge_poll, "list_poll_targets", lambda path=None: [("demo", "o/demo")])
+    asked = []
+
+    def malformed(query, variables):
+        asked.append(variables)
+        return {"repository": ["bad"]}  # an unexpected GraphQL shape must not crash readiness
+
+    status = rr.github_ci_status(token="t", graphql=malformed)
+    got = [status("demo", "b" * 40) for _ in range(4)]
+    assert all(result.status == UNKNOWN for result in got)
+    assert "AttributeError" in got[0].detail
+    assert len(asked) == 3  # malformed responses trip the same breaker as call failures
+
+
 def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() -> None:
     def run(cid: str, files: dict) -> rr.Result:
         return _run_one(cid, files, TEST_ENV_READY)
