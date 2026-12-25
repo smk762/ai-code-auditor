@@ -62,8 +62,9 @@ def test_the_returned_unit_is_scrubbed_and_gated_like_the_prompt(tmp_path: Path,
 
 def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeypatch) -> None:
     oe = _load(monkeypatch)
-    unit = CodeUnit(id="u1", repo="svc", file_path="app.py", symbol="owner_ops@corp.example", kind="function",
-                    language="python", start_line=1, end_line=2, raw_text="def f():\n    pass\n" * 30)
+    unit = CodeUnit(id="u1", repo="svc", file_path="app.py", symbol="f", kind="function",
+                    language="python", start_line=1, end_line=2,
+                    raw_text="def f():\n    # owner_ops@corp.example\n    pass\n" * 30)
     monkeypatch.setattr(oe, "ECOSYSTEM_DOC", tmp_path / "missing.md")
     monkeypatch.setattr(oe, "load_ecosystem_config",
                         lambda: SimpleNamespace(repos=[SimpleNamespace(name="svc", enabled=True)]))
@@ -72,17 +73,18 @@ def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeyp
     monkeypatch.setattr(oe, "build_repo_briefing", lambda name, root: "briefing")
     monkeypatch.setattr(oe, "extract_code_units", lambda name, f: [unit])
 
-    class FakeLLM:  # this prompt leaves the symbol out, so only the unit carries it
+    class FakeLLM:  # this prompt leaves the source comment out, so only the unit carries it
         def __init__(self, **kw):
             pass
 
         def build_prompt(self, u, repo_path):
-            return f"review {u.file_path}\n{u.raw_text}"
+            return f"review {u.file_path}"
 
     monkeypatch.setattr(oe, "LLMClient", FakeLLM)
     scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"], opted_in=lambda r: True)
     picked, skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
-    assert picked == {} and sum(n for why, n in skipped.items() if why.startswith("opsec gate")) >= 1
+    assert picked == {}
+    assert skipped == {"opsec gate: email address": 1}
 
 
 def _judge_dir(tmp_path: Path) -> Path:
