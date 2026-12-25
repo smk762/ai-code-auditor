@@ -27,7 +27,7 @@ def _as_int(val: Any) -> int:
         return 0
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # json reads 1e999 and Infinity as float infinity
         return 0
 
 

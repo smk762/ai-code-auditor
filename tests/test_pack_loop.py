@@ -865,7 +865,7 @@ def _cli_pack_loop(monkeypatch, tmp_path, *argv: str) -> dict:
     monkeypatch.setattr(publish, "public_base_url", lambda: "https://audit.example.invalid")
     monkeypatch.setattr(pack_loop, "preflight", lambda binary: "fake")
     monkeypatch.setattr(pack_loop, "run", lambda out, **kw: got.update(kw) or pack_loop.Report(started_at="x"))
-    monkeypatch.setattr(pack_loop, "render", lambda rep: "")
+    monkeypatch.setattr(pack_loop, "render", lambda rep, **_kw: "")
     monkeypatch.setattr(_sys, "argv", ["ai-audit", "pack-loop", *argv])
     cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *argv]), str(tmp_path))
     return got

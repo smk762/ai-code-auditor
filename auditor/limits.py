@@ -322,13 +322,13 @@ def _warn_retired() -> None:
 def load() -> dict[str, Any]:
     """Every key in ``SPEC`` with its value: the code default, overridden by each file in ``paths()``."""
     global _cache
-    _warn_retired()
     files = paths()
     prof = active()
     stamp = (_stamp(files), prof.dir if prof else None)
     with _lock:
         if _cache is not None and _cache[0] == stamp:
             return _cache[1]
+        _warn_retired()  # on a read of the files only: this runs on every lookup, and the walk of the environment was most of it
         values = {k: default for k, (_, default) in SPEC.items()}
         for i, p in enumerate(files):
             got = _read(p, profile_copy=i > 0)

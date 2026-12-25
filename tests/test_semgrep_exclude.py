@@ -4,6 +4,7 @@ runs and is not reported in the files its globs name."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def test_the_command_carries_every_excluded_rule_and_path(monkeypatch: pytest.Mo
         "paths": [{"glob": "suite-rules/fixtures", "reason": "deliberate lint fixtures"}]}), encoding="utf-8")
     monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
     assert static_tools.semgrep_command("semgrep", ["/repo"]) == [
-        "semgrep", "--config=p/default", "--json", "--exclude-rule=a.b.c", "--exclude=suite-rules/fixtures", "/repo"]
+        "semgrep", "--config=p/default", "--json", f"--jobs={min(4, os.cpu_count() or 1)}", "--exclude-rule=a.b.c", "--exclude=suite-rules/fixtures", "/repo"]
 
 
 def test_the_scan_runs_the_command_with_the_excludes(monkeypatch: pytest.MonkeyPatch) -> None:

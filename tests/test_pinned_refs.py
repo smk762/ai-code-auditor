@@ -141,3 +141,25 @@ def test_a_tracked_file_deleted_from_the_tree_is_not_read(tmp_path: Path) -> Non
 
 def test_this_repo_is_pinned() -> None:
     assert cpr.check(ROOT) == []
+
+
+def _run_check_step(tree: Path, event: str) -> int:
+    """The workflow's own check step, run in *tree* as a job for *event* runs it."""
+    import subprocess
+
+    import yaml
+
+    job = yaml.safe_load((ROOT / ".github/workflows/pinned-refs.yml").read_text(encoding="utf-8"))["jobs"]["check"]
+    [step] = [s["run"] for s in job["steps"] if s.get("name") == "Check pinned refs"]
+    script = step.replace("${{ github.event_name }}", event)
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tree, capture_output=True, check=False,
+                          timeout=60).returncode
+
+
+def test_a_pr_is_never_judged_by_its_own_checker(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-2bc16206e2: with none on the base branch, the PR's own (permissive) copy ran and passed it
+    _write(tmp_path, "scripts/check_pinned_refs.py", "raise SystemExit(0)\n")
+    assert _run_check_step(tmp_path, "pull_request") == 1
+    assert _run_check_step(tmp_path, "push") == 0  # a branch's own push runs the branch's checker
+    _write(tmp_path, ".base/scripts/check_pinned_refs.py", "raise SystemExit(3)\n")
+    assert _run_check_step(tmp_path, "pull_request") == 3  # the base's copy decides

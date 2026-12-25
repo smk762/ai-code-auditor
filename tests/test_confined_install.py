@@ -278,7 +278,8 @@ def test_a_uv_venv_and_npm_ci_get_a_home_and_temp_of_their_own(tmp_path, monkeyp
         for name in ("one", "two"):
             root = tmp_path / name
             root.mkdir()
-            (root / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nrequires-python = ">=3.99"\n')
+            (root / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nrequires-python = ">=3.99"\n'
+                                                 f'dependencies = ["dep-of-{name}"]\n')  # else both share one env
             (root / "package.json").write_text(f'{{"name": "{name}"}}')
             (root / "package-lock.json").write_text("{}")
             assert validator.ensure_test_venv(root, tmp_path / "cache")[1] == ""

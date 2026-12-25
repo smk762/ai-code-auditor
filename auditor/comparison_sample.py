@@ -20,12 +20,12 @@ sample file beside the config (``config/samples/<name>.json``, ``sample:`` on th
   starting no session past :func:`window_deadline` (nightly: ``pack_loop.compare_window_minutes`` from its own start,
   cut by the night's hard stop, so a late night shortens the nightly loop's share, not the test's): the
   same per-session cap, per-severity cap, month lane and "three in a row without a decision ends that provider's
-  night" as the nightly loop. Its night budgets are what the providers have left tonight
+  night" as the nightly loop (on a router, that model's: :func:`pack_loop.run`). Its night budgets are what the providers have left tonight
   (:func:`spent_tonight`), and the nightly loop counts this run's spend against its own night
   (``ai-audit pack-loop --nightly``), so the two share one night budget. Each pack is worked once: an arm stops at
-  its sample size, and a run with nothing left says so and spends nothing. It works the providers side by side, one
-  **lane** each (:func:`lanes`; a provider with two arms alternates them), so every arm progresses each night: see
-  :func:`run` for what keeps the lanes apart.
+  its sample size, and a run with nothing left says so and spends nothing. It works the arms side by side in
+  **lanes** (:func:`lanes`), at most ``pack_loop.night_sessions`` sessions at once in all, so every arm progresses
+  each night.
 
 It informs a person; nothing here reads or moves a rank.
 """
@@ -34,12 +34,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-import threading
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -347,139 +346,64 @@ def night_budgets(output_dir: str | Path, *, anthropic: float | None, now: datet
     return out
 
 
-# ── lanes: the providers side by side ────────────────────────────────────────
+# ── lanes: the arms side by side ─────────────────────────────────────────────
 
 def lanes(c: Comparison, pl: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """One lane per provider, in arm order: its arms and its packs, the arms' runnable packs dealt round-robin (a
-    lane with two arms alternates them, so both progress every night), each arm's in the sample's order."""
+    """The run's lanes, in arm order, each one session at a time: one per provider, but one per arm where the provider
+    is a router (``pack_loop.lane_of``), whose arms are different makers' models. Each has its provider, its arms and
+    its packs, the arms' runnable packs dealt round-robin (a lane with two arms alternates them, so both progress every
+    night), each arm's in the sample's order."""
+    from auditor.pack_loop import lane_of
     from auditor.providers import provider_of
 
     got: dict[str, dict[str, Any]] = {}
     for a in c.arms:
-        got.setdefault(provider_of(a.model), {"arms": [], "ids": []})["arms"].append(a.agent)
+        got.setdefault(lane_of(a.model), {"provider": provider_of(a.model), "arms": [], "ids": []}
+                       )["arms"].append(a.agent)
     for lane in got.values():
-        queues = [list(pl["arms"][agent]["runnable"]) for agent in lane["arms"]]
-        while any(queues):
-            for q in queues:
-                if q:
-                    lane["ids"].append(q.pop(0))
+        lane["ids"] = _in_turns([pl["arms"][agent]["runnable"] for agent in lane["arms"]])
     return got
 
 
-class RepoGuard:
-    """At most one lane's session in a repo at a time. Every session of a repo cuts its worktree from the same
-    checkout and shares its git dir (``pack_loop.make_worktree``: a fetch, a branch, ``worktree add``; then the
-    session's own fetch, commit and push, and ``remove_if_empty``), and two git processes updating the same refs at
-    once can fail on a ref lock, which would spend a sampled pack's one session on an error. A lane takes the first
-    pack in its order whose repo no other lane is in, and waits while every repo it has left is taken. It holds a
-    repo only while a pick is in hand: it lets go when it asks for the next (``pack_loop.run`` asks once the last
-    is done) or stops. A waiting lane holds no repo, so lanes can't wait on each other."""
-
-    def __init__(self, poll_s: float = 30.0) -> None:
-        self._cv = threading.Condition()
-        self._poll_s = poll_s
-        self.busy: dict[str, str] = {}  # repo → the lane in it
-        self.waits: Counter[str] = Counter()  # lane → times every repo it had left was taken
-        self._wanted: dict[str, set[str]] = {}  # a waiting lane → the repos it has left
-        self._stopped = False
-
-    def stop(self) -> None:
-        """Hand out no more picks: each lane's loop ends once its session in hand is done."""
-        with self._cv:
-            self._stopped = True
-            self._cv.notify_all()
-
-    def _let_go(self, repo: str) -> None:
-        if repo:
-            self.busy.pop(repo, None)
-            self._cv.notify_all()
-
-    def order(self, lane: str, *, deadline: datetime | None = None,
-              arms: dict[str, str] | None = None) -> Callable[[list[Any]], Iterator[Any]]:
-        """``pack_loop.run``'s *order* for *lane*. *arms* (pack id → arm): the lane's arms take turns, each the
-        first of its own packs whose repo is free, so a busy repo can't make one arm run twice in a row."""
-
-        def deal(picks: list[Any]) -> Iterator[Any]:
-            queues: dict[str, list[Any]] = {}
-            for p in picks:
-                queues.setdefault((arms or {}).get(p.id, ""), []).append(p)
-            turns, last, held = list(queues), -1, ""
-
-            def free(avoid: str = "") -> tuple[int, Any]:
-                for step in range(1, len(turns) + 1):
-                    i = (last + step) % len(turns)
-                    if p := next((x for x in queues[turns[i]] if x.repo not in self.busy and x.repo != avoid),
-                                 None):
-                        return i, p
-                return -1, None
-
-            try:
-                while any(queues.values()):
-                    with self._cv:
-                        if self._stopped:
-                            return
-                        self._let_go(held)
-                        # a lane waiting for the repo just let go gets it first, or a lane with more packs there
-                        # would keep it until they were all worked
-                        avoid = held if any(held in want for k, want in self._wanted.items() if k != lane) else ""
-                        held = ""
-                        i, nxt = free(avoid)
-                        if nxt is None:
-                            self.waits[lane] += 1
-                            self._wanted[lane] = {x.repo for q in queues.values() for x in q}
-                        try:
-                            while nxt is None and not self._stopped and not (deadline and
-                                                                             datetime.now(UTC) >= deadline):
-                                self._cv.wait(self._poll_s)
-                                i, nxt = free()
-                        finally:
-                            self._wanted.pop(lane, None)
-                        if self._stopped:
-                            return
-                        if nxt is None:  # past the deadline: run() stops on it before any session
-                            i = next(j for j, k in enumerate(turns) if queues[k])
-                            nxt = queues[turns[i]][0]
-                        else:
-                            self.busy[nxt.repo] = lane
-                            held = nxt.repo
-                    queues[turns[i]].remove(nxt)
-                    last = i
-                    yield nxt
-            finally:
-                with self._cv:
-                    self._let_go(held)
-
-        return deal
+def _in_turns(queues: list[list[str]]) -> list[str]:
+    """The first of each queue, then the second of each, and so on: each queue's own order is kept."""
+    return [pid for turn in zip_longest(*queues) for pid in turn if pid is not None]
 
 
-def _lane_summary(agents: list[str], rep: Any) -> dict[str, Any]:
+def _lane_summary(lane: dict[str, Any], models: list[str], rep: Any) -> dict[str, Any]:
     from auditor.pack_loop import session_agent
 
-    by_arm = Counter(o.agent or session_agent(o.model or "") for o in rep.outcomes)
-    return {"arms": {a: by_arm.get(a, 0) for a in agents}, "sessions": len(rep.outcomes),
-            "spent": round(sum(float(o.cost_usd or 0) for o in rep.outcomes), 4), "stopped": rep.stopped or ""}
+    mine = [o for o in rep.outcomes if (o.agent or session_agent(o.model or "")) in lane["arms"]]
+    by_arm = Counter(o.agent or session_agent(o.model or "") for o in mine)
+    had = {o.pick.id for o in (*rep.outcomes, *rep.preflight)}
+    why = "no packs left to try"
+    if set(lane["ids"]) - had:  # its provider or its model ended, else the run stopped first
+        why = next((rep.ended[k] for k in (lane["provider"], *models) if k in rep.ended), rep.stopped)
+    return {"arms": {a: by_arm.get(a, 0) for a in lane["arms"]}, "sessions": len(mine),
+            "spent": round(sum(float(o.cost_usd or 0) for o in mine), 4), "stopped": why}
 
 
 def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datetime | None = None,
         api: Any = None, binary: str = "", comps: list[Comparison] | None = None,
         runner: Any = None, now: datetime | None = None, ci: Callable[..., list[Any]] | None = None,
-        recover_map: dict[str, Path] | None = None, hold: Callable[[float], Any] | None = None,
-        guard: RepoGuard | None = None, **loop_kw: Any) -> dict[str, Any]:
+        **loop_kw: Any) -> dict[str, Any]:
     """Work what is left of *name*'s sample that can run now, each pack once, within tonight's budgets. *budget_usd*:
     the most Claude sessions may spend (capped by what Anthropic's night budget has left). Never loops: one pass,
     then it stops and says why.
 
-    One **lane** per provider (:func:`lanes`), side by side in threads: each is a ``pack_loop.run`` over its own
-    packs on its own provider's budget, one session at a time. A provider's night budget, per-severity cap and
-    "three in a row without a decision" are each one lane's alone, so they bind as in one run, and each lane checks
-    the deadline before each session. Once, around the lanes: the run lock, recovery, and the CI pass before and
-    after (no fix session runs beside a lane). Between the lanes: :class:`RepoGuard` (one session per repo
-    checkout), :func:`pack_loop.reserving` (the month's ledger lane, which Claude and fix-loop sessions share) and
-    :func:`pack_loop.premint` (the session token store). *loop_kw* goes to each lane's ``pack_loop.run`` (tests: *worker*,
-    *holds*, *month_left*)."""
+    One ``pack_loop.run`` works every lane (:func:`lanes`; its *by_lane*): one session at a time in each, at most
+    ``pack_loop.night_sessions`` in all, under one run lock and one CI pass before and after. So a provider's night
+    budget and per-severity cap, the month and the deadline are one count over all its lanes, and a running session's
+    whole cap is taken off before the next starts. When more lanes than sessions wait, the one whose next pack comes
+    first in turn goes first. *loop_kw* goes to ``pack_loop.run`` (tests: *worker*, *holds*, *month_left*, *hold*).
+
+    **Several sessions in one repo**: they may run at once, each in its own worktree. Until 2026-12-24 only one lane
+    could be in a repo, because two git processes updating one checkout's refs can fail on a ref lock. Every such step
+    of the loop now holds ``pack_loop.repo_git_lock`` (the fetch and worktree, their removal, the fix loop's push), and
+    the nightly loop has worked two sessions in a repo since 2026-12-19. Two never share a file."""
     from auditor import limits
     from auditor import pack_loop as loop
-    from auditor.pack_loop import ANTHROPIC, MODEL, REPORT_DIR, Report
+    from auditor.pack_loop import MODEL, REPORT_DIR, Report
     from auditor.providers import provider_of
 
     out = Path(output_dir)
@@ -494,111 +418,38 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     anthropic_left = night.get("anthropic")
     budgets = {**night, "anthropic": min(budget_usd, anthropic_left) if anthropic_left is not None else 0.0}
     by_lane = {k: v for k, v in lanes(c, pl).items() if v["ids"]}
-    arm_of = {pid: agent for agent, a in pl["arms"].items() for pid in a["runnable"]}
-    per_pack = limits.number("spend.pack_loop_session_usd")
-    month_left = loop_kw.get("month_left", loop.lane_left)
-    ci_pass = partial(ci or loop.ci_pass, deadline=deadline)
-    guard = guard or RepoGuard()
-    synced = loop_kw.pop("sync", None) or loop.MirrorSync()  # one sync per repo for the whole run, every lane
+    at_once = limits.count("pack_loop.night_sessions")
     t0 = datetime.now(UTC)
-    rep = Report(started_at=t0.isoformat(timespec="seconds"))  # the CI passes; each lane fills its own beside it
-    reps = {k: Report(started_at=rep.started_at) for k in by_lane}
-    errors: list[BaseException] = []
-
-    def spent(provider: str) -> float:
-        return round(sum(float(o.cost_usd or 0) for r in reps.values() for o in r.outcomes
-                         if provider_of(o.model or MODEL) == provider)
-                     + sum(float(x.cost_usd or 0) for x in rep.ci if provider_of(x.model or MODEL) == provider), 4)
-
-    def left(provider: str = ANTHROPIC) -> float:
-        room = float(budgets.get(provider) or 0.0) - spent(provider)
-        return min(room, month_left()) if provider == ANTHROPIC else room
-
-    def after_ci(provider: str) -> float | None:
-        """*provider*'s night budget less what the CI pass before the lanes spent: a lane's run starts empty."""
-        b = budgets.get(provider)
-        return None if b is None else max(0.0, round(float(b) - spent(provider), 4))
-
-    def lane_run(lane: str, ids: list[str], room: float | None) -> None:
-        kw = {k: v for k, v in loop_kw.items() if k != "worker"}
-        try:
-            got = (runner or loop.run)(
-                out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
-                provider_budgets={} if lane == ANTHROPIC else {lane: room},
-                budget_usd=float(room or 0.0) if lane == ANTHROPIC else 0.0,
-                per_pack_usd=per_pack, deadline=deadline, ids=ids, report=reps[lane], locked=True,
-                ci=lambda *a, **k: [], recover_map={}, order=guard.order(lane, deadline=deadline, arms=arm_of), latest=False,
-                worker=loop.reserving(loop_kw.get("worker") or loop.work_one, hold), sync=synced, **kw)
-            if got is not None:
-                reps[lane] = got
-        except BaseException as exc:  # noqa: BLE001 — kept, and raised once every lane has stopped
-            reps[lane].stopped = f"raised {type(exc).__name__}: {exc}"
-            errors.append(exc)
-
+    rep = Report(started_at=t0.isoformat(timespec="seconds"))
     try:
-        with loop.run_lock(out) as got_lock:
-            if not got_lock:
-                rep.stopped = "another pack loop is running"
-            else:
-                rep.recovered = loop.recover(out, api, recover_map if recover_map is not None else loop.checkouts())
-                first = ci_pass(out, binary=binary, per_pack_usd=per_pack, budget_left=left,
-                                sync=synced)  # last night's PRs
-                rep.ci += first
-                loop._append_ci(out, first)
-                loop.premint([a.agent for a in c.arms])
-                threads = [threading.Thread(target=lane_run, args=(k, v["ids"], after_ci(k)),
-                                            name=f"compare-lane-{k}") for k, v in by_lane.items()]
-                for t in threads:
-                    t.start()
-                try:
-                    for t in threads:
-                        t.join()
-                except BaseException:  # e.g. Ctrl-C: no new session, and the lock and the row wait for the lanes
-                    guard.stop()
-                    for t in threads:
-                        t.join()
-                    raise
-                if errors:
-                    raise errors[0]
-                if any(getattr(o, "pr_url", "") for r in reps.values() for o in r.outcomes):
-                    late = ci_pass(out, binary=binary, per_pack_usd=per_pack, budget_left=left,
-                                   wait_s=loop.CI_WAIT_S, sync=synced)  # tonight's PRs, once their checks finish
-                    rep.ci += late
-                    loop._append_ci(out, late)
+        rep = (runner or loop.run)(
+            out, api=api, binary=binary, limit=None, per_severity=limits.night_packs_per_severity(),
+            provider_budgets=budgets,  # every provider's: the CI passes also fix PRs of models with no lane tonight
+            budget_usd=float(budgets["anthropic"] or 0.0), per_pack_usd=limits.number("spend.pack_loop_session_usd"),
+            deadline=deadline, ids=_in_turns([v["ids"] for v in by_lane.values()]), report=rep, by_lane=True,
+            parallel=at_once, per_provider=at_once, ci=ci or loop.ci_pass, **loop_kw)
     except BaseException as exc:
-        rep.stopped = rep.stopped or f"raised {type(exc).__name__}: {exc}"
+        rep.stopped = f"raised {type(exc).__name__}: {exc}"
         raise
     finally:
         # written however the run ended: what its sessions spent comes off the night budget either way
         total: dict[str, float] = defaultdict(float)
-        for r in reps.values():
-            for o in r.outcomes:
-                total[provider_of(o.model or MODEL)] += float(o.cost_usd or 0)
-        for x in rep.ci:
-            if x.cost_usd:
-                total[provider_of(x.model or MODEL)] += float(x.cost_usd)
-        summary = {k: _lane_summary(by_lane[k]["arms"], r) for k, r in reps.items()}
-        stopped = rep.stopped or "; ".join(f"{k}: {v['stopped'] or '?'}" for k, v in summary.items())
+        spent = [(o.model, o.cost_usd) for o in rep.outcomes] + [(x.model, x.cost_usd) for x in rep.ci if x.cost_usd]
+        for model, usd in spent:
+            total[provider_of(model or MODEL)] += float(usd or 0)
+        models = {a.agent: a.model for a in c.arms}
+        summary = {k: _lane_summary(v, [models[a] for a in v["arms"]], rep) for k, v in by_lane.items()}
+        stopped = (rep.stopped if rep.stopped.startswith(("raised ", loop.ANOTHER_RUN)) else
+                   "; ".join(f"{k}: {v['stopped'] or '?'}" for k, v in summary.items()))
         row = {"comparison": name, "started_at": now.isoformat(timespec="seconds"),  # *now*: the clock of this run
                "ended_at": (now + (datetime.now(UTC) - t0)).isoformat(timespec="seconds"),
                "spent": {k: round(v, 4) for k, v in total.items()},
-               "sessions": sum(len(r.outcomes) for r in reps.values()), "stopped": stopped, "lanes": summary,
+               "sessions": len(rep.outcomes), "stopped": stopped, "lanes": summary,
                "ci_left_past_deadline": loop.past_deadline(rep.ci)}
         d = out / REPORT_DIR
         d.mkdir(parents=True, exist_ok=True)
         with (d / RUNS_NAME).open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
-        if runner is None and rep.stopped != "another pack loop is running":
-            merged = Report(started_at=rep.started_at, stopped=stopped, recovered=rep.recovered, ci=rep.ci)
-            for r in reps.values():
-                merged.picks += r.picks
-                merged.skipped += r.skipped
-                merged.outcomes += r.outcomes
-                merged.preflight += r.preflight
-            merged.mirror_sync = loop.mirror_sync_summary(getattr(synced, "failed", {}),
-                                                          ((o.pick.repo, o.preflight) for o in merged.preflight))
-            loop.write_latest(out, merged)
-            loop.publish_mirror_sync(out, merged)
     return {**pl, "budgets": budgets, "lanes": summary, "stopped": stopped, "sessions": row["sessions"],
             "spent": row["spent"], "ci_left_past_deadline": row["ci_left_past_deadline"]}
 
@@ -641,14 +492,16 @@ def render_plan(pl: dict[str, Any]) -> str:
 
 
 def render_lanes(by_lane: dict[str, dict[str, Any]], budgets: dict[str, float | None], *,
-                 deadline: str = "", show: int = 6) -> str:
+                 deadline: str = "", show: int = 6, at_once: int = 1) -> str:
     """``compare run --dry-run``: the lanes that would run side by side tonight, and what each works, in order."""
-    lines = ["lanes tonight (side by side, each one session at a time; never two sessions in one repo at once"
-             + (f"; no new session after {deadline}" if deadline else "") + "):"]
+    lines = [f"lanes tonight (side by side, each one session at a time, at most {at_once} at once in all; "
+             "never two sessions on one file at once" + (f"; no new session after {deadline}" if deadline else "") + "):"]
+    of = Counter(v["provider"] for v in by_lane.values())
     for lane, v in by_lane.items():
-        b = budgets.get(lane)
+        b = budgets.get(v["provider"])
         lines.append(f"  {lane}: {' + '.join(v['arms'])} · {len(v['ids'])} packs in this order · night budget "
-                     + (f"${b:.2f}" if b else "none (runs no session)"))
+                     + ((f"${b:.2f}" + (f", one for all {of[v['provider']]} {v['provider']} lanes"
+                                        if of[v["provider"]] > 1 else "")) if b else "none (runs no session)"))
         lines += [f"      {pid}" for pid in v["ids"][:show]]
         if len(v["ids"]) > show:
             lines.append(f"      ... {len(v['ids']) - show} more")

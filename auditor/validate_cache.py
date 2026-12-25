@@ -1,6 +1,6 @@
 """Eviction for validate_patch's cached test environments (Python venvs, npm node_modules).
 
-Each entry is ``<cache_dir>/<name>-<hash>/`` with a ``.ready`` marker once built, a lock file
+Each entry is ``<cache_dir>/repo-<hash>/`` (:data:`ENV_PREFIX`) with a ``.ready`` marker once built, a lock file
 ``<cache_dir>/.<entry>.lock`` held while it is built or used (never deleted, see :func:`_remove`),
 and sometimes ``.<entry>.txt``. ``.<entry>.building`` is there while a Python env is built, and stays when
 that build doesn't finish: the env is then not ready whatever it holds (:func:`is_ready`).
@@ -35,6 +35,9 @@ from argus_cortex.fs import PathRefused, safe_join
 logger = logging.getLogger(__name__)
 
 MIN_IDLE_S = 3600
+# Every entry's name starts with this, whatever directory asked for it: its hash holds all that tells two envs apart, and
+# a readiness check (``tree/``) and a validation (``repo/``) of one commit then share one env.
+ENV_PREFIX = "repo"
 STAMP = ".last-eviction"
 
 

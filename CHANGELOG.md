@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **MCP `packs_list` answers in short rows:** a 20-pack answer was 1.5 MB on the wire, most of it the id of every pack
+  there is (`layers`), and agents got it as a file instead of an answer. `layers` is gone from the tool and a row keeps
+  ten fields: 14 kB. `pack_brief` has the rest of a pack, and `GET /audit/packs` answers as before.
 - **Finding the next pack is ten times faster:** `GET /audit/work/next` (MCP `packs_next`) and the pack loop's selection
   parsed every open pack of a repo up to three times a call. A pack is now parsed once, and again only when its file
   changes: 3.8 s became 0.4 s for 990 open packs, 1.9 s on the first call after a restart. The answer is the same.
@@ -29,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   long, or the command moved) is such a failure too.
 - **validate_patch runs a repo's quick guard files first** (`validate.first_tests`, now: ai-code-auditor's private-access
   guard). A patch that breaks one is refused without the whole suite; every other answer runs the whole suite as before.
+- **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
+  pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
+  as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
+  a repo, so a sample no longer waits for one session at a time. A provider's sessions share its night budget, each
+  capped at its part of what is left. Three sessions in a row without a decision end that model on a router, and the
+  router only when all its models miss. The fix loop's push now takes the repo's git lock, and a worktree that another
+  push kept from being made is tried once more, in every pack loop.
 - **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
   whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
   split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide

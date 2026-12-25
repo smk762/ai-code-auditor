@@ -38,6 +38,11 @@ def load_conductor_models(path: str | Path = "config/generator.yaml") -> Conduct
     if p.exists():
         with p.open("r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
+    fallbacks = raw.get("fallbacks") or []
+    if isinstance(fallbacks, str):  # one model written without the list: a str would iterate by character
+        fallbacks = [fallbacks]
+    if not isinstance(fallbacks, list):
+        raise ValueError(f"{p}: fallbacks must be a list of model ids, not {type(fallbacks).__name__}")
     return ConductorModels(
         conductor=str(
             os.getenv("AI_AUDIT_CONDUCTOR_MODEL")
@@ -54,7 +59,7 @@ def load_conductor_models(path: str | Path = "config/generator.yaml") -> Conduct
             or (raw.get("pr_review") or {}).get("model")
             or "anthropic/claude-opus-4-5"
         ),
-        fallbacks=[str(x) for x in (raw.get("fallbacks") or [])],
+        fallbacks=[str(x) for x in fallbacks],
     )
 
 

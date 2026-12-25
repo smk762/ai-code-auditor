@@ -1400,7 +1400,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     built_from = [interp, *sorted(lines), *([f"torch-cpu {TORCH_CPU_INDEX}"] if cpu_pins else [])]
     key = hashlib.sha256("\n".join(built_from).encode()).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
-    venv = cache_dir / f"{root.name or 'repo'}-{key}"
+    venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
@@ -1503,7 +1503,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
                 validate_cache._building(cpu_venv).unlink(missing_ok=True)
                 key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
-                venv = cache_dir / f"{root.name or 'repo'}-{key}"
+                venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
                 python = venv / "bin" / "python"
                 # cpu_pins is non-empty on this path, so this lock is not the one already held.
                 with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:

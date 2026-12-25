@@ -176,6 +176,7 @@ from urllib.parse import urlsplit
 from dataclasses import asdict
 
 from argus_cortex import limits as cortex_limits
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -1145,7 +1146,10 @@ def get_report(run_id: str) -> str:
     # The pipeline writes its run sentinel after its reports, so a report belongs to this run only
     # if it was written after the run started and no later than the sentinel. A newer file is a
     # later run's (an older sentinel can outlive its reports); an older one is a stale leftover.
-    sentinel = out / f"run_{run_id}.json"
+    try:
+        sentinel = safe_join(out, f"run_{run_id}.json", label="run sentinel")
+    except PathRefused:
+        raise gone from None
     if not sentinel.exists():
         raise gone
     newest = sentinel.stat().st_mtime + _REPORT_MTIME_SLACK_S
