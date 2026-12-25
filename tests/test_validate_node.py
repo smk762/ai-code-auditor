@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sys
 import subprocess
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from auditor import validate_node, validator
 from auditor.contracts import ValidationResult
 from auditor.validate_node import error_ids, node_files, project_checks
 from auditor.validator import extract_failure_summary, validate_patch_tree
+from tests.toy_env import toy_python
 
 needs_npm = pytest.mark.skipif(shutil.which("npm") is None or shutil.which("node") is None,
                                reason="node/npm not installed")
@@ -104,7 +104,7 @@ def test_error_ids_drop_line_numbers_and_the_tree_path(tmp_path: Path) -> None:
 
 
 def test_ts_file_without_a_project_is_never_a_pass(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     _write(tmp_path, {"svc/requirements.txt": "", "svc/app/a.py": "X = 1\n",
                       "svc/tests/test_a.py": "def test_a(): pass\n", "scripts/tool.ts": "export {};\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py", "scripts/tool.ts"], cache_dir=tmp_path / "c")
@@ -272,7 +272,7 @@ def test_install_uses_the_checked_manifest_bytes(tmp_path: Path, monkeypatch) ->
 
 @needs_npm
 def test_mixed_patch_runs_both_sides(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     _npm_project(tmp_path / "web")
     _write(tmp_path, {"svc/requirements.txt": "", "svc/app/a.py": "X = 1\n", "svc/tests/test_a.py": "def test_a(): pass\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py", "web/src/a.ts"], cache_dir=tmp_path / "v",

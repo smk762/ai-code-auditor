@@ -24,6 +24,7 @@ longer builds a client fails ``test_every_allowed_entry_still_builds_a_client``,
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -153,13 +154,18 @@ def repo_files() -> list[Path]:
             if not SKIP_DIRS.intersection(p.relative_to(REPO).parts[:-1])]
 
 
+@functools.cache  # one scan for the tests that read it
+def _repo_found() -> dict[str, list[str]]:
+    return scan(repo_files(), REPO)
+
+
 def stale(allowed: dict[str, str], found: dict[str, list[str]], root: Path) -> list[str]:
     """Allowlist entries whose file is gone or no longer builds a client."""
     return [k for k in allowed if not (root / k).is_file() or k not in found]
 
 
 def test_no_provider_client_outside_the_gateway() -> None:
-    found = scan(repo_files(), REPO)
+    found = _repo_found()
     assert GATEWAY in found, "the scan no longer sees llm_client's own client: the check is broken"
     new = {k: v for k, v in found.items() if k != GATEWAY and k not in ALLOWED}
     assert not new, ("these build a provider client outside auditor/llm_client.py: call the model through "
@@ -170,7 +176,7 @@ def test_no_provider_client_outside_the_gateway() -> None:
 def test_every_allowed_entry_still_builds_a_client() -> None:
     """The allowlist only shrinks: an entry for a file that's gone or moved onto the gateway would quietly cover
     the next client built there."""
-    gone = stale(ALLOWED, scan(repo_files(), REPO), REPO)
+    gone = stale(ALLOWED, _repo_found(), REPO)
     assert not gone, f"remove from ALLOWED: {gone}"
 
 

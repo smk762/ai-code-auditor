@@ -12,6 +12,7 @@ import pytest
 from auditor import netns, validator
 from auditor.contracts import ValidationResult
 from auditor.validator import suggest_test_commands
+from tests.toy_env import toy_python
 
 
 def _py_repo(tmp_path: Path) -> Path:
@@ -137,7 +138,7 @@ def test_deleted_py_file_still_tests_its_project(tmp_path: Path, monkeypatch) ->
     _write(tmp_path, {"a/pyproject.toml": "[project]\nname='a'\n", "a/tests/test_a.py": "",
                       "b/pyproject.toml": "[project]\nname='b'\n", "b/tests/test_b.py": "", "b/x.py": "X = 1\n"})
     tested: list[Path] = []
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
 
     def fake_tests(root, python, timeout_s, only=None):
         tested.append(root)
@@ -340,7 +341,7 @@ def test_patch_selected_requirements_do_not_persist_into_shared_venv_cache(
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
         (cache_dir / "marker").write_text("built", encoding="utf-8")
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -381,7 +382,7 @@ def test_patch_selected_deps_via_include_workflow_or_repro_never_use_shared_cach
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
         (cache_dir / "marker").write_text("built", encoding="utf-8")
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -578,7 +579,7 @@ def test_empty_changed_list_still_compares_extra_deps(
 
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -679,7 +680,7 @@ def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, mo
     """pack-ai-code-auditor-6daae373e8: env-gap diagnosis must not join or probe changed paths outside tree."""
     tree = tmp_path / "tree"
     _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     monkeypatch.setattr(
         validator,
         "_run_project_tests",

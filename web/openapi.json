@@ -1595,6 +1595,16 @@
           "outcomes": {
             "$ref": "#/components/schemas/ArmOutcomes"
           },
+          "refused_not_counted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotCounted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "resolve_interval": {
             "anyOf": [
               {
@@ -16635,6 +16645,304 @@
           "open_days"
         ],
         "title": "Pr",
+        "type": "object"
+      },
+      "PrAuditArm": {
+        "additionalProperties": false,
+        "properties": {
+          "arm": {
+            "enum": [
+              "audited",
+              "control"
+            ],
+            "title": "Arm",
+            "type": "string"
+          },
+          "dealt": {
+            "title": "Dealt",
+            "type": "integer"
+          },
+          "findings": {
+            "title": "Findings",
+            "type": "integer"
+          },
+          "lines": {
+            "title": "Lines",
+            "type": "integer"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "integer"
+          },
+          "per_1000_lines": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per 1000 Lines"
+          }
+        },
+        "required": [
+          "arm",
+          "dealt",
+          "merged",
+          "lines",
+          "findings",
+          "per_1000_lines"
+        ],
+        "title": "PrAuditArm",
+        "type": "object"
+      },
+      "PrAuditFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "recommendation": {
+            "title": "Recommendation",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "file",
+          "line",
+          "source",
+          "title",
+          "description",
+          "recommendation",
+          "answer",
+          "reason"
+        ],
+        "title": "PrAuditFinding",
+        "type": "object"
+      },
+      "PrAuditHandoff": {
+        "additionalProperties": false,
+        "description": "One PR's pre-merge audit (#617, ``auditor/pr_audit.py``), as its author's session reads it.",
+        "properties": {
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/PrAuditFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "pr": {
+            "title": "Pr",
+            "type": "integer"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "control",
+              "small",
+              "running",
+              "done",
+              "failed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "pr",
+          "prompt",
+          "url",
+          "instruction",
+          "state",
+          "head",
+          "findings"
+        ],
+        "title": "PrAuditHandoff",
+        "type": "object"
+      },
+      "PrAuditTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "dismissed": {
+            "title": "Dismissed",
+            "type": "integer"
+          },
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "findings": {
+            "title": "Findings",
+            "type": "integer"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "unanswered": {
+            "title": "Unanswered",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "done",
+          "failed",
+          "findings",
+          "fixed",
+          "dismissed",
+          "unanswered",
+          "usd"
+        ],
+        "title": "PrAuditTotals",
+        "type": "object"
+      },
+      "PrAuditTrial": {
+        "additionalProperties": false,
+        "properties": {
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/PrAuditArm"
+            },
+            "title": "Arms",
+            "type": "array"
+          },
+          "audits": {
+            "$ref": "#/components/schemas/PrAuditTotals"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "change_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change High"
+          },
+          "change_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Low"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "min_added_lines": {
+            "title": "Min Added Lines",
+            "type": "integer"
+          },
+          "share_pct": {
+            "title": "Share Pct",
+            "type": "number"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          }
+        },
+        "required": [
+          "enabled",
+          "share_pct",
+          "min_added_lines",
+          "since",
+          "arms",
+          "change",
+          "change_low",
+          "change_high",
+          "audits"
+        ],
+        "title": "PrAuditTrial",
         "type": "object"
       },
       "PrBlocker": {
@@ -33532,6 +33840,98 @@
           }
         },
         "summary": "Get Pr Intel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/audit.json": {
+      "get": {
+        "description": "The pre-merge audit trial (#617, ``auditor/pr_audit.py``): each arm's PRs and the MEDIUM+ findings the\npost-merge audit credits to them per 1,000 added lines, and what became of the findings handed over. Counts only.",
+        "operationId": "get_pr_audit_trial_audit_prs_audit_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrAuditTrial"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Pr Audit Trial",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/audit/handoff": {
+      "get": {
+        "description": "One PR's pre-merge audit for the session that wrote it: its state, the findings, and how to answer them.\n\nRead-only, no auth. The answers (``POST /audit/prs/audit/answers``) take the agent's own token.",
+        "operationId": "get_pr_audit_handoff_audit_prs_audit_handoff_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pr",
+            "required": true,
+            "schema": {
+              "maximum": 100000000,
+              "minimum": 1,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrAuditHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pr Audit Handoff",
         "tags": [
           "ui"
         ]

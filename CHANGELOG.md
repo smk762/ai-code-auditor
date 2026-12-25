@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
+  failed scheduled run became no finding. It runs before the pack loop starts, at most 5 minutes a repo and 15 in all,
+  with no model call. Findings stay on the page when a newer audit run is recorded, a run made
+  less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
+  step stopped running.
+- **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
+  whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
+  split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
+  both. A suite whose workers collect different tests, which ran nothing, is run again in one process.
 - **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
   refused, or three sessions in a row end on its server errors, the packs it hasn't started go to the other models of their
   tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.
@@ -123,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A refused session no longer uses up a sampled pack's one attempt:** in a comparison's fixed sample, a session the
+  provider turned away before any work (key refused, credit spent, or the account at its API usage limit, by the
+  provider's own answer) leaves the pack to its arm for a later night and is in no rate. `ai-audit compare report` and
+  the comparisons page show how many. A session that did any work, a rate limit, a server error, no answer, or a model
+  that ran out of turns, went silent or gave up still counts.
 - **The host has no address on the agent box's network:** `ai-audit agent-box setup` creates it with Docker's
   `isolated` gateway mode, and the fixer eval's `--up` does the same for its own. This needs Docker Engine 28.0 or
   newer. An existing network without the mode is refused, and the message says how to recreate it. Until then no box

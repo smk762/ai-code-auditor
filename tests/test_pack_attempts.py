@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +19,7 @@ from auditor.agent_pack import (
 )
 from auditor.audit_api import app
 from tests.test_agent_pack import _mk_pack
+from tests.toy_env import toy_python
 
 
 def _attempt(i: int, outcome: str = "failed", **kw) -> dict:
@@ -99,7 +99,7 @@ def test_nothing_that_resolves_or_closes_packs_reads_attempts() -> None:
 
 @pytest.fixture
 def host_python(monkeypatch):
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 def _git(cwd: Path, *args: str) -> None:

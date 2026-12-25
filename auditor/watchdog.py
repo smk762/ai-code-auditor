@@ -56,6 +56,9 @@ each only logged a warning. So these checks look for a signal that should be the
   and files, the Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a
   failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
   fails is a person's to read (``auditor/watchdog_report.py``).
+- ``bombadil``: the nightly ingest of the repos' scheduled Bombadil runs (``auditor/bombadil_nightly.py``). A failure
+  for each repo it couldn't ingest, and once it hasn't run for ``bombadil_nightly.STALE_H`` hours; a notice for a run
+  that failed on GitHub and gave no finding.
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -92,7 +95,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals", "interactive", "box")
+          "refusals", "interactive", "box", "bombadil")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -188,7 +191,7 @@ def check_models(*, scan_probe: Callable[[], tuple[bool, str, str]] | None = Non
 # Lanes that run in campaigns (an eval, a one-off labelling pass), so a quiet day after one is expected; and the PR
 # scanner's, which spends only while an agent PR is blocked, and the issues audit's, which waits for merged PRs (a
 # quiet day is each working; its standing agent's record shows the timer alive).
-DEFAULT_QUIET_IGNORE = "eval,fixer_eval,recurrence,prose_rules,ask,pr_scanner,issues_audit"
+DEFAULT_QUIET_IGNORE = "eval,fixer_eval,recurrence,prose_rules,ask,pr_scanner,issues_audit,pr_audit"
 
 
 @dataclass(slots=True)
@@ -1125,6 +1128,13 @@ def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]
     return [Check(**c) for c in agent_box_probe.checks(report)]
 
 
+def check_bombadil(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
+    from auditor import bombadil_nightly
+
+    return [Check(**c) for c in bombadil_nightly.checks(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                                                        now=now)]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -1146,6 +1156,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "refusals": check_refusals,
     "interactive": check_interactive,
     "box": check_box,
+    "bombadil": check_bombadil,
 }
 
 
@@ -1231,6 +1242,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
         ran.discard("jobs")
     if any(c.name == "box" and c.status == "fail" for c in checks):  # the box probe didn't run: no property re-tried
         ran.discard("box")
+    if any(c.name == "bombadil" and c.status != "ok" for c in checks):  # no fresh ingest report: no repo re-tried
+        ran.discard("bombadil")
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:

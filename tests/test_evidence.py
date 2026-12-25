@@ -5,7 +5,6 @@ import difflib
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ from auditor.audit_api import (
     app,  # imported here: it loads .env, which the conftest then overrides
 )
 from auditor.evidence import ReproResult, classify_changes, decide
+from tests.toy_env import toy_python
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -33,7 +33,7 @@ def _git(cwd: Path, *args: str) -> None:
 @pytest.fixture
 def host_python(monkeypatch):
     """Use this interpreter (it has pytest) instead of building per-project venvs."""
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 BUG = {"kind": "nightly", "narrative": {"finding_type": "bug"}}
