@@ -413,6 +413,28 @@ def test_a_path_names_a_worktree_or_file_only_as_a_whole_path(repo: Path, tmp_pa
     assert st.hook(_stop(tmp_path, repo, {"file_path": str(one / "README.md")}), pr_lookup=no_pr)
 
 
+@pytest.mark.parametrize("name, text, held", [
+    ("fix-1", "ls {wt}", True),
+    ("fix-1", "ls {wt}/a.py", True),
+    ("fix-1", "git push origin feat/fix-1", True),
+    ("fix-1", "ls {wt}2 && ls {wt}", True),  # the longer path first: the whole one after it still counts
+    ("fix-1", "ls {wt}2", False),
+    ("fix-1", "ls /mnt{wt}", False),
+    ("fix-1", "cp -r x {wt}.bak", False),
+    ("fix-1", "", False),
+    ("fix+1(a)", "ls '{wt}'", True),
+    ("fix+1(a)", "ls {up}/fixx1a", False),  # what the name would match read as a pattern
+    ("caf\u00e9-\u4e2d", "ls {wt}", True),
+    ("caf\u00e9-\u4e2d", "ls {wt}\u00e9", False),
+    ("caf\u00e9-\u4e2d", "ls {up}/cafe\u0301-\u4e2d", False),  # the same letters, composed differently: another path
+])
+def test_which_commands_name_a_worktree(repo: Path, tmp_path: Path, name: str, text: str, held: bool) -> None:
+    wt = _wt(repo, name)
+    (wt / "README.md").write_text("changed\n")
+    call = {"command": text.format(wt=wt, up=wt.parent)}
+    assert bool(st.hook(_stop(tmp_path, repo, call), pr_lookup=no_pr)) is held
+
+
 def test_a_plain_directory_inside_another_repo_is_not_a_suite_checkout(repo: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-ab864f4060: git answered for the enclosing repo (a dotfiles ~) under the suite name."""
     from types import SimpleNamespace
