@@ -273,3 +273,14 @@ def test_cli_search_keeps_a_planted_instruction_inside_its_blocks(monkeypatch, c
     else:
         assert out.count(untrusted.NOTE) == 1
         assert_contained(out)
+
+
+def test_a_wiki_notes_file_text_and_path_stay_inside_one_block() -> None:
+    """pack-ai-code-auditor-29a1fe1a73: the note prompt quoted the file bare, after its own instructions."""
+    from wiki.notes import NoteJob, note_params
+
+    [msg] = note_params(NoteJob("svc", f"app/{HOSTILE}.py", HOSTILE, "k"))["messages"]
+    before, block = msg["content"].split(f"```{untrusted.LABEL}\nFile: ", 1)
+    assert untrusted.NOTE in before and INJECT not in before
+    assert block.endswith("\n```") and "    1| " in block
+    assert not [ln for ln in block.splitlines()[:-1] if FENCE_LINE.match(ln)]  # nothing inside closes it
