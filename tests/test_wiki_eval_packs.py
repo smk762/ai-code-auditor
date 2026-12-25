@@ -375,3 +375,21 @@ def test_a_note_prompt_quotes_the_file_as_untrusted_data(we, repo, tmp_path: Pat
         assert untrusted.NOTE in before and "    1| " not in before
         assert "    1| " in block and block.endswith("\n```")
     assert we.NOTE_PROMPT == NOTE_PROMPT  # the eval measures the prompt the wiki runs
+
+
+def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monkeypatch) -> None:
+    # Finding: Line count is off by one for files ending in a newline
+    root = Path(repo.path)
+    (root / "app.py").write_text("a\nb\n", encoding="utf-8") # 2 lines, ends with newline
+    notes = tmp_path / "notes"
+    monkeypatch.setattr(we, "NOTES_DIR", notes)
+    monkeypatch.setattr(we, "source_files", lambda repo: [root / "app.py"])
+    good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
+    monkeypatch.setattr(we, "call", lambda *a, **k: _note_reply(good))
+    we.stage_notes(["svc"], concurrency=1)
+    note_files = list((notes / "svc").glob("*.json"))
+    assert len(note_files) == 1
+    data = json.loads(note_files[0].read_text())
+    assert data["lines"] == 2
+
+
