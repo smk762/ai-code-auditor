@@ -1,8 +1,11 @@
 """Pack writers can't overwrite each other: GC vs a claim, two claims, and readers vs half a file."""
 from __future__ import annotations
 
+import json
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,7 +92,35 @@ def test_concurrent_claims_have_exactly_one_winner(tmp_path: Path) -> None:
     assert len(wins) == 1 and load_pack(tmp_path, "pack-a")["status_note"] == wins[0]
 
 
-@pytest.mark.parametrize("path", ["gc", "emit", "guard"])
+BASE = "https://audit.example"
+
+
+def _stub_world(tmp_path: Path, monkeypatch, *repos: str) -> dict[str, str]:
+    """A config of *repos* whose briefings are the returned dict's texts; one with no text raises."""
+    texts = {name: f"briefing of {name}" for name in repos}
+    for name in repos:
+        (tmp_path / "src" / name).mkdir(parents=True)
+    cfg = SimpleNamespace(
+        architecture_memory_path=str(tmp_path / "none.md"), graph_db_path=str(tmp_path / "g.db"),
+        repos=[SimpleNamespace(name=n, enabled=True, branch="dev", path=str(tmp_path / "src" / n)) for n in repos])
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: cfg)
+    monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda repo: Path(repo.path))
+    monkeypatch.setattr("auditor.ecosystem_briefing.build_repo_briefing", lambda name, *a, **k: texts[name])
+    return texts
+
+
+def _emit_world(out: Path, **kw) -> list[str]:
+    return [p.work_item_id for p in agent_pack.emit_world_model_packs(
+        output_dir=out, public_base_url=BASE, include_ecosystem=False, include_memory=False, **kw)]
+
+
+def _index(out: Path) -> dict:
+    doc = json.loads((agent_pack.packs_dir(out) / "INDEX.json").read_text(encoding="utf-8"))
+    doc.pop("updated_at")
+    return doc
+
+
+@pytest.mark.parametrize("path", ["gc", "emit", "guard", "world"])
 def test_writers_patch_the_index_instead_of_rebuilding(tmp_path: Path, monkeypatch, path: str) -> None:
     from auditor import class_packs
     from auditor.contracts import Finding
@@ -103,6 +134,9 @@ def test_writers_patch_the_index_instead_of_rebuilding(tmp_path: Path, monkeypat
         f = Finding(id="f1", repo="argus-cortex", file_path="a.py", line=1, severity="HIGH", type="bug", title="t",
                     description="d", evidence="e", recommendation="r", source="llm")
         [emitted] = agent_pack.emit_packs_from_findings([f], output_dir=tmp_path)
+    elif path == "world":  # what the refresh after every audited merge calls
+        _stub_world(tmp_path, monkeypatch, "argus-cortex")
+        assert _emit_world(tmp_path) == ["pack-world-argus-cortex"]
     else:
         pk = _mk_pack("pack-class-x")
         pk.kind = class_packs.KIND
@@ -116,8 +150,89 @@ def test_writers_patch_the_index_instead_of_rebuilding(tmp_path: Path, monkeypat
         assert entries["pack-a"]["status"] == "obsolete"
     elif path == "emit":
         assert entries[emitted.work_item_id]["file_path"] == "a.py"
+    elif path == "world":
+        assert entries["pack-world-argus-cortex"]["layer"] == "world_model"
     else:
         assert entries["pack-class-x"]["status"] == "in_progress"  # guard recorded on an open class pack
+
+
+def test_a_world_emit_leaves_the_index_a_rebuild_would_write(tmp_path: Path, monkeypatch) -> None:
+    texts = _stub_world(tmp_path, monkeypatch, "argus-cortex", "argus-lens")
+    write_pack(_mk_pack("pack-a"), tmp_path)
+    write_pack(_mk_pack("pack-b", repo="argus-lens"), tmp_path)
+    update_pack_status(tmp_path, "pack-b", "claimed", "agent A")
+    rebuild_index(tmp_path, public_base_url=BASE)
+
+    def check() -> None:
+        patched = _index(tmp_path)
+        rebuild_index(tmp_path, public_base_url=BASE)
+        assert patched == _index(tmp_path)
+
+    _emit_world(tmp_path, repos=["argus-lens"])  # a new pack
+    check()
+    _emit_world(tmp_path)  # one new, one replaced
+    check()
+    texts["argus-lens"] = "a changed briefing"
+    _emit_world(tmp_path, repos=["argus-lens"], run_id="r2")
+    check()
+    entries = {e["id"]: e for e in _index(tmp_path)["packs"]}
+    assert set(entries) == {"pack-a", "pack-b", "pack-world-argus-cortex", "pack-world-argus-lens"}
+    assert entries["pack-world-argus-lens"]["run_id"] == "r2"
+    assert load_pack(tmp_path, "pack-world-argus-lens")["narrative"]["description"] == "a changed briefing"
+
+
+@pytest.mark.parametrize("broken", [None, '{"packs": [', '{"packs": "x"}'])
+def test_a_world_emit_repairs_a_missing_or_corrupt_index(tmp_path: Path, monkeypatch, broken: str | None) -> None:
+    _stub_world(tmp_path, monkeypatch, "argus-cortex")
+    write_pack(_mk_pack("pack-a"), tmp_path)
+    if broken is not None:
+        (agent_pack.packs_dir(tmp_path) / "INDEX.json").write_text(broken, encoding="utf-8")
+    _emit_world(tmp_path)
+    assert {e["id"] for e in _index(tmp_path)["packs"]} == {"pack-a", "pack-world-argus-cortex"}
+
+
+def test_a_world_emit_locks_only_its_writes(tmp_path: Path, monkeypatch) -> None:
+    """Briefings take seconds and the RAG send is a network call: a claim must not wait for either."""
+    _stub_world(tmp_path, monkeypatch, "argus-cortex", "argus-lens")
+    _seed(tmp_path, "pack-a")
+    held = {"now": False}
+    seen: list[tuple[str, bool]] = []
+    real_lock = agent_pack.pack_lock
+
+    @contextmanager
+    def lock(out):
+        with real_lock(out):
+            seen.append(("lock", held["now"]))
+            held["now"] = True
+            try:
+                yield
+            finally:
+                held["now"] = False
+
+    def spy(name: str, real):
+        def call(*a, **k):
+            seen.append((name, held["now"]))
+            return real(*a, **k)
+        return call
+
+    monkeypatch.setattr(agent_pack, "pack_lock", lock)
+    monkeypatch.setattr(agent_pack, "write_pack", spy("write", agent_pack.write_pack))
+    monkeypatch.setattr(agent_pack, "upsert_index_entries", spy("index", agent_pack.upsert_index_entries))
+    monkeypatch.setattr(agent_pack, "ingest_packs_to_rag", spy("ingest", lambda *a, **k: {}))
+    monkeypatch.setattr("auditor.ecosystem_briefing.build_repo_briefing", spy("briefing", lambda *a, **k: "text"))
+    _emit_world(tmp_path, ingest_rag=True)
+    assert seen == [("briefing", False), ("briefing", False), ("lock", False), ("write", True), ("write", True),
+                    ("index", True), ("ingest", False)]
+
+
+def test_a_briefing_that_raises_leaves_every_world_pack_as_it_was(tmp_path: Path, monkeypatch) -> None:
+    texts = _stub_world(tmp_path, monkeypatch, "argus-cortex", "argus-lens")
+    _seed(tmp_path, "pack-a")
+    before = _index(tmp_path)
+    del texts["argus-lens"]
+    with pytest.raises(KeyError):
+        _emit_world(tmp_path)
+    assert load_pack(tmp_path, "pack-world-argus-cortex") is None and _index(tmp_path) == before
 
 
 def test_rag_send_names_each_doc_once(tmp_path: Path, monkeypatch) -> None:

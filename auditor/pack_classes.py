@@ -230,7 +230,9 @@ def run_quietly(output_dir: str | Path, **kw: Any) -> dict[str, Any]:
     if not enabled():
         return {"skipped": "AI_AUDIT_PACK_CLASSES=0"}
     try:
-        return run(output_dir, **kw)
+        from conductor.publish import public_base_url
+
+        return run(output_dir, public_base_url=public_base_url(), **kw)
     except Exception as exc:  # a classification failure must not fail the audit
         logger.exception("pack classes failed")
         return {"error": str(exc)}

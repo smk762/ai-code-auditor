@@ -482,12 +482,13 @@ def _without(entries: object, module: str) -> list:
 
 def merge_guard_hook(settings: dict, command: str) -> dict:
     """*settings* with exactly one guard-hook entry under ``hooks.PostToolUse`` (ours replaced, every
-    other entry, hook and key kept as it was)."""
+    other entry, hook and key kept as it was). ``asyncRewake``: the check runs in the background, so an edit doesn't
+    wait for semgrep, and its exit 2 still shows the agent the hits. Plain ``async`` would drop them."""
     out = dict(settings)
     hooks = dict(out.get("hooks") or {})
     post = _without(hooks.get("PostToolUse") or [], HOOK_MODULE)
     post.append({"matcher": HOOK_MATCHER,
-                 "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S}]})
+                 "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S, "asyncRewake": True}]})
     hooks["PostToolUse"] = post
     out["hooks"] = hooks
     return out

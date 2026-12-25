@@ -11,7 +11,7 @@ import pytest
 
 from auditor import class_packs as cp
 from auditor import trust_eval
-from auditor.agent_pack import build_pack_bundle, load_pack, packs_dir, rebuild_index
+from auditor.agent_pack import AgentCodingPack, build_pack_bundle, load_pack, packs_dir, rebuild_index, write_pack
 from auditor.trust_metrics import PackView, Scan
 
 
@@ -135,6 +135,34 @@ def test_child_that_changes_class_is_unlinked(tmp_path: Path) -> None:
     p.governance.pop("finding_class")       # the classifier dropped it; the link is still there
     write_pack(p, tmp_path, preserve_status=False)
     assert cp.emit(tmp_path)["unlinked"] == 1 and "class_parent" not in gov(tmp_path, "b")
+
+
+def test_what_only_the_emit_wrote_reaches_the_index(tmp_path: Path) -> None:
+    """No later full rebuild is sure to follow (a merge refresh patches its own entry only)."""
+    def index() -> dict[str, dict]:
+        return {e["id"]: e for e in json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())["packs"]}
+
+    child(tmp_path, "a", repo="r1")
+    child(tmp_path, "b", repo="r2")
+    child(tmp_path, "other", cls="")
+    rebuild_index(tmp_path)
+    cp.run(tmp_path)  # a new class pack and two links
+    got = index()
+    assert "pack-class-ssrf" in got and "other" in got
+    assert [got[i]["class_parent"] for i in ("a", "b", "other")] == ["pack-class-ssrf", "pack-class-ssrf", ""]
+
+    unlinked = AgentCodingPack.from_dict(load_pack(tmp_path, "b"))
+    unlinked.governance.pop("class_parent")
+    write_pack(unlinked, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+    assert index()["b"]["class_parent"] == ""
+    class_pack = (packs_dir(tmp_path) / "pack-class-ssrf.yaml").read_bytes()
+    assert cp.run(tmp_path)["emit"]["linked"] == 1  # the link is the only change
+    assert (packs_dir(tmp_path) / "pack-class-ssrf.yaml").read_bytes() == class_pack
+    assert index()["b"]["class_parent"] == "pack-class-ssrf"
+    patched = index()
+    rebuild_index(tmp_path)
+    assert patched == index()
 
 
 def test_class_packs_are_not_findings_and_lead_the_bundle(tmp_path: Path) -> None:
