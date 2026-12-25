@@ -89,7 +89,7 @@ def test_an_extra_without_its_ruff_pin_is_caught(monkeypatch, extra: str) -> Non
 
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
-# the Dockerfile's pin (test_image_tools; its own dependencies aren't locked, a known gap).
+# the Dockerfile's pin, which now installs a hashed set of its own (docker/semgrep-requirements.txt, test_image_tools).
 _UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
 
 
@@ -126,8 +126,9 @@ def _final_stage(dockerfile: str) -> list[str]:
 
 # What the installs read, and the semgrep wrapper their smoke test runs. Anything else copied above them makes its
 # own changes reinstall every dependency.
-_COPIED_BEFORE_INSTALLS = {"pyproject.toml", "uv.lock", "scripts/install_locked.sh", "docker/semgrep.sh"}
-_INSTALLS = ("scripts/install_locked.sh --deps-only", "semgrep==", "uv python install")
+_COPIED_BEFORE_INSTALLS = {"pyproject.toml", "uv.lock", "scripts/install_locked.sh", "docker/semgrep.sh",
+                           "docker/semgrep-requirements.txt"}  # semgrep's hashed pin (pack-ai-code-auditor-80164a2881)
+_INSTALLS = ("scripts/install_locked.sh --deps-only", "semgrep-requirements.txt", "/opt/scan-python")
 
 
 def _copied_before_installs(dockerfile: str) -> set[str]:
@@ -145,7 +146,7 @@ def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
     own copy of them on disk."""
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert _copied_before_installs(text) == _COPIED_BEFORE_INSTALLS
-    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN uv python install"):
+    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN curl"):
         moved = text.replace(step, f"COPY auditor /app/auditor\n{step}")
         assert _copied_before_installs(moved) == _COPIED_BEFORE_INSTALLS | {"auditor"}, step
 
@@ -153,7 +154,8 @@ def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
 def test_the_images_semgrep_is_installed_with_its_bytecode() -> None:
     """uv compiles none by default and the runtime uid can't write it: every semgrep start compiled its modules again."""
     stage = _final_stage((ROOT / "Dockerfile").read_text(encoding="utf-8"))
-    [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ") if "semgrep==" in c]
+    [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ")
+                 if "uv pip install" in c and "semgrep-requirements" in c]
     assert "uv pip install " in install and "--compile-bytecode" in install.split(), install
 
 
