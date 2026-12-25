@@ -169,7 +169,8 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
@@ -236,7 +237,21 @@ except PackageNotFoundError:  # a source tree that was never installed
 
 UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router, prs_routes.router,)
 
-app = FastAPI(title="ai-code-auditor API", version=_VERSION)
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
+    from auditor import pr_audit
+
+    try:
+        if again := pr_audit.resume(_output_dir()):
+            logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
+    except Exception:
+        logger.warning("pre-merge audits not queued again after a restart", exc_info=True)
+    yield
+
+
+app = FastAPI(title="ai-code-auditor API", version=_VERSION, lifespan=_lifespan)
 # The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
 # entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
 for _router in (*UI_ROUTERS, moved_routes.router):

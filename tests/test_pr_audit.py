@@ -110,6 +110,79 @@ def test_registering_says_what_to_do_next_and_off_deals_nothing(tmp_path: Path, 
     assert pr_audit.handoff(tmp_path, "https://a.example", "lantern", yes)["state"] == "running"
 
 
+def _killed(*_a, **_k):
+    raise SystemExit  # the process ends: no result line
+
+
+def _restarted(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """A new API process: its queue is empty. The jobs it is given, not run."""
+    jobs: list[tuple] = []
+    monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "1")
+    monkeypatch.setattr(pr_audit, "in_flight", set())
+    monkeypatch.setattr(pr_audit, "submit", lambda *a: jobs.append(a))
+    return jobs
+
+
+def test_a_restart_queues_again_every_pr_left_unsettled_in_both_arms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    kw = {"agent": OPUS, "pack_backed": True, "base_url": "https://a.example"}
+    yes, no = _pr(AUDITED), _pr(CONTROL)
+    cut, done, seen = _pr(AUDITED, yes + 1), _pr(AUDITED, yes + 50), _pr(CONTROL, no + 1)
+    _restarted(monkeypatch)
+    for n in (yes, no, cut, done, seen):
+        pr_audit.start(tmp_path, "lantern", n, **kw)
+    _run(tmp_path, done)
+    _run(tmp_path, seen, review=_never)
+    with pytest.raises(SystemExit):
+        _run(tmp_path, cut, review=_killed)
+    jobs = _restarted(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    with TestClient(audit_api.app):  # the API starting
+        pass
+    assert {j[2] for j in jobs} == {("lantern", n) for n in (yes, no, cut)} and len(jobs) == 3
+    assert all(j[3:] == (OPUS, True) for j in jobs)
+    assert pr_audit.resume(tmp_path) == []  # already queued in this process
+
+
+def test_an_audit_cut_at_every_restart_stops_being_queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    yes, no = _pr(AUDITED), _pr(CONTROL)
+    _restarted(monkeypatch)
+    for n in (yes, no):
+        pr_audit.start(tmp_path, "lantern", n, agent=OPUS, pack_backed=False, base_url="")
+    for _ in range(pr_audit.MAX_TRIES):  # restarts before the deal cut no audit
+        _restarted(monkeypatch)
+        assert set(pr_audit.resume(tmp_path)) == {("lantern", yes), ("lantern", no)}
+    with pytest.raises(SystemExit):
+        _run(tmp_path, yes, review=_killed)
+    got = []
+    for _ in range(pr_audit.MAX_TRIES + 1):
+        _restarted(monkeypatch)
+        got.append(set(pr_audit.resume(tmp_path)))
+    assert [("lantern", yes) in g for g in got] == [True] * (pr_audit.MAX_TRIES - 1) + [False, False]
+    assert all(("lantern", no) in g for g in got)  # never dealt: always tried again
+
+
+def test_a_resumed_pr_keeps_the_arm_its_session_was_told(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    no, real = _pr(CONTROL), limits.number
+    _restarted(monkeypatch)
+    pr_audit.start(tmp_path, "lantern", no, agent=OPUS, pack_backed=False, base_url="")
+    monkeypatch.setattr(limits, "number", lambda k: 100.0 if k == "pr_audit.share_pct" else real(k))
+    _restarted(monkeypatch)
+    assert pr_audit.resume(tmp_path) == [("lantern", no)] and pr_audit.deal("lantern", no) == AUDITED
+    assert _run(tmp_path, no, review=_never) == CONTROL
+
+
+def test_a_trial_that_is_off_resumes_nothing_and_a_bad_log_never_stops_the_api(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _restarted(monkeypatch)
+    pr_audit.start(tmp_path, "lantern", 1, agent=OPUS, pack_backed=False, base_url="")
+    jobs = _restarted(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
+    assert pr_audit.resume(tmp_path) == [] and not jobs
+    monkeypatch.setattr(pr_audit, "resume", _never)
+    with TestClient(audit_api.app) as client:
+        assert client.get("/audit/house-rules").status_code == 200
+
+
 # ── what is reviewed ─────────────────────────────────────────────────────────
 
 
