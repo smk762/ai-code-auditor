@@ -899,6 +899,99 @@ def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_pa
     assert {r.state: r.action for r in res}["red"] == "left"
 
 
+def _clock(monkeypatch, start: datetime) -> list[datetime]:
+    """The pack loop's wall clock, for a test to move: ``[now]``."""
+    now = [start]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    monkeypatch.setattr(pack_loop, "datetime", Clock)
+    return now
+
+
+def test_a_ci_pass_starts_no_session_past_the_deadline_and_the_next_pass_takes_the_rest(tmp_path, monkeypatch):
+    """The 2026-12-24 compare run: 27 CI-fix sessions started after "no new session after"."""
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(minutes=5))
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    views = {"u/1": red, "u/2": red, "u/3": {"state": "OPEN", "mergeable": "CONFLICTING"},
+             "u/4": {"state": "OPEN", "statusCheckRollup": [_check("SUCCESS")]}}
+    fixed, marked = [], []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append(r.url)
+        now[0] += timedelta(minutes=10)  # the deadline passes while it runs: it still finishes
+        r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
+        return r
+
+    def progress(url, *_a):
+        marked.append(url)
+        return contextlib.nullcontext()
+
+    def ci(**kw):
+        return {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10,
+                                                    view=views.__getitem__, fixer=fixer, progress=progress,
+                                                    sync=lambda _r: "", **kw)}
+
+    got = ci(deadline=end)
+    assert fixed == marked == ["u/1"] and got["u/1"].result_line == "RESULT: pushed"
+    assert {u: (got[u].action, got[u].error) for u in ("u/2", "u/3")} == dict.fromkeys(
+        ("u/2", "u/3"), ("left", pack_loop.PAST_DEADLINE))
+    assert pack_loop.past_deadline(got.values()) == 2  # the green one was due no session
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert [(saved[u]["state"], saved[u].get("fixes"), saved[u].get("conflicts"), saved[u]["needs_human"])
+            for u in ("u/2", "u/3")] == [("red", 0, None, False), ("conflict", 0, None, False)]
+    assert pack_loop.pr_lease.leases(out) == {}
+    del views["u/1"], views["u/4"]
+    assert {r.action for r in ci(urls=["u/2", "u/3"]).values()} == {"fix"} and fixed == ["u/1", "u/2", "u/3"]
+
+
+def test_a_ci_pass_stops_waiting_for_checks_at_the_deadline(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(seconds=90))
+    waits = []
+
+    def sleep(seconds):
+        assert now[0] < end, "waited on past the deadline"
+        waits.append(seconds)
+        now[0] += timedelta(seconds=seconds)
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, wait_s=3600, sleep=sleep,
+                            view=lambda _u: {"state": "OPEN", "statusCheckRollup": [_check(None, "IN_PROGRESS")]},
+                            sync=lambda _r: "", deadline=end)
+    assert len(waits) == 2 and res[0].state == "pending" and not pack_loop.past_deadline(res)
+
+
+def test_a_run_gives_its_ci_passes_the_deadline_and_says_what_they_left(tmp_path):
+    end = datetime.now(UTC) + timedelta(hours=1)
+    given = []
+
+    def ci(_out, **kw):
+        given.append(kw.get("deadline"))
+        return [pack_loop.CiResult(url=u, pack_id="p", repo="r", state="red", action="left",
+                                   error=pack_loop.PAST_DEADLINE) for u in ("u/1", "u/2")]
+
+    def worker(pick, **kw):
+        o = _worker({}, {"p0"})(pick, **kw)
+        o.pr_url = "u/2"
+        return o
+
+    rep = _run(tmp_path, 1, deadline=end, ci=ci, worker=worker, holds=lambda *_a: "", sync=lambda _r: "")
+    out = tmp_path / "out"
+    assert given == [end, end]  # last night's PRs, then this run's own
+    assert json.loads((out / "pack_loop" / "LATEST.json").read_text())["ci_left_past_deadline"] == 2  # PRs, not looks
+    assert pack_loop.past_deadline_line(2) in pack_loop.render(rep)
+
+
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
     """A claude-only run works the Sonnet picks and leaves the comparison's outside picks: no session for them,
     recorded as passed over, and still open so the night's run can take them."""

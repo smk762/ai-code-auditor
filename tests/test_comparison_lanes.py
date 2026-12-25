@@ -290,6 +290,31 @@ def test_what_the_ci_pass_before_the_lanes_spent_comes_off_the_lanes_budget(four
     assert got["spent"]["anthropic"] == 1.0
 
 
+def test_the_ci_passes_get_the_runs_deadline_and_what_they_left_is_recorded(four_way, tmp_path):
+    four_way()
+    end = datetime.now(UTC) + timedelta(hours=1)
+    given = []
+
+    def ci(*_a, **kw):
+        given.append(kw.get("deadline"))
+        return [pack_loop.CiResult(url="https://x/pr/1", pack_id="p", repo="big", state="red", action="left",
+                                   error=pack_loop.PAST_DEADLINE)]
+
+    sessions = FakeSessions()
+
+    def worker(pick, **kw):
+        o = sessions(pick, **kw)
+        o.pr_url = "https://x/pr/2"
+        return o
+
+    got = comparison_sample.run(tmp_path, NAME, now=NOW, budget_usd=10.0, recover_map={}, ci=ci, worker=worker,
+                                holds=lambda *a: "", month_left=lambda: 1000.0, deadline=end)
+    assert given == [end, end]
+    row = json.loads((tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME).read_text().splitlines()[-1])
+    assert row["ci_left_past_deadline"] == got["ci_left_past_deadline"] == 1
+    assert pack_loop.past_deadline_line(1) in comparison_sample.render_plan(got)
+
+
 def test_a_claude_session_holds_its_cap_in_the_ledger_and_one_that_wont_fit_ends_the_lane(four_way, tmp_path):
     """The fix-loop lanes spend in the same ledger lane: a Claude session reserves its cap while it runs, and one
     whose cap doesn't fit what the month has left isn't started, isn't counted as worked, and ends only the Claude

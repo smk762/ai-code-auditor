@@ -132,7 +132,8 @@ pending waits for the next pass, and red or conflicting starts one fix session o
 log. A PR whose only red check is the house rules' ``pre-merge review`` status, once its other checks are done,
 gets a review session instead (:data:`REVIEW`, or :func:`fix_loop.run_review` for an outside model; at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
 (:mod:`auditor.unblock`; interactively, any agent may take a review), under the PR's lease; a PR no unattended harness can take as its author
-waits for that agent to take it interactively. After
+waits for that agent to take it interactively. The run's ``deadline`` holds for these sessions too: a PR it leaves
+without one is untouched, for the next pass or the hourly bots (:mod:`auditor.pr_scanner`). After
 :data:`MAX_CI_FIXES` fix attempts, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
 
@@ -2204,6 +2205,17 @@ def hand_over_parked(cwd: Path, url: str, why: str) -> None:
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
+PAST_DEADLINE = "the run's deadline passed before its session"  # CiResult.error of a PR ci_pass left for the next pass
+
+
+def past_deadline(results: Iterable[CiResult]) -> int:
+    """How many PRs the run's CI passes left without the session they were due because its deadline had passed."""
+    return len({r.url for r in results if r.error == PAST_DEADLINE})
+
+
+def past_deadline_line(n: int) -> str:
+    return (f"CI pass: {n} PR(s) left without a session, because the run's deadline had passed; the next pass or the "
+            "hourly PR bots take them")
 
 
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
@@ -2212,7 +2224,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
             urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
             progress: Callable[..., AbstractContextManager[None]] | None = None,
-            stopping: Callable[[], bool] = lambda: False) -> list[CiResult]:
+            stopping: Callable[[], bool] = lambda: False, deadline: datetime | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
     bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
@@ -2234,7 +2246,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     A session the agent box refuses to start takes no attempt, and no other boxed session is tried in this pass
     (``action`` ``left``): what refuses one is nearly always the host. ``watchdog.check_refusals`` tells a person.
 
-    Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
+    Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session.
+
+    Nor does it once *deadline* (the run's) has passed; a session already running finishes. A PR then due one is
+    ``left`` with :data:`PAST_DEADLINE`: no lease, attempt, label or draft mark was taken for it, and its entry in
+    ``prs.json`` still says red, so the next pass or the hourly bots pick it up as they would have."""
     if progress is None:  # a stand-in fixer works no real PR, so it marks none
         progress = (lambda *_a: nullcontext()) if fixer else pr_progress.working
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
@@ -2245,7 +2261,11 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")
             and (only is None or u in only)}
     states: dict[str, tuple[str, dict[str, Any]]] = {}
-    deadline = time.monotonic() + wait_s
+    wait_until = time.monotonic() + wait_s
+
+    def late() -> bool:
+        return deadline is not None and datetime.now(UTC) >= deadline
+
     while True:
         for url in live:
             if url in states and states[url][0] != "pending":
@@ -2261,7 +2281,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
-        if stopping() or time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
+        if stopping() or late() or time.monotonic() >= wait_until or not any(st == "pending" for st, _ in states.values()):
             break
         sleep(60)
     results = []
@@ -2334,6 +2354,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             elif is_outside(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
+            elif late():  # last, so it is said only of a PR that would have had its session
+                r.action, r.error = "left", PAST_DEADLINE
             else:
                 try:
                     lease = pr_lease.claim(out, url, author)
@@ -2402,6 +2424,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         r.action = "needs_human"
         results.append(r)
         _update_pr(out, url, p)
+    if n := past_deadline(results):
+        logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
 
 
@@ -2897,6 +2921,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
         ci_stop: dict[str, Any] = {"stopping": stopping} if stopping else {}
+        if deadline:
+            ci_stop["deadline"] = deadline
         if not halted:
             rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced,
                          **ci_stop)
@@ -3356,7 +3382,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
 def write_latest(output_dir: Path, rep: Report) -> None:
     atomic_write_text(output_dir / REPORT_DIR / "LATEST.json",
-                      json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str))
+                      json.dumps({**asdict(rep), "spent": rep.spent, "ci_left_past_deadline": past_deadline(rep.ci)},
+                                 indent=1, default=str))
 
 
 def _safe_why(why: str) -> str:
@@ -3467,6 +3494,8 @@ def render(rep: Report, *, show: int = 15) -> str:
     if rep.ci:
         lines.append("CI pass: " + ", ".join(f"{s} {sum(c.state == s for c in rep.ci)}"
                                              for s in dict.fromkeys(c.state for c in rep.ci)))
+        if n := past_deadline(rep.ci):
+            lines.append(past_deadline_line(n))
         for c in rep.ci:
             if c.action != "none" or c.error:
                 lines.append(f"  {c.state:8} {c.url}: {c.action}{f' [{c.model}]' if c.model else ''} ${c.cost_usd:.2f} "
