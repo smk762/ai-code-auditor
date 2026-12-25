@@ -85,6 +85,29 @@ def test_an_outside_model_sees_only_public_pairs_and_its_answers_are_kept(tmp_pa
     assert rj.is_outside("xai/grok-4.7") and not rj.is_outside("claude-opus-5-5")
 
 
+class _BudgetClient:
+    def __init__(self):
+        self.prompts, self.last = [], {}
+
+    def complete(self, system, user, *, note="", max_tokens=0):
+        from auditor.spend_ledger import BudgetExceeded
+        if len(self.prompts) >= 1:
+            raise BudgetExceeded("out of budget")
+        self.prompts.append(user)
+        self.last = {"cost": 0.002}
+        return '{"label": "same_issue", "reason": "moved"}'
+
+
+def test_budget_exceeded_returns_partial_preds_and_cost(tmp_path: Path) -> None:
+    _queue(tmp_path, [_item("a>b", d=0.1, repo="pub"), _item("c>d", d=0.1, repo="pub")])
+    labels = {pid: {"label": "same_issue", "at": ""} for pid in ("a>b", "c>d")}
+    client = _BudgetClient()
+    res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(), client=client)
+    assert res["preds"] == {"a>b": "same_issue"}
+    assert res["cost_usd"] == 0.002
+
+
+
 def test_parse_answer_label() -> None:
     assert rj.parse_answer('{"label": "same_issue", "reason": "x"}')[0] == "same_issue"
     assert rj.parse_answer('note {"a": 1} then {"label": "unrelated", "reason": ""}')[0] == "unrelated"

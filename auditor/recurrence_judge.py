@@ -212,7 +212,7 @@ def judge_outside(output_dir: str | Path, *, model: str, labelled_only: bool = T
             text = client.complete(SYSTEM, pair_prompt(it), note=f"recurrence_judge:{PROMPT_VERSION}",
                                    max_tokens=MAX_TOKENS)
         except BudgetExceeded:
-            raise
+            break
         except Exception:  # one failed call is a missing answer, not a failed run
             logger.warning("%s: no answer for %s", model, it["pair_id"], exc_info=True)
             text = ""
