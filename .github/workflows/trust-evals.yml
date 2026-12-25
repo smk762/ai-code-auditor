@@ -12,6 +12,12 @@ on:
     branches: [dev, main]
   pull_request:
 
+# One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
+# never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -48,7 +54,7 @@ jobs:
           # Only what the tests need; no API keys or service URLs reach them.
           run=(env -i PATH="$PATH" HOME="$HOME" DATABASE_URL=sqlite:///./audit.db
                REDIS_LOCK_REQUIRED=false LLM_HEALTHCHECK_REQUIRED=false EMBEDDER_HEALTHCHECK_REQUIRED=false
-               "$py" -m pytest -v -p no:cacheprovider $TESTS)
+               "$py" -m pytest -v -n auto -p no:cacheprovider $TESTS)
           if unshare -rn true 2>/dev/null; then
             echo "network: none (unshare -rn)"; unshare -rn "${run[@]}"
           elif sudo -n unshare -n true 2>/dev/null; then
