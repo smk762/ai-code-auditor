@@ -61,38 +61,14 @@ RUN gdalinfo --version && pdal --version >/dev/null && projinfo EPSG:4326 >/dev/
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE /app/
-COPY auditor /app/auditor
-COPY conductor /app/conductor
-COPY ecosystem /app/ecosystem
-COPY patterns /app/patterns
-COPY semantic /app/semantic
-COPY copilot /app/copilot
-COPY pipelines /app/pipelines
-COPY qa /app/qa
-COPY wiki /app/wiki
-COPY alembic /app/alembic
-COPY alembic.ini /app/alembic.ini
-COPY config /app/config
-COPY memory /app/memory
-COPY scripts /app/scripts
-# the /ui/mcp page renders this doc (auditor/ui_mcp.py)
-COPY docs/mcp.md /app/docs/mcp.md
-COPY cli.py /app/cli.py
-# argus-iris tenant manifest, the default ARGUS_GPU_TENANT_MANIFEST (auditor/gpu_lease.py)
-COPY gpu-tenant.yaml /app/gpu-tenant.yaml
-
+# The installs come before the code, so a code-only change rebuilds none of them and the images of successive deploys
+# share their layers. Only what they read is copied first: a change to one of these three files reinstalls it all.
+COPY pyproject.toml uv.lock /app/
+COPY scripts/install_locked.sh /app/scripts/install_locked.sh
 # ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
 # uv: builds a test env on the interpreter a project's requires-python asks for when the image's
 # doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
-# Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
-# `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
-# in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
-# none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
-COPY uv.lock /app/uv.lock
-RUN scripts/install_locked.sh --editable image \
-    && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
-        assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
+RUN scripts/install_locked.sh --deps-only image
 
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
 # skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
@@ -114,6 +90,35 @@ RUN uv python install --no-cache --no-bin --install-dir /opt/scan-python ${SCAN_
     && ln -s /opt/scan-python/cpython-${SCAN_PYTHON_VERSION}-*/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
     && chmod -R a+rX /opt/scan-python && scan-python --version
 ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
+
+COPY README.md LICENSE /app/
+COPY auditor /app/auditor
+COPY conductor /app/conductor
+COPY ecosystem /app/ecosystem
+COPY patterns /app/patterns
+COPY semantic /app/semantic
+COPY copilot /app/copilot
+COPY pipelines /app/pipelines
+COPY qa /app/qa
+COPY wiki /app/wiki
+COPY alembic /app/alembic
+COPY alembic.ini /app/alembic.ini
+COPY config /app/config
+COPY memory /app/memory
+COPY scripts /app/scripts
+# the /ui/mcp page renders this doc (auditor/ui_mcp.py)
+COPY docs/mcp.md /app/docs/mcp.md
+COPY cli.py /app/cli.py
+# argus-iris tenant manifest, the default ARGUS_GPU_TENANT_MANIFEST (auditor/gpu_lease.py)
+COPY gpu-tenant.yaml /app/gpu-tenant.yaml
+
+# Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
+# `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
+# in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
+# none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
+RUN python -m pip install --no-cache-dir --no-deps -e . \
+    && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
+        assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
 
 # Not root by default. Compose runs it as the host's uid (HOST_UID, default 1000) so its bind mounts stay the
 # host user's; a bare `docker run` gets the same uid rather than root.

@@ -105,6 +105,19 @@ class Fake:
         return out, StageStats(requested=len(requests), cost_usd=0.01)
 
 
+def test_the_nightly_step_writes_links_on_the_current_base(tmp_path: Path, monkeypatch) -> None:
+    """Without the base, its index rebuild falls back to each pack's stored pack_url, which may name an old host."""
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
+    f = packs_dir(tmp_path) / "p-ssrf.yaml"
+    f.write_text(json.dumps({**json.loads(f.read_text()),
+                             "repair": {"pack_url": "https://old.example/audit/packs/p-ssrf"}}))
+    assert pack_classes.run_quietly(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))["written"] == 1
+    [entry] = json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())["packs"]
+    assert entry["url"] == "https://audit.example/audit/packs/p-ssrf"
+
+
 def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
     llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
     write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
