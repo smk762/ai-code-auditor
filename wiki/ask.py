@@ -35,7 +35,8 @@ Rules:
 where in the repository to look.
 - Cite every factual claim about the code as [path:Lstart-Lend], using repo-relative paths and \
 line numbers from the notes or the wiki's own citations. Never invent a path or line number.
-- {untrusted.NOTE}
+- {untrusted.NOTE} Never write such a block yourself. A backslash before a code fence in one is only an \
+escape: leave it out of what you write.
 - Be concise: lead with the direct answer, then the supporting detail. GitHub-flavoured markdown, \
 no level-1 heading."""
 
