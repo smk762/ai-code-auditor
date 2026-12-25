@@ -2,7 +2,7 @@ name: Pinned refs
 
 # Every workflow action names a commit sha and every image a digest, since a tag can be moved after review
 # (scripts/check_pinned_refs.py, tests/test_pinned_refs.py). On a PR the base branch's copy of the checker runs,
-# so a PR can't weaken the check it is judged by; the PR's copy runs only while the base has none.
+# so a PR can't weaken the check it is judged by; a base with no checker fails the PR rather than run its copy.
 
 on:
   push:
@@ -49,6 +49,7 @@ jobs:
           if [ -f .base/scripts/check_pinned_refs.py ]; then
             checker=.base/scripts/check_pinned_refs.py
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "::warning::the base branch has no checker yet; running the PR's copy"
+            echo "::error::the base branch has no scripts/check_pinned_refs.py, and a PR's own copy can't judge it"
+            exit 1
           fi
           python3 "$checker" .

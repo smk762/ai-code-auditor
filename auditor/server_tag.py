@@ -630,7 +630,7 @@ def _releases(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> tuple[str, list[d
 
 
 def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[dict[str, Any]]) -> dict[str, str] | None:
-    """``{commit: rc tag}`` for every rc tag of *version*, or None, refused, when one can't be peeled."""
+    """``{commit: its newest rc tag}`` over every rc tag of *version*, or None, refused, when one can't be peeled."""
     out: dict[str, str] = {}
     for p in parsed:
         if p["rc"] is not None and p["version"] == _version(version):
@@ -638,7 +638,9 @@ def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[d
             got = _read(o, f"what {p['name']} tags", functools.partial(hub.peel, slug, ref))
             if got is None:
                 return None
-            out[got["commit"]] = p["name"]
+            held = out.get(got["commit"])  # GitHub lists by name (rc.10 before rc.2), so the last read isn't the newest
+            if held is None or _rc_number(p["name"]) > _rc_number(held):
+                out[got["commit"]] = p["name"]
     return out
 
 

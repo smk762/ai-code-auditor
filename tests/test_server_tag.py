@@ -1289,3 +1289,12 @@ def test_an_already_tagged_rc_stops_before_the_harm_read(world) -> None:
                     output_dir=world["out"])
     o = _tag(world, "rc")
     assert o.codes == ["already_tagged"] and not o.tagged
+
+
+def test_a_commit_with_two_rc_tags_is_named_by_the_newest(world) -> None:
+    """pack-ai-code-auditor-2b9b77fab0: GitHub lists rc.10 before rc.2, and the tag read last won."""
+    for n in (2, 10):
+        world["hub"].refs[f"v0.4.0-rc.{n}"] = {"commit": AGED, "at": "2026-12-08T03:00:00Z"}
+    _grant(world, "release")
+    o = _tag(world, "release")
+    assert o.tagged and o.facts["rc"] == "v0.4.0-rc.10", o.as_dict()
