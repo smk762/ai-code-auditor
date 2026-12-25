@@ -343,6 +343,8 @@ def record_guard(output_dir: str | Path, pack_id: str, *, repo: str, commit: str
     # Store what was validated: a padded repo would key a guard no mirror lookup ever finds
     repo, commit, proof_test = str(repo).strip(), str(commit).strip().lower(), str(proof_test).strip()
     fixtures = [str(f).strip() for f in fixtures]
+    if any(not f for f in fixtures):
+        raise ValueError("fixtures must not contain blank paths")
     paths = [proof_test, *fixtures]
     if any(p.startswith("/") or ".." in Path(p).parts for p in paths):
         raise ValueError("proof_test and fixtures must be paths inside the repo")
