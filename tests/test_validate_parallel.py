@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auditor import validator
+from auditor import validator, yamlio
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 
@@ -346,3 +346,41 @@ def test_a_run_in_one_process_is_one_where_the_repos_own_pytest_options_split(tm
     res, _ = _judge(tmp_path / "leans", monkeypatch, ["-n", "2"], {"test_a.py": LEAVES + FAILS_SPLIT},
                     {"test_a.py": LEAVES + LUCKY}, addopts="-n 2")
     assert res.passed, res.raw_output
+
+
+# ── the files that run before the whole suite (validate.first_tests) ────────────────────────────────────────
+
+FIRST = {"validate.first_tests": ["demo:tests/test_a.py", "another:tests/test_b.py", "demo:tests/test_gone.py"]}
+PASSES, BREAKS = "def test_x(): assert 1\n", "def test_x(): assert 0\n"
+
+
+def test_a_patch_that_breaks_a_first_test_never_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits) -> None:
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": BREAKS, "test_b.py": PASSES},
+                       {"test_a.py": PASSES, "test_b.py": PASSES})
+    assert not res.passed and "new failures from this patch: tests/test_a.py::test_x" in res.raw_output
+    assert seen and all(only for _, only, _ in seen), "the whole suite ran"
+
+
+@pytest.mark.parametrize("first, base_first", [
+    (PASSES, PASSES),  # the patch keeps it green
+    (BREAKS, BREAKS),  # it is red without the patch too: not the patch's
+    ("import pathlib\n\ndef test_x():\n    f = pathlib.Path(__file__).with_suffix('.ran')\n    ran = f.exists()\n"
+     "    f.touch()\n    assert ran\n", PASSES),  # a flake: it passes on the second run
+])
+def test_any_other_first_answer_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits, first: str,
+                                                     base_first: str) -> None:
+    """A first run can only refuse: what it can't pin on the patch is left to the whole suite, which still fails the
+    patch for what it breaks elsewhere."""
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": first, "test_b.py": BREAKS},
+                       {"test_a.py": base_first, "test_b.py": PASSES})
+    assert ("patched", [], False) in seen
+    assert not res.passed and "new failures from this patch: tests/test_b.py::test_x" in res.raw_output
+
+
+def test_the_first_tests_named_in_our_limits_exist() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    named = yamlio.safe_load((repo / "config" / "limits.yaml").read_text(encoding="utf-8"))["validate"]["first_tests"]
+    ours = [entry.partition(":")[2] for entry in named if entry.startswith("ai-code-auditor:")]
+    assert ours and all((repo / f).is_file() for f in ours)

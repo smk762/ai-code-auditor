@@ -2120,6 +2120,11 @@ def _test_python_projects(
             stubbed = stub_version_files(root)
             if stubbed:
                 notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
+            if refused := _refused_first(root, tree, base_tree, python, timeout_s, label):
+                notes.append(f"{label}: stopped at {', '.join(first_tests(root))}, which this patch breaks; the rest "
+                             "of the suite was not run")
+                ran.append((label, refused))
+                continue
             outcome, res = _run_project_tests(root, python, timeout_s)
             if outcome == "no_network":
                 skips.append(f"{label}: {res.skipped_reason}")
@@ -2138,6 +2143,35 @@ def _test_python_projects(
             if outcome != "no_network" and (net_note := netns.plan_for(root).note):
                 notes.append(f"{label}: {net_note}")
     return ran
+
+
+def first_tests(root: Path) -> list[str]:
+    """The test files of the validated repo that ``validate.first_tests`` names and *root* has."""
+    from auditor import limits
+
+    named = (entry.partition(":") for entry in limits.words("validate.first_tests"))
+    return [path for repo, _, path in named if repo == VALIDATED_REPO.get() and tree_file(root, path)]
+
+
+_FIRST_TESTS_S = 60  # the most one run of them may take: they are there to be quick
+
+
+def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None] | None", python: Path,
+                   timeout_s: int, label: str) -> ValidationResult | None:
+    """The failed result of the :func:`first_tests` when the patch breaks one, else None: run the whole suite.
+
+    It only ever refuses. The patch must be named as what broke the test (:func:`_against_base`: the base passes it,
+    and it fails again on a second run), so a guard already red on the base, a flake, a timeout or a run that can't be
+    compared goes on to the whole suite."""
+    first = first_tests(root)
+    if not first or base_tree is None:
+        return None
+    limit = min(timeout_s, _FIRST_TESTS_S)
+    outcome, res = _run_project_tests(root, python, limit, only=first)
+    if outcome != "ran" or res.passed:
+        return None
+    judged = _against_base(root, tree, base_tree, python, limit, res, label, [], only=first)
+    return judged if not judged.passed and judged.raw_output.startswith(_NEW_FAILURES) else None
 
 
 def _test_loose(
@@ -2277,6 +2311,9 @@ def _env_gap_line(res: ValidationResult) -> str:
 def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
     """The files under *root* that hold the tests *ids*."""
     return [f for f in sorted({i.partition("::")[0] for i in ids}) if tree_file(root, f)]
+
+
+_NEW_FAILURES = "new failures from this patch: "
 
 
 def _against_base(
@@ -2446,7 +2483,7 @@ def _against_base(
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
-        res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = (f"{_NEW_FAILURES}{', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
         return res
     both = patched & already
     errored = sorted(both & set(_ERRORED_ID_RE.findall(res.raw_output)) & set(_ERRORED_ID_RE.findall(base_res.raw_output)))

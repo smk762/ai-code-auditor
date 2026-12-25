@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no model call. Findings stay on the page when a newer audit run is recorded, a run made
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
   step stopped running.
+- **validate_patch runs a repo's quick guard files first** (`validate.first_tests`, now: ai-code-auditor's private-access
+  guard). A patch that breaks one is refused without the whole suite; every other answer runs the whole suite as before.
 - **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
   whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
   split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
