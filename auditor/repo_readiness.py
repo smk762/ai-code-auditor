@@ -848,10 +848,10 @@ def github_ci_status(mirrors_path: str | Path | None = None, *, token: str | Non
         owner, name = slug.split("/", 1)
         try:
             data = call(_ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+            return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
         except Exception as exc:  # noqa: BLE001 — any failure leaves CI unknown, never green; counted for the breaker
             errors.append(f"{type(exc).__name__}: {exc}"[:200])
             return Result(UNKNOWN, f"CI state on dev not read: {errors[-1]}")
-        return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
 
     errors: list[str] = []
     return status
