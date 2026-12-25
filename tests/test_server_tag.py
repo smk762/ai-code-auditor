@@ -4,6 +4,7 @@ it refuses with a code and a reason otherwise, and never merges. GitHub is faked
 tag."""
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import re
@@ -757,9 +758,32 @@ def test_internal_error_refuses(world, monkeypatch) -> None:
     _refused(world, "nightly", "internal_error")
 
 
+def _refusal_codes(source: str) -> set[str]:
+    """Extract Outcome refusal codes, rejecting calls whose code is not literal."""
+    used: set[str] = set()
+
+    class Refusals(ast.NodeVisitor):
+        def visit_Call(self, node: ast.Call) -> None:
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "refuse":
+                # profile.refuse is a separate, non-Outcome refusal and has no code.
+                if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "profile"):
+                    if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                        raise AssertionError(f"refuse() must have a literal code at line {node.lineno}")
+                    used.add(node.args[0].value)
+            self.generic_visit(node)
+
+    Refusals().visit(ast.parse(source))
+    return used
+
+
+def test_refusal_code_extraction_rejects_nonliteral_and_accepts_string_forms() -> None:
+    assert _refusal_codes("o.refuse('code-7', 'reason'); o.refuse(\"other\", 'reason')") == {"code-7", "other"}
+    with pytest.raises(AssertionError, match="literal code"):
+        _refusal_codes("o.refuse(code, 'reason')")
+
+
 def test_every_refusal_code_is_a_listed_condition() -> None:
-    src = inspect.getsource(server_tag)
-    used = set(re.findall(r'refuse\("([a-z_]+)"', src))
+    used = _refusal_codes(inspect.getsource(server_tag))
     assert used and used <= set(server_tag.CONDITIONS), used - set(server_tag.CONDITIONS)
     assert set(server_tag.CONDITIONS) <= used, "a listed condition no code path gives"
     tested = {m for m in re.findall(r'"([a-z_]+)"', Path(__file__).read_text()) if m in server_tag.CONDITIONS}
