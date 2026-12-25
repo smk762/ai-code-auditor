@@ -10,7 +10,9 @@
 #   key_result      done_when: what a good run leaves; checked_by: what shows it other than the agent's word
 #   engagement      when to message the user, and when to stay quiet (a quiet run is still recorded)
 #   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
-#                   a row that stop it; spend_cap_usd: model spend over the whole term (0: none)
+#                   a row that stop it; spend_cap_usd: model spend over the whole term, in USD, 0 or more. 0 is a cap
+#                   of zero, not an absent cap: the job may make no call to a paid model, and any spend recorded
+#                   against it stops it (auditor/standing_agents.py). Give a number for a job that may spend.
 #
 # `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
 # cause, move it to a time after the last run, and rebuild the API.

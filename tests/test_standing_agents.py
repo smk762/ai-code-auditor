@@ -163,6 +163,19 @@ def test_spend_over_the_cap_stops_the_job(tmp_path: Path) -> None:
             standing_agents.record("job", tmp_path / "other", outcome="quiet", cost_usd=bad, now=DAY2, path=cfg)
 
 
+def test_a_cap_of_zero_is_a_zero_cap_and_the_config_says_so(tmp_path: Path) -> None:
+    """0 is a cap of zero, not an absent cap: the prompt forbids a paid call and any spend recorded stops the job."""
+    job = copy.deepcopy(JOB)
+    job["term"]["spend_cap_usd"] = 0
+    cfg = _cfg(tmp_path, job)
+    agent = standing_agents.get("job", cfg)
+    st = standing_agents.state(agent, tmp_path, now=DAY2)
+    assert "no calls to a paid model" in standing_agents.prompt(agent, st, now=DAY2)
+    assert _record(cfg, tmp_path, "quiet", DAY2, cost_usd=0.01).status == "stopped"
+    header = (profile.REPO_ROOT / "config/standing_agents.yaml").read_text(encoding="utf-8")
+    assert "0 is a cap" in header and "(0: none)" not in header
+
+
 def test_the_term_ends_with_a_verdict_and_says_so_without_one(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
 

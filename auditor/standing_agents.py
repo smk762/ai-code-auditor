@@ -133,6 +133,8 @@ def _agent(aid: Any, raw: Any) -> Agent:
     flat["until"] = flat["until"].date()
     flat["every_hours"] = _number(flat["every_hours"], "every_hours", above=0)
     flat["grace_hours"] = _number(raw["cadence"].get("grace_hours", GRACE_HOURS), "grace_hours")
+    # 0 is a cap of zero, not an absent cap: the job may make no call to a paid model. The prompt says so (`prompt`),
+    # `state` stops it on any spend recorded against it, and pr_scanner's term left is 0-0, so it starts nothing.
     flat["spend_cap_usd"] = _number(flat["spend_cap_usd"], "spend_cap_usd")
     stop = flat["stop_after_failures"]
     if isinstance(stop, bool) or not isinstance(stop, int) or stop < 1:
