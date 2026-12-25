@@ -2097,7 +2097,7 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
     elif violation.entities:
         repo = violation.entities[0]
         file_path = vp if ("/" in vp or re.search(r"\.\w+$", vp)) and ":" not in vp.split("/")[0] else ""
-        if file_path.startswith(f"{repo}/"):  # "repo/path.py": store the repo-relative path
+        if repo and file_path.startswith(f"{repo}/"):  # "repo/path.py": store the repo-relative path
             file_path = file_path[len(repo) + 1:]
         if not file_path:
             m = re.search(r"([\w./-]+\.[a-zA-Z0-9]+):(\d+)", vp + " " + (violation.evidence or ""))

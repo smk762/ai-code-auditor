@@ -292,6 +292,9 @@ class Outcome:
         return self.outcome == "tagged"
 
     def refuse(self, code: str, reason: str) -> None:
+        self.outcome = "refused"
+        self.tag = ""
+        self.tag_object = ""
         if code not in self.codes:
             self.codes.append(code)
         self.reasons.append(server_merge._scrub(reason)[:server_merge.REASON_MAX])
@@ -899,17 +902,17 @@ def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enfor
         got = hub.create_tag(slug, o.tag, o.sha, _message(o))
     except urllib.error.HTTPError as exc:
         if exc.code >= 500:  # a gateway or server error: the tag object, or the ref too, may exist all the same
-            o.outcome = "error"
             o.refuse("tag_error", f"the tag call failed (GitHub answered {exc.code}): whether {o.tag} exists is "
                                   "unknown; check the repo's tags before asking again")
+            o.outcome = "error"
             return
         o.refuse("tag_refused", f"GitHub refused {o.tag} ({exc.code}): "
                  + ("it exists already" if exc.code == 422 else str(exc.reason)))
         return
     except Exception as exc:  # noqa: BLE001 — unknown whether it was created: recorded as error
-        o.outcome = "error"
         o.refuse("tag_error", f"the tag call failed ({type(exc).__name__}): whether {o.tag} exists is unknown; "
                               "check the repo's tags before asking again")
+        o.outcome = "error"
         return
     o.outcome, o.tag_object = "tagged", str(got.get("tag_object") or "")
 

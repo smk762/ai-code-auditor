@@ -1112,3 +1112,21 @@ def test_duplicate_note_rejects_chain_longer_than_walk_limit(tmp_path: Path) -> 
     assert dry["planned"] == 0 and dry["links"] == []
     why = [d["why"] for v in dry["skipped_detail"].values() for d in v]
     assert len(why) == 1 and "chain longer than" in why[0], why
+
+
+def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
+    # An empty repo name must not strip the leading "/" off an absolute path ("/etc/x.py" -> "etc/x.py"),
+    # which would slip past the absolute-path guard and store a wrong repo-relative path.
+    from auditor.agent_pack import finding_from_violation
+    from auditor.contracts import RuleViolation
+
+    v = RuleViolation(
+        rule_name="path_violation",
+        violating_path="/etc/x.py",
+        entities=[""],
+        evidence="",
+        severity="LOW",
+    )
+    f = finding_from_violation(v)
+    assert f.file_path == ""
+    assert f.line == 0

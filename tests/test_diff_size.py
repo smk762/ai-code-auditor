@@ -2,7 +2,7 @@
 (no network)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -190,6 +190,22 @@ def test_a_pr_opened_into_or_from_this_prs_branch_is_no_parent():
     pr = {"head": {"sha": HEAD, "ref": "feat/x"}}
     cands = {1: (A, "feat/base", "dev"), 2: (B, "review-fix", "feat/x"), 3: (C, "feat/x", "dev")}
     assert pr_sizes.parents_of(pr, cands) == {1: A}
+
+
+def test_candidates_normalizes_non_utc_cutoff_before_comparing_github_timestamps():
+    since = datetime(2026, 12, 22, 14, 0, tzinfo=timezone(timedelta(hours=2)))
+    calls = []
+
+    def get(path):
+        calls.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        if page == 1:
+            at = "2026-12-22T13:30:00Z"
+            return [{"number": 100 + i, "created_at": at} for i in range(100)]
+        return [{"number": 201, "created_at": "2026-12-22T12:30:00Z"}]
+
+    got = pr_sizes.candidates(get, "o/r", since=since)
+    assert len(calls) == 2 and 201 in got
 
 
 def test_the_candidate_parents_reach_back_past_the_window_and_no_further():

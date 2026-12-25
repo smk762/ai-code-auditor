@@ -115,15 +115,21 @@ def _parse_header_path(header: str) -> str:
 
 
 def _section_path(lines: list[str]) -> str:
+    # Only the header block: a hunk body's "+++ x" / "--- x" lines are file content, not headers.
+    head: list[str] = []
     for line in lines:
+        if line.startswith("@@"):
+            break
+        head.append(line)
+    for line in head:
         if line.startswith(("rename to ", "copy to ")):
             return _clean_path(line.split(" ", 2)[2])
-    for line in lines:
+    for line in head:
         if line.startswith("+++ "):
             target = line[4:].strip()
             if target != "/dev/null":
                 return _clean_path(target, "b/")
-    for line in lines:
+    for line in head:
         if line.startswith("--- "):
             target = line[4:].strip()
             if target != "/dev/null":

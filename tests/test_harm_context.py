@@ -158,3 +158,12 @@ def test_split_files_handles_b_in_path_and_renames() -> None:
     assert len(files) == 1
     assert files[0][0] == "new b/two"
 
+
+
+def test_split_files_ignores_hunk_body_lines_that_look_like_headers() -> None:
+    # A section with no ---/+++ header (e.g. a mode-only or binary change) whose hunk body has an added line
+    # "++ x" (shown as "+++ x") and a removed line "-- x" (shown as "--- x"): the path is still the header's.
+    added = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1 +1,2 @@\n x\n+++ evil.txt"
+    assert harm_context.split_files(added)[0][0] == "src/app.py"
+    removed = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1,2 +1 @@\n x\n--- evil.txt"
+    assert harm_context.split_files(removed)[0][0] == "src/app.py"

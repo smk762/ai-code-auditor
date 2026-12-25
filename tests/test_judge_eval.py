@@ -114,6 +114,21 @@ def test_known_false_takes_llm_packs_last_called_false_at_dev_when_the_agent_sai
     assert skipped == {"resolved since": 1, "no reason given": 1, "not a scanned source file": 1}
 
 
+def test_dev_at_never_falls_from_origin_to_a_local_head_of_another_history(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-663a6c67a4: an origin ref that exists but has no commit at or before *when* is not
+    swapped for the local branch, whose history differs; the caller is told nothing by a silent switch."""
+    m, _, second = _mirror(tmp_path)
+    _git(m, "checkout", "-q", "--orphan", "later")  # another history: nothing in it predates *when*
+    (m / "a.py").write_text("x = 3\n")
+    _git(m, "add", "-A")
+    _git(m, "commit", "-qm", "much later", when="2027-01-01T00:00:00+00:00")
+    _git(m, "update-ref", "refs/remotes/origin/dev", "HEAD")  # origin/dev exists, but only after *when*
+    _git(m, "checkout", "-q", "dev")
+    assert judge_eval.dev_at(m, "dev", "2026-12-04T00:00:00+00:00") is None
+    _git(m, "update-ref", "-d", "refs/remotes/origin/dev")  # absent at all: the local head may stand in for it
+    assert judge_eval.dev_at(m, "dev", "2026-12-04T00:00:00+00:00") == second
+
+
 def test_dev_at_refuses_an_option_shaped_branch_or_a_bad_time(tmp_path: Path) -> None:
     m, _, second = _mirror(tmp_path)
     assert judge_eval.dev_at(m, "dev", "2026-12-04T00:00:00+00:00") == second

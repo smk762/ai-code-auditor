@@ -264,8 +264,9 @@ def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LIN
         line = int(finding.get("line") or 0)
     except (TypeError, ValueError):
         return False
-    path = str(finding.get("file") or "").lstrip("./")
-    return path == oracle_pack["file"] and abs(line - oracle_pack["line"]) <= tol
+    # Strip only the literal "./" prefix: lstrip("./") would also eat the leading dot of ".github/..." or ".env".
+    path = str(finding.get("file") or "").removeprefix("./")
+    return path == str(oracle_pack["file"]).removeprefix("./") and abs(line - oracle_pack["line"]) <= tol
 
 
 def assign_catches(findings: list[dict[str, Any]], oracle: list[dict[str, Any]]) -> list[bool]:
