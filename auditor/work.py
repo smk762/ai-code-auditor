@@ -268,9 +268,18 @@ def api_note(base: str) -> str:
             "commands below.")
 
 
+# Without it agents sent one patch once per pack, and every call ran the validator again.
+SEVERAL_PACKS = (
+    "When one patch fixes several packs, send it once for all of them, not once per pack: \"pack_ids\": [\"<id>\", "
+    "\"<id>\"] in place of \"pack_id\", 25 packs at most. In such a call a pack that cites no file needs its tests named in "
+    "\"pack_tests\", and an \"evidence_waiver\" applies to every pack, so send a pack that needs a waiver in its own call. "
+    "Read each pack's result in the answer's \"packs\": the top-level \"pack\" and \"evidence\" describe only the first. ")
+
+
 def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
-    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack)."""
+    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
+    pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
     auth = AUTH_HEADER
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
@@ -287,7 +296,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
-        "file isn't named for the cited module. A pass with evidence "
+        "file isn't named for the cited module. " + ("" if loop else SEVERAL_PACKS) + "A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
         "needs-evidence (house rules §2) and a nightly pass re-validates it.",

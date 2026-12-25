@@ -451,8 +451,9 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the last step differs, and the page's copy line and URL are the same
-    assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"]
+    # only the last step and the several-packs note differ, and the page's copy line and URL are the same
+    assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
+    assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"].replace(work.SEVERAL_PACKS, "")
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -460,6 +461,29 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     c = TestClient(audit_api.app)
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1", "loop": 1}).json()["prompt"] == loop["prompt"]
     assert c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()["prompt"] == page["prompt"]
+
+
+def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() -> None:
+    """Agents sent one patch once per pack because the step showed only ``pack_id``. The loop's session works one pack,
+    and its prompt is under test in running trials: its validate step is pinned word for word."""
+    from auditor import audit_api
+
+    loop = work.pack_steps("https://api", "r", loop=True)[3]
+    assert loop == (
+        'Validate: POST https://api/audit/validate_patch {"repo": "r", "patch": "<unified diff>", "pack_id": "<id>"}. '
+        'Name your test with "pack_tests": {"<id>": ["tests/test_x.py::test_y"]} when its file isn\'t named for the cited '
+        "module. A pass with evidence resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: "
+        "sleep for its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, "
+        "don't retry: open the PR as a draft; registering it labels it needs-evidence (house rules §2) and a nightly pass "
+        "re-validates it.")
+    page = work.pack_steps("https://api", "r")[3]
+    assert page.replace(work.SEVERAL_PACKS, "") == loop
+    for said in ('"pack_ids": ["<id>", "<id>"] in place of "pack_id"',
+                 f"{audit_api.MAX_PACKS_PER_VALIDATION} packs at most",
+                 'a pack that cites no file needs its tests named in "pack_tests"',
+                 '"evidence_waiver" applies to every pack, so send a pack that needs a waiver in its own call',
+                 'each pack\'s result in the answer\'s "packs"', 'top-level "pack" and "evidence" describe only the first'):
+        assert said in work.SEVERAL_PACKS, said
 
 
 def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
