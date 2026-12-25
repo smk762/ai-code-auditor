@@ -131,13 +131,37 @@ def test_every_write_route_has_an_action_type() -> None:
     assert all(t is None or t in action_record.ACTION_TYPES for t in action_record.ROUTE_TYPES.values())
 
 
+LANE_CONSTANT = re.compile(r'''\bLANE\s*=\s*["']([A-Za-z0-9_-]+)["']''')
+
+
+def _declared_lanes(root: Path) -> set[str]:
+    """Every lane the code names in a ``LANE = "..."`` constant. The character class is the lane names the ledger
+    takes as they are: digits, hyphens and single quotes included (``LANE = 'review-pass2'`` is a lane like any
+    other). ``[a-z_]+`` matched none of those, so such a lane was dropped from the scan in silence."""
+    return {name for src in root.rglob("*.py")
+            for name in LANE_CONSTANT.findall(src.read_text(encoding="utf-8"))}
+
+
 def test_every_ledger_lane_has_an_action_type() -> None:
     root = Path(action_record.__file__).resolve().parent
-    named = set(limits.LANE_DEFAULTS)
-    for src in root.rglob("*.py"):
-        named |= set(re.findall(r'\bLANE\s*=\s*"([a-z_]+)"', src.read_text(encoding="utf-8")))
+    declared = _declared_lanes(root)
+    assert declared, "the scan found no LANE constant: an empty scan cannot hold this guard"
+    named = set(limits.LANE_DEFAULTS) | declared
     named.add("ask")  # the wiki's ask lane (auditor/wiki), recorded by name
     assert named - set(action_record.LANE_TYPES) == set()
+
+
+def test_a_lane_named_with_digits_hyphens_or_single_quotes_is_found(tmp_path: Path) -> None:
+    """The ledger is charged under whatever lane string the caller passes, so the scan must read the constant as
+    written: a lane named ``lane2``, ``review-pass``, ``ingest`` (single-quoted) or ``Audit2`` is still a lane that
+    needs an action type, and skipping it let one go untyped without a word."""
+    for src, want in [('LANE = "lane2"', "lane2"), ('LANE = "review-pass"', "review-pass"),
+                      ("LANE = 'ingest'", "ingest"), ('LANE = "Audit2"', "Audit2"),
+                      ('LANE = "pack_loop"  # the lane every session is recorded in', "pack_loop")]:
+        root = tmp_path / want
+        root.mkdir()
+        (root / "mod.py").write_text(src + "\n", encoding="utf-8")
+        assert _declared_lanes(root) == {want}
 
 
 def test_the_tier_is_the_mapping_the_pack_loop_routes_by() -> None:
