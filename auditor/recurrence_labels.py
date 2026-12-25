@@ -323,7 +323,9 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         return {"status": "no_queue"}
     labels = load_labels() if labels is None else labels
     items = {it["pair_id"]: it for it in q["items"]}
-    got = {pid: v["label"] for pid, v in labels.items() if pid in items}
+    # a partially written entry (no "label", or a label that isn't a choice) is an unlabelled pair, not a crash
+    in_queue = {pid: v for pid, v in labels.items() if pid in items and isinstance(v, dict)}
+    got = {pid: lab for pid, v in in_queue.items() if (lab := v.get("label")) in LABEL_CHOICES}
     counts = Counter(got.values())
     counted = {pid: lab for pid, lab in got.items() if lab in LABELS}
     sampled = len(q.get("sampled") or [])
@@ -331,7 +333,7 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         "informational": True, "embedder": q.get("embedder"), "pool": q.get("pool"), "sampled": sampled,
         "candidates": len(items), "labels": {c: counts[c] for c in LABEL_CHOICES}, "n": len(counted),
         "min_sample": MIN_LABELS,
-        "labelling_minutes": round(labelling_seconds({p: v for p, v in labels.items() if p in items}) / 60, 1),
+        "labelling_minutes": round(labelling_seconds(in_queue) / 60, 1),
     }
     if len(counted) < MIN_LABELS or not sampled:
         # no sampled list (missing or empty) is not a measured share of zero: that would read as "stop"
