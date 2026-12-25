@@ -364,8 +364,9 @@ def js_missing_name(message: str) -> str | None:
 
 
 # What a Python failure names as the missing name's owner (#283): the function a keyword went to, the class an
-# attribute was looked up on. "Client.__init__() got ..." names the method; a bound or plain "f() got ..." the function.
-_KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected keyword argument '([^']+)'")
+# attribute was looked up on. "Client.__init__() got ..." is a qualified name, "make.<locals>.f() got ..." too; Python
+# before 3.10 gives the last part only.
+_KW_OWNER_RE = re.compile(r"^TypeError: ([\w.<>]+)\(\) got an unexpected keyword argument '([^']+)'")
 _ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
 
 
@@ -388,31 +389,163 @@ def _py_sources(root: Path, sources: frozenset[str] = frozenset()) -> list[tuple
     return out
 
 
-def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str) -> bool | None:
-    """Whether the code defines *name* on *owner*: as a parameter of a function called *owner* (``kw``), or
-    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``), its own or one its
-    bases define. None when no such owner is defined there (a builtin, a third-party class), or when a base
-    (or a metaclass) isn't: then the owner can't decide it, because the name may come from there."""
+def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[tuple[str, str], bool]:
+    """``(file, qualified name)`` of each function *owner* can be -> whether it takes the keyword *name*. *owner* is a
+    qualified name, or a last part alone, which any function of that name matches. A class with no ``__init__``
+    (``__new__``) of its own has a generated one (a dataclass, a NamedTuple): it takes the class's fields and those of
+    the bases defined here."""
     import ast
 
-    if kind == "kw":
-        found_owner = False
-        for _rel, src in sources:
-            if owner not in src:
+    last = owner.rsplit(".", 1)[-1]
+    generated = last in ("__init__", "__new__")
+    out: dict[tuple[str, str], bool] = {}
+    classes: dict[str, list[tuple[str, ast.ClassDef]]] = {}
+    candidates: list[tuple[str, str, ast.ClassDef]] = []
+
+    def visit(rel: str, node: ast.AST, prefix: str) -> None:
+        for sub in ast.iter_child_nodes(node):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qual = prefix + sub.name
+                if qual == owner or (owner == last and sub.name == last):
+                    a = sub.args
+                    takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                    out[rel, qual] = out.get((rel, qual), False) or takes
+                visit(rel, sub, f"{qual}.<locals>.")
+            elif isinstance(sub, ast.ClassDef):
+                classes.setdefault(sub.name, []).append((rel, sub))
+                if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
+                    candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
+                visit(rel, sub, f"{prefix}{sub.name}.")
+            else:
+                visit(rel, sub, prefix)
+
+    def deco_name(d: ast.expr) -> str:
+        if isinstance(d, ast.Call):
+            d = d.func
+        if isinstance(d, ast.Name):
+            return d.id
+        if isinstance(d, ast.Attribute):
+            return d.attr
+        return ""
+
+    def uses_fields(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        """A dataclass, NamedTuple or attrs class, or a subclass of one: its generated constructor takes fields."""
+        if {deco_name(d) for d in node.decorator_list} & {"dataclass", "define", "frozen", "attrs", "s"}:
+            return True
+        bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
+        if "NamedTuple" in bases:
+            return True
+        for base in bases - seen:
+            found = classes.get(base, [])
+            chosen = [x for x in found if x[0] == rel] or found
+            if any(uses_fields(r, c, seen | {base}) for r, c in chosen):
+                return True
+        return False
+
+    def is_field(sub: ast.stmt) -> bool:
+        """An annotated name, or attrs' ``x = attr.ib()``; not a ``ClassVar``, a plain attribute or ``init=False``."""
+        value = sub.value if isinstance(sub, (ast.Assign, ast.AnnAssign)) else None
+        call = value if isinstance(value, ast.Call) else None
+        if call and any(k.arg == "init" and isinstance(k.value, ast.Constant) and k.value.value is False
+                        for k in call.keywords):
+            return False
+        if isinstance(sub, ast.AnnAssign):
+            return (isinstance(sub.target, ast.Name) and sub.target.id == name
+                    and "ClassVar" not in ast.unparse(sub.annotation))
+        if not isinstance(sub, ast.Assign) or call is None:
+            return False
+        made_by = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        return made_by in ("ib", "attrib", "field") and any(isinstance(t, ast.Name) and t.id == name for t in sub.targets)
+
+    def has_field(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        if uses_fields(rel, node, frozenset({node.name})) and any(is_field(sub) for sub in node.body):
+            return True
+        bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
+        for base in bases - seen:
+            found = classes.get(base, [])
+            # a base defined in the class's own file is that one, not another file's class of the same name
+            chosen = [x for x in found if x[0] == rel] or found
+            if any(has_field(r, c, seen | {base}) for r, c in chosen):
+                return True
+        return False
+
+    for rel, src in sources:
+        try:
+            visit(rel, ast.parse(src), "")
+        except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
+            continue
+    for rel, qual, node in candidates:
+        if (rel, qual) not in out:
+            out[rel, qual] = has_field(rel, node, frozenset({node.name}))
+    return out
+
+
+def _called_with(sources: list[tuple[str, str]], owner: str, name: str) -> bool:
+    """Whether the code itself passes the keyword *name* to *owner*, a class (its constructor) or a plain function. A
+    method is never decided: ``x.get(timeout=1)`` doesn't say whose ``get`` it is. Nor is a name the file imports from
+    outside these sources (``subprocess.run``)."""
+    import ast
+
+    path, _, last = owner.rpartition(".")
+    constructor = last in ("__init__", "__new__") and path != ""
+    target = path.rsplit(".", 1)[-1] if constructor else owner
+    if not target.isidentifier():
+        return False
+    # Only a top-level module or package is importable as that name: vendor/subprocess/ does not make
+    # ``import subprocess`` local.
+    ours = {Path(rel).parts[0].removesuffix(".py") for rel, _src in sources if Path(rel).parts}
+    for _rel, src in sources:
+        if target not in src or name not in src:
+            continue
+        try:
+            nodes = list(ast.walk(ast.parse(src)))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
+            continue
+        outside: set[str] = set()
+        for n in nodes:
+            if isinstance(n, ast.Import):
+                outside |= {a.asname or a.name.split(".")[0] for a in n.names if a.name.split(".")[0] not in ours}
+            elif isinstance(n, ast.ImportFrom) and not n.level and (n.module or "").split(".")[0] not in ours:
+                outside |= {a.asname or a.name for a in n.names}
+        for n in nodes:
+            if not isinstance(n, ast.Call) or name not in {k.arg for k in n.keywords}:
                 continue
-            try:
-                tree = ast.parse(src)
-            except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
-                    found_owner = True
-                    a = node.args
-                    if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
-                        return True
-        return False if found_owner else None
-    if kind != "attr":
-        return None
+            root: ast.expr = n.func
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            called = n.func.id if isinstance(n.func, ast.Name) else (
+                n.func.attr if constructor and isinstance(n.func, ast.Attribute) else "")
+            if called == target and isinstance(root, ast.Name) and root.id not in outside:
+                return True
+    return False
+
+
+def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], owner: str, name: str) -> bool | None:
+    """Whether the patch adds the keyword *name* to *owner*, each definition compared with the same one on dev: another
+    class's ``__init__`` or another file's ``f`` says nothing about this one. One the patch moves to another file has no
+    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. A keyword dev's
+    own code already passes to an owner that nowhere takes it is a broken call, not new. None when the sources don't
+    show it."""
+    on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
+    # A call to the same last name is the broken owner only when that owner is the one definition.
+    if len(on_dev) == 1 and not any(on_dev.values()) and _called_with(dev, owner, name):
+        return False
+    if any(takes and on_dev.get(key) is False for key, takes in after.items()):
+        return True
+    lacking = {key for key, takes in on_dev.items() if not takes}
+    if any(takes and key not in on_dev for key, takes in after.items()) and lacking and (
+            lacking - after.keys() or len(lacking) == len(on_dev)):
+        return True
+    return False if on_dev and after and all(on_dev.values()) else None
+
+
+def _owner_has(sources: list[tuple[str, str]], owner: str, name: str) -> bool | None:
+    """Whether the code defines *name* on *owner*: as a method, class attribute or ``self.<name>`` of a class called
+    *owner*, its own or one its bases define. None when no such class is defined there (a builtin, a third-party
+    class), or when a base (or a metaclass) isn't: then the owner can't decide it, because the name may come from
+    there."""
+    import ast
+
     trees: dict[int, ast.Module | None] = {}
 
     def classes(cls: str) -> list[ast.ClassDef]:
@@ -564,19 +697,26 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
         # A keyword or attribute whose owner the message names is judged on that owner, not on the whole
         # codebase: "timeout" used anywhere in dev made a keyword the patch adds to f() look old (#283).
         dev_src = patched_src = None
+        judged: dict[tuple[str, str], bool | None] = {}  # one new keyword fails many tests: read the code for it once
         for tid, name in wanted.items():
             msg = messages[tid].strip()
             m = _KW_OWNER_RE.match(msg) or _ATTR_OWNER_RE.match(msg)
             if not m:
                 continue
-            kind = "kw" if m.re is _KW_OWNER_RE else "attr"
             if dev_src is None or patched_src is None:
                 dev_src, patched_src = _py_sources(dev_root, sources), _py_sources(patched_root, sources)
-            on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
-            if on_dev is None or patched_has is None:
-                continue  # the owner isn't in the code: judged on the vocabulary below
+            if m.re is _KW_OWNER_RE:
+                key = (m.group(1), name)
+                if key not in judged:
+                    judged[key] = _new_keyword(dev_src, patched_src, *key)
+                new = judged[key]
+            else:
+                on_dev, patched_has = _owner_has(dev_src, m.group(1), name), _owner_has(patched_src, m.group(1), name)
+                new = None if on_dev is None or patched_has is None or not (on_dev or patched_has) else not on_dev
+            if new is None:
+                continue  # the owner isn't in the code, or has the name on neither side: judged on the vocabulary below
             rest.pop(tid)
-            if patched_has and not on_dev:
+            if new:
                 out[tid] = name
     if rest:
         try:

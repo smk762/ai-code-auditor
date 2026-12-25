@@ -193,7 +193,7 @@
  },
  "test_evidence.py": {
   "auditor.evidence._copy_into": 3,
-  "auditor.evidence._owner_has": 9
+  "auditor.evidence._owner_has": 8
  },
  "test_evidence_batch4.py": {
   "auditor.evidence._pytest": 4
