@@ -56,6 +56,7 @@ export function StandingAgents() {
     try {
       next = { id, busy: false, text: (await job).instruction, copied: await copying, error: "" };
     } catch (e) {
+      await copying.catch(() => false);
       next = { id, busy: false, text: "", copied: false, error: e instanceof Error ? e.message : String(e) };
     }
     if (turn.current === mine) setHanded(next);
