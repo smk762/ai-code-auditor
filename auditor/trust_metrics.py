@@ -1289,7 +1289,12 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                         reverted.setdefault(i, {"repo": repo, "revert": c["sha"], "of": t["sha"]})
     mature = [i for i, f in fixes.items() if (at := _parse_ts(f["at"])) and now - at >= timedelta(days=window_days)]
     return {
-        "commits": commits_seen, "packs": len(fixes), "reverted": len(reverted),
+        "commits": commits_seen,
+        "commits_by_mirror": {
+            repo: sum(1 for c in commits if pack_ids(c["message"]) and not c["message"].lstrip().lower().startswith("revert"))
+            for repo, commits in commits_by_repo.items()
+        },
+        "packs": len(fixes), "reverted": len(reverted),
         "rate": _rate(len(reverted), len(fixes)),
         "mature": len(mature), "mature_rate": _rate(sum(1 for i in mature if i in reverted), len(mature)),
         "window_days": window_days,
@@ -2141,9 +2146,16 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
         else:
             noun = "scan" if has == 1 else "scans"
             out.append(f"the findings DB returned {has} {noun}, down from {had} (under half the last report)")
-    had = (last.get("pack_commits") or {}).get("commits") or 0
-    if had and not (report.get("pack_commits") or {}).get("commits"):
+    old_commits = last.get("pack_commits") or {}
+    new_commits = report.get("pack_commits") or {}
+    had = old_commits.get("commits") or 0
+    if had and not new_commits.get("commits"):
         out.append(f"no mirror showed a pack commit (the last report read {had})")
+    old_by_mirror = old_commits.get("commits_by_mirror") or {}
+    new_by_mirror = new_commits.get("commits_by_mirror") or {}
+    for mirror in sorted(old_by_mirror):
+        if old_by_mirror[mirror] and not new_by_mirror.get(mirror):
+            out.append(f"mirror {mirror} no longer showed a pack commit (the last report read {old_by_mirror[mirror]})")
     return out
 
 
