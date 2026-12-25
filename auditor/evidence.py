@@ -389,11 +389,13 @@ def _py_sources(root: Path, sources: frozenset[str] = frozenset()) -> list[tuple
     return out
 
 
-def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[tuple[str, str], bool]:
+def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str, *,
+                 family: bool = False) -> dict[tuple[str, str], bool]:
     """``(file, qualified name)`` of each function *owner* can be -> whether it takes the keyword *name*. *owner* is a
     qualified name, or a last part alone, which any function of that name matches. A class with no ``__init__``
     (``__new__``) of its own has a generated one (a dataclass, a NamedTuple): it takes the class's fields and those of
-    the bases defined here."""
+    the bases defined here. With *family*, *owner* is a method, and the same method counts on the class's subclasses and
+    on all their bases too."""
     import ast
 
     last = owner.rsplit(".", 1)[-1]
@@ -409,14 +411,15 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
             for sub in ast.iter_child_nodes(node):
                 if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qual = prefix + sub.name
-                    if qual == owner or (owner == last and sub.name == last):
+                    if qual == owner or (sub.name == last and (
+                            owner == last or (family and prefix and not prefix.endswith("<locals>.")))):
                         a = sub.args
                         takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
                         out[rel, qual] = out.get((rel, qual), False) or takes
                     stack.append((sub, f"{qual}.<locals>."))
                 elif isinstance(sub, ast.ClassDef):
                     classes.setdefault(sub.name, []).append((rel, sub))
-                    if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
+                    if generated and (family or owner in (last, f"{prefix}{sub.name}.{last}")):
                         candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
                     stack.append((sub, f"{prefix}{sub.name}."))
                 elif not isinstance(sub, ast.expr):  # an expression holds no def or class
@@ -437,11 +440,22 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
         made_by = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
         return made_by in ("ib", "attrib", "field") and any(isinstance(t, ast.Name) and t.id == name for t in sub.targets)
 
+    def bases_of(node: ast.ClassDef) -> set[str]:
+        return {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
+
+    def relatives(cls: str) -> set[str]:
+        parents = {c: {b for _rel, node in nodes for b in bases_of(node)} for c, nodes in classes.items()}
+        found = {cls}
+        while more := {c for c, bases in parents.items() if bases & found} - found:
+            found |= more
+        while more := {b for c in found for b in parents.get(c, ())} - found:
+            found |= more
+        return found
+
     def has_field(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
         if any(is_field(sub) for sub in node.body):
             return True
-        bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
-        for base in bases - seen:
+        for base in bases_of(node) - seen:
             found = classes.get(base, [])
             # a base defined in the class's own file is that one, not another file's class of the same name
             if any(has_field(r, c, seen | {base}) for r, c in [x for x in found if x[0] == rel] or found):
@@ -453,17 +467,23 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
             visit(rel, ast.parse(src))
         except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
             continue
+    if family:
+        kin = relatives(owner.split(".")[-2])
+        out = {key: takes for key, takes in out.items() if key[1].split(".")[-2] in kin}
+        candidates = [c for c in candidates if c[2].name in kin]
+    made: dict[tuple[str, str], bool] = {}
     for rel, qual, node in candidates:
-        if (rel, qual) not in out:
-            out[rel, qual] = has_field(rel, node, frozenset({node.name}))
-    return out
+        if (rel, qual) not in out:  # a class can be defined twice in a file (try/except, if/else): either one counts
+            made[rel, qual] = made.get((rel, qual), False) or has_field(rel, node, frozenset({node.name}))
+    return out | made
 
 
 def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], owner: str, name: str) -> bool | None:
     """Whether the patch adds the keyword *name* to *owner*, each definition compared with the same one on dev: another
     class's ``__init__`` or another file's ``f`` says nothing about this one. One the patch moves to another file has no
-    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. None when the
-    sources don't show it."""
+    match there: it is new when a definition that lacks the name is gone, or none on dev takes it. Nor has a method the
+    patch overrides in a subclass or moves to a base, which the class's family shows. None when the sources don't
+    show it."""
     on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
     if any(takes and on_dev.get(key) is False for key, takes in after.items()):
         return True
@@ -471,6 +491,10 @@ def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], own
     if any(takes and key not in on_dev for key, takes in after.items()) and lacking and (
             lacking - after.keys() or len(lacking) == len(on_dev)):
         return True
+    if lacking and "." in owner and owner.split(".")[-2] != "<locals>":
+        before = _kw_accepted(dev, owner, name, family=True)
+        if any(takes and not before.get(key) for key, takes in _kw_accepted(patched, owner, name, family=True).items()):
+            return True
     return False if on_dev and after and all(on_dev.values()) else None
 
 

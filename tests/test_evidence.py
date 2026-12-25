@@ -1702,8 +1702,20 @@ _OTHER_INITS = "class Other:\n    def __init__(self, retry_budget, **kw):\n     
      "@attr.s\nclass C:\n    a = attr.ib()\n    retry_budget = attr.ib(default=0)\n", "C.__init__"),
     ("x = " + "1 + " * 1500 + "1\n\ndef f():\n    pass\n",
      "x = " + "1 + " * 1500 + "1\n\ndef f(retry_budget=0):\n    pass\n", "f"),
+    ("if X:\n    @dataclass\n    class C:\n        a: int = 0\nelse:\n    @dataclass\n    class C:\n        b: int = 0\n",
+     "if X:\n    @dataclass\n    class C:\n        a: int = 0\nelse:\n    @dataclass\n    class C:\n"
+     "        retry_budget: int = 0\n", "C.__init__"),
+    ("class B:\n    def __init__(self):\n        pass\n\nclass C(B):\n    pass\n",
+     "class B:\n    def __init__(self):\n        pass\n\nclass C(B):\n    def __init__(self, retry_budget=0):\n"
+     "        pass\n", "B.__init__"),
+    ("class B:\n    def run(self):\n        pass\n\nclass C(B):\n    pass\n",
+     "class B:\n    def run(self):\n        pass\n\nclass C(B):\n    def run(self, retry_budget=0):\n        pass\n",
+     "B.run"),
+    ("class C:\n    def run(self):\n        pass\n",
+     "class M:\n    def run(self, retry_budget=0):\n        pass\n\nclass C(M):\n    pass\n", "C.run"),
 ], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class", "classvar", "init-false",
-        "plain-attribute", "attrs", "long-expression"])
+        "plain-attribute", "attrs", "long-expression", "defined-twice", "subclass-init", "subclass-method",
+        "moved-to-base"])
 def test_a_keyword_is_judged_on_the_class_the_message_names(tmp_path: Path, dev: str, patched: str, owner: str) -> None:
     """Another class's ``__init__`` (or ``run``) taking the name or ``**kw`` says nothing about C's: a test that
     fails on dev only for the argument the patch adds to C is no repro."""
@@ -1760,6 +1772,14 @@ def test_a_wrong_keyword_devs_own_code_passes_is_still_a_real_failure(tmp_path: 
     cls = "class C:\n    def __init__(self, budget=0):\n        pass\n\ndef build():\n    return C({}=1)\n"
     patched_root, dev_root = _owner_trees(tmp_path, cls.format("retry_budget"), cls.format("budget"), other="")
     msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
+
+
+def test_an_unrelated_class_gaining_the_name_does_not_excuse_a_wrong_keyword(tmp_path: Path) -> None:
+    src = ("class C:\n    def run(self):\n        pass\n\nclass D:\n    def run(self{}):\n        pass\n\n"
+           "def go():\n    C().run({})\n")
+    patched_root, dev_root = _owner_trees(tmp_path, src.format("", "retry_budget=1"), src.format(", retry_budget=0", ""))
+    msgs = {"t::kw": "TypeError: C.run() got an unexpected keyword argument 'retry_budget'"}
     assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
 
 
