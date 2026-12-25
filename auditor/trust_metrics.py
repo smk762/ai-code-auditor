@@ -222,9 +222,10 @@ def pack_view(data: dict[str, Any]) -> PackView:
     )
 
 
-def load_packs(output_dir: str | Path) -> list[PackView]:
+def load_packs(output_dir: str | Path, paths: Iterable[Path] | None = None) -> list[PackView]:
+    """Every pack under *output_dir* in file-name order, or only the pack files in *paths*, in their order."""
     out: list[PackView] = []
-    for path in sorted((Path(output_dir) / "agent_packs").glob("*.yaml")):
+    for path in sorted((Path(output_dir) / "agent_packs").glob("*.yaml")) if paths is None else paths:
         try:
             data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:

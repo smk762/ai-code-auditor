@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from auditor import yamlio
 from auditor.env_loader import load_env_file
 from auditor.fsutil import host_path
 from auditor.profile import config_path
@@ -82,7 +83,7 @@ def _read_yaml(path: str | Path) -> dict[str, Any]:
     if not target.exists():
         return {}
     with target.open("r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        return yamlio.safe_load(f) or {}
 
 
 def _bool_env(name: str, default: bool) -> bool:

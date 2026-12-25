@@ -285,6 +285,8 @@ def _build_parser() -> argparse.ArgumentParser:
     packs.add_argument("--id", dest="pack_id", default="", help="Fetch one pack by id")
     packs.add_argument("--brief", action="store_true", help="Print markdown brief (with --id)")
     packs.add_argument("--json", action="store_true", help="JSON output")
+    packs.add_argument("--reindex", action="store_true",
+                       help="Before listing, re-read every pack file into INDEX.json (after editing one by hand)")
     packs.add_argument(
         "--status",
         default="",
@@ -4044,7 +4046,7 @@ def main() -> None:
 
         print(json.dumps(run_weekly(dry_run=bool(args.dry_run), repos=args.repos, days=args.days), indent=2))
     elif args.command == "packs":
-        from auditor.agent_pack import list_packs, load_pack, rebuild_index
+        from auditor.agent_pack import index_path, list_packs, load_pack, rebuild_index
         from conductor.publish import public_base_url
 
         cfg = load_ecosystem_config()
@@ -4223,7 +4225,10 @@ def main() -> None:
             else:
                 print(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
         else:
-            rebuild_index(out, public_base_url=public_base_url())
+            # The index is kept in step by every write; list_packs rebuilds a missing or unreadable one. Re-reading
+            # every pack here cost 30 s a listing at 19,500 packs, so that is --reindex's, for files edited by hand.
+            if args.reindex or not index_path(out).exists():
+                rebuild_index(out, public_base_url=public_base_url())
             entries = list_packs(
                 out,
                 repo=args.repo,

@@ -164,6 +164,30 @@ def test_a_workflow_that_does_not_parse_is_a_failure_and_keeps_its_findings(memd
     assert _on_page(memdb, "night-2") == PROPERTIES
 
 
+def test_a_nightly_whose_script_is_gone_is_a_failure_and_keeps_its_findings(memdb, tmp_path: Path) -> None:
+    mirror, out = _script_mirror(tmp_path), tmp_path / "reports"
+    gh = _GitHub(_artifact(out=BINARY, trace=CLEAN + VIOLATED))
+    _audit_run(memdb, "night-1", NOW - timedelta(days=2))
+    bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, gh))
+    (mirror.path / "demo" / "bombadil" / "run.sh").unlink()
+    _audit_run(memdb, "night-2", NOW - timedelta(days=1))
+    assert bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, gh))["failed"] == ["argus-mask"]
+    [seen] = watchdog.check_bombadil(output_dir=out)
+    assert seen.status == "fail" and WF in seen.detail
+    assert _on_page(memdb, "night-2") == {"noUncaughtExceptions"}
+
+
+def test_an_empty_mirror_set_is_a_failure_and_keeps_the_findings(memdb, tmp_path: Path) -> None:
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    _audit_run(memdb, "night-1", NOW - timedelta(days=2))
+    bombadil_nightly.run_quietly(out, mirrors=[mirror], runner=_ingest(mirror, out, _GitHub(_zip(TRACE))))
+    _audit_run(memdb, "night-2", NOW - timedelta(days=1))
+    bombadil_nightly.run_quietly(out, mirrors=[])
+    [seen] = watchdog.check_bombadil(output_dir=out)
+    assert (seen.status, seen.alert_key) == ("fail", "no-mirrors")
+    assert _on_page(memdb, "night-2") == PROPERTIES
+
+
 # ── one bad repo, one bad night ──────────────────────────────────────────────
 
 def _named(tmp_path: Path, name: str) -> Mirror:
@@ -263,13 +287,32 @@ def test_nothing_it_does_fails_the_night(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(bombadil_nightly, "mirrors_from_config", boom)
     assert "ValueError" in bombadil_nightly.run_quietly(tmp_path)["error"]
+    # a step that raises every night since it was installed is a failure, not the one notice of "never ran"
+    [seen] = watchdog.check_bombadil(output_dir=tmp_path)
+    assert (seen.status, seen.alert_key) == ("fail", "raised") and "ValueError" in seen.detail
+    assert "list of mappings" not in seen.detail  # the report is served without login
+    # and one that can't write that either doesn't raise
+    (tmp_path / "file").write_text("")
+    assert "ValueError" in bombadil_nightly.run_quietly(tmp_path / "file")["error"]
+
+
+def test_a_child_that_finds_no_workflow_where_the_step_did_is_a_failure(memdb, tmp_path: Path) -> None:
+    mirror, empty = _mirror(tmp_path), tmp_path / "empty"
+    empty.mkdir()
+    got = bombadil_nightly.run_quietly(tmp_path, mirrors=[mirror], runner=lambda repo, timeout_s: ingest(
+        [Mirror(mirror.repo, mirror.slug, empty)], output_dir=tmp_path, github=GitHub(opener=_GitHub(b"")),
+        public_base_url=""))
+    assert got["failed"] == ["argus-studio"]
+    [seen] = watchdog.check_bombadil(output_dir=tmp_path)
+    assert seen.status == "fail" and "found no nightly Bombadil workflow" in seen.detail
 
 
 def test_an_ingest_that_stopped_running_fails_the_watchdog(tmp_path: Path) -> None:
     assert "bombadil" in watchdog.CHECKS and watchdog.RUNNERS["bombadil"] is watchdog.check_bombadil
     [never] = watchdog.check_bombadil(output_dir=tmp_path)
     assert (never.status, never.alert_key) == ("warn", "never")
-    bombadil_nightly.run_quietly(tmp_path, mirrors=[])
+    (tmp_path / "plain").mkdir()  # a mirror with no Bombadil workflow
+    bombadil_nightly.run_quietly(tmp_path, mirrors=[Mirror("plain", "smk762/plain", tmp_path / "plain")])
     [fresh] = watchdog.check_bombadil(output_dir=tmp_path)
     assert fresh.status == "ok"
     late = datetime.now(UTC) + timedelta(hours=bombadil_nightly.STALE_H + 1)

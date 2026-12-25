@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, audit_api, ui_topology
+from auditor import agent_pack, audit_api, ui_topology, yamlio
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -368,3 +368,77 @@ def test_usage_json_is_built_once_until_the_ledger_changes(monkeypatch) -> None:
     monkeypatch.setattr(usage_dashboard, "MEMO_TTL_S", 0.0)  # past its age it is rebuilt even with no new spend
     client.get("/audit/usage.json", params={"range": "month"})
     assert builds[-1] == "month" and len(builds) == 4
+
+
+def test_selecting_the_next_pack_reads_a_pack_once_until_its_file_changes(tmp_path: Path, monkeypatch) -> None:
+    """``GET /audit/work/next`` parsed every open pack of the repo three times per call: 4 s at a thousand."""
+    from auditor import pack_loop
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text("[project]\nname='demo'\n")
+    out = tmp_path / "out"
+    ids = [f"pack-s{i}" for i in range(4)]
+    for pid in ids:
+        write_pack(_mk_pack(pid, repo="demo", kind="nightly", severity="LOW"), out)
+    rebuild_index(out)
+    read: list[str] = []
+    real = agent_pack.load_pack
+    monkeypatch.setattr(agent_pack, "load_pack", lambda o, pid: read.append(pid) or real(o, pid))
+
+    def select() -> tuple[dict[str, int], list[str]]:
+        read.clear()
+        picks, skipped = pack_loop.select(out, checkout_map={"demo": checkout})
+        return {p.id: p.worked for p in picks}, [s["why"] for s in skipped]
+
+    assert select() == (dict.fromkeys(ids, 0), []) and sorted(read) == ids
+    assert select() == (dict.fromkeys(ids, 0), []) and read == []
+
+    def attempts(pid: str, n: int) -> None:  # as record_attempt leaves the file: replaced, the index untouched
+        pack = agent_pack.AgentCodingPack.from_dict(real(out, pid), fallback_id=pid)
+        pack.verification["attempts"] = [{"outcome": "failed", "agent": "claude-code:x"} for _ in range(n)]
+        write_pack(pack, out, preserve_status=False)
+
+    attempts(ids[0], 1)
+    assert select()[0][ids[0]] == 1 and read == [ids[0]]
+    attempts(ids[0], pack_loop.MAX_FAILED_ATTEMPTS)
+    left, why = select()
+    assert ids[0] not in left and len(left) == 3 and "failed validate_patch runs" in why[0] and read == [ids[0]]
+
+
+def test_the_cli_lists_packs_without_reading_their_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``ai-audit packs`` re-parsed every pack before each listing: 30 s at 19,500 packs."""
+    import sys
+    from types import SimpleNamespace
+
+    import cli
+
+    for i in range(3):
+        write_pack(_mk_pack(f"pack-l{i}"), tmp_path)
+    rebuild_index(tmp_path)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    reads = {"n": 0}
+    real = yamlio.safe_load
+
+    def counting(stream):
+        reads["n"] += "work_item_id" in str(stream)  # a pack, not a config file
+        return real(stream)
+
+    monkeypatch.setattr(yamlio, "safe_load", counting)
+
+    def listed(*flags: str) -> tuple[set[str], int]:
+        reads["n"] = 0
+        monkeypatch.setattr(sys, "argv", ["ai-audit", "packs", "--json", *flags])
+        cli.main()
+        out = capsys.readouterr().out
+        return {p["id"] for p in json.loads(out[out.index("{"):])["packs"]}, reads["n"]
+
+    every = {"pack-l0", "pack-l1", "pack-l2"}
+    assert listed() == (every, 0)
+    assert listed("--reindex") == (every, 3)
+    agent_pack.index_path(tmp_path).unlink()  # no index: still rebuilt, never an empty answer
+    assert listed()[0] == every
+    agent_pack.index_path(tmp_path).write_text("{torn")
+    assert listed()[0] == every

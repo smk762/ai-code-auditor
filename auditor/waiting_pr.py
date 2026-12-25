@@ -43,7 +43,6 @@ WAIT = timedelta(days=7)  # longer than dev_blocked.WAIT: the other PR may itsel
 _WAITING_RE = re.compile(r"\bwaiting (?:for|on)\b", re.I)
 _SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
 _LINE_CAP = 500  # characters read after "waiting for": a list of PRs fits, and the time stays linear
-_EVENT_PAGES = 100  # of 100 events; past this the latest label was not read, so the wait is not decided from a stale one
 
 
 def waits_for(body: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
@@ -59,24 +58,6 @@ def waits_for(body: str, *, owner: str, repo: str) -> list[tuple[str, int]]:
         found += refs_in(sentence, owner=owner, repo=repo)
         read_to = m.end() + len(sentence)
     return list(dict.fromkeys(found))
-
-
-def _on_since(slug: str, number: int, api: dev_blocked.Api) -> datetime | None:
-    """When the label last went on. Events are oldest-first, a hundred a page, so every page is read."""
-    on: list[datetime | None] = []
-    # Labeled rows, then the raw page length. The filter drops the rest, so the reply's own length is not
-    # the page's; an api that already paginates returns every page's length in one reply, short last page included.
-    jq = ('(.[] | select(.event == "labeled") | {name: .label.name, at: .created_at}), {n: length}')
-    for page in range(1, _EVENT_PAGES + 1):
-        rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
-        on += [dev_blocked.when(r.get("at")) for r in rows
-               if str(r.get("name") or "").lower() == pr_labels.WAITING_FOR_PR]
-        counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
-        if not counts or any(n < 100 for n in counts):
-            break
-    else:
-        raise ValueError(f"{slug}#{number}: more than {_EVENT_PAGES} pages of issue events")
-    return max((t for t in on if t), default=None)
 
 
 def _other(slug: str, other: str, number: int, api: dev_blocked.Api) -> str:
@@ -120,7 +101,7 @@ def verdict(slug: str, number: int, head: str, api: dev_blocked.Api, now: dateti
             merged.append(ref)
     if waits:
         why = f"{', '.join(waits)} hasn't merged into dev yet"
-        since = _on_since(slug, number, api)
+        since = dev_blocked.labelled_at(slug, number, pr_labels.WAITING_FOR_PR, api)
         if since is None:
             since = dev_blocked.when(pr.get("created_at"))
             if since is None:

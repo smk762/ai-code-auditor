@@ -844,6 +844,80 @@ def test_a_script_that_is_linked_too_long_or_no_file_is_not_read(tmp_path: Path,
     assert discover(mirror.path) == []
 
 
+def _unrecognised(mirror: Mirror) -> list[str]:
+    bad: list[str] = []
+    assert discover(mirror.path, bad) == []
+    return bad
+
+
+@pytest.mark.parametrize("how", ["missing", "renamed", "link", "too long", "npm script", "variable"])
+def test_a_nightly_whose_command_is_out_of_sight_is_reported(tmp_path: Path, how: str) -> None:
+    mirror = _script_mirror(tmp_path)
+    script = mirror.path / "demo" / "bombadil" / "run.sh"
+    if how == "missing":
+        script.unlink()
+    elif how in {"renamed", "link"}:
+        moved = script.rename(script.with_name("walk.sh"))
+        if how == "link":
+            script.symlink_to(moved)
+    elif how == "too long":
+        script.write_text(RUN_SH + "#" * MAX_SCRIPT_BYTES)
+    else:
+        script.write_text("npm run walk\n" if how == "npm script" else 'BIN=x\n"$BIN" browser test http://x\n')
+    assert _unrecognised(mirror) == ["bombadil-nightly.yml"]
+
+
+def _scheduled_workflow(tmp_path: Path, step: dict, job: str = "nightly", **job_keys: object) -> Mirror:
+    """One scheduled job in a workflow whose own name says nothing, with "bombadil" in a comment."""
+    root = tmp_path / "r"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    text = json.dumps({"on": {"schedule": [{"cron": "1 1 * * *"}]}, "jobs": {job: {"steps": [step], **job_keys}}})
+    (root / ".github" / "workflows" / "nightly.yml").write_text(f"# after bombadil\n{text}\n")
+    return Mirror("r", "smk762/r", root)
+
+
+@pytest.mark.parametrize("step", [
+    {"name": "Bombadil", "run": "npm run walk"},
+    {"run": "npm run test:bombadil"},
+    {"run": "cd web\nCI=1 npx --yes @antithesishq/bombadil@0.8.1 browser test http://x"},
+    {"run": "cd web && make -C arena arena-bombadil"},
+    {"run": "\"$BOMBADIL\" browser test http://x"},
+    {"run": "LIMIT=1m tests/bombadil/run.sh"},
+    {"run": "ci/run-bombadil.sh"},
+    {"uses": "actions/upload-artifact@abc", "with": {"name": "bombadil-output", "path": "out"}},
+])
+def test_a_scheduled_workflow_that_starts_bombadil_is_reported_whatever_its_file_is_called(
+    tmp_path: Path, step: dict,
+) -> None:
+    assert _unrecognised(_scheduled_workflow(tmp_path, step)) == ["nightly.yml"]
+
+
+def test_a_job_called_bombadil_or_calling_its_workflow_is_reported(tmp_path: Path) -> None:
+    assert _unrecognised(_scheduled_workflow(tmp_path / "a", {"run": "npm run walk"}, job="bombadil")) == ["nightly.yml"]
+    assert _unrecognised(_scheduled_workflow(
+        tmp_path / "b", {}, uses="./.github/workflows/walk-bombadil.yaml")) == ["nightly.yml"]
+
+
+@pytest.mark.parametrize("step", [
+    {"run": "npm test"},
+    {"run": "# npm run bombadil\nnpm test"},
+    {"run": "npm test -- --exclude bombadil"},
+    {"run": "echo npm run bombadil"},
+    {"run": "npm install @antithesishq/bombadil@latest"},
+    {"run": "make -C tests/bombadil lint"},
+    {"run": "gh issue list --label bombadil | wc -l"},
+    {"name": "Delete old Bombadil traces", "run": "rm -rf bombadil-output && ci/clean-bombadil-output.sh"},
+    {"uses": "actions/download-artifact@abc", "with": {"name": "bombadil-output"}},
+])
+def test_a_scheduled_workflow_that_only_mentions_bombadil_is_not_reported(tmp_path: Path, step: dict) -> None:
+    assert _unrecognised(_scheduled_workflow(tmp_path, step)) == []
+
+
+def test_a_bombadil_workflow_that_is_not_scheduled_is_not_reported(tmp_path: Path) -> None:
+    mirror = _script_mirror(tmp_path, workflow="on: pull_request\njobs:\n  bombadil:\n    steps:\n      - run: ./x.sh\n")
+    assert _unrecognised(mirror) == []
+
+
 def test_a_violation_in_a_0_8_trace_is_a_finding_with_its_replay(quiet, memdb, tmp_path: Path) -> None:
     mirror = _script_mirror(tmp_path)
     result = _night(mirror, _artifact(out=BINARY, trace=CLEAN + VIOLATED), tmp_path)
