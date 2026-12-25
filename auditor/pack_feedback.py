@@ -82,6 +82,18 @@ def _file_of(copied_from: str) -> str:
     return copied_from.split(":", 1)[0]
 
 
+# Unicode line separators str.splitlines() breaks on (json.dumps leaves them raw under ensure_ascii=False). Only ever
+# inside a JSON string, so escaping them keeps the record valid JSON and one physical line for any reader.
+_LINE_BREAKS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\u0085": "\\u0085"}
+
+
+def _one_line(entry: dict[str, Any]) -> str:
+    text = json.dumps(entry, ensure_ascii=False)
+    for raw, escaped in _LINE_BREAKS.items():
+        text = text.replace(raw, escaped)
+    return text
+
+
 def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
            copied_from: str = "") -> dict[str, Any]:
     """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message or
@@ -108,7 +120,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        fh.write(_one_line(entry) + "\n")
     return entry
 
 

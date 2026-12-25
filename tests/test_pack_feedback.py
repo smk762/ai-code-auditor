@@ -87,6 +87,16 @@ def test_a_torn_last_line_keeps_the_earlier_entries(tmp_path: Path) -> None:
     assert [e["category"] for e in pack_feedback.for_pack(tmp_path, "pack-one")] == ["unclear"]
 
 
+def test_unicode_line_separators_never_split_a_record(tmp_path: Path) -> None:
+    # str.splitlines() breaks on U+2028, U+2029 and U+0085 as well as on \n: a raw one in a message would cut its record.
+    message = "the log had a line\u2028and a para\u2029and a\u0085next-line break"
+    pack_feedback.record(tmp_path, "pack-one", category="unclear", message=message)
+    path = tmp_path / pack_feedback.DIR_NAME / "pack-one.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert [e["message"] for e in pack_feedback.for_pack(tmp_path, "pack-one")] == [message]
+
+
 def test_the_brief_shows_the_latest_few_newest_first() -> None:
     rows = [{"category": "other", "message": f"note {i}", "at": f"2026-11-{10 + i}T00:00:00+00:00"} for i in range(8)]
     section = pack_feedback.brief_section(rows)
