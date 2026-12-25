@@ -364,8 +364,9 @@ def js_missing_name(message: str) -> str | None:
 
 
 # What a Python failure names as the missing name's owner (#283): the function a keyword went to, the class an
-# attribute was looked up on. "Client.__init__() got ..." names the method; a bound or plain "f() got ..." the function.
-_KW_OWNER_RE = re.compile(r"^TypeError: (?:[\w.]*\.)?(\w+)\(\) got an unexpected keyword argument '([^']+)'")
+# attribute was looked up on. "Client.__init__() got ..." is a qualified name, "make.<locals>.f() got ..." too; Python
+# before 3.10 gives the last part only.
+_KW_OWNER_RE = re.compile(r"^TypeError: ([\w.<>]+)\(\) got an unexpected keyword argument '([^']+)'")
 _ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '([^']+)'")
 
 
@@ -388,31 +389,71 @@ def _py_sources(root: Path, sources: frozenset[str] = frozenset()) -> list[tuple
     return out
 
 
-def _owner_has(sources: list[tuple[str, str]], kind: str, owner: str, name: str) -> bool | None:
-    """Whether the code defines *name* on *owner*: as a parameter of a function called *owner* (``kw``), or
-    as a method, class attribute or ``self.<name>`` of a class called *owner* (``attr``), its own or one its
-    bases define. None when no such owner is defined there (a builtin, a third-party class), or when a base
-    (or a metaclass) isn't: then the owner can't decide it, because the name may come from there."""
+def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[tuple[str, str], bool]:
+    """``(file, qualified name)`` of each function *owner* can be -> whether it takes the keyword *name*. *owner* is a
+    qualified name, or a last part alone, which any function of that name matches. A class with no ``__init__``
+    (``__new__``) of its own has a generated one (a dataclass, a NamedTuple): it takes the class's fields and those of
+    the bases defined here."""
     import ast
 
-    if kind == "kw":
-        found_owner = False
-        for _rel, src in sources:
-            if owner not in src:
-                continue
-            try:
-                tree = ast.parse(src)
-            except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == owner:
-                    found_owner = True
-                    a = node.args
-                    if a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}:
-                        return True
-        return False if found_owner else None
-    if kind != "attr":
-        return None
+    last = owner.rsplit(".", 1)[-1]
+    generated = last in ("__init__", "__new__")
+    out: dict[tuple[str, str], bool] = {}
+    classes: dict[str, list[ast.ClassDef]] = {}
+    candidates: list[tuple[str, str, ast.ClassDef]] = []
+
+    def visit(rel: str, node: ast.AST, prefix: str) -> None:
+        for sub in ast.iter_child_nodes(node):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qual = prefix + sub.name
+                if qual == owner or (owner == last and sub.name == last):
+                    a = sub.args
+                    takes = a.kwarg is not None or name in {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                    out[rel, qual] = out.get((rel, qual), False) or takes
+                visit(rel, sub, f"{qual}.<locals>.")
+            elif isinstance(sub, ast.ClassDef):
+                classes.setdefault(sub.name, []).append(sub)
+                if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
+                    candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
+                visit(rel, sub, f"{prefix}{sub.name}.")
+            else:
+                visit(rel, sub, prefix)
+
+    def has_field(node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        targets = [t for sub in node.body for t in (sub.targets if isinstance(sub, ast.Assign)
+                                                    else [sub.target] if isinstance(sub, ast.AnnAssign) else [])]
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            return True
+        bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
+        return any(has_field(c, seen | {b}) for b in bases - seen for c in classes.get(b, []))
+
+    for rel, src in sources:
+        try:
+            visit(rel, ast.parse(src), "")
+        except (SyntaxError, ValueError, RecursionError, MemoryError):  # a pathological file is skipped
+            continue
+    for rel, qual, node in candidates:
+        if (rel, qual) not in out:
+            out[rel, qual] = has_field(node, frozenset({node.name}))
+    return out
+
+
+def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], owner: str, name: str) -> bool | None:
+    """Whether the patch adds the keyword *name* to *owner*, each definition compared with the same one on dev: another
+    class's ``__init__`` or another file's ``f`` says nothing about this one. None when the sources don't show it."""
+    on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
+    if any(takes and on_dev.get(key) is False for key, takes in after.items()):
+        return True
+    return False if on_dev and after and all(on_dev.values()) else None
+
+
+def _owner_has(sources: list[tuple[str, str]], owner: str, name: str) -> bool | None:
+    """Whether the code defines *name* on *owner*: as a method, class attribute or ``self.<name>`` of a class called
+    *owner*, its own or one its bases define. None when no such class is defined there (a builtin, a third-party
+    class), or when a base (or a metaclass) isn't: then the owner can't decide it, because the name may come from
+    there."""
+    import ast
+
     trees: dict[int, ast.Module | None] = {}
 
     def classes(cls: str) -> list[ast.ClassDef]:
@@ -569,14 +610,17 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
             m = _KW_OWNER_RE.match(msg) or _ATTR_OWNER_RE.match(msg)
             if not m:
                 continue
-            kind = "kw" if m.re is _KW_OWNER_RE else "attr"
             if dev_src is None or patched_src is None:
                 dev_src, patched_src = _py_sources(dev_root, sources), _py_sources(patched_root, sources)
-            on_dev, patched_has = _owner_has(dev_src, kind, m.group(1), name), _owner_has(patched_src, kind, m.group(1), name)
-            if on_dev is None or patched_has is None:
-                continue  # the owner isn't in the code: judged on the vocabulary below
+            if m.re is _KW_OWNER_RE:
+                new = _new_keyword(dev_src, patched_src, m.group(1), name)
+            else:
+                on_dev, patched_has = _owner_has(dev_src, m.group(1), name), _owner_has(patched_src, m.group(1), name)
+                new = None if on_dev is None or patched_has is None or not (on_dev or patched_has) else not on_dev
+            if new is None:
+                continue  # the owner isn't in the code, or has the name on neither side: judged on the vocabulary below
             rest.pop(tid)
-            if patched_has and not on_dev:
+            if new:
                 out[tid] = name
     if rest:
         try:

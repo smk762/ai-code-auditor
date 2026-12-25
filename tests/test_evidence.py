@@ -1674,6 +1674,64 @@ def test_a_keyword_dev_already_accepts_is_still_a_real_failure(tmp_path: Path) -
     assert evidence.new_api_failures(msgs, patched, dev) == {}
 
 
+_OTHER_INITS = "class Other:\n    def __init__(self, retry_budget, **kw):\n        pass\n\nretry_budget = 1\n"
+
+
+@pytest.mark.parametrize(("dev", "patched", "owner"), [
+    ("class C:\n    def __init__(self):\n        pass\n",
+     "class C:\n    def __init__(self, retry_budget=0):\n        pass\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    a: int = 0\n",
+     "@dataclass\nclass C:\n    a: int = 0\n    retry_budget: int = 0\n", "C.__init__"),
+    ("class C(NamedTuple):\n    a: int = 0\n",
+     "class C(NamedTuple):\n    a: int = 0\n    retry_budget: int = 0\n", "C.__new__"),
+    ("@dataclass\nclass Base:\n    a: int = 0\n\n@dataclass\nclass C(Base):\n    pass\n",
+     "@dataclass\nclass Base:\n    retry_budget: int = 0\n\n@dataclass\nclass C(Base):\n    pass\n", "C.__init__"),
+    ("class C:\n    def run(self):\n        pass\n\nclass D:\n    def run(self, **kw):\n        pass\n",
+     "class C:\n    def run(self, retry_budget=0):\n        pass\n\nclass D:\n    def run(self, **kw):\n        pass\n",
+     "C.run"),
+    ("def make():\n    class C:\n        def __init__(self):\n            pass\n    return C\n",
+     "def make():\n    class C:\n        def __init__(self, retry_budget=0):\n            pass\n    return C\n",
+     "make.<locals>.C.__init__"),
+], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class"])
+def test_a_keyword_is_judged_on_the_class_the_message_names(tmp_path: Path, dev: str, patched: str, owner: str) -> None:
+    """Another class's ``__init__`` (or ``run``) taking the name or ``**kw`` says nothing about C's: a test that
+    fails on dev only for the argument the patch adds to C is no repro."""
+    patched_root, dev_root = _owner_trees(tmp_path, dev, patched, other=_OTHER_INITS)
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_same_named_class_elsewhere_does_not_answer_for_the_one_changed(tmp_path: Path) -> None:
+    dev = "class C:\n    def __init__(self):\n        pass\n"
+    patched_root, dev_root = _owner_trees(tmp_path, dev, dev.replace("(self)", "(self, retry_budget=0)"),
+                                          other="class C:\n    def __init__(self, **kw):\n        pass\n")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_keywords_owner_in_an_unparsable_file_does_not_decide(tmp_path: Path) -> None:
+    deep = "def f(x):\n    pass\nx = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError
+    patched_root, dev_root = _owner_trees(tmp_path, deep, deep.replace("f(x)", "f(x, frob=0)"))
+    msgs = {"t::kw": "TypeError: f() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "frob"}  # by the vocabulary
+
+
+def test_a_wrong_keyword_devs_own_code_passes_is_still_a_real_failure(tmp_path: Path) -> None:
+    """The bug is the call, and the fix corrects it: C never takes the name on either side."""
+    cls = "class C:\n    def __init__(self, budget=0):\n        pass\n\ndef build():\n    return C({}=1)\n"
+    patched_root, dev_root = _owner_trees(tmp_path, cls.format("retry_budget"), cls.format("budget"), other="")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
+
+
+def test_a_name_neither_sides_owner_has_is_looked_up_in_the_whole_code(tmp_path: Path) -> None:
+    """The patch adds it where the source doesn't show the owner taking it: new all the same when dev never says it."""
+    patched_root, dev_root = _owner_trees(tmp_path, "class C:\n    pass\n",
+                                          "class C:\n    pass\n\ndef frob(c):\n    return 1\n\nsetattr(C, frob.__name__, frob)\n")
+    msgs = {"t::a": "AttributeError: 'C' object has no attribute 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::a": "frob"}
+
+
 def test_an_attribute_is_judged_on_the_class_the_message_names(tmp_path: Path) -> None:
     patched, dev = _owner_trees(tmp_path, "class Client:\n    def get(self):\n        return 1\n",
                           "class Client:\n    def get(self):\n        return 1\n\n    def parse(self):\n        return 2\n",
@@ -1727,10 +1785,10 @@ def test_owner_has_follows_local_bases() -> None:
                      "class Sub(Base):\n    pass\n\n"
                      "class Plain:\n    y = 2\n\n"
                      "class Ext(SomeLibraryModel):\n    pass\n"))]
-    assert evidence._owner_has(src, "attr", "Sub", "x") is True        # set by the base: not missing on Sub
-    assert evidence._owner_has(src, "attr", "Plain", "x") is False      # whole MRO inspected, nowhere defined
-    assert evidence._owner_has(src, "attr", "Ext", "x") is None         # the base isn't here: can't decide
-    assert evidence._owner_has(src, "attr", "Nowhere", "x") is None
+    assert evidence._owner_has(src, "Sub", "x") is True        # set by the base: not missing on Sub
+    assert evidence._owner_has(src, "Plain", "x") is False      # whole MRO inspected, nowhere defined
+    assert evidence._owner_has(src, "Ext", "x") is None         # the base isn't here: can't decide
+    assert evidence._owner_has(src, "Nowhere", "x") is None
 
 
 def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
@@ -1740,7 +1798,7 @@ def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
                      "    @classmethod\n    def make(cls):\n        cls.u = 4\n"))]
 
     def has(n: str) -> bool | None:
-        return evidence._owner_has(src, "attr", "C", n)
+        return evidence._owner_has(src, "C", n)
 
     assert has("x") is False        # a method's local variable is not an attribute
     assert has("helper") is False   # nor a def nested in a method
@@ -1755,10 +1813,9 @@ def test_owner_has_skips_comprehension_targets_and_unparsable_files() -> None:
     deep = "x = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError ("parser stack overflowed")
     src = [("deep.py", "class C:\n    pass\n" + deep), ("m.py", "class C:\n    xs = [i for i in range(3)]\n"),
            ("g.py", "class G:\n    def __getattribute__(self, n):\n        return 1\n")]
-    assert evidence._owner_has(src, "attr", "C", "i") is False
-    assert evidence._owner_has(src, "attr", "C", "xs") is True
-    assert evidence._owner_has(src, "attr", "G", "anything") is True
-    assert evidence._owner_has([("deep.py", "def f(a):\n    pass\n" + deep)], "kw", "f", "a") is None
+    assert evidence._owner_has(src, "C", "i") is False
+    assert evidence._owner_has(src, "C", "xs") is True
+    assert evidence._owner_has(src, "G", "anything") is True
 
 
 CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
