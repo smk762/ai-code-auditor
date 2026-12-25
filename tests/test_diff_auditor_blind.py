@@ -28,7 +28,7 @@ def test_a_change_with_content_and_no_reviewed_unit_is_blind(tmp_path: Path) -> 
 
 def test_a_change_that_left_nothing_to_read_is_not_blind(tmp_path: Path) -> None:
     deleted = FileDiff(old_path="gone.py", new_path="gone.py", hunks=[_hunk("gone.py")], is_deleted=True)
-    renamed = FileDiff(old_path="old.py", new_path="new.py", hunks=[])
+    renamed = FileDiff(old_path="old.py", new_path="new.py", hunks=[], is_rename=True)
     assert blind_reason(_result([deleted, renamed]), tmp_path) == ""
 
 

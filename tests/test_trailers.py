@@ -183,11 +183,16 @@ def test_github_pr_with_trailers_counts_whatever_its_title() -> None:
     assert prs[0]["trailers"] is True
 
 
-def test_issue_form_is_valid() -> None:
+def test_issue_form_is_valid_and_its_answers_parse() -> None:
     form = yaml.safe_load(pa.render_issue_form())
     ids = [b["id"] for b in form["body"]]
     assert ids == ["pack", "location", "class", "evidence", "what"]
     assert "ssrf" in next(b for b in form["body"] if b["id"] == "class")["attributes"]["options"]
+    body = "### Pack id\n\npack-l-1\n\n### Location\n\na.py:3\n\n### Finding class\n\nssrf\n\n" \
+           "### Evidence\n\n_No response_\n\n### What is wrong\n\nIt fetches\nany URL."
+    f = tr.issue_fields(body)
+    assert f == {"Pack id": "pack-l-1", "Location": "a.py:3", "Finding class": "ssrf", "Evidence": "",
+                 "What is wrong": "It fetches\nany URL."}
 
 
 def test_installer_adds_template_and_form_and_keeps_user_files(tmp_path: Path) -> None:

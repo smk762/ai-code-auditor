@@ -12,7 +12,7 @@ class _FileState:
 
     __slots__ = (
         "old_path", "new_path", "hunks",
-        "is_new_file", "is_deleted",
+        "is_new_file", "is_deleted", "is_rename",
         "_hunk", "_hunk_lines", "_old_line", "_new_line",
         "_old_left", "_new_left", "_saw_old_header",
     )
@@ -23,6 +23,7 @@ class _FileState:
         self.hunks: list[DiffHunk] = []
         self.is_new_file = False
         self.is_deleted = False
+        self.is_rename = False
         self._hunk: DiffHunk | None = None
         self._hunk_lines: list[str] = []
         self._old_line = 0
@@ -102,6 +103,7 @@ class _FileState:
             hunks=self.hunks,
             is_new_file=self.is_new_file,
             is_deleted=self.is_deleted,
+            is_rename=self.is_rename,
         )
 
 
@@ -172,6 +174,8 @@ def parse_diff(diff_text: str) -> list[FileDiff]:
             state.is_new_file = True
         elif line.startswith("deleted file mode"):
             state.is_deleted = True
+        elif line.startswith("rename from") or line.startswith("rename to"):
+            state.is_rename = True
         elif line.startswith("Binary files"):
             pass  # binary diff — no hunks
         elif line.startswith("--- "):

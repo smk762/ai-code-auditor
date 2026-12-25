@@ -3264,6 +3264,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
     timeout_s = max(10, min(request.timeout_s or test_timeout_s(), test_timeout_s()))
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
+    patch_applied = False
+    patch_error = ""
     from auditor import merge_trust, netns, readiness_shown
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
@@ -3326,6 +3328,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             _record_attempts(request, not_applied, [])
             action_log.note(outcome="not_applied")
             return JSONResponse({**not_applied, "attribution": _attribution()})
+        patch_applied = True
         # now, before any of the patch's code runs: what merge trust records
         applied = merge_trust.applied_diff(repo_copy, patch_file, apply_mode, tmp_root / "applied.index")
         # also before it runs: whether each readiness pack's check passes on the patched files
@@ -3462,8 +3465,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         response: dict[str, Any] = {
             "repo":            request.repo,
-            "patch_applied":   True,
-            "patch_error":     "",
+            "patch_applied":   patch_applied,
+            "patch_error":     patch_error,
             **base_info,
             "passed":          passed,
             "skipped":         skipped,
@@ -3674,6 +3677,7 @@ def repos_status() -> JSONResponse:
                 entry["has_diff"] = bool(stat)
                 if stat:
                     # "3 files changed, 42 insertions(+), 10 deletions(-)"
+                    import re
                     fc = re.search(r"(\d+) files? changed", stat)
                     ins = re.search(r"(\d+) insertion", stat)
                     dels = re.search(r"(\d+) deletion", stat)

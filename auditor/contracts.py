@@ -115,6 +115,7 @@ class FileDiff:
     hunks: list[DiffHunk]
     is_new_file: bool = False
     is_deleted: bool = False
+    is_rename: bool = False
 
 
 @dataclass(slots=True)
