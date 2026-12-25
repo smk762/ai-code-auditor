@@ -35,7 +35,6 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -51,14 +50,22 @@ MAX_AGE_S = 14 * 86400  # a dev commit older than this has rarely a patch left t
 _SHA_LENGTHS = (40, 64)  # a full SHA-1 or SHA-256 commit id: never a ref or an abbreviation
 
 
-@lru_cache(maxsize=1)
-def validator_version() -> str:
-    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+def hash_validator_sources() -> str:
     here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in ("validator.py", "netns.py", Path(__file__).name):
         h.update(safe_join(here, name, label="validator source").read_bytes())
     return h.hexdigest()[:16]
+
+
+# Hashed once, at import, so it describes the code this process loaded. Read on the first call instead, an edit or
+# pull after start would label this process's runs with code that never ran them, and the label would stick.
+_VALIDATOR_VERSION = hash_validator_sources()
+
+
+def validator_version() -> str:
+    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+    return _VALIDATOR_VERSION
 
 
 def env_identity(python: Path) -> str:
