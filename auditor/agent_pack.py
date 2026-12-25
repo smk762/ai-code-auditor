@@ -988,7 +988,7 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
 
 
 def rebuild_index(output_dir: str | Path, *, public_base_url: str = "") -> dict[str, Any]:
-    """Re-read every pack YAML and rewrite INDEX.json (emits and repairs; seconds on thousands of packs)."""
+    """Re-read every pack YAML and rewrite INDEX.json (nightly syncs and repairs; seconds on thousands of packs)."""
     root = packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     with pack_lock(output_dir):
@@ -2226,6 +2226,9 @@ def emit_world_model_packs(
     maps a repo name to the tree its briefing is read from instead of its checkout (the merge
     refresh's export of the merge commit, which the mirror hasn't synced yet); the pack still
     names the checkout.
+
+    Every pack is built before the first is written, so a briefing that raises writes none of them; only
+    the writes and the index patch hold ``pack_lock``.
     """
     from auditor.config import load_ecosystem_config
     from auditor.ecosystem_briefing import (
@@ -2282,7 +2285,6 @@ def emit_world_model_packs(
                 "handoff_path": "ecosystem/ecosystem.md",
             },
         )
-        write_pack(eco, output_dir)
         packs.append(eco)
 
     mem_path = Path(cfg.architecture_memory_path)
@@ -2316,7 +2318,6 @@ def emit_world_model_packs(
                 "handoff_path": str(mem_path),
             },
         )
-        write_pack(mem, output_dir)
         packs.append(mem)
 
     if include_repos:
@@ -2378,12 +2379,14 @@ def emit_world_model_packs(
                         "handoff_path": str(root),
                     },
                 )
-                write_pack(pack, output_dir)
                 packs.append(pack)
         finally:
             graph.close()
 
-    rebuild_index(output_dir, public_base_url=public_base_url)
+    with pack_lock(output_dir):
+        for pack in packs:
+            write_pack(pack, output_dir)
+        upsert_index_entries(output_dir, packs, public_base_url=public_base_url)
     if ingest_rag and packs:
         ingest_packs_to_rag(packs, output_dir=output_dir)
     return packs

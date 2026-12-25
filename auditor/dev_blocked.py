@@ -5,9 +5,11 @@ On 2026-12-22 a release of one package turned the same check red on five open PR
 change among them. Each was labelled ``fix-attempts-exhausted``, which hands a PR to a person and which no code takes
 off. ``dev`` was fixed 70 minutes later and the five stayed where they were.
 
-``blocked-by-dev`` says "not this PR's fault, and nothing to fix here". The loop's fix session answers it
+``blocked-by-dev`` says "not this PR's fault, and nothing to fix here". The CI pass puts it on before it pays for a
+session, when every red check of the PR fails on ``dev``'s head too (:func:`red_on_dev`; 2026-12-24: one check broken
+on ``dev``, 28 sessions on 28 PRs, none green). The loop's fix session answers it
 (``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). A session that answers ``cant_fix`` over
-checks that are all red on ``dev`` too is taken to have said the same (:func:`red_on_dev`). While it is on, no session is paid for
+checks that are by then all red on ``dev`` too is taken to have said the same. While it is on, no session is paid for
 (:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot, and each whole CI pass
 of the pack loop (it parks PRs too, and goes on when the bot is off or its term has ended), asks :func:`verdict`:
 
@@ -17,13 +19,19 @@ of the pack loop (it parks PRs too, and goes on when the bot is off or its term 
   the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
 * ``clear``: nothing is red any more, or dev has passed the red checks since and the branch already holds all of
   ``dev``, so what is red is its own. The label comes off and the PR is worked like any other.
-* ``person``: still blocked :data:`WAIT` after its failure. Somebody has to fix ``dev``, so a person is told.
+* ``person``: still blocked :data:`WAIT` after its failure and after the label went on. Somebody has to fix ``dev``,
+  so a person is told. Once :data:`NOTICE_AT` PRs of a repo wait for one check, the watchdog says so without that wait
+  (:func:`waiting`).
 * ``wait``: anything else, an unreadable forge included.
 
 A PR that waits for one other PR, by number, is :mod:`auditor.waiting_pr`: another label and question, let go by the
 same :func:`release`.
 
-The label is an agent's word. All a wrong one buys is a wait of at most :data:`WAIT`: it never makes a red check pass,
+The PR that fixes ``dev`` isn't parked for the check it fixes: that check passes on it, so it isn't red there. If it is
+red there too, it can't be told from the others and is parked like them. A push that turns it green lets it go, and so
+does taking the label off: the CI pass parks one commit once. Else the two notices above reach a person.
+
+The label is an agent's word, or a comparison by check name. All a wrong one buys is a wait of at most :data:`WAIT`: it never makes a red check pass,
 and the merge route still refuses red CI.
 """
 from __future__ import annotations
@@ -45,6 +53,9 @@ logger = logging.getLogger(__name__)
 
 STATE = "dev_blocked"  # what unblock.state_of calls a PR that carries the label
 WAIT = timedelta(hours=48)
+NOTICE_AT = 3  # PRs of one repo parked for the same check before the watchdog says that dev is broken
+_TESTED_NOTHING = frozenset({"CANCELLED", "ACTION_REQUIRED"})  # red on a PR, but no proof that dev is broken
+_EVENT_PAGES = 100  # of 100 events; past this the latest label was not read, so the wait is not decided from a stale one
 Api = Callable[[str, str], list[dict[str, Any]]]  # (path, jq filter) -> the objects it printed, every page
 Ask = Callable[[str, int, str, Api, datetime], tuple[str, str]]  # (slug, number, head, api, now) -> what to do, why
 
@@ -112,22 +123,74 @@ def red_checks(slug: str, head: str, api: Api) -> list[str]:
     return sorted(n for n, r in _newest(_checks(slug, head, api)).items() if check_runs.is_red(r))
 
 
-def red_on_dev(url: str, head: str, *, api: Api | None = None) -> list[str]:
-    """The PR's red checks at *head*, when ``dev``'s newest run of every one of them is red too; else []. The cause is
-    then outside the PR, whatever its session made of it. [] too when the forge can't be read: nothing is known."""
+def _broken_on_dev(slug: str, api: Api) -> frozenset[str]:
+    """The checks whose newest completed run on ``dev``'s current head failed. One with no completed run there, or
+    whose last was cancelled or skipped, says nothing: it isn't among them."""
+    done = [r for r in _checks(slug, "dev", api) if r.get("status") == "completed"]
+    return frozenset(n for n, r in _newest(done).items()
+                     if check_runs.is_red(r) and check_runs.outcome(r) not in _TESTED_NOTHING)
+
+
+def red_on_dev(url: str, head: str, *, api: Api | None = None,
+               known: dict[str, frozenset[str]] | None = None) -> list[str]:
+    """The PR's red checks at *head*, when every one of them fails on ``dev``'s head too (:func:`_broken_on_dev`); else
+    []. The cause is then outside the PR, whatever a session made of it. [] too when the forge can't be read: nothing is
+    known. *known* keeps what ``dev`` answered per repo, "couldn't be read" included, so a pass asks once."""
     m = _PR.match(url)
     if not (m and head):
         return []
+    slug, known = m.group(1), {} if known is None else known
     try:
-        red = red_checks(m.group(1), head, api or gh_api)
-        return red if red and set(red) <= set(red_checks(m.group(1), "dev", api or gh_api)) else []
+        if slug not in known:
+            known[slug] = frozenset()  # what stands when the next line raises
+            known[slug] = _broken_on_dev(slug, api or gh_api)
+        if not known[slug]:
+            return []
+        red = red_checks(slug, head, api or gh_api)
+        return red if red and set(red) <= known[slug] else []
     except (subprocess.SubprocessError, OSError, ValueError):
         logger.warning("dev-blocked: couldn't compare %s with dev", url, exc_info=True)
         return []
 
 
-def _ask(slug: str, _number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
-    return verdict(slug, head, api, now)
+def waiting(prs: Mapping[str, Mapping[str, Any]]) -> dict[tuple[str, str], list[str]]:
+    """``{(repo, check): the open PRs parked for it}`` from the entries of ``prs.json``: those the CI pass parked
+    itself, whose checks it compared (``dev_red``). One parked on an agent's word names no check."""
+    got: dict[tuple[str, str], list[str]] = {}
+    for url, p in prs.items():
+        if p.get("state") in ("merged", "closed") or p.get("needs_human"):
+            continue
+        for name in p.get("dev_red") or []:
+            got.setdefault((str(p.get("repo")), str(name)), []).append(url)
+    return got
+
+
+def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None:
+    """When *label* last went on. Events are oldest-first, a hundred a page, so every page is read."""
+    on: list[datetime | None] = []
+    # Labeled rows, then the raw page length. The filter drops the rest, so the reply's own length is not
+    # the page's; an api that already paginates returns every page's length in one reply, short last page included.
+    jq = ('(.[] | select(.event == "labeled") | {name: .label.name, at: .created_at}), {n: length}')
+    for page in range(1, _EVENT_PAGES + 1):
+        rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
+        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
+        counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
+        if not counts or any(n < 100 for n in counts):
+            break
+    else:
+        raise ValueError(f"{slug}#{number}: more than {_EVENT_PAGES} pages of issue events")
+    return max((t for t in on if t), default=None)
+
+
+def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
+    """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
+    failed would otherwise be handed over at the next pass, however soon dev is fixed."""
+    what, why = verdict(slug, head, api, now)
+    if what == "person":
+        since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
+        if since and now - since < WAIT:
+            return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+    return what, why
 
 
 def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
@@ -179,7 +242,8 @@ def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list
         return False
     body = (f"**{pr_labels.BLOCKED_BY_DEV}**: {why}\n\nNo fix session runs here while the label is on. Once the same "
             "checks pass on `dev`, the conflict bot takes it off and merges `dev` in. After "
-            f"{int(WAIT.total_seconds() // 3600)} hours a person is asked instead.")
+            f"{int(WAIT.total_seconds() // 3600)} hours a person is asked instead. If this PR is the fix for `dev`, or its "
+            "own cause is a different one, take the label off and the loop works on it.")
     try:
         subprocess.run(["gh", "pr", "comment", url, "--body", secret_screen.redact(body, where=f"dev-blocked {url}")],
                        cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)

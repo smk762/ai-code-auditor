@@ -53,8 +53,40 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The browser tests of the built app, split over three runners: they take longer than all of the job above.
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own failures
+      matrix:
+        shard: [1, 2, 3]  # --shard below holds the count
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium-headless-shell
+
       - name: Browser tests
-        run: npx playwright install --with-deps chromium-headless-shell && npm run e2e
+        run: npm run e2e -- --shard=${{ matrix.shard }}/3
 
   image:
     runs-on: ubuntu-latest

@@ -444,13 +444,14 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
         row = {"comparison": name, "started_at": now.isoformat(timespec="seconds"),  # *now*: the clock of this run
                "ended_at": (now + (datetime.now(UTC) - t0)).isoformat(timespec="seconds"),
                "spent": {k: round(v, 4) for k, v in total.items()},
-               "sessions": len(rep.outcomes), "stopped": stopped, "lanes": summary}
+               "sessions": len(rep.outcomes), "stopped": stopped, "lanes": summary,
+               "ci_left_past_deadline": loop.past_deadline(rep.ci)}
         d = out / REPORT_DIR
         d.mkdir(parents=True, exist_ok=True)
         with (d / RUNS_NAME).open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
     return {**pl, "budgets": budgets, "lanes": summary, "stopped": stopped, "sessions": row["sessions"],
-            "spent": row["spent"]}
+            "spent": row["spent"], "ci_left_past_deadline": row["ci_left_past_deadline"]}
 
 
 def render_draw(doc: dict[str, Any], path: str = "") -> str:
@@ -483,6 +484,10 @@ def render_plan(pl: dict[str, Any]) -> str:
                      + f"), ${sm['spent']:.2f}; stopped: {sm['stopped']}")
     if "stopped" in pl:
         lines.append(f"  stopped: {pl['stopped']}" + (f" · spent {pl['spent']}" if pl.get("spent") else ""))
+    if n := pl.get("ci_left_past_deadline"):
+        from auditor.pack_loop import past_deadline_line
+
+        lines.append(f"  {past_deadline_line(n)}")
     return "\n".join(lines)
 
 

@@ -36,6 +36,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -65,7 +66,10 @@ def pr_url(repo: str, number: int) -> str:
     """The forge URL of PR *number* of scanned repo *repo*, or "" when the repo has no GitHub mirror."""
     from auditor.merge_trust import github_slug
 
-    slug = github_slug(repo)
+    return _pull_url(github_slug(repo), number)
+
+
+def _pull_url(slug: str, number: int) -> str:
     return f"https://github.com/{slug}/pull/{int(number)}" if slug else ""
 
 
@@ -88,8 +92,9 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     comes first: it names the model the PR's sessions run on. A registered PR is only a claim of authorship until
     :func:`selection` checks it against the PR's commits (:func:`_authored`). One the forge showed merged or closed
     (``unblock_done.json``) is left out, so the forge reads don't grow with every PR ever registered. A pack-loop PR
-    the loop already has merged, closed, or ``needs_human`` is left out too, even when the same URL was registered."""
-    from auditor import opened_prs, pack_loop
+    the loop already has merged, closed, or ``needs_human`` is left out too, even when the same URL was registered.
+    The mirror config is read once per registered repo, afresh on every call."""
+    from auditor import merge_trust, opened_prs, pack_loop
     from auditor.trailers import parse_agent, session_agent
 
     out = Path(output_dir)
@@ -109,11 +114,14 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
         got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url),
                     "author": str(p.get("author") or "") or session_agent(model), "model": model,
                     "source": str(p.get("source") or "") or "pack_loop"}
+    # Each lookup parses the mirror config. Kept for this call only, so the next one sees a changed config, and asked
+    # inside the loop, so one that raises skips its record and not the whole list.
+    slug_of = lru_cache(maxsize=None)(merge_trust.github_slug)
     for rec in opened_prs.records(out):
         agent = parse_agent(str(rec.get("agent") or ""))
         try:
             number = int(rec.get("pr") or 0)
-            url = pr_url(str(rec.get("repo") or ""), number)
+            url = _pull_url(slug_of(str(rec.get("repo") or "")), number)
         except (TypeError, ValueError):
             continue
         # A missing or non-positive pr is not a PR. Re-indexing rec["pr"] KeyErrors when the key is absent

@@ -643,7 +643,8 @@ class Chat:
 
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Send the conversation; the model's message, as a dict. OverBudget or BudgetExceeded before anything is
-        sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
+        sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case. Grok is also
+        sent the session id, the same on every turn, so that xAI can route them to the server that holds the cache."""
         import requests
 
         self.refused = False
@@ -661,6 +662,9 @@ class Chat:
         body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
                 "messages": secret_screen.screen_request(self.messages, where=self.note),
                 **({"reasoning_effort": self.effort} if self.effort else {})}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        if provider == "xai":  # its prompt cache is per server (docs.x.ai, "Maximizing Cache Hits")
+            headers["x-grok-conv-id"] = self.session
         post = self.post or requests.post
 
         failed = 0
@@ -675,8 +679,7 @@ class Chat:
                     ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
                 else:
                     ledger.check(self.lane, self.model)
-            resp = post(ENDPOINTS[provider], json=body, timeout=300,
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
             self.refused = _turned_away(resp)
             resp.raise_for_status()
             data = resp.json()
