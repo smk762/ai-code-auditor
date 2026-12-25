@@ -231,7 +231,10 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
 
 def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos: int | None = None,
          public_base_url: str = "") -> dict[str, Any]:
-    """Create or refresh class packs and link (or unlink) their children, in the files and the index. Idempotent."""
+    """Create or refresh class packs and link (or unlink) their children, in the files and the index. Idempotent.
+
+    The scan of every pack takes seconds, so it runs unlocked and only decides what to write. Each write then
+    loads its pack again under ``pack_lock``, so a claim, resolution or guard recorded since the scan stands."""
     from auditor.agent_pack import (
         AgentCodingPack,
         _read_pack_yaml,
@@ -247,7 +250,6 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
     min_repos = min_repos if min_repos is not None else limits.count("class_packs.min_repos")
     tax = taxonomy()
     packs = [d for p in sorted(packs_dir(out).glob("*.yaml")) if (d := _read_pack_yaml(p)) and d.get("work_item_id")]
-    by_id = {d["work_item_id"]: d for d in packs}
     groups: dict[str, list[dict[str, Any]]] = {}
     for d in packs:
         cls = child_class(d)
@@ -258,13 +260,14 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
     parents: dict[str, str] = {}
     for cls, children in sorted(groups.items()):
         pid = class_pack_id(cls)
-        if not (qualifies(children, min_instances=min_instances, min_repos=min_repos) or pid in by_id):
-            continue
-        pack = build(cls, children, by_id.get(pid), public_base_url=public_base_url)
-        prev = by_id.get(pid)
-        if prev is None or _material(prev) != _material(pack.to_dict()):
-            write_pack(pack, out, preserve_status=True)
-            written.append(pid)
+        with pack_lock(out):
+            prev = load_pack(out, pid)
+            if not (qualifies(children, min_instances=min_instances, min_repos=min_repos) or prev):
+                continue
+            pack = build(cls, children, prev, public_base_url=public_base_url)
+            if prev is None or _material(prev) != _material(pack.to_dict()):
+                write_pack(pack, out, preserve_status=True)
+                written.append(pid)
         emitted.append(pid)
         for ch in children:
             parents[ch["work_item_id"]] = pid
@@ -272,23 +275,32 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
         if d.get("kind") == KIND:
             continue
         want = parents.get(d["work_item_id"], "")
-        have = str((d.get("governance") or {}).get("class_parent") or "")
-        # A closed child keeps its link (history); an active one follows its current class.
-        if want == have or (not want and d.get("status", "open") not in ACTIVE):
+        if not _needs_link(d, want):
             continue
-        p = AgentCodingPack.from_dict(d)
-        if want:
-            p.governance["class_parent"] = want
-            linked += 1
-        else:
-            p.governance.pop("class_parent", None)
-            unlinked += 1
-        write_pack(p, out, preserve_status=False)
-        written.append(p.work_item_id)
+        with pack_lock(out):
+            fresh_child = load_pack(out, d["work_item_id"])
+            if fresh_child is None or child_class(fresh_child) != child_class(d) or not _needs_link(fresh_child, want):
+                continue  # closed, reclassified or removed since the scan: the next emit reads it as it is
+            p = AgentCodingPack.from_dict(fresh_child)
+            if want:
+                p.governance["class_parent"] = want
+                linked += 1
+            else:
+                p.governance.pop("class_parent", None)
+                unlinked += 1
+            write_pack(p, out, preserve_status=False)
+            written.append(p.work_item_id)
     with pack_lock(out):  # from the files as they are now: a status may have changed since each write above
         fresh = [AgentCodingPack.from_dict(d, fallback_id=pid) for pid in written if (d := load_pack(out, pid))]
         upsert_index_entries(out, fresh, public_base_url=public_base_url)
     return {"class_packs": emitted, "linked": linked, "unlinked": unlinked}
+
+
+def _needs_link(d: dict[str, Any], want: str) -> bool:
+    """Whether pack *d*'s ``class_parent`` must change to *want* ("" for none). A closed child keeps its link as it
+    is (history); an active one follows its current class."""
+    have = str((d.get("governance") or {}).get("class_parent") or "")
+    return want != have and d.get("status", "open") in ACTIVE
 
 
 def _material(d: dict[str, Any]) -> Any:

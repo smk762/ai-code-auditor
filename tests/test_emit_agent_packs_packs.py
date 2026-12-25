@@ -147,6 +147,31 @@ def test_a_quick_run_keeps_the_call_graph_and_role_packs_it_never_checked(env, m
     assert {"pack-cg", "pack-role"} <= left and not {"pack-graph", "pack-stale"} & left
 
 
+@pytest.mark.parametrize("quick", [True, False])
+def test_packs_of_rules_only_the_ecosystem_run_evaluates_are_kept(env, monkeypatch, quick: bool) -> None:
+    # the real engine and rules file: without the repos' imports no `forbid` rule can report anything
+    from auditor.config import load_architecture_rules
+
+    mod, packs, _ = env
+    rules = load_architecture_rules()
+    monkeypatch.setattr(mod, "load_architecture_rules", lambda: rules)
+    monkeypatch.setattr(mod, "GraphBuilder", lambda path: SimpleNamespace(close=lambda: None, all_edges=lambda: []))
+    mod.load_ecosystem_config().repos = [SimpleNamespace(name="r1", enabled=True)]
+    monkeypatch.setattr(mod, "scan_repo", lambda repo: [Path("app.py")])
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: Path("/nowhere") / r.name)
+    for name in ("analyze_call_graph", "detect_ui_in_worker", "detect_competing_providers"):
+        monkeypatch.setattr(mod, name, lambda **kw: [])
+    kept = ["service_boundary", "dependency_direction", "domain_boundary_violation"]
+    for rule in kept:
+        _arch(packs, f"pack-{rule}", rule, "r1", status="claimed")
+    _arch(packs, "pack-gone", "a_rule_no_longer_configured", "r1")
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--no-rag", *(["--quick"] if quick else [])])
+    mod.main()
+    assert [yaml.safe_load(p.read_text())["status"] for rule in kept
+            if (p := packs / f"pack-{rule}.yaml").exists()] == ["claimed"] * 3
+    assert not (packs / "pack-gone.yaml").exists() and not (packs / "pack-stale.yaml").exists()
+
+
 def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monkeypatch) -> None:
     mod, packs, _ = env
     mod.load_ecosystem_config().repos = [SimpleNamespace(name=n, enabled=True) for n in ("r1", "r2")]

@@ -32,6 +32,7 @@ from auditor.agent_pack import (
 from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import scan_repo
 from conductor.publish import public_base_url
+from ecosystem.arch_contracts import ROLE_KEY
 from ecosystem.architecture_engine import ArchitectureEngine
 from ecosystem.call_graph_analyzer import analyze_call_graph, violations_from_edges
 from ecosystem.graph_builder import GraphBuilder
@@ -71,12 +72,19 @@ def remove_owned_packs(out: Path, keep: frozenset[str] | set[str] = frozenset())
 FILE_RULES = frozenset({"call_graph_violation", "ui_in_worker", "competing_providers"})
 
 
-def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
-    """Ids of architecture packs from :data:`FILE_RULES` in *repos* (every repo when None)."""
+def skipped_rules(rules: dict) -> set[str]:
+    """The rules only the ecosystem run (pipelines/ecosystem_audit.py) evaluates: ``forbid`` rules need the repos'
+    imports, domain boundaries need the duplicate clusters. No run of this script has evidence on them, and the
+    ecosystem run itself closes the open ones whose issue is gone."""
+    return {str(r.get("name") or "unnamed_rule") for r in rules.get("rules") or [] if r.get(ROLE_KEY)} | {
+        "domain_boundary_violation"}
+
+
+def unjudged_packs(out: Path, repos: set[str] | None, skipped: set[str]) -> set[str]:
+    """Ids of architecture packs this run can't judge: those from a rule in *skipped*, and those from
+    :data:`FILE_RULES` in *repos* (every repo when None)."""
     import yaml
 
-    if repos is not None and not repos:
-        return set()
     ids = set()
     for path in (out / "agent_packs").glob("pack-*.yaml"):
         try:
@@ -87,10 +95,9 @@ def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
             continue
         narrative, repo, impact = (v if isinstance(v := data.get(k), dict) else {}
                                    for k in ("narrative", "repo", "impact"))
-        if str(narrative.get("finding_type") or "") not in FILE_RULES:
-            continue
+        rule = str(narrative.get("finding_type") or "")
         touched = {str(repo.get("name") or ""), *map(str, impact.get("impacted_repos") or [])}
-        if repos is None or touched & repos:
+        if rule in skipped or (rule in FILE_RULES and (repos is None or touched & repos)):
             ids.add(str(data.get("work_item_id") or path.stem))
     return ids
 
@@ -196,9 +203,9 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
         # --limit caps the packs written, not the issues reported: one past the cap is still live
         # and its pack (status, history) must survive remove_owned_packs
         reported_arch = {f.id for f in architecture_findings(violations)}
-        unjudged = file_rule_packs(out, unchecked)
+        unjudged = unjudged_packs(out, unchecked, skipped_rules(rules))
         if unjudged:
-            print(f"  keeping {len(unjudged)} call-graph/role packs this run didn't check")
+            print(f"  keeping {len(unjudged)} architecture packs this run didn't check")
         reported_arch |= unjudged
     finally:
         graph.close()
