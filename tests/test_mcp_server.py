@@ -211,6 +211,34 @@ def test_a_pack_id_never_moves_the_call_to_another_route(mcp, pack_id) -> None:
     assert "cant_reproduce" not in text
 
 
+def test_packs_list_answers_short_rows_and_the_counts_without_every_packs_id(mcp) -> None:
+    before = mcp.get("/audit/packs", params={"limit": 20}).json()
+    err, text = _call(mcp, "packs_list", limit=20)
+    got = json.loads(text)
+    assert not err and "layers" not in got
+    assert got["count"] == 2 and got["status_counts"] == before["status_counts"] == {"open": 2}
+    assert {p["id"]: p["status"] for p in got["packs"]} == {"pack-one": "open", "pack-two": "open"}
+    for row, whole in zip(got["packs"], before["packs"], strict=True):
+        assert set(row) == set(mcp_server.PACK_ROW)
+        assert row == {k: whole[k] for k in row}  # same names and values as the route's
+    # the HTTP route still answers whole: the layers, and every field of a row
+    assert sorted(before["layers"]["specialist"]) == ["pack-one", "pack-two"]
+    assert {"url", "run_id", "impacted_repos", "detected_at"} <= set(before["packs"][0])
+
+
+def test_packs_list_stays_short_however_many_packs_there_are(mcp, tmp_path: Path) -> None:
+    index = tmp_path / "agent_packs" / "INDEX.json"
+    doc = json.loads(index.read_text(encoding="utf-8"))
+    ids = [f"pack-argus-cortex-{n:010x}" for n in range(5000)]
+    doc["packs"] = [{**doc["packs"][0], "id": i} for i in ids]
+    doc["layers"] = {"world_model": [], "specialist": ids}
+    index.write_text(json.dumps(doc), encoding="utf-8")
+    assert len(mcp.get("/audit/packs", params={"limit": 20}).content) > 100_000
+    err, text = _call(mcp, "packs_list", limit=20)
+    assert not err and json.loads(text)["count"] == 20
+    assert len(text) < 12_000
+
+
 def test_a_pre_merge_audits_findings_reach_an_agent_only_in_untrusted_blocks(mcp, tmp_path: Path) -> None:
     from auditor import pr_audit
 

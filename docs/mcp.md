@@ -68,7 +68,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_list(repo, status, kind, q, limit)`
 
-**Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start.
+**Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. Each pack is a short row; pack_brief has the rest. packs_bundle is the better start.
 
 ### `packs_next(repo, severity, skip)`
 

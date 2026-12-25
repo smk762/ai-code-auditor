@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **MCP `packs_list` answers in short rows:** a 20-pack answer was 1.5 MB on the wire, most of it the id of every pack
+  there is (`layers`), and agents got it as a file instead of an answer. `layers` is gone from the tool and a row keeps
+  ten fields: 14 kB. `pack_brief` has the rest of a pack, and `GET /audit/packs` answers as before.
 - **Finding the next pack is ten times faster:** `GET /audit/work/next` (MCP `packs_next`) and the pack loop's selection
   parsed every open pack of a repo up to three times a call. A pack is now parsed once, and again only when its file
   changes: 3.8 s became 0.4 s for 990 open packs, 1.9 s on the first call after a restart. The answer is the same.
