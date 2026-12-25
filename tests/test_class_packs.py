@@ -137,6 +137,59 @@ def test_child_that_changes_class_is_unlinked(tmp_path: Path) -> None:
     assert cp.emit(tmp_path)["unlinked"] == 1 and "class_parent" not in gov(tmp_path, "b")
 
 
+def _during_emit(monkeypatch, change) -> None:
+    """Run *change* once, after emit has read every pack and before it writes any."""
+    real, done = cp.child_class, []
+
+    def child_class(data):  # first called to group the packs once they are all read
+        if not done:
+            done.append(True)
+            change()
+        return real(data)
+
+    monkeypatch.setattr(cp, "child_class", child_class)
+
+
+def test_a_status_set_while_emit_runs_is_kept(tmp_path: Path, monkeypatch) -> None:
+    from auditor.agent_pack import update_pack_status
+
+    for pid, repo in (("a", "r1"), ("b", "r2"), ("c", "r3")):
+        child(tmp_path, pid, repo=repo)
+    rebuild_index(tmp_path)
+
+    def change() -> None:
+        update_pack_status(tmp_path, "a", "claimed", "mine")
+        update_pack_status(tmp_path, "b", "wontfix", "not a bug: the URL is a constant")
+
+    _during_emit(monkeypatch, change)
+    assert cp.emit(tmp_path)["linked"] == 2  # a and c; b closed meanwhile, so it gets no new link
+    a, b = load_pack(tmp_path, "a"), load_pack(tmp_path, "b")
+    assert (a["status"], a["status_note"], len(a["status_history"])) == ("claimed", "mine", 1)
+    assert a["governance"]["class_parent"] == "pack-class-ssrf"
+    assert b["status"] == "wontfix" and "class_parent" not in b["governance"]
+    index = json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())
+    assert {e["id"]: e["status"] for e in index["packs"]} == {
+        "a": "claimed", "b": "wontfix", "c": "open", "pack-class-ssrf": "open"}
+
+
+def test_a_guard_or_exemption_recorded_while_emit_runs_is_kept(tmp_path: Path, monkeypatch) -> None:
+    child(tmp_path, "a", repo="r1")
+    child(tmp_path, "b", repo="r2")
+    cp.emit(tmp_path)
+    child(tmp_path, "c", repo="r3")  # a new instance, so the class pack is written again
+
+    def change() -> None:
+        cp.record_guard(tmp_path, "pack-class-ssrf", repo="r1", commit="a" * 40, proof_test="tests/test_g.py",
+                        fixtures=["tests/fx/bad.py"])
+        cp.record_exemption(tmp_path, "pack-class-ssrf", repo="r2", reason="its only caller passes a constant URL")
+
+    _during_emit(monkeypatch, change)
+    cp.emit(tmp_path)
+    g = gov(tmp_path, "pack-class-ssrf")
+    assert g["children"] == ["a", "b", "c"]
+    assert set(g["class_guard"]) == {"r1"} and set(g["class_exemptions"]) == {"r2"}
+
+
 def test_what_only_the_emit_wrote_reaches_the_index(tmp_path: Path) -> None:
     """No later full rebuild is sure to follow (a merge refresh patches its own entry only)."""
     def index() -> dict[str, dict]:
