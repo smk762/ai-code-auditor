@@ -240,9 +240,9 @@ def _pv(pid: str, *, title: str, path: str = "a.py", resolved: int | None = None
     from auditor.trust_metrics import PackView
 
     t0 = datetime(2026, 12, 1, tzinfo=UTC)
-    hist = [{"status": "resolved", "at": (t0 + timedelta(days=resolved)).isoformat()}] if resolved else []
+    hist = [{"status": "resolved", "at": (t0 + timedelta(days=resolved)).isoformat()}] if resolved is not None else []
     return PackView(id=pid, kind="bug", repo="r1", path=path, line=10, title=title,
-                    status="resolved" if resolved else "open", detected_at=t0 + timedelta(days=detected), run_id=run,
+                    status="resolved" if resolved is not None else "open", detected_at=t0 + timedelta(days=detected), run_id=run,
                     history=hist)
 
 

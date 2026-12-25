@@ -69,7 +69,7 @@ def _git_unquote(path: str) -> str:
     body = path[1:-1]
     out = bytearray()
     i = 0
-    escapes = {"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92}
+    escapes = {"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92, "a": 7, "b": 8, "f": 12, "v": 11}
     while i < len(body):
         if body[i] != "\\":
             out.extend(body[i].encode("utf-8"))

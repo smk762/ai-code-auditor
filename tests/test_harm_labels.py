@@ -140,6 +140,13 @@ def test_the_agent_guard_ignores_case_and_whitespace(api: TestClient, tmp_path: 
     assert not (tmp_path / harm_labels.LOG_NAME).exists()
 
 
+@pytest.mark.parametrize("by", ["agent-claude", "agent_bot", "agent/x", "Agent claude", "agent.bot", "AGENT"])
+def test_the_agent_guard_covers_every_agent_separator(api: TestClient, tmp_path: Path, by: str) -> None:
+    with pytest.raises(harm_labels.LabelError, match="no agent token"):
+        harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
+    assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
 @pytest.mark.parametrize("by", ["", "  ", "\t", "\n"])
 def test_a_blank_by_is_refused(api: TestClient, tmp_path: Path, by: str) -> None:
     with pytest.raises(harm_labels.LabelError, match="by is blank"):

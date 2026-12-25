@@ -29,6 +29,33 @@ def _commit(repo: Path, text: str) -> None:
     _git(repo, "commit", "-q", "-m", text)
 
 
+def test_walk_prunes_ignored_directories_before_descending(tmp_path: Path, monkeypatch) -> None:
+    mod = _load(monkeypatch)
+    (tmp_path / "main.py").write_text("main")
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "keep" / "module.py").write_text("module")
+    seen: list[tuple[str, ...]] = []
+
+    def fake_walk(root):
+        dirnames = [".git", "vendor", "keep"]
+        yield root, dirnames, ["main.py"]
+        seen.append(tuple(dirnames))
+        if ".git" in dirnames:
+            yield root / ".git", [], ["history.py"]
+        if "vendor" in dirnames:
+            yield root / "vendor", [], ["dependency.py"]
+        if "keep" in dirnames:
+            yield root / "keep", [], ["module.py"]
+
+    monkeypatch.setattr(mod.os, "walk", fake_walk)
+    src, docs, oversize = mod.walk(tmp_path)
+
+    assert [p.relative_to(tmp_path).as_posix() for p in src] == ["main.py", "keep/module.py"]
+    assert seen == [("keep",)]
+    assert docs == []
+    assert oversize == []
+
+
 def test_snapshot_exports_the_sha_it_records(tmp_path: Path, monkeypatch) -> None:
     for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
                  "GIT_COMMITTER_EMAIL": "t@x", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}.items():

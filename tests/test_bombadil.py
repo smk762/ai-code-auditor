@@ -33,6 +33,13 @@ from auditor.db import AuditRun, FindingRecord
 
 NOW = datetime.now(UTC)
 
+
+def test_spec_for_replay_normalizes_workdir_and_spec_paths() -> None:
+    assert Workflow(filename="b.yml", workdir="bombadil/", spec="bombadil/spec.ts").spec_for_replay == "spec.ts"
+    assert Workflow(filename="b.yml", workdir="./bombadil", spec="./bombadil/spec.ts").spec_for_replay == "spec.ts"
+    assert Workflow(filename="b.yml", workdir="./", spec="./bombadil/spec.ts").spec_for_replay == "bombadil/spec.ts"
+
+
 NIGHTLY = """\
 name: Bombadil nightly
 on:
@@ -295,6 +302,10 @@ def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
     """`2>&1` is one redirection. A split on '>' must not leave the fd number as an argv."""
     serve_line = 'node scripts/static-server.mjs out --port=4173 > "$RUNNER_TEMP/static-server.log" 2>&1 &'
     leak_line = "node scripts/check-leaks.mjs out --cycles=30"
+    # The cases below are rewritten into NIGHTLY's text; if a reformat drops one of these lines the
+    # replacements below would silently do nothing and the test would assert on the original lines.
+    assert serve_line in NIGHTLY
+    assert leak_line in NIGHTLY
     cases = [
         (
             "node scripts/static-server.mjs out --port=4173 2>&1",
@@ -310,10 +321,9 @@ def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
         ),
     ]
     for serve, leak, want_serve, want_leak in cases:
-        wf = parse_workflow(
-            NIGHTLY.replace(serve_line, serve).replace(leak_line, leak),
-            "bombadil-nightly.yml",
-        )
+        rewritten = NIGHTLY.replace(serve_line, serve).replace(leak_line, leak)
+        assert rewritten != NIGHTLY  # both lines above were really in NIGHTLY
+        wf = parse_workflow(rewritten, "bombadil-nightly.yml")
         assert wf is not None
         assert wf.serve == want_serve
         assert wf.leak_command == want_leak

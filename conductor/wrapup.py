@@ -185,6 +185,7 @@ def top_findings_from_worker_results(results: list[dict[str, Any]], limit: int =
                     # worker prose, sent in the night status, briefing and webhook: screened before it is cut (#759)
                     title=secret_screen.redact(str(f.get("title") or f.get("symbol") or "finding"),
                                                where="night top finding")[:160],
+                    finding_id=str(f.get("pack_id") or f.get("id") or "") or None,
                     pr_url=f.get("pr_url"),
                 )
             )

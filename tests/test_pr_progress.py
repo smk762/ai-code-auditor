@@ -135,6 +135,10 @@ def test_a_marked_draft_is_still_the_blocked_pr_it_was() -> None:
     assert unblock.state_of({**READY, "isDraft": True, "mergeable": "CONFLICTING"}) == "draft"
 
 
+def test_unmarked_draft_with_conflicting_mergeable_is_draft() -> None:
+    assert unblock.state_of({**READY, "isDraft": True, "mergeable": "CONFLICTING"}) == "draft"
+
+
 def test_a_pass_unmarks_a_pr_no_lease_holds_and_no_other(out: Path, gh) -> None:
     entry = {"pack_id": "p", "repo": "demo", "checkout": "/x/demo", "branch": "b", "model": "claude-haiku-5-5",
              "fixes": 0, "state": "", "needs_human": False}

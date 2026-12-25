@@ -59,6 +59,11 @@ def test_quoted_diff_paths_keep_their_added_lines():
     assert pilot.added_lines(diff) == {"café.py": {1}}
 
 
+def test_git_unquote_control_escapes():
+    assert pilot._git_unquote('"\\a\\b\\f\\v.py"') == "\x07\x08\x0c\x0b.py"
+    assert pilot._git_unquote('"n\\n.py"') == "n\n.py"
+
+
 def test_pack_paths_are_made_repo_relative():
     assert pilot.rel_path("/home/x/mirrors/ai-code-auditor/auditor/a.py", "/home/x/mirrors/ai-code-auditor") == "auditor/a.py"
     assert pilot.rel_path("/tmp/export-1/ai-code-auditor/auditor/a.py") == "auditor/a.py"
