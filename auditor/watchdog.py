@@ -857,8 +857,8 @@ def check_canary(*, which: Callable[[str], str | None] | None = None) -> list[Ch
             else:
                 why = " | ".join(cap.lines)[:400] or "no warning logged"
                 out.append(Check(f"canary:{tool}", "fail", f"{tool} ran and flagged nothing on the canary: {why}",
-                                 f"Run {tool} by hand on a file with subprocess shell=True; every scan is missing "
-                                 f"its findings until it flags one"))
+                                 f"Run `{tool}` by hand on the canary file with the same rule config the scan uses; "
+                                 f"every scan is missing its findings until it flags one"))
     return out
 
 

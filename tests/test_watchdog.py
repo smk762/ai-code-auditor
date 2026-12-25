@@ -213,6 +213,17 @@ def test_a_scanner_that_flags_the_canary_passes(monkeypatch) -> None:
     assert c.status == "ok" and "shell=True" in seen[0] and "eval(" in seen[0]
 
 
+def test_the_canary_failure_remediation_does_not_ask_for_shell_true(monkeypatch) -> None:
+    """pack-ai-code-auditor-716fb70c0f: the canary checks that the scanners flag shell=True, so its failure
+    must not tell operators to reproduce with shell=True."""
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda repo, targets: [])
+    [c] = [c for c in watchdog.check_canary(which=lambda t: "/x" if t == "semgrep" else None)
+           if c.name == "canary:semgrep"]
+    assert c.status == "fail"
+    assert "shell=True" not in c.next_step and "shell=True" not in c.step
+    assert "semgrep" in c.next_step and "rule config" in c.next_step
+
+
 # ── the container ──────────────────────────────────────────────────────────
 
 def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -> None:
