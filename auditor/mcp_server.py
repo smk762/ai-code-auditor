@@ -194,13 +194,22 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
         "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
 
 
+# what a packs_list row keeps of an INDEX.json entry
+PACK_ROW = ("id", "repo", "title", "severity", "kind", "status", "file_path", "line", "finding_class",
+            "status_updated_at")
+
+
 @_tool("read")
 async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str = "", q: str = "",
                      limit: int = 20) -> dict[str, Any]:
     """List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved,
-    wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start."""
-    return (await _call(ctx, "GET", "/audit/packs", params={
+    wontfix, obsolete), kind or a substring of id/title/path. Each pack is a short row; pack_brief has the rest.
+    packs_bundle is the better start."""
+    got = (await _call(ctx, "GET", "/audit/packs", params={
         "repo": repo, "status": status, "kind": kind, "q": q, "limit": limit})).json()
+    # the route's layers names every pack there is, whatever the filter: too long for an agent to read
+    got.pop("layers", None)
+    return {**got, "packs": [{k: p.get(k) for k in PACK_ROW} for p in got["packs"]]}
 
 
 @_tool("read")
