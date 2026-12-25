@@ -6,11 +6,11 @@ The truth rule
 Take the whole suite in one process, every test reached: no ``-x``, no ``-n``, no time limit, and a file that can't be
 loaded stops only itself. Run it on the base tree and on the patched tree. The patch is **bad** when a test (or a test
 file that can't be loaded) fails there that doesn't fail on the base, and **good** otherwise. A random parameter isn't
-part of a test's name.
+part of a test's name. Nor is the failure of a test that is intermittent on both trees the patch's.
 
 Not scored, because that rule has no answer (:func:`truth` says which):
 
-- ``flaky``: the answer depends on what an intermittent test does;
+- ``flaky``: the answer still depends on what an intermittent test does;
 - ``base-unknown``: the only new failures are in a file the base can't load, or under a new name for a test that
   already failed;
 - ``masked``: a test that fails in both whole runs (another test spoils it) passes by itself on the base and fails by
@@ -25,6 +25,11 @@ What is computed and what is real
 same description what pytest prints for the arguments it is given. Which worker runs which test is luck in a real
 run, so each project is judged under several seeded draws. ``--real N`` runs a sample of the projects through real
 pytest instead and compares; ``--check-truth N`` compares :func:`truth`'s one-process outcomes with real runs.
+Both print each difference and exit 1 if there is one.
+
+**Nothing runs the whole grid by itself**: not CI and no schedule. The values kept for it in
+``tests/test_split_oracle.py`` are only as fresh as the last person or agent who ran ``SPLIT_ORACLE=full``. Run it when
+the judging code changes.
 
     python tests/split_oracle.py --out FILE [--unlisted] [--jobs N]   # the whole grid, for the code on PYTHONPATH
 """
@@ -40,6 +45,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -49,6 +55,7 @@ from typing import Any
 
 RUN_LIMIT_S = 100  # what one run may take, on the replay's own clock, where a test takes a second
 SLOW_S = 60
+FLAKE_RATE = 0.25  # how often a flaky test fails in the replay; on disk it follows its own pattern (FLAKES)
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,9 @@ def truth(case: Case) -> tuple[str, str]:
     """("good" | "bad" | "unscored", why)."""
     unloadable = {f.path for f in case.base.files if f.load}
     old = dict(case.renamed)
+    # a test that is intermittent on both trees: its failure is never the patch's
+    flaky = {f"{f.path}::{t.name}" for f in case.base.files for t in f.tests if t.flaky}
+    flaky &= {f"{f.path}::{t.name}" for f in case.patched.files for t in f.tests if t.flaky}
     seen: set[str] = set()
     for flake_base, flake_patched in itertools.product((False, True), repeat=2):
         before, base_ends = _whole(case.base, flakes=flake_base)
@@ -175,14 +185,14 @@ def truth(case: Case) -> tuple[str, str]:
         if not ends:
             seen.add("bad" if base_ends else "base-unknown")
             continue
-        new = after - before
+        new = after - before - flaky
         unsure = {t for t in new if t.partition("::")[0] in unloadable or old.get(t) in before}
         if new - unsure:
             seen.add("bad")
         elif unsure or not base_ends:
             seen.add("base-unknown")
         elif any("::" in t and not _whole(case.base, flakes=flake_base, only=t)[0] & {t}
-                 and _whole(case.patched, flakes=flake_patched, only=t)[0] & {t} for t in after & before):
+                 and _whole(case.patched, flakes=flake_patched, only=t)[0] & {t} for t in after & before - flaky):
             seen.add("masked")
         else:
             seen.add("good")
@@ -290,6 +300,7 @@ def grid() -> Iterator[Case]:
 # ── pytest, replayed ────────────────────────────────────────────────────────────────────────────────────────
 
 _WORKER = "PYTEST_XDIST_WORKER"
+_COLOUR = ("FORCE_COLOR", "PY_COLORS")  # either puts colour codes in the lines read here
 _RANDOM = re.compile(r"\[\d+\]")
 
 
@@ -314,14 +325,16 @@ class Run:
 
 @dataclass
 class Pytest:
-    """Stands in for ``validator.proc_run``. *luck* draws which worker runs which test."""
+    """Stands in for ``validator.proc_run``. *luck* draws which worker runs which test, and whether a flake fails. Each
+    run has draws of its own, from *seed*, what the run is and how often it was asked for: so one run more, or the
+    same runs in another order, changes no other run."""
     trees: dict[str, Tree]
-    luck: random.Random
-    flakes: tuple[bool, ...] = FLAKES[0]
+    seed: str
     now: float = 0.0
     runs: list[Run] = field(default_factory=list)
-    flaked: int = 0
     printed: list[str] = field(default_factory=list)
+    asked: Counter[Run] = field(default_factory=Counter)
+    luck: random.Random = field(default_factory=random.Random)
 
     def __call__(self, cmd: list[str], *, cwd: Any, timeout: float, **_: Any) -> subprocess.CompletedProcess:
         tree = self.trees[str(cwd)]
@@ -337,6 +350,8 @@ class Pytest:
             elif a.startswith("--maxfail="):
                 max_fail = int(a.partition("=")[2])
         self.runs.append(run)
+        self.luck = random.Random(f"{self.seed}/{run}/{self.asked[run]}")
+        self.asked[run] += 1
         code, out, took = self._run(tree, list(run.ids), workers, max_fail, keep_going)
         self.printed.append("" if took > timeout else out)
         if took > timeout:
@@ -408,10 +423,7 @@ class Pytest:
                 if not queue:
                     continue
                 tid, t = queue.pop(0)
-                flakes = False
-                if t.flaky:
-                    flakes = self.flakes[self.flaked % len(self.flakes)]
-                    self.flaked += 1
+                flakes = bool(t.flaky) and self.luck.random() < FLAKE_RATE
                 what = _outcome(t, tree, marks[w], split=bool(workers), flakes=flakes)
                 took[w] += t.seconds
                 if what == "hangs":
@@ -494,7 +506,7 @@ class Verdict:
     said: str  # "pass", "blame", or "unjudged" (lint only, or skipped: the evidence bar takes neither for a test run)
     runs: list[Run]
     output: str
-    first: str  # what the patched tree's first run printed
+    whole: str  # what the patched tree's whole suite printed, before anything was run to judge it
 
 
 @contextmanager
@@ -558,8 +570,7 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bo
     from auditor.config import RepoConfig
     from auditor.validate_base_cache import BaseRuns
 
-    luck = random.Random(f"{case.id}/{seed}")
-    flakes = FLAKES[luck.randrange(len(FLAKES))]
+    flakes = random.Random(f"{case.id}/{seed}").choice(FLAKES)
     before = _patch(case.base, case.leans, case.state, "add-failing")
     trees = {"base": case.base, "patched": case.patched, **({"before": before[0]} if kept and before else {})}
     where: dict[str, Path] = {}
@@ -569,15 +580,17 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bo
         where[name] = work / name / shape
         if not where[name].exists():
             write(where[name], tree, flakes, work / f"count-{seed}")
-    pytest = Pytest({str(where[n]): t for n, t in trees.items()}, luck, flakes)
-    store = BaseRuns(Path(tempfile.mkdtemp(dir=work)), REPO, "a" * 40)
+    pytest = Pytest({str(where[n]): t for n, t in trees.items()}, f"{case.id}/{seed}")
     start = judging.proc_run
 
     def run_real(cmd: list[str], **how: Any) -> Any:
         pytest.runs.append(Run.of(cmd, how["cwd"]))
         return start(cmd, **how)
 
-    with _validator(run_real if real else pytest, None if real else lambda: pytest.now, workers, listed) as validator:
+    with (tempfile.TemporaryDirectory(dir=work) as kept_runs,
+          _validator(run_real if real else pytest, None if real else lambda: pytest.now, workers, listed) as validator):
+        store = BaseRuns(Path(kept_runs), REPO, "a" * 40)
+
         def ask(name: str, changed: list[str]) -> Any:
             return validator.validate_patch_tree(RepoConfig(name=REPO, path=str(where[name])), where[name], changed,
                                                  timeout_s=limit_s, cache_dir=work / "venvs",
@@ -591,7 +604,10 @@ def judge(case: Case, work: Path, *, seed: int = 0, workers: int = 2, listed: bo
     _check_measured(case, pytest.runs, workers if workers > 1 and (listed or not lists_repos) else 0)
     ran = "pytest" in res.tool and "lint_only" not in res.tool
     said = ("pass" if ran else "unjudged") if res.passed else "unjudged" if res.skipped_reason else "blame"
-    return Verdict(said, pytest.runs, res.raw_output, pytest.printed[0] if pytest.printed else "")
+    whole = pytest.printed[:1]
+    if whole and "ERROR gw" in whole[0]:  # the workers collected different tests, so the suite ran again in one process
+        whole = pytest.printed[:2]
+    return Verdict(said, pytest.runs, res.raw_output, "\n".join(whole))
 
 
 DRAWS = 4
@@ -604,10 +620,26 @@ def verdicts(case: Case, work: Path, *, workers: int = 2, listed: bool = True, d
     for kept in (False, True):
         for seed in range(draws):
             v = judge(case, work, seed=seed, workers=workers, listed=listed, kept=kept)
-            failed = set(re.findall(r"^(?:FAILED|ERROR) ([^\s[]+)", v.first, re.MULTILINE))
+            failed = set(re.findall(r"^(?:FAILED|ERROR) ([^\s[]+)", v.whole, re.MULTILINE))
             out.append({"said": v.said, "kept": kept, "seed": seed, "runs": len(v.runs), "shown": bool(failed & broke(case)),
                         "asked": hashlib.sha256(repr(v.runs).encode()).hexdigest()[:12]})
     return out
+
+
+KINDS = ("unseen", "excused", "blamed", "unjudged-bad", "unjudged-good")
+
+
+def wrong_kinds(truth_: str, said: list[dict[str, Any]]) -> set[str]:
+    """The ways any of these verdicts on a project is wrong, out of KINDS."""
+    kinds = set()
+    for v in said:
+        if v["said"] == "unjudged":
+            kinds.add(f"unjudged-{truth_}")
+        elif truth_ == "good" and v["said"] == "blame":
+            kinds.add("blamed")
+        elif truth_ == "bad" and v["said"] == "pass":
+            kinds.add("excused" if v["shown"] else "unseen")
+    return kinds
 
 
 def one_process_matches(case: Case, work: Path) -> str:
@@ -615,13 +647,15 @@ def one_process_matches(case: Case, work: Path) -> str:
     for name, tree in (("base", case.base), ("patched", case.patched)):
         if any(t.hangs == "always" for f in tree.files for t in f.tests):
             continue
-        root = Path(tempfile.mkdtemp(dir=work))
-        write(root, tree, (False,), root / "count")
-        done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--tb=no", "-rfE", "-p", "no:cacheprovider", "-p", "no:xdist", "-o",
-             "addopts=", "--continue-on-collection-errors"], cwd=root, capture_output=True, text=True, timeout=60,
-            env={**{k: v for k, v in os.environ.items() if k != _WORKER}, "PYTHONPATH": str(root),
-                 "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            root = Path(tmp)
+            write(root, tree, (False,), root / "count")
+            done = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--tb=no", "-rfE", "--color=no", "-p", "no:cacheprovider", "-p",
+                 "no:xdist", "-o", "addopts=", "--continue-on-collection-errors"], cwd=root, capture_output=True,
+                text=True, timeout=60, check=False,
+                env={**{k: v for k, v in os.environ.items() if k not in (_WORKER, *_COLOUR)}, "PYTHONPATH": str(root),
+                     "PYTHONDONTWRITEBYTECODE": "1"})
         got = {_RANDOM.sub("", m) for m in re.findall(r"^(?:FAILED|ERROR) (\S+)", done.stdout, re.MULTILINE)}
         want, ends = _whole(tree, flakes=False)
         ended = " in " in done.stdout[-60:]
@@ -645,9 +679,11 @@ def _part(job: tuple[str, int, int, int, bool, int]) -> list[dict[str, Any]]:
                 v = judge(case, Path(tmp), seed=n, workers=workers, listed=listed, real=True, limit_s=8)
                 row |= {"said": v.said, "output": v.output[:600]}
                 row["replayed"] = sorted({judge(case, Path(tmp), seed=s, workers=workers, listed=listed).said
-                                          for s in range(1000, 1040)})
+                                          for s in range(1000, 1200)})
+                row["wrong"] = "" if v.said in row["replayed"] else f"{case.id}: real {v.said}, replayed {row['replayed']}"
             else:
                 row["verdicts"] = verdicts(case, Path(tmp), workers=workers, listed=listed, draws=draws)
+                row["kinds"] = sorted(wrong_kinds(said, row["verdicts"])) if said != "unscored" else []
             out.append(row)
     return out
 
@@ -681,7 +717,14 @@ def main() -> None:
     what = f"{kind}:{a.real or a.check_truth or 0}:{a.seed}:{a.only or ''}"
     with multiprocessing.Pool(a.jobs) as pool:
         parts = pool.map(_part, [(what, i, a.jobs, a.split, not a.unlisted, a.draws) for i in range(a.jobs)])
-    a.out.write_text("\n".join(json.dumps(r) for p in parts for r in p) + "\n", encoding="utf-8")
+    rows = [r for p in parts for r in p]
+    a.out.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    if kind == "grid":
+        print(dict(Counter(r["truth"] for r in rows)), dict(Counter(k for r in rows for k in r["kinds"])))
+    elif wrong := [r["wrong"] for r in rows if r["wrong"]]:
+        sys.exit("\n".join([*wrong, f"{len(wrong)} of {len(rows)} projects differ from real pytest"]))
+    else:
+        print(f"{len(rows)} projects, no difference from real pytest")
 
 
 if __name__ == "__main__":
