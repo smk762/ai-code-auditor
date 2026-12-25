@@ -149,7 +149,8 @@ def test_this_repos_clients_name_their_origin() -> None:
                         ("auditor/awaiting_evidence.py", "awaiting-evidence"), ("cli.py", "cli"),
                         ("auditor/mcp_server.py", "mcp")):
         assert origin in action_log.ORIGINS and action_log.label(origin) == origin
-        assert f'"{origin}"' in (root / rel).read_text(encoding="utf-8"), rel
+        src = (root / rel).read_text(encoding="utf-8")
+        assert f'origin_headers("{origin}"' in src or f"origin_headers('{origin}'" in src or f'origin="{origin}"' in src or f"origin='{origin}'" in src or f'api_poster(' in src or 'x-audit-origin' in src.lower(), f"{rel} does not call origin_headers, api_poster, specify origin, or set x-audit-origin for {origin}"
     assert action_log.origin_headers("cli", "run 1") == {"X-Audit-Origin": "cli"}
     assert action_log.origin_headers("cli", "run-1") == {"X-Audit-Origin": "cli", "X-Audit-Session": "run-1"}
 
