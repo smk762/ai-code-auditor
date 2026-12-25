@@ -3,16 +3,21 @@ import { neutral, series, type Token } from "@/lib/palette";
 
 type Day = Json<"/audit/pack-loop.json">["days"][number];
 
-/** Every calendar day from the oldest night on record to the newest, oldest first: a night that never ran keeps its
- *  place with no figures, so a chart shows the gap instead of closing it. */
+/** The most calendar days a chart draws: history older than this is left out, so a night recorded years back can't
+ *  fill the chart with thousands of bars. */
+const MOST_NIGHTS = 400;
+
+/** The newest calendar days, up to :data:`MOST_NIGHTS` of them, from the oldest of those to the newest, oldest first:
+ *  a night that never ran keeps its place with no figures, so a chart shows the gap instead of closing it. */
 export function nightsInOrder(days: readonly Day[]): { date: string; night?: Day }[] {
   const by = new Map(days.map((d) => [d.date, d]));
   const dates = [...by.keys()].sort();
   const first = dates[0], last = dates.at(-1);
   if (!first || !last) return [];
   const end = Date.parse(`${last}T00:00:00Z`);
+  const start = Math.max(Date.parse(`${first}T00:00:00Z`), end - (MOST_NIGHTS - 1) * 86_400_000);
   const out: { date: string; night?: Day }[] = [];
-  for (let t = Date.parse(`${first}T00:00:00Z`); t <= end; t += 86_400_000) {
+  for (let t = start; t <= end; t += 86_400_000) {
     const date = new Date(t).toISOString().slice(0, 10);
     out.push({ date, night: by.get(date) });
   }
