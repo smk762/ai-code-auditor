@@ -378,6 +378,20 @@ def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_en
     assert validate_cache.evict(tmp_path / "none", now=now, force=True)["removed"] == []
 
 
+def test_every_evict_result_carries_the_documented_keys(tmp_path: Path) -> None:
+    """The docstring promises ``downloads_freed_bytes`` always. Both early returns -- a cache_dir that is not a
+    directory, and a stamp touched less than MIN_IDLE_S ago (the repeated-build case) -- used to omit it, so a
+    caller reading the key raised KeyError."""
+    now = time.time()
+    assert validate_cache.evict(tmp_path / "none", now=now) == {
+        "removed": [], "freed_bytes": 0, "kept_bytes": 0, "downloads_freed_bytes": 0}
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / validate_cache.STAMP).touch()
+    throttled = validate_cache.evict(cache, now=now)
+    assert throttled["downloads_freed_bytes"] == 0 and throttled["removed"] == []
+
+
 def test_a_stamp_and_the_ready_check_follow_no_link(tmp_path: Path) -> None:
     now = time.time()
     e = _entry(tmp_path / "cache", "proj-1", used_days_ago=2, now=now)
