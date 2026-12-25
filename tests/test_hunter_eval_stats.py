@@ -181,6 +181,24 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsy
     assert he.main(["--ledger", str(led)]) == 2, "spending needs --yes"
 
 
+def test_a_dry_run_of_a_rejudge_prints_the_judge_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    def no(*a, **k):
+        raise AssertionError("a dry run calls nothing")
+    monkeypatch.setattr(he, "judge_and_summarize", no)
+    monkeypatch.setattr("auditor.llm_client.anthropic_sdk_client", no)
+    monkeypatch.setattr(he, "eligible_repos", lambda: [("r1", tmp_path)])
+    (tmp_path / "raw.jsonl").write_text("\n".join(json.dumps(_row(tid, "bughunt", arm, []))
+                                                  for tid in ("t1", "t2") for arm in ("single", "loop")))
+    (tmp_path / "tasks.json").write_text(json.dumps([{"repo": "r1", "mission": "bughunt"}]))
+    argv = ["--rejudge", str(tmp_path), "--ledger", str(tmp_path / "spend.db"), "--dry-run"]
+    assert he.main([*argv, "--yes"]) == 0  # --yes with --dry-run still spends nothing
+    out = capsys.readouterr().out
+    assert "2 judge calls on" in out and re.search(r"expected total \$0*[1-9.]", out)
+
+
 def test_the_judge_sees_the_cited_code_and_anonymised_findings_never_the_arm(tmp_path, monkeypatch):
     sys.path.insert(0, str(SRC / "scripts"))
     import hunter_eval as he

@@ -354,3 +354,45 @@ def test_a_unit_with_no_answered_call_does_not_lower_the_average_latency(monkeyp
     [row] = oe.arm_rows(["m"], ["u1", "u2", "u3", "missing"], results)
     assert row["latency_s"] == 4.0
     assert (row["units"], row["errors"], row["retried"]) == (4, 1, 1)
+
+
+def test_a_dry_run_of_the_judge_prices_what_is_left_and_sends_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    oe = _load(monkeypatch)
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if "u1" in content:
+            raise RuntimeError("API down")
+        return {"text": JUDGED if schema else "[]", "input_tokens": 10, "output_tokens": 10, "cost": 0.01}
+
+    def no(*a, **kw):
+        raise AssertionError("a dry run calls nothing")
+
+    def dry_run() -> str:
+        before = {f.name: f.read_bytes() for f in out.iterdir()}
+        monkeypatch.setattr(oe.me, "call", no)
+        monkeypatch.setattr("auditor.llm_client.anthropic_sdk_client", no)
+        monkeypatch.setattr(sys, "argv", ["overflow_eval.py", "--judge", str(out), "--dry-run"])
+        assert oe.main() == 0
+        assert {f.name: f.read_bytes() for f in out.iterdir()} == before
+        return capsys.readouterr().out
+
+    out = _judge_dir(tmp_path)
+    prompts = json.loads((out / "prompts.json").read_text())
+    for p in prompts.values():
+        p["prompt"] += " x" * 35_000  # ~20k input tokens
+    (out / "prompts.json").write_text(json.dumps(prompts))
+    text = dry_run()
+    assert f"2 baseline calls on {oe.BASELINE.model}" in text and f"2 judge calls on {oe.me.JUDGE.model}" in text
+    first = float(text.split("rough cost estimate $")[1].split()[0])
+    # each unit's prompt is read once by each model, and each answer is priced at its expected length
+    (b_in, b_out), (j_in, j_out) = (oe.me.PRICES[m][:2] for m in (oe.BASELINE.model, oe.me.JUDGE.model))
+    floor = 2 * (20_000 * (b_in + j_in) + oe.BASELINE_OUT_TOKENS * b_out + oe.JUDGE_OUT_TOKENS * j_out) / 1e6
+    assert floor <= first <= floor * 1.3
+
+    monkeypatch.setattr("auditor.llm_client.anthropic_sdk_client", lambda **kw: None)
+    monkeypatch.setattr(oe.me, "call", call)  # u2 gets both its results; u1 fails and stays to be paid for
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    capsys.readouterr()
+    text = dry_run()
+    assert "1 baseline calls" in text and "1 judge calls" in text
+    assert abs(float(text.split("rough cost estimate $")[1].split()[0]) - first / 2) <= 0.01
