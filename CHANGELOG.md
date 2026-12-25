@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The write-time guard hook no longer holds up an edit:** it runs in the background (`asyncRewake`) and its hits reach
   the agent when they are ready. Checks of one file take turns, and only on text that held still meanwhile. Run
   `bash scripts/install_agent_pack_awareness.sh --hook-only` to update the checkouts' settings.
+- **`ai-audit packs` lists from the index:** it re-read every pack file first (30 s at 19,500 packs). Every write keeps
+  the index in step, and a missing or unreadable one is still rebuilt. `--reindex` re-reads the files, after one was
+  edited by hand.
 
 ### Added
 
@@ -19,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed scheduled run became no finding. It runs before the pack loop starts, at most 5 minutes a repo and 15 in all,
   with no model call. Findings stay on the page when a newer audit run is recorded, a run made
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
-  step stopped running.
+  step stopped running. A scheduled Bombadil workflow whose command can't be found (its script is gone, a link or too
+  long, or the command moved) is such a failure too.
 - **validate_patch splits only the repos named in `validate.split_repos`** (now: ai-code-auditor), where it split any
   whose CI runs `pytest -n`. Every other suite runs in one process. For a listed repo, a failure that comes from the
   split alone is no longer charged to the patch, and no longer excuses it on the base tree: runs in one process decide
@@ -162,6 +166,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"No new session after HH:MM" covers CI-fix and review sessions too:** the CI passes of `pack-loop --until` and
+  `compare run` now get the run's deadline. They stop waiting for checks and start no session once it has passed; one
+  already running finishes. The PRs left are untouched, for the next pass or the hourly PR bots, and the run prints and
+  records how many (`ci_left_past_deadline`).
 - **An agent box that refuses a session no longer uses up a PR's attempt (#1647):** a CI-fix or review session the box
   wouldn't start gives its attempt back, and the pass starts no other boxed session. The watchdog's `refusals` check
   tells a person once, for PRs and packs together.
