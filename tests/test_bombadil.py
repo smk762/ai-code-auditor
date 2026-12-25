@@ -33,6 +33,13 @@ from auditor.db import AuditRun, FindingRecord
 
 NOW = datetime.now(UTC)
 
+
+def test_spec_for_replay_normalizes_workdir_and_spec_paths() -> None:
+    assert Workflow(filename="b.yml", workdir="bombadil/", spec="bombadil/spec.ts").spec_for_replay == "spec.ts"
+    assert Workflow(filename="b.yml", workdir="./bombadil", spec="./bombadil/spec.ts").spec_for_replay == "spec.ts"
+    assert Workflow(filename="b.yml", workdir="./", spec="./bombadil/spec.ts").spec_for_replay == "bombadil/spec.ts"
+
+
 NIGHTLY = """\
 name: Bombadil nightly
 on:
