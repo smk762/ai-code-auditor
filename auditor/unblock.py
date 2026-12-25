@@ -274,10 +274,18 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max_age_s: int) -> bool:
+    """Whether the cache covers every PR and is younger than *max_age_s* at *now*. A stamp an older version wrote, or
+    ``datetime.utcnow().isoformat()``, has no UTC offset: it is UTC here like every other stamp in the repo, and a
+    naive one against the aware *now* raises ``TypeError``, which ``except ValueError`` would miss (:func:`pr_lease._live`
+    guards the same way). A ``_meta`` that isn't a mapping is stale too."""
     try:
         at = datetime.fromisoformat(str((cached.get("_meta") or {}).get("at")))
-    except ValueError:
+    except (ValueError, TypeError, AttributeError):
         return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
     rows = set(cached) - {"_meta"}
     return max_age_s > 0 and (now - at).total_seconds() < max_age_s and set(prs) <= rows
 
