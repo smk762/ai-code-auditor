@@ -187,11 +187,32 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
 @_tool("read")
 async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str = "",
                        limit_specialists: int = 5) -> dict[str, Any]:
-    """Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at
-    about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and
-    claim it with pack_set_status before you start."""
-    return (await _call(ctx, "GET", "/audit/packs/bundle", params={
+    """Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs,
+    capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that
+    didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its
+    whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief
+    if it isn't in the briefs, and claim it with pack_set_status before you start."""
+    got = (await _call(ctx, "GET", "/audit/packs/bundle", params={
         "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
+    # the route sends every pack whole, 70 kB and more ahead of the briefs: a client that saves a long answer to a file
+    # had its agent read those from the top and never reach the briefs
+    packs = got.pop("specialists")
+    # paths and titles are the scanned repos' text: they go in one untrusted block, as in triage_list
+    titles = "\n".join(f"{p['bundle_rank']}. {' '.join(str(p['location'].get('file_path') or '').split())} | "
+                       f"{' '.join(str(p['narrative'].get('title') or '').split())}" for p in packs)
+    return {
+        "briefs_markdown": got.pop("briefs_markdown"),
+        **got,
+        "world_model": [w["work_item_id"] for w in got["world_model"]],
+        "specialists": [{"work_item_id": p["work_item_id"], "kind": p["kind"],
+                         "severity": p["priority"].get("severity", "MEDIUM"),
+                         **{k: p[k] for k in ("status", "bundle_rank", "in_brief")}} for p in packs],
+        "titles": untrusted.block(titles) if titles else "",
+        "hints": ["Read briefs_markdown first; pack_brief(pack_id) gives any pack's whole brief.",
+                  "The briefs may cut the world model short: before checking scope against its constraints, call "
+                  "pack_brief on the world_model ids.",
+                  *got["hints"][1:]],  # the first is the HTTP API's way to say ours
+    }
 
 
 @_tool("read")
