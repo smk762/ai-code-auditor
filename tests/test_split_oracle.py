@@ -6,7 +6,9 @@ from __future__ import annotations
 import hashlib
 import os
 import random
+import subprocess
 from collections import defaultdict
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -123,21 +125,14 @@ def test_the_grid_holds_both_verdicts_on_every_axis() -> None:
     assert all({"good", "bad"} <= seen for seen in by_axis.values()), by_axis
 
 
-@pytest.mark.parametrize("does,shows_as", [("passes", "excused"), ("blames", "blamed"), ("stops judging", "unjudged-bad")])
-def test_a_judge_that_gives_every_failing_run_one_answer_is_caught(tmp_path: Path, monkeypatch, does: str,
-                                                                   shows_as: str) -> None:
+@pytest.mark.parametrize("answer,shows_as", [({"passed": True}, "excused"), ({"passed": False}, "blamed"),
+                                             ({"passed": False, "skipped_reason": "not judged"}, "unjudged-bad")])
+def test_a_judge_that_gives_every_patch_one_answer_is_caught(tmp_path: Path, monkeypatch, answer: dict[str, object],
+                                                             shows_as: str) -> None:
     from auditor import validator
 
-    run = validator._run_project_tests
-
-    def gap(*a, **k):
-        _, res = run(*a, **k)
-        return "ran" if res.passed else "env_gap", res
-
-    if does == "stops judging":
-        monkeypatch.setattr(validator, "_run_project_tests", gap)
-    else:
-        monkeypatch.setattr(validator, "_against_base", lambda *a, **k: replace(a[5], passed=does == "passes"))
+    judge = validator.validate_patch_tree
+    monkeypatch.setattr(validator, "validate_patch_tree", lambda *a, **k: replace(judge(*a, **k), **answer))
     cases = _cases(scored=True, full=False)[:80]
     ids = {c.id for c in cases}
     known = {kind: found & ids for kind, found in _known().items()}
@@ -146,18 +141,21 @@ def test_a_judge_that_gives_every_failing_run_one_answer_is_caught(tmp_path: Pat
 
 def test_a_run_nobody_reads_changes_no_other_run(tmp_path: Path, monkeypatch) -> None:
     """The draws of one run don't depend on the runs before it, unless the same run was asked for before."""
-    from auditor import validator
-
-    cases = [c for c in _cases(scored=True, full=False) if c.event != "slow"][:80]  # one more run takes time too
+    cases = _cases(scored=True, full=False)[:80]
     before = _wrong(cases, tmp_path)
-    against_base = validator._against_base
+    replay, extra = oracle.Pytest.__call__, []
 
-    def one_more(root, tree, base_tree, python, *a, **k):
-        validator._run_project_tests(root, python, 100, only=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
-        return against_base(root, tree, base_tree, python, *a, **k)
+    def one_more(self, cmd, **how):
+        runs, printed, now = list(self.runs), list(self.printed), self.now
+        with suppress(subprocess.TimeoutExpired):
+            replay(self, [*cmd[:cmd.index("pytest") + 1], "--", "tests/test_a.py", "tests/test_c.py"], **how)
+        extra.append(self.runs[-1])
+        self.runs, self.printed, self.now = runs, printed, now
+        return replay(self, cmd, **how)
 
-    monkeypatch.setattr(validator, "_against_base", one_more)
+    monkeypatch.setattr(oracle.Pytest, "__call__", one_more)
     assert _wrong(cases, tmp_path) == before
+    assert extra
 
 
 if __name__ == "__main__":
