@@ -40,7 +40,6 @@ class RepoConfig:
 class EcosystemConfig:
     repos: list[RepoConfig]
     output_dir: str = "reports"
-    graph_db_path: str = "graph/ecosystem_graph.db"
     embedding_index_path: str = "index/code_embeddings.faiss"
     architecture_memory_path: str = "memory/architecture_memory.md"
     auth_mode: bool = False
@@ -162,7 +161,6 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     return EcosystemConfig(
         repos=enabled,
         output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
-        graph_db_path=os.getenv("AI_AUDIT_GRAPH_DB_PATH", _opt(raw, "graph_db_path", "graph/ecosystem_graph.db")),
         embedding_index_path=os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH", _opt(raw, "embedding_index_path", "index/code_embeddings.faiss")),
         architecture_memory_path=os.getenv(
             "AI_AUDIT_ARCH_MEMORY_PATH",

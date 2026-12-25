@@ -27,7 +27,6 @@ def propose_patterns(scores: dict[str, int], top_n: int = 10) -> list[PatternPro
 
 def propose_extraction_candidates(
     duplicate_clusters: list[dict],
-    graph: object,
     audit_findings: list[dict],
     git_metrics: dict,
 ) -> list[dict]:

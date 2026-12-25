@@ -31,7 +31,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auditor.config import load_ecosystem_config
 from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing
 from ecosystem.api_mapper import discover_api_endpoints
-from ecosystem.graph_builder import GraphBuilder
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 
 _DEFAULT_INGEST_URL = "http://127.0.0.1:9050/ingest"
@@ -123,7 +122,6 @@ def main() -> None:
 
     if not secret and not args.dry_run:
         sys.exit("INGEST_SHARED_SECRET is required (set in env or .env file).")
-    graph = GraphBuilder(cfg.graph_db_path)
 
     ok = 0
     fail = 0
@@ -141,7 +139,7 @@ def main() -> None:
     for repo in cfg.repos:
         print(f"Ingesting briefing for {repo.name} …")
         repo_path = resolve_repo_path(repo)
-        briefing = build_repo_briefing(repo.name, repo_path, graph=graph, max_chars=_REPO_BRIEFING_CHARS)
+        briefing = build_repo_briefing(repo.name, repo_path, max_chars=_REPO_BRIEFING_CHARS)
 
         # Append endpoint list if the repo is available. Honour subpath so
         # the briefing only includes APIs from areas the rest of the auditor
@@ -163,7 +161,6 @@ def main() -> None:
         else:
             fail += 1
 
-    graph.close()
     print(f"\nDone. {ok} documents ingested, {fail} failed.")
     if fail:
         sys.exit(1)

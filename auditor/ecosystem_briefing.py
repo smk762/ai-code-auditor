@@ -14,12 +14,8 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from ecosystem.api_mapper import discover_api_endpoints
-
-if TYPE_CHECKING:
-    from ecosystem.graph_builder import GraphBuilder
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +158,6 @@ def _discover_repo_endpoints(repo_path: Path) -> list[str]:
 def build_repo_briefing(
     repo_name: str,
     repo_path: Path,
-    graph: "GraphBuilder | None" = None,
     max_chars: int = 1200,
 ) -> str:
     """Return a per-repo context block for injection into audit prompts.
@@ -200,7 +195,6 @@ def build_file_briefing(
     repo_name: str,
     file_path: Path,
     repo_path: Path,
-    graph: "GraphBuilder | None" = None,
 ) -> str:
     """One-line context prepended to per-file audit prompts.
 

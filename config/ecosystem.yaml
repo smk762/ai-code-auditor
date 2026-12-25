@@ -353,7 +353,6 @@ repos:
       - tests/fixtures/*_guard/**
 
 output_dir: reports
-graph_db_path: graph/ecosystem_graph.db
 embedding_index_path: index/code_embeddings.faiss
 architecture_memory_path: memory/architecture_memory.md
 auth_mode: false

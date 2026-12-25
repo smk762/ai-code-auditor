@@ -136,7 +136,6 @@ def run_diff_audit(
     repo: RepoConfig,
     diff_text: str,
     llm: LLMClient | None = None,
-    graph=None,
     *,
     path_root: Path | None = None,
     background: bool = False,
@@ -150,7 +149,6 @@ def run_diff_audit(
         repo: repository config entry (provides path, name).
         diff_text: unified diff string (git diff or diff -u format).
         llm: optional shared LLMClient; a repo-scoped one is created if absent.
-        graph: optional ecosystem GraphBuilder for cross-repo briefing context.
         path_root: the checkout units and findings are named under, when the code is read from a copy
             of it (the merge refresh reads an export of the merge commit, #285). The model's prompt and
             the review cache key carry the file path, so naming units by the copy's temporary path
@@ -221,7 +219,7 @@ def run_diff_audit(
         relevant_units = [u for u in relevant_units if _holds_added_line(u, added, repo_path)]
 
     # 5. LLM analysis on relevant units
-    briefing = build_repo_briefing(repo.name, repo_path, graph=graph)
+    briefing = build_repo_briefing(repo.name, repo_path)
     if llm is None:
         audit_llm = LLMClient(repo_briefing=briefing, lane=lane)
     else:

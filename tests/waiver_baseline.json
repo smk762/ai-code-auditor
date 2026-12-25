@@ -127,7 +127,7 @@
  },
  "cli.py": {
   "noqa: BLE001": 2,
-  "noqa: E402": 10
+  "noqa: E402": 9
  },
  "conductor/draft_pr.py": {
   "type: ignore": 2

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The ecosystem run no longer writes a graph database:** nothing read `graph/ecosystem_graph.db`, which had grown to
+  1 GB. The `graph_db_path` setting, `AI_AUDIT_GRAPH_DB_PATH` and the `./graph` mount are gone; an old value left in a
+  config file or `.env` is ignored. Delete the file after deploying. The run's stage is now named `embedding_index`.
+
 ### Changed
 
 - **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
