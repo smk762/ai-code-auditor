@@ -130,9 +130,13 @@ _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
 _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
 # Template slots in a URL password, not a value: whole ones only, since a literal password may hold a lone ``$``, ``{``,
 # ``}`` or ``%``. A closed slot is one anywhere (``${PW}``, ``{pw}``, ``$(cmd)``, ``%(pw)s``, ``%PW%``, ``<pw>``); an open
-# one (``$PW``, ``$cfg.pw``, ``%s``) only where nothing but slots stands with it. ``%40`` is percent-encoding, a value.
-_SLOT = re.compile(r"\$?\{[^{}]*\}|\$\([^()]*\)|%\(\w+\)[a-z]|%(?![0-9A-Fa-f]{2})\w+%|<[^<>]*>")
-_OPEN_SLOTS = re.compile(r"(?:\$\w+(?:[.:]\w+)*|%[a-z]|[-_.:+])*")
+# one (``$PW``, ``$$PW``, ``$cfg.pw``, ``%s``) only where nothing but slots stands with it. ``%40`` is percent-encoding, a
+# value, but ``%DB_PW%`` is a slot: its closing ``%`` starts no encoded character. The open slots match possessively:
+# ``_`` is both a name's character and a separator, so backtracking over ``$a_$a_…`` would take exponential time.
+_SLOT = re.compile(r"\$?\{[^{}]*\}|\$\((?:[^()]++|\([^()]*\))*+\)|%\([^()]*\)[a-z]"
+                   r"|%(?![0-9A-Fa-f]{2})\w+%|%[A-Za-z_][\w.:()-]*%(?![0-9A-Fa-f]{2})")
+_OPEN_SLOTS = re.compile(r"(?:\$++\w++(?:[.:]\w++)*+|%[a-z]|[-_.:+])*+")
+_SLOT_DEPTH = 8  # slots nested deeper are no template's: a pass per level over a long run of ``{`` is quadratic
 # A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
 # or too short to be a credential is left as it is.
 _URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
@@ -321,8 +325,12 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
 
 def _url_slot(value: str) -> bool:
     """A URL password that names or marks a slot rather than holding a value: what stands beside its slots is no value."""
-    while (rest := _SLOT.sub("", value)) != value:
-        value = rest.strip("-_.")  # a nested slot (``{{pw}}``) from the inside out; ``dev-${PW}`` leaves ``dev``
+    if "<" in value or ">" in value:
+        return True  # ``<pw>``, or markup after a port (``http://h:8080<br>a@b``): no URL holds either unencoded
+    for _ in range(_SLOT_DEPTH):  # a nested slot (``{{pw}}``) from the inside out; ``dev-${PW}`` leaves ``dev``
+        if (rest := _SLOT.sub("", value)) == value:
+            break
+        value = rest.strip("-_.")
     return (len(value) < _URL_MIN or not value.strip(".*x") or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
             or bool(_OPEN_SLOTS.fullmatch(value)))
 

@@ -206,16 +206,26 @@ def test_a_url_password_holding_a_slots_character_is_replaced() -> None:
 def test_a_url_password_made_of_slots_is_left() -> None:
     for pw in ("$PW", "${PW}", "${PW:-}", "$(get_pw)", "{pw}", "{{pw}}", "${{secrets.PW}}", "{cfg.db.pw!r}", "%s", "%(pw)s",
                "%PW%", "$PW$SUFFIX", "${ENV}-${PW}", "{env}_{pw}", "$1", "$env:PW", "<pw>", "<your-password>", "$cfg.pw",
-               "dev-${PW}", "{a:{w}}"):
+               "dev-${PW}", "{a:{w}}", "%DB_PASSWORD%", "%%DB_PW%%", "%database.password%", "%env(DB_PASSWORD)%",
+               "%(db.password)s", "$$PASSWORD", "$${PASSWORD}", "$(get_pw(x))",
+               "$($cred.GetNetworkCredential().Password)"):
         for url in (f"redis://:{pw}@cache:6379/0", f"https://user:{pw}@host/"):
             text = f'URL = "{url}"\n'
             assert secret_screen.screen_text(text).text == text, url
 
 
+def test_a_url_password_of_many_slots_is_screened_in_linear_time() -> None:
+    import time
+    start = time.perf_counter()
+    for pw in ("$a_" * 5_000 + "!", "$a._" * 5_000 + "!", "{" * 20_000 + "}" * 20_000, "$(" * 20_000, "%a(" * 20_000):
+        assert secret_screen.screen_text(f"https://u:{pw}@h").hits, pw[:4]
+    assert time.perf_counter() - start < 5  # 24 slots joined by ``_`` took seconds, and each one more doubled it
+
+
 def test_a_url_ending_at_a_quote_or_an_escape_keeps_the_code_after_it() -> None:
     # the password run stops where code would end the URL: no later ``@`` (an email) pulls the code between into it
     for text in ("fetch('http://localhost:3000');email='a@b.c'", "['http://h:8000','admin@x.com']",
-                 "`http://h:81`+'x@y'", "<a href=http://h:1>a@b</a>",
+                 "`http://h:81`+'x@y'", "<a href=http://h:1>a@b</a>", "http://h:8080<br>admin@x.com",
                  "redis://:${REDIS_PASSWORD}@cache", "postgres://{user}:{password}@{host}", "amqp://%s:%s@%s",
                  "postgresql://user:<password>@host", "http://host:8080@evil.com"):
         out = secret_screen.screen_text(text)
