@@ -16,5 +16,8 @@ trap 'rm -f "$req"' EXIT
 python -m pip install --no-cache-dir "uv==0.11.9"
 # shellcheck disable=SC2086  # one word per --extra
 uv export --frozen --no-emit-project --no-header --format requirements-txt $extras -o "$req"
-python -m pip install --no-cache-dir --require-hashes -r "$req"
-python -m pip install --no-cache-dir --no-deps $editable .
+# uv installs the same hashed set several times faster than pip. --compile-bytecode: pip compiles on install, uv
+# doesn't unless told, and the image runs as a user who can't write the .pyc files later.
+py="$(command -v python)"
+uv pip install --python "$py" --no-cache --compile-bytecode --require-hashes -r "$req"
+uv pip install --python "$py" --no-cache --compile-bytecode --no-deps $editable .
