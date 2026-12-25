@@ -158,6 +158,7 @@ def test_a_unit_a_batch_already_tried_gets_one_sync_call(env: Path, why: str) ->
     c.analyze_code(_unit(), "/m/r")
     bid = br.submit_queue(c, q)
     assert c.cache is not None
+    assert sdk.sent == []  # the batch went out (sdk.batches_sent), not a sync call
     if why == "errored":
         sdk.status = "ended"  # no reply: the request errored
     else:  # the batch is older than Message Batches live, and still unharvested
@@ -168,7 +169,10 @@ def test_a_unit_a_batch_already_tried_gets_one_sync_call(env: Path, why: str) ->
     retry = _client(sdk)
     retry.batch_queue = br.audit_queue(retry)
     retry.analyze_code(_unit(), "/m/r")
-    assert len(sdk.sent) == 1 and not retry.batch_queue.items and not retry.batch_queue.waiting
+    # The retry itself made exactly one sync call, with the unit's own request; nothing new was queued.
+    (batched,) = sdk.batches_sent[0]
+    assert len(sdk.sent) == 1 and sdk.sent[0] == batched["params"]
+    assert not retry.batch_queue.items and not retry.batch_queue.waiting
     assert not retry.unreviewed_files
 
 
