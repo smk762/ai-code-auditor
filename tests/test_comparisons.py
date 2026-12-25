@@ -488,6 +488,9 @@ def test_skips_the_loop_logs_show_in_the_report_so_an_uneven_split_is_visible(tm
     report = comparison_report.build(out, trust={}, labels={})
     arms = {a["agent"]: a for a in report["comparisons"][0]["arms"]}
     assert sum(a["skipped_for_budget"] for a in arms.values()) == 4
+    # the per-arm mapping itself, not only the count above: a report that dropped its "skipped" entries (or never
+    # filled them) still sums to 4, and then the `all(...)` below is vacuously true over an empty generator
+    assert sum(s["packs"] for a in arms.values() for s in a["skipped"].values()) == 4
     assert all(s["text"] for a in arms.values() for s in a["skipped"].values())
 
 
