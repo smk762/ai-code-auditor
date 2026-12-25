@@ -29,7 +29,7 @@ def report_view(name: str, output_dir: str | Path) -> dict[str, Any] | None:
     """A report from output_dir, rendered; None if it isn't one."""
     if name not in report_names(output_dir):  # whitelist, so no path tricks
         return None
-    path = Path(output_dir) / name
+    path = Path(output_dir) / name  # nosemgrep: inter-path-join -- name is one of report_names()
     stat = path.stat()
     return {"name": name, "bytes": stat.st_size,
             "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
