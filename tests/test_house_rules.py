@@ -459,13 +459,19 @@ def test_the_pre_merge_marker_does_not_cover_commits_the_reviewer_just_wrote() -
 
 
 def test_cleanup_deletes_a_squash_merged_branch_only_after_checking_the_merge() -> None:
-    """pack-ai-code-auditor-cf1dcedb44: `git branch -d` refuses a squash-merged branch, so §7 forces `-D` after a
-    merge check."""
+    """pack-ai-code-auditor-cf1dcedb44: `git branch -d` refuses a squash-merged branch, so §7 deletes with `-D`,
+    behind checks whose output an agent can actually read: the forge's state read on its own, and an
+    ``origin/<branch>`` that exists."""
     text = (Path(__file__).resolve().parents[1] / "auditor/house_rules.md").read_text(encoding="utf-8")
     sec7 = _flat(text.split("## 7. Clean up", 1)[1].split("## 8. Labels", 1)[0])
-    assert "git branch -D" in sec7
+    assert "git branch -D <type>/<topic>" in sec7
     assert "git branch -d" not in sec7, "§7 still removes the branch with -d, which fails on a squash merge"
-    assert "gh pr view <pr> --json state" in sec7 and "MERGED" in sec7
+    # the merge check is a command of its own that prints the state: inline behind `&&` and an assignment it shows ok
+    assert "gh pr view <pr> --json state --jq .state" in sec7, "§7's merge check prints nothing an agent can read"
+    assert "must print MERGED" in sec7 and "PR merged on the forge" in sec7
+    # `origin/<branch>` exists only after a push: without one the log prints nothing for work that is only local
+    assert "git push -u origin HEAD" in sec7
+    assert "git status --porcelain" in sec7
 
 
 def test_pre_merge_review_and_branch_maintenance_check_human_only_before_acting_or_pushing() -> None:
