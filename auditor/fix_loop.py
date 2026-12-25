@@ -1277,6 +1277,21 @@ def _evidence_reason(waits: str) -> str:
 _MARKER = re.compile(r"^(?:<{7}|>{7}) ", re.MULTILINE)
 _HUNK = re.compile(r"^<{7} ", re.MULTILINE)
 _DIVIDER = re.compile(r"^={7}\r?$", re.MULTILINE)  # between a conflict's two sides, and also a heading's underline
+_BLOCK_OPEN = f"{untrusted.FENCE}{untrusted.LABEL}\n"
+_BLOCK_CLOSE = f"\n{untrusted.FENCE}"
+_BLOCK_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})", re.MULTILINE)
+
+
+def _as_untrusted_block(text: str) -> str:
+    """*text* as one unclosable ``untrusted-repo-data`` block, without double-wrapping ``pack_loop.failure_detail``."""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    note_prefix = untrusted.NOTE + "\n\n"
+    body = raw[len(note_prefix) :] if raw.startswith(note_prefix) else raw
+    if body.startswith(_BLOCK_OPEN) and body.endswith(_BLOCK_CLOSE):
+        interior = body[len(_BLOCK_OPEN) : -len(_BLOCK_CLOSE)]
+        if not _BLOCK_FENCE_RE.search(interior):
+            return body
+    return untrusted.block(raw)
 
 
 def _lenient(file: Path) -> str:
@@ -1410,7 +1425,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         {"role": "user", "content": f"The repository is {repo}; the PR is {pr_url} (pack {pack_id}), and you are on "
                                     "its branch. " + (
             "Merging origin/dev into it conflicts in:\n\n" + untrusted.block("\n".join(conflicted)) if conflicted
-            else f"CI is red. The failed checks and logs:\n\n{detail}")},
+            else "CI is red. The failed checks and logs:\n\n" + _as_untrusted_block(detail))},
     ]
     end = converse(chat, CONFLICT_TOOLS if conflicted else CI_TOOLS, {
         **file_handlers(wt), "done": done,

@@ -1777,3 +1777,29 @@ CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
 def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
+
+
+def test_untouched_code_citation_blocks_docs_plus_repro_resolution() -> None:
+    repro = evidence.ReproResult(
+        tool="pytest",
+        patched={"svc/tests/test_calc.py::test_doc": "passed"},
+        base={"svc/tests/test_calc.py::test_doc": "failed"},
+    )
+    # A source module named like a test (with an absolute scan path) and a repo checked out under a /tests/ directory
+    # are both code citations even when the patch leaves the cited file untouched.
+    named_pack = {**BUG, "location": {"file_path": f"/m/r/{NAMED}"}}
+    sources = frozenset({NAMED})
+    d_docs = decide(named_pack, tool="pytest", changed=["README.md"], repro=None, sources=sources)
+    assert d_docs.status == "unverified" and "cites test_env.py, code" in d_docs.reason
+
+    d_repro = decide(named_pack, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro,
+                     sources=sources)
+    assert d_repro.status == "unverified" and "cites test_env.py, code" in d_repro.reason
+
+    under_tests = {
+        **BUG,
+        "repo": {"path": "/tmp/tests/myrepo"},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_root = decide(under_tests, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_root.status == "unverified" and "cites calc.py, code" in d_root.reason
