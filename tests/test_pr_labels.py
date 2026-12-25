@@ -756,9 +756,23 @@ def test_a_touches_hold_alone_keeps_the_cleanup_crew_on_the_pr(labels, handed) -
 
 def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
     """Without *held* only the PR's own labels hold it: the nightly run and the CLI pass the diff check."""
+    import ast
+
     for f in ("pipelines/nightly_repo_audit.py", "cli.py"):
-        assert "held=held_for" in (ROOT / f).read_text(encoding="utf-8") or \
-               "held=pr_labeller.held_for" in (ROOT / f).read_text(encoding="utf-8"), f
+        code = (ROOT / f).read_text(encoding="utf-8")
+        tree = ast.parse(code, filename=f)
+        found = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for keyword in node.keywords:
+                    if keyword.arg == "held":
+                        val = keyword.value
+                        if isinstance(val, ast.Name) and val.id == "held_for":
+                            found = True
+                        elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id == "pr_labeller" and val.attr == "held_for":
+                            found = True
+        assert found, f"Call to re-validation function in {f} does not have held=held_for or held=pr_labeller.held_for"
+
     held = awaiting_evidence.labels_hold({"labels": [pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE]})
     assert held("") == {pr_labels.TOUCHES_AUTH: "labelled touches-auth"}
 
