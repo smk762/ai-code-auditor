@@ -54,11 +54,15 @@ def test_a_tree_that_is_or_holds_home_is_not_made_writable(tmp_path, monkeypatch
 
 
 def test_a_temp_dir_holding_home_is_not_made_writable(tmp_path, monkeypatch):
-    monkeypatch.setattr(netns, "_never_readable", lambda: [(tmp_path / "home").resolve()])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(netns, "_never_readable", lambda: [home.resolve()])
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     (tmp_path / "tree").mkdir()
     _ro, rw = netns.fs_paths(tmp_path / "tree", [sys.executable])
     assert str((tmp_path / "tree").resolve()) in rw and str(tmp_path.resolve()) not in rw
+    assert str(home.resolve()) not in rw
+    assert not any(Path(entry) == home.resolve() or Path(entry) in home.resolve().parents for entry in rw)
 
 
 def test_the_fs_probe_never_reads_a_plain_permission_error_as_confinement(monkeypatch) -> None:
