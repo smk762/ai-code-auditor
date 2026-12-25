@@ -1394,7 +1394,7 @@ def _comparison_level(level: Any) -> str:
         return "unknown"
     try:
         n = int(level)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: json.loads accepts Infinity/-Infinity
         return "unknown"
     if isinstance(level, float) and not level.is_integer():
         return "unknown"

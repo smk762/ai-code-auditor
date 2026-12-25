@@ -966,3 +966,12 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS
+
+
+def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
+    """json.loads accepts Infinity/-Infinity, so a malformed stored report can carry an infinite level."""
+    repos = json.loads('{"a": {"level": Infinity}, "b": {"level": -Infinity}, "c": {"level": 2}}')
+    cmp = rr.compare(repos, {})
+    unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
+    assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
+    assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]
