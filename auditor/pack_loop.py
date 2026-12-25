@@ -828,6 +828,26 @@ def _no_attempt(row: dict[str, Any]) -> bool:
         row.get("cost_usd") or any(tokens.values())) and bool(row.get("refused") or row.get("outage"))
 
 
+# How a run-log line's error opens when the provider's HTTP answer ended the session: the fix loop's, and Claude Code's.
+_ANSWERED = re.compile(r"(?:session ended on error: HTTPError|API Error): (\d{3})\b")
+
+
+def refused_outright(row: dict[str, Any]) -> bool:
+    """Whether a run-log line's session was turned away by its provider's own answer before any work: its key refused,
+    its credit spent, or the account at its usage limit (``model_outage.account_refused``). A fixed sample then hasn't
+    used the pack's one attempt. Narrower than :func:`_no_attempt`: a rate limit, a server error, no answer, a key we
+    never set, our own budget and a Claude plan's limit are not it, nor is a session that got as far as a second turn,
+    a token, a cost or a PR."""
+    got = row.get("tokens")
+    did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
+    if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
+        return False
+    if row.get("outage") == model_outage.NO_CREDIT or row.get("outage") == model_outage.KEY and row.get("refused"):
+        return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
+    said = _ANSWERED.match(error := str(row.get("error") or ""))
+    return said is not None and model_outage.account_refused(int(said.group(1)), error)
+
+
 def _history(out: Path) -> _History:
     got = _History()
     for f in sorted((out / REPORT_DIR).glob("*.jsonl")):

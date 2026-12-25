@@ -19,6 +19,7 @@ so a second launcher in a file that already mints tokens is for review, as is a 
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -87,6 +88,7 @@ def _source_files(*globs: str) -> list[Path]:
             if not {"tests", ".claude", "reports", "node_modules"}.intersection(p.relative_to(REPO).parts[:-1])]
 
 
+@functools.cache  # one scan for the tests that read it
 def _found() -> dict[str, tuple[list[str], bool]]:
     """``{file: (what it starts, whether it mints a token)}`` for each file that starts an agent session."""
     out = {}

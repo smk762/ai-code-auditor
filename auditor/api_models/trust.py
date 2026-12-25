@@ -971,6 +971,7 @@ class ArmReport(Shape):
     attempted: int
     sessions: int
     forced_not_counted: NotCounted
+    refused_not_counted: NotCounted | None = None  # None: a report stored before refusals were kept apart
     handed_over: HandedOver | None = None  # None: a report stored before hand-overs
     after_outside_failed: AfterOutsideFailed | None = None  # None: a report stored before they were kept apart
     resolved: int

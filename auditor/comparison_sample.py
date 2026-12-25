@@ -156,15 +156,16 @@ def sample_path(c: Comparison, config: Path | None = None) -> Path:
 # ── what is left, and working it ─────────────────────────────────────────────
 
 def attempted(output_dir: str | Path, name: str) -> dict[str, str]:
-    """``{pack id: agent}`` of the packs a session has worked under comparison *name* (its run-log rows)."""
+    """``{pack id: agent}`` of the packs a session has worked under comparison *name* (its run-log rows). One the
+    provider refused outright (``pack_loop.refused_outright``) worked nothing: its pack is still left to its arm."""
     from auditor.comparison_report import load_runs
-    from auditor.pack_loop import agent_for
+    from auditor.pack_loop import agent_for, refused_outright
 
     sessions, _ci, _skips = load_runs(output_dir)
     # the agent the row says the session ran as; a row from before it was written, the model's maker's
     return {str((r.get("pick") or {}).get("id")): str(r.get("agent") or "") or agent_for(str(r.get("model") or ""))
             for r in sessions if r.get("comparison") == name and not r.get("preflight")
-            and (r.get("pick") or {}).get("id")}
+            and (r.get("pick") or {}).get("id") and not refused_outright(r)}
 
 
 def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,

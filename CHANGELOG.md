@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
+  failed scheduled run became no finding. It runs before the pack loop starts, at most 5 minutes a repo and 15 in all,
+  with no model call. Findings stay on the page when a newer audit run is recorded, a run made
+  less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
+  step stopped running.
 - **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
   pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
   as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
@@ -134,6 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A refused session no longer uses up a sampled pack's one attempt:** in a comparison's fixed sample, a session the
+  provider turned away before any work (key refused, credit spent, or the account at its API usage limit, by the
+  provider's own answer) leaves the pack to its arm for a later night and is in no rate. `ai-audit compare report` and
+  the comparisons page show how many. A session that did any work, a rate limit, a server error, no answer, or a model
+  that ran out of turns, went silent or gave up still counts.
 - **The host has no address on the agent box's network:** `ai-audit agent-box setup` creates it with Docker's
   `isolated` gateway mode, and the fixer eval's `--up` does the same for its own. This needs Docker Engine 28.0 or
   newer. An existing network without the mode is refused, and the message says how to recreate it. Until then no box

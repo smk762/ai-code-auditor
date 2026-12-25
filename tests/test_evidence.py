@@ -5,17 +5,22 @@ import difflib
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auditor import evidence, validator
-from auditor.audit_api import (
-    app,  # imported here: it loads .env, which the conftest then overrides
-)
 from auditor.evidence import ReproResult, classify_changes, decide
+from tests.toy_env import toy_python
+
+
+def _client() -> TestClient:
+    """The API, imported by the first test that calls it: this module is a conftest plugin, so an import above would
+    cost every pytest run, and every ``-n`` worker, the whole API (over a second)."""
+    from auditor.audit_api import app
+
+    return TestClient(app)
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -33,7 +38,7 @@ def _git(cwd: Path, *args: str) -> None:
 @pytest.fixture
 def host_python(monkeypatch):
     """Use this interpreter (it has pytest) instead of building per-project venvs."""
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 BUG = {"kind": "nightly", "narrative": {"finding_type": "bug"}}
@@ -814,7 +819,7 @@ def pr_diff(repo: Path, patch: str) -> str:
 
 
 def _post(**body):
-    resp = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", **body})
+    resp = _client().post("/audit/validate_patch", json={"repo": "mono", **body})
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -1209,7 +1214,7 @@ def test_endpoint_refuses_a_base_ref_off_dev(mono) -> None:
     _git(repo, "commit", "-qm", "side")
     side = _head(repo)
     _git(repo, "checkout", "-q", "-")
-    client = TestClient(app)
+    client = _client()
     for ref, why in ((side, "not an ancestor"), ("--output=/tmp/x", "invalid git ref"), ("nope", "not a commit")):
         resp = client.post("/audit/validate_patch", json={"repo": "mono", "patch": FIX, "base_ref": ref})
         assert resp.status_code == 400 and why in resp.json()["detail"], (ref, resp.text)
@@ -1363,7 +1368,7 @@ def test_pack_ids_are_capped(monkeypatch) -> None:
 
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
 
-    resp = TestClient(app).post("/audit/validate_patch", json={
+    resp = _client().post("/audit/validate_patch", json={
         "repo": "mono", "patch": "", "pack_ids": [f"p{i}" for i in range(MAX_PACKS_PER_VALIDATION + 1)]})
     assert resp.status_code == 422
 
@@ -1461,7 +1466,7 @@ def test_pack_tests_names_a_packs_evidence_and_refuses_strangers(mono) -> None:
     body = _post(patch=FIX + NEW_TEST, pack_ids=[mono["pack"], other],
                  pack_tests={other: ["svc/tests/test_calc.py::test_add"]})
     assert [p["status"] for p in body["packs"]] == ["resolved", "resolved"]
-    resp = TestClient(app).post("/audit/validate_patch", json={
+    resp = _client().post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_ids": [mono["pack"]], "pack_tests": {"pack-typo": ["t.py"]}})
     assert resp.status_code == 422 and "pack-typo" in resp.text
 
@@ -1471,7 +1476,7 @@ def test_a_bare_test_list_names_the_one_pack_and_is_refused_for_several(mono) ->
     named = _post(patch=FIX + NEW_TEST, pack_id=other, pack_tests=["svc/tests/test_calc.py"])
     assert named["pack"]["status"] == "resolved" and named["pack"]["evidence"] == "repro"
     for ids in ({"pack_ids": [mono["pack"], other]}, {}):
-        resp = TestClient(app).post("/audit/validate_patch", json={
+        resp = _client().post("/audit/validate_patch", json={
             "repo": "mono", "patch": FIX, "pack_tests": ["svc/tests/test_calc.py"], **ids})
         assert resp.status_code == 422, resp.text
 

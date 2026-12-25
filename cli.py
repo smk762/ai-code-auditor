@@ -3289,6 +3289,8 @@ def _run_bombadil(args: argparse.Namespace, cfg) -> None:
             print(f"green, findings cleared: {', '.join(result['cleared'])}")
         for row in result["skipped"]:
             print(f"skip  {row['repo']}: {row['reason']}")
+        for row in result["held"]:
+            print(f"held  {row['repo']}: no new pack for {row['title']}, {row['reason']}")
         for row in result["errors"]:
             print(f"error {row['repo']}: {row['error']}")
         if result["packs"]:
