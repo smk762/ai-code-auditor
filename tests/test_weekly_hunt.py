@@ -126,8 +126,8 @@ def test_a_non_list_index_payload_is_an_empty_index_not_a_crash(monkeypatch: pyt
         return r
 
     monkeypatch.setattr(hunter_loop, "run_tool_loop", fake_loop)
-    for payload in (5, True, {"packs": 5}, {"packs": True}):
-        index_path(out).write_text(json.dumps(payload), encoding="utf-8")
+    for payload in (b"5", b"true", b'{"packs": 5}', b'{"packs": true}', b'{"packs": [', b"\xff"):
+        index_path(out).write_bytes(payload)
         s = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: None)
         assert s["repos"] == ["b"]
         assert (s["findings"], s["known"], s["new"]) == (1, 0, 1)
