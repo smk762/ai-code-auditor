@@ -39,7 +39,7 @@ jobs:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@dede893964d6c0406293986960d6100953e4a984 # v1.5.0
         with:
           step: check
           prod-from: tag
@@ -84,7 +84,7 @@ jobs:
           python demo/build.py
 
       - if: steps.plan.outputs.go == 'true'
-        uses: smk762/argus-ci/.github/actions/pages-deploy@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@dede893964d6c0406293986960d6100953e4a984 # v1.5.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}

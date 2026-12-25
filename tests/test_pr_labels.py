@@ -1,6 +1,7 @@
 """Labels on agent PRs (#1456, auditor/pr_labels.py): one vocabulary, set by the server from the facts."""
 from __future__ import annotations
 
+import http.client
 import re
 import subprocess
 import urllib.error
@@ -346,6 +347,129 @@ def test_labels_go_on_through_rest_with_their_meaning() -> None:
     assert created["touches-auth"]["description"] == pr_labels.LABELS["touches-auth"].description
     assert ("PATCH", "/repos/o/r/labels/needs-human") in [(c[0], c[1]) for c in hub.calls]  # corrected, not skipped
     assert ("POST", "/repos/o/r/issues/7/labels", {"labels": ["needs-human", "touches-auth"]}) in hub.calls
+
+
+class ForgeHub(awaiting_evidence.GitHubHub):
+    """GitHub's side of adding labels: the definitions it holds, what it answers, and which calls fail."""
+
+    def __init__(self, defs: dict[str, dict] | None = None, **fails: Exception) -> None:
+        super().__init__(token="t")
+        self.defs = defs if defs is not None else {n: _defined(n) for n in pr_labels.LABELS}
+        self.fails = fails  # by method, for the definition calls
+        self.refuse_adds = 0
+        self.answer: object = None  # what the add answers in place of the labels
+        self.on: set[str] = {pr_labels.TEST_TIMEOUT}
+        self.calls: list[tuple[str, str]] = []
+
+    def _call(self, method: str, path: str, body=None, accept: str = "") -> object:
+        self.calls.append((method, path))
+        if "/issues/" in path:
+            if method == "DELETE":
+                self.on.discard(path.rsplit("/", 1)[1])
+            elif method == "POST":
+                if self.refuse_adds:
+                    self.refuse_adds -= 1
+                    raise _http(422)
+                for n in body["labels"]:
+                    self.defs.setdefault(n, {"name": n, "color": "ededed", "description": None})
+                self.on |= set(body["labels"])
+                if self.answer is not None:
+                    return self.answer
+            return [self.defs[n] for n in sorted(self.on) if n in self.defs]
+        if method in self.fails:
+            raise self.fails[method]
+        name = body["name"] if method == "POST" else path.rsplit("/", 1)[1]
+        if method == "POST" and name in self.defs:
+            raise _http(422)
+        self.defs[name] = {"name": name, **body}
+        return self.defs[name]
+
+    def writes(self, kind: str = "") -> list[tuple[str, str]]:
+        return [c for c in self.calls if c[0] != "GET" and kind in c[1]]
+
+
+def _http(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("u", code, "no", Message(), None)
+
+
+def _defined(name: str) -> dict:
+    lb = pr_labels.LABELS[name]
+    return {"name": lb.name, "color": lb.color.lower(), "description": lb.description}  # GitHub's case
+
+
+HOLD = [pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.TOUCHES_SECRETS]
+ADDED = ("POST", "/repos/o/r/issues/7/labels")
+both_callers = pytest.mark.parametrize("put", [
+    lambda hub, add, remove=(): pr_labels.apply(hub, "o/r", 7, add=add, remove=remove),
+    lambda hub, add, remove=(): hub.labels("o/r", 7, add=add, remove=list(remove)),
+], ids=["apply", "hub.labels"])
+
+
+@both_callers
+def test_labels_already_defined_right_cost_one_write(put) -> None:
+    hub = ForgeHub()
+    put(hub, HOLD)
+    assert hub.writes() == [ADDED] and hub.on >= set(HOLD)
+
+
+@both_callers
+@pytest.mark.parametrize("exc", [_http(500), TimeoutError("slow"), http.client.IncompleteRead(b"")], ids=repr)
+@pytest.mark.parametrize("answer", [None, []], ids=["differs", "not shown"])
+def test_a_failed_definition_repair_leaves_the_labels_on_and_still_removes(put, exc, answer) -> None:
+    """The labels hold the merge: a colour that can't be corrected must not undo the add or skip a remove."""
+    hub = ForgeHub({n: {**_defined(n), "color": "000000"} for n in pr_labels.LABELS}, PATCH=exc)
+    hub.answer = answer
+    put(hub, HOLD, [pr_labels.TEST_TIMEOUT])
+    assert hub.on == set(HOLD)
+    assert [c[1] for c in hub.writes() if c[0] == "PATCH"] == [f"/repos/o/r/labels/{n}" for n in HOLD]
+    assert [c[1] for c in hub.writes() if c[0] == "DELETE"] == ["/repos/o/r/issues/7/labels/test-timeout"]
+
+
+@both_callers
+@pytest.mark.parametrize("exc", [None, http.client.IncompleteRead(b"")], ids=repr)
+def test_a_refused_add_defines_the_labels_and_tries_once_more(put, exc) -> None:
+    hub = ForgeHub({}, **({"POST": exc} if exc else {}))
+    hub.refuse_adds = 1
+    put(hub, HOLD)
+    assert hub.on >= set(HOLD) and hub.writes("/issues/") == [ADDED, ADDED]
+    assert hub.writes()[1:4] == [("POST", "/repos/o/r/labels")] * 3  # defined between the two adds
+
+    hub.refuse_adds = 2
+    with pytest.raises(urllib.error.HTTPError):
+        put(hub, HOLD)
+
+
+@both_callers
+@pytest.mark.parametrize("answer", [[], {}, [None, {"name": None}]], ids=repr)
+def test_an_answer_that_does_not_show_the_labels_defines_them(put, answer) -> None:
+    hub = ForgeHub({pr_labels.NEEDS_HUMAN: {**_defined(pr_labels.NEEDS_HUMAN), "description": "old"}})
+    hub.answer = answer
+    put(hub, HOLD)
+    assert hub.on >= set(HOLD)
+    assert {n: hub.defs[n]["description"] for n in HOLD} == {n: pr_labels.LABELS[n].description for n in HOLD}
+
+
+@both_callers
+def test_a_label_github_just_created_bare_is_corrected_once(put) -> None:
+    hub = ForgeHub()
+    del hub.defs[pr_labels.TOUCHES_AUTH]
+    put(hub, HOLD)
+    assert hub.writes() == [ADDED, ("PATCH", "/repos/o/r/labels/touches-auth")]
+
+
+def test_case_and_a_null_description_are_no_difference(monkeypatch) -> None:
+    monkeypatch.setitem(pr_labels.LABELS, "plain", pr_labels.Label("plain", "ABCDEF", "", "work"))
+    hub = ForgeHub()
+    pr_labels.repair(hub, "o/r", ["plain"], [{"name": "Plain", "color": "abcdef", "description": None}])
+    assert hub.calls == []
+
+
+def test_a_must_label_handoff_succeeds_when_only_the_definition_fails(monkeypatch, tmp_path: Path) -> None:
+    hub, ran = ForgeHub({}, PATCH=http.client.IncompleteRead(b"")), []
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", lambda: hub)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    pack_loop.needs_human("https://github.com/o/r/pull/7", tmp_path, "why", must_label=True)
+    assert hub.on >= {pr_labels.NEEDS_HUMAN, pr_labels.FIX_ATTEMPTS_EXHAUSTED} and len(ran) == 1
 
 
 def test_label_pr_puts_on_what_the_facts_say(tmp_path: Path, monkeypatch) -> None:

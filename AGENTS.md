@@ -124,7 +124,8 @@ a scan mirror under `~/mirrors`. Flags: `--dry-run`, `--repo NAME`, `--hook-only
 `--no-guard-hook` (neither hook). Local files only, no git.
 
 **Write-time guard hook.** In Claude Code, after each edit to a `.py` file the hook runs the suite's proven
-deterministic rules on it and reports hits on the lines you changed ("Guard rules flagged …"). Fix the line, or add a
+deterministic rules on it in the background and reports hits on the lines you changed ("Guard rules flagged …"), a few
+seconds after the edit. Fix the line, or add a
 `# noqa: <code>` / `# nosemgrep: <id>` with the reason, as CI would ask. It is advice only: it never claims, resolves or
 proves a pack, so `validate_patch` is still the evidence. `ai-audit guard-check --file <path>` runs it by hand.
 

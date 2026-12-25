@@ -746,16 +746,15 @@ class GitHubHub:
         return {str(x.get("name") or "").lower() for x in got if isinstance(x, dict)}
 
     def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
-        pr_labels.ensure(self, slug, add)  # colour and meaning from the one vocabulary; GitHub creates any it missed
         # Add and remove are separate calls. needs-human alone takes the PR out of the nightly selection
         # (run skips that label) even if awaiting-evidence is still on. If the remove then fails, undo the
         # add so a failed update leaves the PR selected and the next night can still post the handoff.
         # Only a name this call added: one a person put on during the validation must stay.
         already = self._issue_label_names(slug, number) if add else set()
-        added = False
+        added, answer = False, None
         try:
             if add:
-                self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
+                answer = pr_labels.add_labels(self, slug, number, add)
                 added = True
             for name in remove:
                 self._delete_label(slug, number, name)
@@ -770,6 +769,8 @@ class GitHubHub:
                         logger.warning("awaiting-evidence: could not undo label %s on %s#%s",
                                        name, slug, number, exc_info=True)
             raise
+        if add:  # outside the try: a definition that can't be corrected must not take the labels off again
+            pr_labels.repair(self, slug, add, answer)
 
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "

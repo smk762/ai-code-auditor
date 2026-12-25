@@ -336,9 +336,12 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         for by, label in ((dev_blocked, pr_labels.BLOCKED_BY_DEV), (waiting_pr, pr_labels.WAITING_FOR_PR)):
             parked = unblock.selection(out, view=view, now=now, states=(by.STATE,), with_head=True)
             if parked:
+                prs = pack_loop._load_prs(out)
                 for url, came in by.release(
                         out, parked, now=now, hand_over=partial(pack_loop.hand_over_parked, Path.home())).items():
                     rep.left[url] = f"{label}: {came}"
+                    if by is dev_blocked and url in prs and not came.startswith("wait"):
+                        pack_loop.set_dev_red(out, url, prs[url], [])
     if not dry_run:
         _unmark_stale(out, view=view, now=now)
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend

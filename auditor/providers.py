@@ -38,7 +38,8 @@ A model id answers two questions, and each has its own function (#571):
 A hosted provider (``hosted``) has no bare model names of its own, and its monthly cap defaults to 0
 (``auditor/limits.py``), so nothing is spent there until a person sets one. OpenRouter alone has a chat endpoint
 (``outside_models.ENDPOINTS``), for the model taste (``auditor/model_taste.py``) and for pack-loop sessions
-(:data:`PACK_LOOP`), which the loop starts only on a model a person names (``pack-loop --model``) or on that model's PRs.
+(:data:`PACK_LOOP`), which the loop starts only on a model a person names (``pack-loop --model`` or
+``--assign``, an arm of a comparison) or on that model's PRs.
 """
 from __future__ import annotations
 

@@ -71,6 +71,8 @@ SKIP_TEXT = {
     "no_credit": "the provider's credit was spent, and no other model could take them",
     "offline": "the provider refused its key, and no other model could take them",
     "model_failing": "the model's sessions kept ending on server errors, and no other model could take them",
+    "model_undecided": "the model's sessions kept ending without a decision",
+    "raised": "a session of the model's stopped on an error of ours",
     "plan_limited": "the Claude plan refused sessions that night",
     "suspended": "an autonomy suspension covered the arm's repo, class or agent",
     "not_reached": "the run stopped (limit, deadline, budgets) before reaching it",

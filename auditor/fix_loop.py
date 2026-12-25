@@ -643,7 +643,8 @@ class Chat:
 
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """Send the conversation; the model's message, as a dict. OverBudget or BudgetExceeded before anything is
-        sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
+        sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case. Grok is also
+        sent the session id, the same on every turn, so that xAI can route them to the server that holds the cache."""
         import requests
 
         self.refused = False
@@ -661,6 +662,9 @@ class Chat:
         body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
                 "messages": secret_screen.screen_request(self.messages, where=self.note),
                 **({"reasoning_effort": self.effort} if self.effort else {})}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        if provider == "xai":  # its prompt cache is per server (docs.x.ai, "Maximizing Cache Hits")
+            headers["x-grok-conv-id"] = self.session
         post = self.post or requests.post
 
         failed = 0
@@ -675,8 +679,7 @@ class Chat:
                     ledger.reserve(self.lane, {hold_key: worst}, model=self.model)
                 else:
                     ledger.check(self.lane, self.model)
-            resp = post(ENDPOINTS[provider], json=body, timeout=300,
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            resp = post(ENDPOINTS[provider], json=body, timeout=300, headers=headers)
             self.refused = _turned_away(resp)
             resp.raise_for_status()
             data = resp.json()
@@ -1032,14 +1035,15 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
              max_validates: int = 3, output_dir: str | Path | None = None,
              post: Callable[..., Any] | None = None, api: AgentApi | None = None,
              pr: Callable[..., str] = open_pr, push: bool = True, file_path: str = "", kind: str = "",
-             effort: str = "") -> dict[str, Any]:
+             effort: str = "", push_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
     """Work one pack on *model* in *worktree* (a fresh branch from ``origin/dev``). Returns the session's result
     in the shape of a Claude Code session's JSON, so :func:`pack_loop.work_one` reads both the same way. Its last
     line is ``RESULT: resolved|unverified|gave_up|blocked``, then the PR's URL when one was opened.
 
     The caller (the pack loop) says who the session is (*agent*, whose own token it gets), where its spend goes
     (*lane*), which files need a person (*harness_paths*), how often it may validate (*max_validates*) and the reasoning
-    effort it asks for (*effort*, "" for the provider's default)."""
+    effort it asks for (*effort*, "" for the provider's default). *push_lock* is held for the push alone
+    (``pack_loop.repo_git_lock``): it writes the config and refs that every worktree of the checkout shares."""
     try:
         token, session = _start(model, repo, agent)
     except (model_scope.OutsideModelRefused, OSError, ValueError, agent_tokens.TokenRefused) as exc:
@@ -1167,7 +1171,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
     try:
         url = _open_pack_pr(api, wt, pr, repo=repo, pack_id=pack_id, title=title, finding_class=finding_class,
                             file_path=file_path, kind=kind, branch=branch, agent=agent, model=model, state=state, resolved=end.outcome == "resolved",
-                            push=push)
+                            push=push, push_lock=push_lock)
     except (subprocess.SubprocessError, urllib.error.URLError, OSError, ValueError) as exc:
         return finish(f"RESULT: {end.outcome}", error=f"the fix validated but its PR didn't open: "
                                                        f"{type(exc).__name__}: {exc}"[:500])
@@ -1176,7 +1180,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
 
 def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: str, pack_id: str, title: str,
                   finding_class: str, file_path: str, kind: str, branch: str, agent: str, model: str,
-                  state: _PackState, resolved: bool, push: bool) -> str:
+                  state: _PackState, resolved: bool, push: bool,
+                  push_lock: contextlib.AbstractContextManager[Any] | None = None) -> str:
     """Commit the session's changes with the pack's trailers, push, and open the PR: ready for review when the
     pack resolved and the change touches nothing sensitive, else a draft that says what it waits for.
 
@@ -1205,7 +1210,8 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     _git(wt.root, "commit", "-q", "-m", f"{subject}\n\n{what}\n\n{str(summary.get('trailers') or '').strip()}\n",
          env=_commit_env())
     if push:
-        _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
+        with push_lock or contextlib.nullcontext():
+            _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
     finding = trailers.code_span(secret_screen.redact(title, where=f"fix-loop finding {branch}"), 200, table=False)
     from auditor import github_schema
 

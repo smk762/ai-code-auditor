@@ -781,3 +781,35 @@ def test_others_counts_prs_dropped_when_steps_refuse_a_dot_segment_repo(prs: Pat
     assert "." not in {i["repo"] for i in j["items"]} and ".." not in {i["repo"] for i in j["items"]}
     # selected, then dropped while building steps: hidden, so counted with the omissions
     assert j["others"] == 2
+
+
+def _mirrors(path: Path, **slugs: str) -> None:
+    path.write_text(json.dumps({"mirrors": [{"name": n, "url": f"https://github.com/{s}.git"} for n, s in slugs.items()]}))
+
+
+def test_tracked_reads_the_mirror_config_once_per_repo_and_again_on_the_next_call(tmp_path: Path, monkeypatch) -> None:
+    cfg, reads = tmp_path / "mirrors.yaml", []
+    monkeypatch.setattr("conductor.mirrors.mirrors_config_path", lambda path=None: reads.append(1) or cfg)
+    _mirrors(cfg, demo=SLUG, other="acme/other")
+    for n in range(1, 5):
+        for repo in ("demo", "other"):
+            opened_prs.register(tmp_path, agent=OPUS, repo=repo, pr=n, head="ab" * 20, pack_backed=False)
+
+    got = unblock.tracked(tmp_path)
+    assert list(got) == [f"https://github.com/acme/{r}/pull/{n}" for n in range(1, 5) for r in ("demo", "other")]
+    assert len(reads) == 2
+
+    _mirrors(cfg, demo="acme/renamed")  # changed between two calls: the second sees it
+    assert list(unblock.tracked(tmp_path)) == [f"https://github.com/acme/renamed/pull/{n}" for n in range(1, 5)]
+
+
+def test_a_repo_whose_lookup_raises_loses_only_its_own_records(tmp_path: Path, monkeypatch) -> None:
+    def slug(repo: str) -> str:
+        if repo == "bad":
+            raise ValueError("mirrors must be a list of mappings")
+        return SLUG
+
+    monkeypatch.setattr("auditor.merge_trust.github_slug", slug)
+    for n, repo in enumerate(("demo", "bad", "demo", "bad", "demo"), 1):
+        opened_prs.register(tmp_path, agent=OPUS, repo=repo, pr=n, head="ab" * 20, pack_backed=False)
+    assert list(unblock.tracked(tmp_path)) == [_url(1), _url(3), _url(5)]

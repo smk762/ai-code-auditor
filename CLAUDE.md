@@ -10,7 +10,7 @@ fix → `validate_patch`) is in [AGENTS.md](AGENTS.md).
 python -m venv .venv && source .venv/bin/activate
 pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; semgrep: `uv tool install semgrep==` the Dockerfile's `SEMGREP_VERSION`
 alembic upgrade head             # audit DB (Postgres or SQLite)
-python -m pytest tests/ -q -n auto
+python -m pytest tests/test_<area>.py -q     # the tests you touched; CI runs the whole suite (`-n auto`) on the PR
 docker compose up -d --build audit-api        # API on :8765
 docker compose up -d --build audit-web        # web app on :8766, the API behind it
 cd web && npm ci && npm run build && npm run e2e   # the web app, against fixtures; also lint, typecheck, test

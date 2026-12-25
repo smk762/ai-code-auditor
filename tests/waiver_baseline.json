@@ -27,9 +27,6 @@
  "auditor/comparison_report.py": {
   "noqa: BLE001": 1
  },
- "auditor/comparison_sample.py": {
-  "noqa: BLE001": 1
- },
  "auditor/diff_auditor.py": {
   "noqa: BLE001": 1
  },
