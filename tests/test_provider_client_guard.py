@@ -205,7 +205,8 @@ def test_catches_raw_http_to_a_provider_and_through_a_shared_endpoint_table() ->
 
 
 def test_quiet_on_a_file_that_goes_through_the_gateway() -> None:
-    assert "clean.py" not in _fixtures()
+    assert (FIXTURES / "clean.py").is_file()
+    assert _fixtures().get("clean.py", []) == []
 
 
 def test_a_stale_entry_fails(tmp_path: Path) -> None:
