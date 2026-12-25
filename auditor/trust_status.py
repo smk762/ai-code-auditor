@@ -369,14 +369,16 @@ def _cell(agent: str, tier: str, units: Mapping[str, Any], cfg: Any, out: Path, 
                  and o["tier"] in (tier, autonomy.ANY)]
     # agent ids compare canonically, as suspension.covering (and so decide) compares them
     want = suspension._agent(agent)
-    sus = [s for s in active if suspension._agent(str(s.get("agent", autonomy.ANY))) in (want, autonomy.ANY)]
+    def suspension_agent(s: Mapping[str, Any]) -> str:
+        return suspension._agent(str(s.get("agent") or autonomy.ANY))
+    sus = [s for s in active if suspension_agent(s) in (want, autonomy.ANY)]
     everywhere = next((s for s in sus if s.get("repo", autonomy.ANY) == autonomy.ANY
                        and s.get("finding_class", autonomy.ANY) == autonomy.ANY), None)
     grants = _grants(agent, tier, live, out, now)
     eff = _effectiveness(u, tier, cfg, now)
     rows = sorted(recent.get(key) or [], key=lambda r: str(r.get("at") or ""), reverse=True)[:RECENT]
     history = bool(u) or bool(grants) or bool(rows) or bool(repo_pins) or pinned is not None \
-        or any(suspension._agent(str(s.get("agent") or "")) == want for s in sus)
+        or any(suspension_agent(s) == want for s in sus)
     maturing = list(u.get("maturing") or [])
     cands = list(u.get("candidates") or [])
     prior = u.get("prior") if isinstance(u.get("prior"), dict) else None
