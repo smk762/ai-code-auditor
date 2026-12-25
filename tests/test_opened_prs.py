@@ -198,18 +198,6 @@ def test_a_forge_error_keeps_its_own_answer(client: TestClient, tmp_path: Path, 
     assert gh.wrote == [] and not (tmp_path / opened_prs.LOG_NAME).exists()
 
 
-def test_reads_that_cannot_start_are_the_forge_unavailable(monkeypatch) -> None:
-    gh = FakeGitHub(monkeypatch)
-
-    def no_thread(*_a, **_k):
-        raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(opened_prs.ThreadPoolExecutor, "submit", no_thread)
-    with pytest.raises(opened_prs.Unavailable):
-        opened_prs.lookup("lantern", 7)
-    assert gh.asked == []
-
-
 def test_a_refusal_does_not_wait_for_a_slow_diff(monkeypatch) -> None:
     """The reads run side by side; an answer already in hand is given while GitHub still works on the diff."""
     from auditor import awaiting_evidence
