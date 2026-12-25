@@ -330,3 +330,10 @@ def test_a_versioned_line_is_only_its_own_models() -> None:
                           ("claude-code:claude-opus-6", "AUDIT_WORK_OPUS"),
                           ("claude-code:claude-sonnet-4-20250614", "AUDIT_WORK_SONNET")):
         assert agent_tokens.suite_var(unlisted, "work") == var, unlisted
+
+
+@pytest.mark.parametrize("days", [float("nan"), float("inf"), 1e12])
+def test_a_non_finite_or_huge_expiry_is_refused_as_value_error(days: float) -> None:
+    with pytest.raises(ValueError, match="expires_days"):
+        agent_tokens.add("claude-code:claude-opus-5.5", "work", expires_days=days)
+    assert not agent_tokens.path().exists() or agent_tokens.listing() == []
