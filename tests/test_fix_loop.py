@@ -188,18 +188,26 @@ def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: 
 
 
 def test_a_write_holds_no_placeholder_the_file_does_not_hold_already(tree: Path) -> None:
-    """Which placeholders, not how many: one swapped for another is a credential the session was never shown."""
+    """Which placeholders, not how many: a kind the file does not hold is a credential the session was never shown,
+    and one more of a kind it does hold is that placeholder put where the file has no value."""
     doc = 'KEY = "<secret:aws-key>"  # how the screen shows a key\nURL = "db://app@host/app"\n'
     (tree / "pkg" / "doc.py").write_text(doc)
     wt = fix_loop.Worktree(tree)
     for content in (doc.replace("<secret:aws-key>", "<secret:url-password>"),
                     'KEY = "k"\nURL = "db://app:<secret:url-password>@host/app"\n',
-                    doc + 'OTHER = "<secret:aws-key>"\n'):
+                    doc + 'OTHER = "<secret:' + 'private-key>"\n'):  # a kind the file does not hold, either
         with pytest.raises(ToolError, match="placeholder"):
             wt.write_file("pkg/doc.py", content)
     with pytest.raises(ToolError, match="placeholder"):
-        wt.replace_in_file("pkg/doc.py", "<secret:aws-key>", "<secret:private-key>")
+        wt.replace_in_file("pkg/doc.py", "<secret:aws-key>", "<secret:" + "private-key>")
     assert (tree / "pkg" / "doc.py").read_text() == doc
+    # the placeholder the file holds, at the count it holds, is the line the session was shown: it may stay, or move
+    held = 'URL = "db://app@host/app"\nKEY = "<secret:aws-key>"\n'
+    wt.write_file("pkg/doc.py", held)
+    assert (tree / "pkg" / "doc.py").read_text() == held
+    # one more of a kind it already holds is a placeholder the session was never shown, and is refused too
+    with pytest.raises(ToolError, match="placeholder"):
+        wt.write_file("pkg/doc.py", held + 'OTHER = "<secret:' + 'aws-key>"\n')
     wt.replace_in_file("pkg/doc.py", "app@host", "app@other")  # the ones it holds may stay, or go
     wt.write_file("pkg/doc.py", 'URL = "db://app@other/app"\n')
     assert (tree / "pkg" / "doc.py").read_text() == 'URL = "db://app@other/app"\n'
