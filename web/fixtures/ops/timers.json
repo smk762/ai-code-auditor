@@ -684,38 +684,23 @@
    "health": "paused",
    "paused": "switched off in config until the budget resets",
    "state": "inactive",
-   "result": "success",
-   "exit_status": "0",
-   "last_start": "2026-11-20T04:30:00+00:00",
-   "last_exit": "2026-11-20T04:30:00+00:00",
+   "result": "",
+   "exit_status": "",
+   "last_start": "",
+   "last_exit": "",
    "schedule": "Mon *-*-* 04:30",
    "started_by": "",
    "started_when": "",
    "enabled": false,
-   "last_trigger": "2026-11-20T04:30:00+00:00",
+   "last_trigger": "",
    "next_run": "",
-   "runs": [
-    {
-     "started_at": "2026-11-20T04:30:00+00:00",
-     "ended_at": "2026-11-20T05:30:00+00:00",
-     "result": "success",
-     "cpu": "12.4s",
-     "duration_s": 3600
-    },
-    {
-     "started_at": "2026-11-19T04:30:00+00:00",
-     "ended_at": "2026-11-19T05:30:07+00:00",
-     "result": "success",
-     "cpu": "12.4s",
-     "duration_s": 3607
-    }
-   ],
+   "runs": [],
    "counts": {
-    "success": 2,
+    "success": 0,
     "failed": 0,
     "skipped": 0
    },
-   "median_s": 3600,
+   "median_s": null,
    "stats": {}
   },
   {
