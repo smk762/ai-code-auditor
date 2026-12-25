@@ -7,6 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _is_semgrep_requirement(requirement: str) -> bool:
+    return re.match(r"semgrep\b", requirement, re.IGNORECASE) is not None
+
+
+def test_semgrep_requirement_check_is_case_insensitive() -> None:
+    assert _is_semgrep_requirement("Semgrep>=1.0")
+    assert _is_semgrep_requirement("SemGrep")
+    assert not _is_semgrep_requirement("some-package")
+
+
 def test_the_scanners_semgrep_is_the_images_pin() -> None:
     # The image's pin matches argus-ci's suite-rules/catalogue.toml; the night scanners must run the same one, or
     # suite-rule hits in the container would differ from the host's and from CI's. semgrep stays out of the
@@ -16,7 +26,7 @@ def test_the_scanners_semgrep_is_the_images_pin() -> None:
     assert image and scanners and image.group(1) == scanners.group(1)
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     every = [*deps["dependencies"], *(r for rs in deps.get("optional-dependencies", {}).values() for r in rs)]
-    assert not [r for r in every if re.match(r"semgrep\b", r)]
+    assert not [r for r in every if _is_semgrep_requirement(r)]
 
 
 def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
