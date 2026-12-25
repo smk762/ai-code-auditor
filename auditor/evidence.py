@@ -399,7 +399,7 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
     last = owner.rsplit(".", 1)[-1]
     generated = last in ("__init__", "__new__")
     out: dict[tuple[str, str], bool] = {}
-    classes: dict[str, list[ast.ClassDef]] = {}
+    classes: dict[str, list[tuple[str, ast.ClassDef]]] = {}
     candidates: list[tuple[str, str, ast.ClassDef]] = []
 
     def visit(rel: str, node: ast.AST, prefix: str) -> None:
@@ -412,20 +412,62 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
                     out[rel, qual] = out.get((rel, qual), False) or takes
                 visit(rel, sub, f"{qual}.<locals>.")
             elif isinstance(sub, ast.ClassDef):
-                classes.setdefault(sub.name, []).append(sub)
+                classes.setdefault(sub.name, []).append((rel, sub))
                 if generated and owner in (last, f"{prefix}{sub.name}.{last}"):
                     candidates.append((rel, f"{prefix}{sub.name}.{last}", sub))
                 visit(rel, sub, f"{prefix}{sub.name}.")
             else:
                 visit(rel, sub, prefix)
 
-    def has_field(node: ast.ClassDef, seen: frozenset[str]) -> bool:
-        targets = [t for sub in node.body for t in (sub.targets if isinstance(sub, ast.Assign)
-                                                    else [sub.target] if isinstance(sub, ast.AnnAssign) else [])]
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+    def deco_name(d: ast.expr) -> str:
+        if isinstance(d, ast.Call):
+            d = d.func
+        if isinstance(d, ast.Name):
+            return d.id
+        if isinstance(d, ast.Attribute):
+            return d.attr
+        return ""
+
+    def uses_fields(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        """A dataclass, NamedTuple or attrs class, or a subclass of one: its generated constructor takes fields."""
+        if {deco_name(d) for d in node.decorator_list} & {"dataclass", "define", "frozen", "attrs", "s"}:
             return True
         bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
-        return any(has_field(c, seen | {b}) for b in bases - seen for c in classes.get(b, []))
+        if "NamedTuple" in bases:
+            return True
+        for base in bases - seen:
+            found = classes.get(base, [])
+            chosen = [x for x in found if x[0] == rel] or found
+            if any(uses_fields(r, c, seen | {base}) for r, c in chosen):
+                return True
+        return False
+
+    def is_field(sub: ast.stmt) -> bool:
+        """An annotated name, or attrs' ``x = attr.ib()``; not a ``ClassVar``, a plain attribute or ``init=False``."""
+        value = sub.value if isinstance(sub, (ast.Assign, ast.AnnAssign)) else None
+        call = value if isinstance(value, ast.Call) else None
+        if call and any(k.arg == "init" and isinstance(k.value, ast.Constant) and k.value.value is False
+                        for k in call.keywords):
+            return False
+        if isinstance(sub, ast.AnnAssign):
+            return (isinstance(sub.target, ast.Name) and sub.target.id == name
+                    and "ClassVar" not in ast.unparse(sub.annotation))
+        if not isinstance(sub, ast.Assign) or call is None:
+            return False
+        made_by = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        return made_by in ("ib", "attrib", "field") and any(isinstance(t, ast.Name) and t.id == name for t in sub.targets)
+
+    def has_field(rel: str, node: ast.ClassDef, seen: frozenset[str]) -> bool:
+        if uses_fields(rel, node, frozenset({node.name})) and any(is_field(sub) for sub in node.body):
+            return True
+        bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases}
+        for base in bases - seen:
+            found = classes.get(base, [])
+            # a base defined in the class's own file is that one, not another file's class of the same name
+            chosen = [x for x in found if x[0] == rel] or found
+            if any(has_field(r, c, seen | {base}) for r, c in chosen):
+                return True
+        return False
 
     for rel, src in sources:
         try:
@@ -434,7 +476,7 @@ def _kw_accepted(sources: list[tuple[str, str]], owner: str, name: str) -> dict[
             continue
     for rel, qual, node in candidates:
         if (rel, qual) not in out:
-            out[rel, qual] = has_field(node, frozenset({node.name}))
+            out[rel, qual] = has_field(rel, node, frozenset({node.name}))
     return out
 
 
@@ -449,7 +491,9 @@ def _called_with(sources: list[tuple[str, str]], owner: str, name: str) -> bool:
     target = path.rsplit(".", 1)[-1] if constructor else owner
     if not target.isidentifier():
         return False
-    ours = {part for rel, _src in sources for part in Path(rel).with_suffix("").parts}
+    # Only a top-level module or package is importable as that name: vendor/subprocess/ does not make
+    # ``import subprocess`` local.
+    ours = {Path(rel).parts[0].removesuffix(".py") for rel, _src in sources if Path(rel).parts}
     for _rel, src in sources:
         if target not in src or name not in src:
             continue
@@ -483,7 +527,8 @@ def _new_keyword(dev: list[tuple[str, str]], patched: list[tuple[str, str]], own
     own code already passes to an owner that nowhere takes it is a broken call, not new. None when the sources don't
     show it."""
     on_dev, after = _kw_accepted(dev, owner, name), _kw_accepted(patched, owner, name)
-    if on_dev and not any(on_dev.values()) and _called_with(dev, owner, name):
+    # A call to the same last name is the broken owner only when that owner is the one definition.
+    if len(on_dev) == 1 and not any(on_dev.values()) and _called_with(dev, owner, name):
         return False
     if any(takes and on_dev.get(key) is False for key, takes in after.items()):
         return True

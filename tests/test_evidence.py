@@ -1692,7 +1692,18 @@ _OTHER_INITS = "class Other:\n    def __init__(self, retry_budget, **kw):\n     
     ("def make():\n    class C:\n        def __init__(self):\n            pass\n    return C\n",
      "def make():\n    class C:\n        def __init__(self, retry_budget=0):\n            pass\n    return C\n",
      "make.<locals>.C.__init__"),
-], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class"])
+    ("@dataclass\nclass C:\n    retry_budget: ClassVar[int] = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget: int = field(init=False, default=0)\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@attr.s\nclass C:\n    a = attr.ib()\n",
+     "@attr.s\nclass C:\n    a = attr.ib()\n    retry_budget = attr.ib(default=0)\n", "C.__init__"),
+    ("class Base(NamedTuple):\n    a: int = 0\n\nclass C(Base):\n    pass\n",
+     "class Base(NamedTuple):\n    a: int = 0\n\nclass C(Base):\n    retry_budget: int = 0\n", "C.__new__"),
+], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class", "classvar", "init-false",
+        "plain-attribute", "attrs", "namedtuple-subclass"])
 def test_a_keyword_is_judged_on_the_class_the_message_names(tmp_path: Path, dev: str, patched: str, owner: str) -> None:
     """Another class's ``__init__`` (or ``run``) taking the name or ``**kw`` says nothing about C's: a test that
     fails on dev only for the argument the patch adds to C is no repro."""
@@ -1705,6 +1716,14 @@ def test_a_same_named_class_elsewhere_does_not_answer_for_the_one_changed(tmp_pa
     dev = "class C:\n    def __init__(self):\n        pass\n"
     patched_root, dev_root = _owner_trees(tmp_path, dev, dev.replace("(self)", "(self, retry_budget=0)"),
                                           other="class C:\n    def __init__(self, **kw):\n        pass\n")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_base_is_the_one_in_the_class_own_file(tmp_path: Path) -> None:
+    dev = "@dataclass\nclass Base:\n    a: int = 0\n\n@dataclass\nclass C(Base):\n    b: int = 0\n"
+    patched_root, dev_root = _owner_trees(tmp_path, dev, dev + "    retry_budget: int = 0\n",
+                                          other="@dataclass\nclass Base:\n    retry_budget: int = 0\n")
     msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
     assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
 
@@ -1770,6 +1789,30 @@ def test_a_call_of_something_elses_same_name_does_not_make_a_keyword_old(tmp_pat
                                                                          owner: str) -> None:
     patched_root, dev_root = _owner_trees(tmp_path, source.format(""), source.format(", timeout=None"), other=caller)
     msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "timeout"}
+
+
+def test_a_call_to_another_local_class_of_the_same_name_does_not_make_a_keyword_old(tmp_path: Path) -> None:
+    """``from pkg.other import C; C(frob=1)`` is not a call to ``pkg.mod.C``: adding ``frob`` to the latter is new API."""
+    patched_root, dev_root = _owner_trees(tmp_path, "class C:\n    def __init__(self):\n        pass\n",
+                                          "class C:\n    def __init__(self, frob=0):\n        pass\n",
+                                          other="class C:\n    def __init__(self):\n        pass\n")
+    (dev_root / "pkg" / "use.py").write_text("from pkg.other import C\nC(frob=1)\n", encoding="utf-8")
+    (patched_root / "pkg" / "use.py").write_text("from pkg.other import C\nC(frob=1)\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "frob"}
+
+
+def test_a_nested_third_party_name_does_not_make_an_import_local(tmp_path: Path) -> None:
+    """``vendor/subprocess/`` is not the top-level ``subprocess`` module, so ``from subprocess import run`` stays outside."""
+    patched_root, dev_root = _owner_trees(tmp_path, "def run(a=0):\n    pass\n",
+                                          "def run(a=0, timeout=None):\n    pass\n",
+                                          other="from subprocess import run\nrun(timeout=1)\n")
+    for root in (dev_root, patched_root):
+        nested = root / "vendor" / "subprocess"
+        nested.mkdir(parents=True)
+        (nested / "x.py").write_text("x = 1\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: run() got an unexpected keyword argument 'timeout'"}
     assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "timeout"}
 
 
