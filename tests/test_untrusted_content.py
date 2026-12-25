@@ -323,14 +323,31 @@ def test_the_wikis_page_prompts_keep_the_repos_text_in_blocks_and_say_so_once(wi
 
 
 def test_the_wikis_ask_box_keeps_the_repos_text_in_blocks_and_says_so_once(wiki_repo, tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
     from wiki import ask
 
+    sent: list[str] = []
+
+    class _Client:
+        def __init__(self, lane: str) -> None:
+            self.lane = lane
+
+        def generate(self, prompt: str) -> str:
+            sent.append(prompt)
+            return "answered"
+
+    monkeypatch.setattr("auditor.llm_client.LLMClient", _Client)
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: SimpleNamespace(repos=[wiki_repo]))
+    monkeypatch.setattr("auditor.config.load_model_provider_config",
+                        lambda: SimpleNamespace(provider="other", model="m"))
     page = tmp_path / "out" / "wiki" / "svc" / "overview.md"
     page.parent.mkdir(parents=True)
     page.write_text(HOSTILE, encoding="utf-8")
     monkeypatch.setattr(ask.notes_mod, "load_notes", lambda *_a: [_wiki_note()])
     monkeypatch.setattr(ask.pages_mod, "ECOSYSTEM_DOC", tmp_path / "none.md")  # ours, with fences of its own
-    text = ask.ASK_SYSTEM + "\n\n" + ask._context(wiki_repo, tmp_path / "out")
+    ask.ask(tmp_path / "out", "svc", "what is it")
+    [text] = sent
     assert_contained(text)
     assert text.count(untrusted.NOTE) == 1
 
