@@ -4,6 +4,7 @@ only read; no model is called without --llm, and a dry run calls nothing; the mo
 check, is paid for in its own lane and never pays twice; and nothing that resolves, closes or gates reads it."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -460,13 +461,24 @@ def test_a_relative_import_of_prose_rules_counts_as_reading_it() -> None:
     assert not _PROSE_RULES_READ_RE.search("lane = 'prose_rules'")
 
 
-def _prose_rules_readers(src: str) -> list[str]:
-    """The route of each function in *src* that mentions ``auditor.prose_rules`` ("" for one with no route)."""
-    import ast
+def _uses_auditor_prose_rules(fn: ast.AST) -> bool:
+    """True when *fn* refers to the module ``auditor.prose_rules`` itself, not a longer name or a string."""
+    for node in ast.walk(fn):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "auditor.prose_rules":
+            return True
+        if isinstance(node, ast.Import) and any(a.name == "auditor.prose_rules" for a in node.names):
+            return True
+        if (isinstance(node, ast.Attribute) and node.attr == "prose_rules"
+                and isinstance(node.value, ast.Name) and node.value.id == "auditor"):
+            return True
+    return False
 
+
+def _prose_rules_readers(src: str) -> list[str]:
+    """The route of each function in *src* that uses ``auditor.prose_rules`` ("" for one with no route)."""
     out = []
     for fn in ast.walk(ast.parse(src)):
-        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and "auditor.prose_rules" in ast.unparse(fn):
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and _uses_auditor_prose_rules(fn):
             routes = [d.args[0].value for d in fn.decorator_list if isinstance(d, ast.Call) and d.args
                       and isinstance(d.args[0], ast.Constant)]
             out.append(routes[0] if routes else "")
@@ -477,6 +489,20 @@ def test_a_reader_just_below_the_route_is_still_caught() -> None:
     src = ('@app.get("/audit/prose-rules.json")\ndef a():\n    from auditor.prose_rules import load_report\n\n'
            'def b():\n    from auditor.prose_rules import load_report\n')
     assert _prose_rules_readers(src) == ["/audit/prose-rules.json", ""]
+
+
+def test_a_longer_name_or_a_string_is_not_taken_for_a_reader() -> None:
+    src = ('@app.get("/audit/legacy.json")\n'
+           'def a():\n'
+           '    from auditor.prose_rules_legacy import load_report\n\n'
+           'def b():\n'
+           '    x = "auditor.prose_rules"\n')
+    assert _prose_rules_readers(src) == []
+    # The exact module still counts, however it is reached.
+    for body in ("    from auditor.prose_rules import load_report\n",
+                 "    import auditor.prose_rules\n",
+                 "    return auditor.prose_rules.load_report()\n"):
+        assert _prose_rules_readers(f"def c():\n{body}") == [""], body
 
 
 def test_the_api_serves_the_report(client, tmp_path: Path) -> None:
