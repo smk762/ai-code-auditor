@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -64,7 +65,8 @@ class Provider:
         self.turns, self.usage, self.cached, self.bodies = list(turns), usage, cached, []
 
     def __call__(self, url, *, json, headers, timeout):
-        self.bodies.append({"url": url, "body": __import__("json").dumps(json), "auth": headers["Authorization"]})
+        self.bodies.append({"url": url, "body": __import__("json").dumps(json), "auth": headers["Authorization"],
+                            "headers": dict(headers)})
         turn = self.turns.pop(0) if self.turns else "nothing more"
         msg = {"role": "assistant", "content": turn} if isinstance(turn, str) else \
             {"role": "assistant", "content": "", "tool_calls": turn}
@@ -1082,6 +1084,49 @@ def test_a_turn_is_priced_with_the_tools_it_sends(keys) -> None:
     with pytest.raises(fix_loop.OverBudget):
         chat.turn([{"type": "function", "function": {"name": "read_file", "description": "d" * 60_000}}])
     assert provider.bodies == []
+
+
+def test_every_turn_of_a_grok_session_names_the_same_conversation_and_no_other_session_does(
+        tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    """xAI caches a prompt per server and routes by this header. It holds the random session id and nothing else."""
+    ids = []
+    for _ in range(2):
+        provider = Provider([_call("read_file", path="pkg/m.py")], "no more calls")
+        _run(tree, provider, Api(), tmp_path)
+        assert len(provider.bodies) > 1
+        sent = {b["headers"].get("x-grok-conv-id") for b in provider.bodies}
+        assert len(sent) == 1
+        ids += sent
+    assert ids[0] != ids[1]
+    assert all(re.fullmatch(r"fl-[0-9a-f]{16}", str(i)) for i in ids)
+
+
+def test_a_retried_grok_turn_keeps_its_conversation_id(keys, monkeypatch) -> None:
+    import requests
+
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+    answer, sent = Provider("done"), []
+
+    def flaky(url, *, json, headers, timeout):
+        sent.append(headers.get("x-grok-conv-id"))
+        if len(sent) == 1:
+            raise requests.ConnectionError("reset")
+        return answer(url, json=json, headers=headers, timeout=timeout)
+
+    fix_loop.Chat(model=GROK, agent=AGENT, session="fl-1", budget_usd=5, lane="pack_loop", note="n",
+                  messages=[{"role": "user", "content": "x"}], post=flaky).turn([])
+    assert sent == ["fl-1", "fl-1"]
+
+
+@pytest.mark.parametrize("model", ["gemini/gemini-3.8-flash", "openrouter/x-ai/grok-4.7", "openrouter/z-ai/glm-5.3"])
+def test_only_xai_is_sent_a_conversation_id(model: str, monkeypatch, set_limits) -> None:
+    set_limits({"spend.providers.openrouter_usd": 50})  # a hosted platform's code default is 0: every call refused
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    provider = Provider("done")
+    fix_loop.Chat(model=model, agent=AGENT, session="fl-1", budget_usd=50, lane="pack_loop", note="n",
+                  messages=[{"role": "user", "content": "x"}], post=provider).turn([])
+    assert set(provider.bodies[0]["headers"]) == {"Authorization", "Content-Type"}
 
 
 def test_a_handler_keyerror_stays_in_the_session() -> None:
