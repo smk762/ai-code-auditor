@@ -607,14 +607,71 @@ def test_trust_metrics_names_agree_with_autonomys() -> None:
     assert tm.mature_days() == au.load_config().mature_days
 
 
-def test_nothing_in_autonomy_reads_spend() -> None:
-    """Cost never moves a rank: autonomy imports no spend, ledger, budget or limits module."""
+SPEND_WORDS = ("spend", "ledger", "budget", "cost", "limits", "usage")
+
+
+def _autonomy_files(target: Path) -> list[Path]:
+    """The files the ``autonomy`` module is: the file itself, or (a package) every ``.py`` under its directory.
+    ``au.__file__`` of a package is only ``__init__.py``, so reading that one file would leave its submodules unchecked."""
+    root = target.resolve()
+    return sorted(root.parent.rglob("*.py")) if root.name == "__init__.py" else [root]
+
+
+def _imported_names(path: Path) -> set[str]:
+    """Every module name a source imports: the static ``import x``/``from x import y`` names, plus the literal name
+    in an ``importlib.import_module("x")`` or ``__import__("x")`` call. A name built at runtime (a variable, an f-string
+    or a concatenation) is not visible to the AST and is not covered here."""
     import ast
 
-    tree = ast.parse(Path(au.__file__).read_text(encoding="utf-8"))
-    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert not [m for m in names if any(w in m for w in ("spend", "ledger", "budget", "cost", "limits", "usage"))]
+    out: set[str] = set()
+    for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(n, ast.Import):
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            out |= {f"{n.module}.{a.name}" for a in n.names}
+        elif (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+              and isinstance(n.args[0].value, str)):
+            fn = n.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
+            if name in ("import_module", "__import__"):
+                out.add(n.args[0].value)
+    return out
+
+
+def _spend_readers(target: Path) -> list[str]:
+    names = {m for f in _autonomy_files(target) for m in _imported_names(f)}
+    return sorted(m for m in names if any(w in m for w in SPEND_WORDS))
+
+
+def test_nothing_in_autonomy_reads_spend() -> None:
+    """Cost never moves a rank: no file of the autonomy module — a package's submodules included — imports a spend,
+    ledger, budget, cost, limits or usage module, statically or through a literal dynamic-import name."""
+    assert not _spend_readers(Path(au.__file__))
+
+
+@pytest.mark.parametrize("files", [
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "from auditor.spend_ledger import get_ledger\n"},
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "import auditor.provider_spend\n"},
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "def f():\n    from . import budget\n"},
+    {"autonomy/__init__.py": "import importlib\n\nimportlib.import_module('auditor.spend_ledger')\n"},
+    {"autonomy/__init__.py": "__import__('auditor.limits')\n"},
+], ids=["submodule_static_import", "submodule_dotted_import", "submodule_local_import", "import_module", "dunder_import"])
+def test_the_spend_guard_walks_a_package_and_flags_dynamic_imports(tmp_path: Path, files: dict[str, str]) -> None:
+    """A package's submodules and a literal ``importlib.import_module``/``__import__`` name cannot hide a spend import."""
+    for rel, src in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    assert _spend_readers(tmp_path / "autonomy" / "__init__.py")
+
+
+def test_the_spend_guard_allows_a_clean_package(tmp_path: Path) -> None:
+    for rel, src in {"autonomy/__init__.py": "from auditor import risk\n",
+                     "autonomy/rank.py": "from auditor.risk import Tier\n"}.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    assert _spend_readers(tmp_path / "autonomy" / "__init__.py") == []
 
 
 # ── the per-repo, per-class breakdowns the metrics keep ──────────────────────
