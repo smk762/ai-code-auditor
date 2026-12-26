@@ -878,6 +878,24 @@ class ReadHub:
         return 404, {}
 
 
+def test_requires_pr_is_unknown_not_false_when_the_rules_or_classic_protection_arent_read() -> None:
+    no_rules = ReadHub({"/repos/o/a/branches/dev/protection": (200, {"enforce_admins": {"enabled": False}}),
+                        "/repos/o/a/branches/dev": (200, {"protected": True}),
+                        "/repos/o/a/rules/branches/dev": (500, {})})
+    assert merge_enforcement.check_repo("a", "o/a", no_rules)["requires_pr"] is None
+    no_classic = ReadHub({"/repos/o/b/branches/dev/protection": (403, {}),
+                          "/repos/o/b/branches/dev": (200, {"protected": True}),
+                          "/repos/o/b/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("b", "o/b", no_classic)["requires_pr"] is None
+    classic_pr = ReadHub({"/repos/o/c/branches/dev/protection": (200, {"required_pull_request_reviews": {"required_approving_review_count": 1}}),
+                          "/repos/o/c/branches/dev": (200, {"protected": True}),
+                          "/repos/o/c/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("c", "o/c", classic_pr)["requires_pr"] is True
+    unprotected = ReadHub({"/repos/o/d/branches/dev": (200, {"protected": False}),
+                           "/repos/o/d/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("d", "o/d", unprotected)["requires_pr"] is False
+
+
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
     restricted = ReadHub({"/repos/o/a/branches/dev/protection": (403, {}), "/repos/o/a/branches/dev": (200, {"protected": True}),
                           "/repos/o/a/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 9},
