@@ -327,7 +327,11 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
     if not isinstance(last, dict):
         last = {}
     now = time.time()
-    if last.get("reason") != reason or now - float(last.get("at") or 0) >= LLM_ALERT_EVERY_S:
+    try:
+        last_at = float(last.get("at") or 0)
+    except (TypeError, ValueError):
+        last_at = 0
+    if last.get("reason") != reason or now - last_at >= LLM_ALERT_EVERY_S:
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
                    "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
         try:
