@@ -735,3 +735,32 @@ def test_github_app_hub_joins_subpath_base_and_refuses_cross_origin_redirect() -
     assert seen[2] == ("primary", "/api/v3/app", "Bearer secret-jwt")
     assert [auth for tag, _p, auth in seen if tag == "other"] == [None]
     assert [auth for _tag, p, auth in seen if p == "/outside-api"] == [None]
+
+
+def test_a_deeply_nested_json_body_is_unparsable_not_fatal() -> None:
+    """A deeply nested reply (``json.loads`` raises RecursionError, not ValueError) is an unreadable body."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    body = b"[" * 100_000 + b"]" * 100_000
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        hub = merge_app.GitHubAppHub(f"http://127.0.0.1:{server.server_port}")
+        code, parsed, _ = hub.request("GET", "/app", bearer="secret-jwt")
+        assert code == 200 and parsed == {}
+    finally:
+        server.shutdown()
+        server.server_close()
