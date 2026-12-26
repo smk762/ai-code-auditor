@@ -265,7 +265,8 @@ def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LIN
         return False
     try:
         line = int(raw_line)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: json.loads accepts Infinity, and int(float("inf")) raises it.
         return False
     # Strip only the literal "./" prefix: lstrip("./") would also eat the leading dot of ".github/..." or ".env".
     path = str(finding.get("file") or "").removeprefix("./")
