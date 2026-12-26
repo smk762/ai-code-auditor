@@ -246,7 +246,7 @@ def main(argv: list[str]) -> None:
     while i < len(argv) and argv[i] != "--":
         if argv[i] == "--keep-net":
             keep_net, i = True, i + 1
-        elif argv[i] in ("--ro", "--rw") and i + 1 < len(argv):
+        elif argv[i] in ("--ro", "--rw") and i + 1 < len(argv) and argv[i + 1] != "--":
             (ro if argv[i] == "--ro" else rw).append(argv[i + 1])
             i += 2
         else:
