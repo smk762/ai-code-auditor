@@ -444,6 +444,25 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert o.tagged and o.facts["harm"][kind] == 2
 
 
+def test_a_pr_row_with_no_url_or_number_keeps_its_own_harm_events(world) -> None:
+    """A trust report row naming neither a PR url nor a number has no identity to dedup on: two such rows must not
+    share the one key "None" (the second's reverts would be silently dropped), and the events must name the row
+    rather than report a `pr` of None."""
+    _grant(world, "nightly")
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    rows = [{"repo": "demo", "url": None, "number": None, "merged_at": "2026-12-01T10:00:00Z", "reverts": [rev]},
+            {"repo": "demo", "url": "", "number": None, "merged_at": "2026-12-02T10:00:00Z", "reverts": [rev]}]
+    _trust(world["out"], rows)
+    o = _refused(world, "nightly", "harm_open")
+    assert "2 confirmed harm event(s)" in o.reasons[-1], o.reasons
+    assert "None:" not in o.reasons[-1], o.reasons
+    events = server_tag.harm_events("demo", world["out"], world["cfg"], lambda sha: "2026-12-08T09:00:00Z")
+    assert [e["merged_at"] for e in events] == ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"], events
+    assert all(e["pr"] and "none" not in str(e["pr"]).lower() for e in events), events
+    assert len({e["pr"] for e in events}) == 2, events
+
+
 def test_every_harm_where_path_is_a_current_web_page() -> None:
     """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
     web = Path(__file__).resolve().parents[1] / "web"
