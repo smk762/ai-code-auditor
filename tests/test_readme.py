@@ -90,6 +90,19 @@ def test_merge_app_bypass_is_pull_requests_only_and_the_push_gap_is_stated() -> 
     assert "direct push" in gap and "reconciliation" in gap and "merges" in gap
 
 
+def test_deployment_does_not_call_the_route_the_only_way_into_dev() -> None:
+    """The owner's admin bypass, classic protection and an unset merge identity all sit outside the route, so the
+    section must say "automated" and list each of those paths with how it is detected (pack e62b64e60e)."""
+    section = DEPLOYMENT.split("## Server-side merge", 1)[1].split("\n## ", 1)[0]
+    assert "only automated way into `dev`" in section
+    assert "only way into `dev`" not in section
+    assert section.count("only automated way") == 1
+    outside = section.split("What is not the route", 1)[1]
+    assert "admin bypass" in outside and "Classic branch protection" in outside
+    assert "direct push" in outside
+    assert "AI_AUDIT_MERGE_IDENTITY" in outside and "nothing alerts" in outside
+
+
 def test_go_and_cargo_network_opt_in_is_stated_as_keeping_the_file_sandbox() -> None:
     """The network switch lifts only the network namespace for go/cargo test: Landlock still confines them
     (``validator._exec_confined``, ``netns.plan_for``). The README must not say they run with no sandbox

@@ -67,6 +67,12 @@ class Forge:
 @pytest.fixture
 def loop(tmp_path: Path, monkeypatch):
     """``loop(forge)`` runs one CI pass and answers with the PRs that got a session."""
+    class Clock(datetime):  # the pass's own clock, so a parking is never older than dev_blocked.WAIT
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(pack_loop, "datetime", Clock)
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, "", ""))  # comments
     (tmp_path / "pack_loop").mkdir()
