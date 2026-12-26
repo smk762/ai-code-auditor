@@ -528,6 +528,20 @@ def test_an_example_value_must_match_the_whole_route_template() -> None:
         "GET /audit/packs/pack-123"]
 
 
+def test_a_route_written_whole_in_source_counts_as_mounted() -> None:
+    # ``_mounted`` only tested split points, so a literal the source writes in full (no router prefix) was
+    # refused: the function is asked alone, and the route comes back dead.
+    files = {"auditor/api.py": '@app.get("/audit/actions.json")\n@app.get("/audit/agent-flow")\n'}
+    mounted = getattr(dr, "_" + "mounted")  # the helper this finding is about, reached by its name
+    idx = getattr(dr, "_" + "index")(DictTree({**REPO, **files}), dr.Run("demo", Mirrors()))
+    assert mounted(idx, "/audit/actions.json") is True
+    assert mounted(idx, "/audit/agent-flow") is True
+    assert mounted(idx, "/audit/gone.json") is False
+    # The way in: a doc naming the route whole, through assess (what check_doc_refs calls).
+    assert _dead("Fetch `GET /audit/actions.json`.", files=files) == []
+    assert _dead("Fetch `GET /audit/gone.json`.", files=files) == ["GET /audit/gone.json"]
+
+
 def test_a_non_numeric_example_value_still_matches_a_route_parameter() -> None:
     routes = {"auditor/api.py": '@app.get("/audit/runs/{run_id}")\n'}
     assert _dead("```bash\ncurl -X GET /audit/runs/latest\n```", files=routes) == []
