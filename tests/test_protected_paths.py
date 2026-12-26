@@ -37,6 +37,7 @@ def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
 
 def test_the_list_protects_itself() -> None:
     assert autonomy.policy_reason(["auditor/protected_paths.py"])
+    assert person_packs.person_only({"file_path": "auditor/protected_paths.py"})  # nor may the loop work on it
 
 
 def test_every_protected_module_exists() -> None:

@@ -78,4 +78,5 @@ LOOP_CONTROLS: tuple[str, ...] = (
     "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/person_packs.py", "auditor/fix_loop.py",
     "auditor/providers.py", "auditor/provider_spend.py", "auditor/provider_credit.py", "auditor/spend_ledger.py",
     "auditor/limits.py", "auditor/risk.py", "auditor/model_registry.py", "auditor/agents_config.py",
+    "auditor/protected_paths.py",  # this list, which the loop reads its own limits from
 )
