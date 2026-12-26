@@ -98,13 +98,30 @@ def test_tool_arguments_already_parsed_do_not_abort_the_turn(tmp_path: Path) -> 
     assert "return age >= 18" in p.requests[1]["messages"][3]["content"]
 
 
-@pytest.mark.parametrize("arguments", ["[1]", "\"text\"", "5", "null"])
+@pytest.mark.parametrize("arguments", ["[1]", "\"text\"", "5", "null", "{not json"])
 def test_json_tool_arguments_must_be_an_object(arguments: str) -> None:
     provider = _Provider(_turn(calls=[_call("read_file", arguments)], finish="tool_calls"))
     result = ChatMessages("grok-4.7", post=provider).create(
         model="grok-4.7", max_tokens=100, system="", messages=[], tools=[], tool_choice={"type": "auto"})
     assert result.content[-1]["type"] == "tool_use"
-    assert result.content[-1]["input"] == {}
+    assert result.content[-1]["input"] is None
+
+
+@pytest.mark.parametrize("arguments", ["{truncated", "[1]", "null", "0"])
+def test_malformed_or_non_object_arguments_never_run_an_optional_arg_tool(tmp_path: Path, arguments: str) -> None:
+    """pack-ai-code-auditor-2cfa32f3df: list_dir has no required parameters, so turning failed parses into ``{}``
+    silently ran list_dir on the repo root instead of refusing the malformed call."""
+    p = _Provider(
+        _turn(calls=[_call("list_dir", arguments, "c1")], finish="tool_calls"),
+        _turn(ANSWER),
+    )
+    repo = make_repo(tmp_path, {"calc.py": CALC})
+    res = run_tool_loop(_task(repo), model="grok-4.7", client=ChatMessages("grok-4.7", post=p), lane="hunter_weekly")
+    assert res.trace["calls"][0]["tool"] == "list_dir"
+    assert res.trace["calls"][0]["args"] is None
+    assert "must be an object" in res.trace["calls"][0]["error"]
+    tool_msg = next(m for m in p.requests[1]["messages"] if m["role"] == "tool")
+    assert "must be an object" in tool_msg["content"]
 
 
 @pytest.mark.parametrize(("output_config", "sent"), [

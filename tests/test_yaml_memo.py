@@ -10,15 +10,19 @@ import yaml
 from tests import yaml_memo
 
 TEXT = "a: 1\nb: &x [x, 2.5, null, true]\nc: *x\nwhen: 2026-12-15\n"
+EXPECTED = {"a": 1, "b": ["x", 2.5, None, True], "c": ["x", 2.5, None, True], "when": date(2026, 12, 15)}
 
 
 def test_each_caller_gets_its_own_copy_of_what_the_parser_reads() -> None:
     assert yaml.safe_load is yaml_memo.safe_load
     first, again = yaml.safe_load(TEXT), yaml.safe_load(TEXT)
-    assert first == again == {"a": 1, "b": ["x", 2.5, None, True], "c": ["x", 2.5, None, True], "when": date(2026, 12, 15)}
-    assert again["b"] is again["c"]  # an alias is one object, as the parser builds it
+    assert first == again == EXPECTED
+    assert first is not again and first["b"] is not again["b"]
+    assert first["b"] is first["c"] and again["b"] is again["c"]  # an alias is one object, as the parser builds it
+    first["b"].append("first-only")
     again["b"].append("changed")
-    assert yaml.safe_load(TEXT) == first
+    third = yaml.safe_load(TEXT)
+    assert third == EXPECTED and third is not first and third is not again and third["b"] is third["c"]
 
 
 def test_a_file_is_read_again_and_an_error_is_raised_every_time(tmp_path: Path) -> None:

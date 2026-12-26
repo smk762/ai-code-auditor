@@ -66,7 +66,7 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
                 args = None
         except (TypeError, ValueError):
             args = None  # the reader refuses it, and the model is told so
-        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args or {}})
+        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args})
     return out
 
 
