@@ -599,10 +599,15 @@ def _git_base85(line: str) -> tuple[int, int, bytes]:
     data, out = line[1:], bytearray()
     for i in range(0, len(data), 5):
         v = 0
-        for c in data[i:i + 5].ljust(5, "u"):
+        for c in data[i:i + 5].ljust(5, _B85[0]):
             v = v * 85 + _B85.index(c)
         out += (v & 0xFFFFFFFF).to_bytes(4, "big")
     return n, len(data), bytes(out[:n])
+
+
+def test_git_base85_zero_pads_a_partial_group() -> None:
+    # Git pads the encoded zero bytes with the zero-value base85 digit.
+    assert _git_base85("A1") == (1, 1, b"\x03")
 
 
 def test_the_binary_fixture_is_git_base85_that_inflates_to_its_literal_size() -> None:
