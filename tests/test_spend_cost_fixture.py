@@ -28,6 +28,20 @@ def _interval(usd: float, n: int, bounds: list[float | None] | None) -> list[flo
     return [round(mean / hi, 4) if hi else None, round(mean / lo, 4) if lo else None]
 
 
+def test_cost_fixture_waste_by_cause_reconciles_with_wasted_sessions() -> None:
+    """Waste is partitioned by cause: every session that ended in nothing lands in exactly one cause row, so the
+    cause rows account for wasted_sessions (auditor/cost_efficiency.py waste()), and a session cause row must never
+    be empty, since an unattributed session shows up as its own "unknown" bucket rather than vanishing."""
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    waste = body["waste"]
+    caused = sum(int(row["sessions"]) for row in waste["by_cause"])
+    assert caused == waste["wasted_sessions"], (
+        "waste by_cause sessions do not reconcile with wasted_sessions", caused, waste["wasted_sessions"])
+    for row in waste["by_cause"]:
+        assert row["cause"], ("cause row without a cause", row)
+        assert int(row["sessions"]) + int(row["units"]) > 0, ("empty cause row", row)
+
+
 def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
     body = json.loads(FIXTURE.read_text(encoding="utf-8"))
     by_cohort: dict[tuple, float | None] = {}

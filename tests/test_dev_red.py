@@ -156,11 +156,14 @@ def test_a_cant_fix_asks_dev_again_since_it_may_have_broken_meanwhile(loop, monk
 
 
 def test_a_parked_pr_comes_back_with_no_attempt_used_once_dev_passes(loop, monkeypatch) -> None:
-    forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    # the pass asks whether the wait has run out as of now, so the failure must be recent: an hour ago is inside it
+    failed = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fixed = (datetime.now(UTC) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    forge = Forge({1: ["adr"]}, [_run("adr", "failure", failed)])
     loop(forge)
     monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
     assert loop(forge) == [] and forge.labels[1] == ["blocked-by-dev"]  # dev still fails: it waits
-    forge.dev = [_run("adr", "success", "2026-12-24T23:00:00Z")]
+    forge.dev = [_run("adr", "success", fixed)]
     assert loop(forge) == [] and forge.labels[1] == [] and loop.results[0].error.startswith("blocked-by-dev: merge")
     entry = loop.prs()[_url(1)]
     assert entry["fixes"] == 0 and not entry["needs_human"] and not entry["dev_red"]
