@@ -303,11 +303,13 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             # not the current state of dev, decides whether it can be released.  Applying
             # the blocked-by-dev fast path here masks merged and closed prerequisites when
             # dev happens to share the same red check.
+            what, why = ask(m.group(1), int(m.group(2)), head, source, now)
+            # Keep a still-broken PR parked, but do not let that safety check hide
+            # the overdue hand-off returned by _ask.  Once the parking wait has
+            # elapsed, a person must be told even when dev has not been fixed.
             still_broken = red_on_dev(url, head, api=source) if label == pr_labels.BLOCKED_BY_DEV else []
-            if still_broken:
+            if still_broken and what != "person":
                 what, why = "wait", f"{', '.join(still_broken)} still fails on dev"
-            else:
-                what, why = ask(m.group(1), int(m.group(2)), head, source, now)
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
