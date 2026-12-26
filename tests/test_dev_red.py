@@ -59,6 +59,10 @@ class Forge:
         if self.label_down:
             raise subprocess.CalledProcessError(1, "gh")
         self.labels[number] += names
+        if "blocked-by-dev" in names:
+            # the forge records when a label went on, and dev_blocked._ask measures the wait for a person from it
+            # (an unknown one falls back to when the check failed, which in these tests is days ago)
+            self.labelled_at = datetime.now(UTC).isoformat()
 
     def dev_reads(self) -> int:
         return sum("/commits/dev/check-runs" in p for p in self.read)
