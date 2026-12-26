@@ -100,7 +100,14 @@ class GitHubReadHub:
                                     what="GitHub enforcement response").decode("utf-8", errors="replace")
                 return resp.status, (json.loads(raw) if raw.strip() else {})
         except urllib.error.HTTPError as exc:
-            return exc.code, {}
+            # GitHub says why it refused in a JSON body ("Branch not protected"): keep it, size-capped
+            try:
+                raw = read_response(exc, MAX_GITHUB_RESPONSE_BYTES, deadline=30,
+                                    what="GitHub enforcement error").decode("utf-8", errors="replace")
+                body = json.loads(raw) if raw.strip() else {}
+            except (OSError, ValueError, urllib.error.URLError):
+                body = {}
+            return exc.code, body if isinstance(body, dict) else {}
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.info("merge enforcement: GET %s failed: %s", path, type(exc).__name__)
             return 0, {}
@@ -174,11 +181,13 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
         return out
     out["protected"] = bool(branch.get("protected"))
     restricted, who, requires_pr, unread = False, [], False, []
+    rules_read = False  # the rules on dev were read; without them requires_pr is unknown, not False
     actors: list[dict[str, Any]] = []
     lists_without_person = 0  # restricting rules whose bypass list was read and names no person or role
     lists_unread = False
     code, rules = hub.get(f"/repos/{slug}/rules/branches/{BRANCH}")
     if code == 200 and isinstance(rules, list):
+        rules_read = True
         ids, nameless = set(), False
         for r in rules:
             if not isinstance(r, dict):
@@ -239,10 +248,14 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
                                    "text": "repository admins (enforce_admins is off)"})
                 lists_without_person += not (users or teams or not admins_bound)
                 out["classic_apps"] = sorted({str(a) for a in apps if a})
+        elif c == 404 and isinstance(prot, dict) and prot.get("message") == "Branch not protected":
+            out["classic_read"] = True  # a dev protected only by rulesets has no classic protection to read
         else:
             out["classic_read"] = False
             unread.append(f"classic branch protection (HTTP {c or 'error'}; needs admin read)")
-    out["requires_pr"] = requires_pr
+    # False is only known where the rules and, on a protected dev, the classic protection were both read
+    known_no_pr = rules_read and (not out["protected"] or out["classic_read"] is True)
+    out["requires_pr"] = requires_pr if requires_pr or known_no_pr else None
     out["bypass"] = [{"mode": "", **a} for a in actors]
     if lists_without_person:
         out["person_can_merge"] = False

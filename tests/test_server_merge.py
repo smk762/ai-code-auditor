@@ -878,6 +878,70 @@ class ReadHub:
         return 404, {}
 
 
+def test_requires_pr_is_unknown_not_false_when_the_rules_or_classic_protection_arent_read() -> None:
+    no_rules = ReadHub({"/repos/o/a/branches/dev/protection": (200, {"enforce_admins": {"enabled": False}}),
+                        "/repos/o/a/branches/dev": (200, {"protected": True}),
+                        "/repos/o/a/rules/branches/dev": (500, {})})
+    assert merge_enforcement.check_repo("a", "o/a", no_rules)["requires_pr"] is None
+    no_classic = ReadHub({"/repos/o/b/branches/dev/protection": (403, {}),
+                          "/repos/o/b/branches/dev": (200, {"protected": True}),
+                          "/repos/o/b/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("b", "o/b", no_classic)["requires_pr"] is None
+    classic_pr = ReadHub({"/repos/o/c/branches/dev/protection": (200, {"required_pull_request_reviews": {"required_approving_review_count": 1}}),
+                          "/repos/o/c/branches/dev": (200, {"protected": True}),
+                          "/repos/o/c/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("c", "o/c", classic_pr)["requires_pr"] is True
+    unprotected = ReadHub({"/repos/o/d/branches/dev": (200, {"protected": False}),
+                           "/repos/o/d/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("d", "o/d", unprotected)["requires_pr"] is False
+    ruleset_only = ReadHub({"/repos/o/e/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                            "/repos/o/e/branches/dev": (200, {"protected": True}),
+                            "/repos/o/e/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["requires_pr"] is False
+    assert merge_enforcement.check_repo("e", "o/e", ruleset_only)["status"] == merge_enforcement.OPEN
+    ruleset_pr = ReadHub({"/repos/o/f/branches/dev/protection": (404, {"message": "Branch not protected"}),
+                          "/repos/o/f/branches/dev": (200, {"protected": True}),
+                          "/repos/o/f/rules/branches/dev": (200, [{"type": "pull_request"}])})
+    assert merge_enforcement.check_repo("f", "o/f", ruleset_pr)["requires_pr"] is True
+    unexplained_404 = ReadHub({"/repos/o/g/branches/dev/protection": (404, {}),
+                               "/repos/o/g/branches/dev": (200, {"protected": True}),
+                               "/repos/o/g/rules/branches/dev": (200, [])})
+    assert merge_enforcement.check_repo("g", "o/g", unexplained_404)["requires_pr"] is None
+
+
+def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_known() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.endswith("/branches/dev/protection"):
+                body, code = b'{"message": "Branch not protected"}', 404
+            elif "/rules/" in self.path:
+                body, code = b"[]", 200
+            else:
+                body, code = b'{"protected": true}', 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        hub = merge_enforcement.GitHubReadHub(token="t", api=f"http://127.0.0.1:{server.server_port}")
+        assert hub.get("/repos/o/e/branches/dev/protection") == (404, {"message": "Branch not protected"})
+        r = merge_enforcement.check_repo("e", "o/e", hub)
+        assert r["requires_pr"] is False and r["status"] == merge_enforcement.OPEN
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
     restricted = ReadHub({"/repos/o/a/branches/dev/protection": (403, {}), "/repos/o/a/branches/dev": (200, {"protected": True}),
                           "/repos/o/a/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 9},
