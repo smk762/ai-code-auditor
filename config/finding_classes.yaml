@@ -251,7 +251,7 @@ classes:
       - '\bsilently (drops?|dropped|produces|ignored|discarded|fails?)\b'
       - '\b(failures?|errors?) (are|is) silently\b'
       - '\bemitted in-band\b'
-      - '\bzero-byte\b'
+      - '\bzero-byte\b.*\b(silently|dropped|ignored|swallowed)\b'
       - '\bwithout checking that\b.*\bsucceed'
       - '\bdrops\b.*\b(chunks|messages|events|records)\b'
 
