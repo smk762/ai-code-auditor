@@ -55,6 +55,14 @@ def test_unclear_counts_as_wrong_and_a_failed_call_is_left_out() -> None:
     assert r["verdicts"] == {"real": 30, "latent": 0, "false_positive": 0, "unclear": 10}
 
 
+def test_unknown_verdicts_are_reported_in_the_breakdown() -> None:
+    res = judge_eval.score(_rows({"real": 30, "typo": 2}, {"false_positive": 30}))
+    real = res["known_real"]
+    assert real["n"] == 32
+    assert real["verdicts"]["unknown"] == 2
+    assert sum(real["verdicts"].values()) == real["n"]
+
+
 def test_below_the_minimum_a_set_is_insufficient_with_no_interval() -> None:
     res = judge_eval.score(_rows({"real": judge_eval.MIN_PER_SET - 1}, {"false_positive": judge_eval.MIN_PER_SET}))
     assert res["known_real"]["status"] == "insufficient"
