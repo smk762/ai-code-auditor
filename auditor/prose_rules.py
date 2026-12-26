@@ -1039,12 +1039,14 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     for name in sorted(paths):
         if repos and name not in repos:
             results[name] = prev[name] if name in prev else {
-                "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [], "counts": {}}
+                "dev_sha": None, "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [],
+                "counts": {}}
             continue
         try:
             tree = mirrors.tree(name)
         except Unreadable as exc:
-            results[name] = {"status": UNKNOWN, "reason": str(exc)[:300], "docs": [], "rules": [], "counts": {}}
+            results[name] = {"dev_sha": None, "status": UNKNOWN, "reason": str(exc)[:300], "docs": [], "rules": [],
+                             "counts": {}}
             continue
         try:
             r = assess(name, tree, Ctx(name, mirrors, None))
