@@ -180,23 +180,41 @@ def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None
     assert pa.INSTALLER not in out
 
 
+_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+_CHECKER = "python scripts/check_pack_awareness.py"
+
+
+def _workflow_has_required_steps(data) -> tuple[bool, bool]:
+    found_checker = False
+    found_checkout = False
+    for job in data.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if step.get("uses") == _CHECKOUT:
+                found_checkout = True
+            run = step.get("run")
+            if run and not step.get("if") and any(
+                line.strip().startswith(_CHECKER) for line in run.splitlines()
+            ):
+                found_checker = True
+    return found_checker, found_checkout
+
+
 def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
     data = yamlio.safe_load(text)
-    jobs = data.get("jobs", {})
-    found_checker = False
-    found_checkout = False
-    for job_id, job in jobs.items():
-        steps = job.get("steps", [])
-        for step in steps:
-            run = step.get("run")
-            if run and "scripts/check_pack_awareness.py" in run:
-                found_checker = True
-            uses = step.get("uses")
-            if uses and "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in uses:
-                found_checkout = True
+    found_checker, found_checkout = _workflow_has_required_steps(data)
     assert found_checker, "Workflow does not run scripts/check_pack_awareness.py in a step"
     assert found_checkout, "Workflow does not check out with the pinned commit SHA"
+
+
+def test_workflow_checker_guard_ignores_nonexecuting_matches() -> None:
+    data = {"jobs": {"job": {"steps": [
+        {"run": "echo scripts/check_pack_awareness.py"},
+        {"run": "# python scripts/check_pack_awareness.py"},
+        {"if": "false", "run": _CHECKER},
+        {"uses": _CHECKOUT + "-suffix"},
+    ]}}}
+    assert _workflow_has_required_steps(data) == (False, False)
 
 
 # ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
