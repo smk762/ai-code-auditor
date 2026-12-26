@@ -68,6 +68,12 @@ def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, m
                                "return 5", "else:", "pass", "finally:", "pass"])
 
 
+def test_render_rejects_claimable_as_an_edge_target(monkeypatch) -> None:
+    monkeypatch.setattr(gen, "EDGES", gen.EDGES + (("open", "CLAIMABLE", "invalid"),))
+    with pytest.raises(SystemExit, match="CLAIMABLE may only be an edge source"):
+        gen.lifecycle()
+
+
 def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
     """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
     SystemExit like the other consistency checks, not IndexError."""

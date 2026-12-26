@@ -93,6 +93,8 @@ def lifecycle() -> str:
         for s in (frm, to):
             if s not in ("[*]", "CLAIMABLE") and s not in PACK_STATUSES:
                 raise SystemExit(f"edge names {s!r}, not a pack status: update scripts/render_statecharts.py")
+        if to == "CLAIMABLE":
+            raise SystemExit("CLAIMABLE may only be an edge source: update scripts/render_statecharts.py")
         sources = [s for s in PACK_STATUSES if s in CLAIMABLE_STATUSES] if frm == "CLAIMABLE" else [frm]
         lines += [f"    {s} --> {to} : {how}" for s in sources]
     held = [s for s in PACK_STATUSES if s not in CLAIMABLE_STATUSES]
