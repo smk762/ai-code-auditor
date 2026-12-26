@@ -582,6 +582,8 @@ def test_awaiting_evidence_option_a_lower_tier_closes_and_escalates(
     hub = _ClosableHub([pr], diff="" if failure_mode == "no_patch" else "diff --git a/x.py b/x.py\n+x = 1\n")
 
     def post(_body: dict[str, Any]) -> dict[str, Any]:
+        if failure_mode == "no_patch":
+            return {"passed": False, "patch_applied": False, "failure_summary": []}
         return {"passed": False, "patch_applied": True, "failure_summary": ["FAILED tests/test_x.py::test_a"]}
 
     out = ae.process(
