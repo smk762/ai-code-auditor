@@ -66,7 +66,17 @@ class Forge:
 
 @pytest.fixture
 def loop(tmp_path: Path, monkeypatch):
-    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session."""
+    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session.
+
+    The pass's clock is pinned at :data:`NOW`, the time the fixtures' dev runs are written around: a pass lets a
+    parked PR go to ``dev_blocked.verdict``, which asks whether it has been blocked for ``dev_blocked.WAIT``, so on a
+    real day more than 48 hours after 2026-12-24T18:00 every parked PR would read as overdue and reach a person."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(pack_loop, "datetime", Clock)
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, "", ""))  # comments
     (tmp_path / "pack_loop").mkdir()
