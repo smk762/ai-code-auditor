@@ -720,8 +720,10 @@ def test_an_event_switch_beside_a_state_that_is_only_read_is_not_a_target() -> N
     assert _score("src/describe.js", src, "describe") < vt.MIN_SCORE
 
 
-def test_rank_returns_empty_list_when_top_is_zero_or_negative() -> None:
-    cands = [vt.Candidate("a.py", 1, "foo", "python", [vt.Signal("s", 1, 1, 1, "s")], {})]
-    assert vt.rank(cands, top=0) == []
-    assert vt.rank(cands, top=-1) == []
-
+@pytest.mark.parametrize("top", [0, -1])
+def test_a_top_of_zero_or_less_picks_no_target(top: int) -> None:
+    """pack-ai-code-auditor-83c4df9c68: `verification-targets --top 0` still listed one target, because the limit was
+    checked only after a candidate was added. The tree has candidates that score, or the empty list would show nothing."""
+    r = vt.assess(DictTree(_files("python")), top=top)
+    assert r["candidates"] > 0
+    assert r["targets"] == []
