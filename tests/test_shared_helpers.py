@@ -262,8 +262,9 @@ def test_a_branch_pin_is_read_from_the_remote_not_a_stale_local_branch(suite) ->
     ci = suite["argus-ci"]
     _git(ci, "branch", "release", "v1.2.0")  # a local branch the sync left behind
     _git(ci, "update-ref", "refs/remotes/origin/release", "v1.3.0")
-    assert sh.rule_at(ci, "release", RULE) == sh.rule_at(ci, "v1.3.0", RULE)
+    assert sh.rule_at(ci, "v1.3.0", RULE)
     assert not sh.rule_at(ci, "v1.2.0", RULE)
+    assert sh.rule_at(ci, "release", RULE) == sh.rule_at(ci, "v1.3.0", RULE)
 
 
 def test_a_mirror_without_dev_is_not_scanned_rather_than_left_out(suite, tmp_path: Path) -> None:

@@ -169,7 +169,7 @@ def prompt(candidate: dict[str, Any], context: dict[str, Any]) -> str:
         for p in rows:
             line = f"- {p['id']}: {p.get('title') or '(no title)'}"
             if back and p.get("came_back"):
-                line += f" [came back ({p['came_back']})" + (f" as {p['later']}" if p.get("later") else "")
+                line += f" [came back ({p['came_back']}" + (f" as {p['later']}" if p.get("later") else "") + ")"
                 line += ", which the later commit works]" if p.get("later_in_commit") else "]"
             lines.append(line)
         return untrusted.block("\n".join(lines) or "(none known)")

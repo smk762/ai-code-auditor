@@ -10644,6 +10644,13 @@ export interface components {
         UnblockItem: {
             /** Author */
             author: string;
+            /**
+             * Blocks Count
+             * @default 0
+             */
+            blocks_count: number;
+            /** Blocks Prs */
+            blocks_prs?: string[];
             /** Branch */
             branch: string;
             lease: components["schemas"]["PrLease"] | null;
@@ -10662,7 +10669,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "red" | "conflict" | "review";
+            state: "red" | "conflict" | "test_missing" | "review";
             /** Steps */
             steps: string[];
             /** Take */

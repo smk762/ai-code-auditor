@@ -39,10 +39,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from auditor import (pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger, standing_agents, suspension,
-                     untrusted)
+from auditor import (agents_config, pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger,
+                     standing_agents, suspension, untrusted, yamlio)
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -123,15 +121,11 @@ class Settings:
     run_usd: float
 
 
-def settings(path: Path | None = None) -> Settings:
-    """The bot's own keys in ``config/cleanup_crew.yaml``, and its run cap. ValueError for a bad one."""
+def _settings_from_entry(entry: Any, source: str) -> Settings:
     from auditor import limits
 
-    data = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))
-    bots = data.get("bots") if isinstance(data, dict) else None
-    entry = bots.get(NAME) if isinstance(bots, dict) else None
     if not isinstance(entry, dict):
-        raise ValueError(f"{NAME}: config/cleanup_crew.yaml must have a mapping for {NAME} under bots")
+        raise ValueError(f"{NAME}: {source} must have a mapping for {NAME}")
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
@@ -139,6 +133,44 @@ def settings(path: Path | None = None) -> Settings:
     if not isinstance(comment, bool) or type(least) is not int or least < 0 or type(days) is not int or days < 1:
         raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
     return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0)
+
+
+def _settings_from_agents_cfg(cfg_path: Path) -> Settings:
+    cfg = agents_config.load_agents_config(cfg_path)
+    try:
+        agent = cfg.resolve(NAME)
+    except KeyError as exc:
+        raise ValueError(f"{NAME}: missing from {cfg_path.name}") from exc
+    rt = agent.runtime
+    if rt is None:
+        raise ValueError(f"{NAME}: {cfg_path.name} must define a runtime mapping")
+    return _settings_from_entry(
+        {
+            "model": rt.model or None,
+            "comment": rt.comment,
+            "min_merged_prs": rt.min_merged_prs,
+            "recheck_days": rt.recheck_days,
+        },
+        cfg_path.name,
+    )
+
+
+def settings(path: Path | None = None) -> Settings:
+    """The bot's own keys in ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``), and its run cap.
+    ValueError for a bad one."""
+    if path is None:
+        agents_path = agents_config.agents_config_file()
+        if agents_path.exists():
+            return _settings_from_agents_cfg(agents_path)
+        target = pr_scanner.CONFIG
+    else:
+        target = Path(path)
+    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
+        return _settings_from_agents_cfg(target)
+    bots = data.get("bots") if isinstance(data, dict) else None
+    entry = bots.get(NAME) if isinstance(bots, dict) else None
+    return _settings_from_entry(entry, "config/cleanup_crew.yaml")
 
 
 # ── what GitHub and dev say ──────────────────────────────────────────────────

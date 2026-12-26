@@ -176,7 +176,7 @@ def refusal(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoi
     if provider_class(provider_or_model, endpoint) != OUTSIDE:
         return None
     flags = _enabled_repos(config)
-    names = [repos] if isinstance(repos, str) else list(repos or ())
+    names = [n for n in ([repos] if isinstance(repos, str) else list(repos or ())) if n]  # "" names no repo
     suite = not names
     if suite:
         names = list(flags)

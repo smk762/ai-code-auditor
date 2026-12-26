@@ -87,6 +87,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from auditor import limits
 from auditor.fsutil import atomic_write_text
@@ -468,7 +469,9 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
     out: list[tuple[str, str, bool]] = []
 
     def local(name: str, entry: dict[str, Any]) -> bool:
-        return name == "ollama" or any(h in str(entry.get("endpoint") or "") for h in ("localhost", "127.0.0.1"))
+        endpoint = str(entry.get("endpoint") or "")
+        parsed = urlparse(endpoint if "://" in endpoint else f"//{endpoint}")
+        return name == "ollama" or parsed.hostname in {"localhost", "127.0.0.1", "::1"}
 
     for name, entry in (raw.get("providers") or {}).items():
         if isinstance(entry, dict) and entry.get("model") and not local(name, entry):

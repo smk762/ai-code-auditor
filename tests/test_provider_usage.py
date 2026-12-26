@@ -232,6 +232,7 @@ def test_google_usage_peer_refused_returns_error_with_null_figures(
     monkeypatch.setenv("ARGUS_TALLY_URL", "http://example.invalid:8410")
     rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
 
+    assert rep["sources"]
     assert all(s["status"] == "error" for s in rep["sources"])
     assert rep["billing"] is None
     assert rep["balances"] == []
@@ -332,6 +333,19 @@ def test_sync_converts_http_errors_to_redacted_value_error(monkeypatch: pytest.M
 def test_sync_http_error_without_detail_uses_generic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
     monkeypatch.setattr(tally_client, "open_peer", lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(503, "down")))
+
+    with pytest.raises(ValueError, match="argus-tally HTTP 503"):
+        tally_client.sync()
+
+
+def test_sync_deeply_nested_json_error_uses_generic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    nested = "[" * 10000 + "]" * 10000
+    monkeypatch.setattr(
+        tally_client,
+        "open_peer",
+        lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(503, nested)),
+    )
 
     with pytest.raises(ValueError, match="argus-tally HTTP 503"):
         tally_client.sync()

@@ -50,7 +50,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Files that describe a repo set. In a profile they come from the profile's directory only: a missing optional
 # one means none, never the suite's (whose rules name suite repos, and whose autonomy lets PRs open).
 REPO_SET_FILES = frozenset({"ecosystem.yaml", "repo_mirrors.yaml", "architecture_rules.yaml", "autonomy.yaml",
-                            "ecosystem.md", "standing_agents.yaml"})
+                            "ecosystem.md", "standing_agents.yaml", "agents.yaml"})
 REQUIRED_FILES = ("profile.yaml", "ecosystem.yaml", "repo_mirrors.yaml")
 PROFILE_KEYS = frozenset({"budget_usd", "state_dir", "database_url_env", "api_base_url", "rag", "status_webhooks"})
 SUITE_RAG_COLLECTIONS = frozenset({"audit_docs", "project_docs"})

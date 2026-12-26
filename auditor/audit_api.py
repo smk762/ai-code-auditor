@@ -189,7 +189,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -496,7 +496,9 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/grants/{grant_id}/revoke"),
     ("POST", "/audit/autonomy/tag-grants"),
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
+    ("POST", "/audit/chancellor/defer"),
 })
+app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
 
 def _path_repo(request: Request) -> str:

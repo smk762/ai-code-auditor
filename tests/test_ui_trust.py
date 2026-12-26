@@ -183,3 +183,12 @@ def test_harness_changes_page_and_filter_and_give_everything_by_default(client: 
     judged = client.get("/audit/trust/harness-changes.json?state=as_expected&limit=10").json()
     assert [c["id"] for c in judged["changes"]] == [ids[1]] and judged["total"] == 1
     assert judged["counts"]["waiting"] == 4, "the counts are of every change"
+
+
+def test_a_fixture_observation_is_never_before_the_change_it_measures() -> None:
+    # web/fixtures/trust/harness-changes.json is the UI's fixture of the harness change log: a nightly
+    # observation dated before its change is an impossible timeline, and the since-change readings would pass on it.
+    path = Path(__file__).resolve().parents[1] / "web" / "fixtures" / "trust" / "harness-changes.json"
+    changes = json.loads(path.read_text(encoding="utf-8"))["changes"]
+    early = [c["id"] for c in changes if c.get("latest") and c["latest"]["at"] < c["at"]]
+    assert early == [], "observations dated before the change they measure"

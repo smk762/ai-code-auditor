@@ -491,11 +491,15 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
     # files, so their "#" lines are comments; a dotfile (.bashrc) has no extension: its leading dot is not one
     from wiki import critical
 
-    # a full-line comment is the only comment a Dockerfile has: editing one is cosmetic
-    old, noted = "FROM scratch\n# old\nCOPY app /app\n", "FROM scratch\n# newer\nCOPY app /app\n"
+    # a whole-line comment is cosmetic: "#" starts a Dockerfile comment only at the start of a line
+    old, noted = "FROM scratch\nCOPY app /app\n# note\n", "FROM scratch\nCOPY app /app\n# newer\n"
     for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
-        assert critical.classify_file(path, old, noted, [[2, 2]]) == [
-            critical.RangeVerdict((2, 2), "cosmetic", (2, 2))], path
+        assert critical.classify_file(path, old, noted, [[3, 3]]) == [
+            critical.RangeVerdict((3, 3), "cosmetic", (3, 3))], path
+    # "# newer" after an instruction is not a comment in a Dockerfile: COPY's arguments change, so it's a change
+    assert critical.classify_file("Dockerfile", "FROM scratch\nCOPY app /app\n",
+                                  "FROM scratch\nCOPY app /app  # newer\n", [[2, 2]]) == [
+        critical.RangeVerdict((2, 2), "changed")]
     # a dotfile has no language: its "#" line is code on both sides, so a whitespace-only edit is cosmetic
     assert critical.classify_file("home/.bashrc", "alias ll='ls -l'\n# a comment\n",
                                   "alias ll='ls -l'\n# a comment  \n", [[2, 2]]) == [

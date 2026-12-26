@@ -94,6 +94,12 @@ def test_no_commit_holding_the_tests_is_not_admitted(setup):
     assert fe.admit(task, repo, tmp / "w", tmp / "v").verdict == "no commit holds its tests"
 
 
+def test_empty_tests_returns_empty_fix_sha(setup):
+    repo, task, tmp = setup
+    task.tests = []
+    assert fe.find_fix(task, repo) == ""
+
+
 def test_the_reference_is_correct_and_a_noop_is_not(setup):
     assert _candidate(setup, {"calc.py": FIXED})["correct"]
     assert not _candidate_again(setup, {})["correct"]

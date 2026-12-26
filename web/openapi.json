@@ -26500,6 +26500,18 @@
             "title": "Author",
             "type": "string"
           },
+          "blocks_count": {
+            "default": 0,
+            "title": "Blocks Count",
+            "type": "integer"
+          },
+          "blocks_prs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocks Prs",
+            "type": "array"
+          },
           "branch": {
             "title": "Branch",
             "type": "string"
@@ -26538,6 +26550,7 @@
             "enum": [
               "red",
               "conflict",
+              "test_missing",
               "review"
             ],
             "title": "State",

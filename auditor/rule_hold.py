@@ -235,7 +235,10 @@ def ensure_fix_pack(output_dir: str | Path, source: str, rule: str, fp: dict[str
     base = os.getenv("AI_AUDIT_PUBLIC_BASE_URL", "").rstrip("/")
     with pack_lock(out):
         prev = load_pack(out, pid)
-        fps = list(((prev or {}).get("governance") or {}).get("rule_fix", {}).get("false_positives") or [])
+        gov = (prev or {}).get("governance") if isinstance(prev, dict) else None
+        rf = (gov if isinstance(gov, dict) else {}).get("rule_fix")
+        stored = (rf if isinstance(rf, dict) else {}).get("false_positives")
+        fps = list(stored) if isinstance(stored, list) else []
         known = {f.get("pack_id") for f in fps if isinstance(f, dict)}
         if prev is not None and fp["pack_id"] in known:
             return pid, "unchanged"

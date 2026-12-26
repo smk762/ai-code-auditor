@@ -1082,6 +1082,10 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
                           "re-picked blind on /ui/class-gold?settle=1")
 
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
+
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
     prs_.add_argument("--range", dest="rev_range", default="",
@@ -4471,6 +4475,10 @@ def main() -> None:
         _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
+    elif args.command in {"rankings", "eval-bot", "chancellor"}:
+        from auditor import governance_surfaces
+
+        governance_surfaces.run_cli(args, cfg.output_dir)
     elif args.command == "pr-summary":
         from auditor import trailers
 

@@ -46,6 +46,8 @@ PAGE_SURFACE: dict[str, tuple[str, ...]] = {
 _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "rb", "dockerfile"}
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
+# a Dockerfile's "#" is a comment only at the start of a line: after an instruction it is one of its arguments
+_DOCKER_COMMENT = re.compile(r"^\s*#.*$")
 # JSDoc lines (" * text") are inside the "/** ... */" block, so the open block blanks them; a line that only
 # starts with "*" outside one is code: "    * rate" continues a product, "*p = 1" is a dereference
 # languages whose indentation is structure: a statement moved into or out of a block changes what it does
@@ -111,9 +113,7 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
     if lang in _SLASH_LANGS:
         line, in_block = _slash_code(line, in_block)
     elif lang == "dockerfile":
-        # Docker reads "#" as a comment only at the start of a line; after an instruction it is an argument
-        if line.lstrip().startswith("#"):
-            line = ""
+        line = _DOCKER_COMMENT.sub("", line)
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block

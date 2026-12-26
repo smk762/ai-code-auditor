@@ -532,7 +532,9 @@ def _resolve_one(tok: str, idx: Index, add: Any, missing: list[str], last_file: 
         path = path[2:]
     path = path.lstrip("/").rstrip("/")
     if "/" in path or re.search(r"\.(py|sh|ya?ml|toml|json|[cm]?[jt]sx?|cfg|ini)$", path):
-        hits = [path] if path in idx.files else [f for f in idx.files if f.endswith("/" + path)]
+        # sorted: idx.files is a frozenset, so several files ending in the same bare path would otherwise
+        # make hits[0] — and the check emitted for the rule — depend on set iteration order
+        hits = [path] if path in idx.files else sorted(f for f in idx.files if f.endswith("/" + path))
         if not hits and "/" in path and any(f.startswith(path + "/") for f in idx.files):
             hits = [path]  # a directory
         if hits:

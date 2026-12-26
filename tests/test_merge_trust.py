@@ -436,7 +436,11 @@ def test_a_github_error_inside_the_client_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub.pull", boom)
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
+
+
+def test_fetch_pr_no_github_mirror_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
 

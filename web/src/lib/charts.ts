@@ -334,7 +334,7 @@ export function dotInterval(o: {
       indexAxis: "y" as const,
       interaction: { mode: "index" as const, axis: "y" as const, intersect: false },
       layout: { padding: { top: o.reference ? 18 : 0 } },
-      scales: { x: valueAxis(o.tick ?? format, o.max != null ? { max: o.max } : {}), y: rowAxis() },
+      scales: { x: valueAxis(o.tick ?? format, o.max != null ? { max: o.max } : o.reference ? { suggestedMax: o.reference.value } : {}), y: rowAxis() },
       plugins: {
         legend: { display: false },
         tooltip: {

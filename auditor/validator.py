@@ -645,6 +645,10 @@ def _install_lines(root: Path) -> list[str]:
             for text in _workflow_texts(root)]
 
 
+# pip's short options that take a value (-c, -e, -b, -t, -d, -i, -f, -C): in a group, the rest of the token is that value
+_PIP_SHORT_VALUE_CHARS = frozenset("cebtdifC")
+
+
 def _pip_requirement_args(toks: list[str]) -> list[str]:
     """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
     out: list[str] = []
@@ -653,8 +657,15 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
             out += toks[i + 1:i + 2]
         elif t.startswith("--requirement="):
             out.append(t.split("=", 1)[1])
-        elif t.startswith("-r") and not t.startswith("--"):
-            out.append(t[2:].lstrip("="))
+        elif t.startswith("-") and not t.startswith("--"):
+            # optparse groups short flags (``-qr f``, ``-Ur f``, ``-qrf``): ``r`` may sit anywhere in the group,
+            # and the first option that takes a value ends it (``-cr`` names constraint file "r")
+            for j in range(1, len(t)):
+                if t[j] in _PIP_SHORT_VALUE_CHARS:
+                    break
+                if t[j] == "r":
+                    out += [t[j + 1:].lstrip("=")] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    break
     return [f for f in out if f]
 
 

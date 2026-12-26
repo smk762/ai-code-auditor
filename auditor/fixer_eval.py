@@ -156,7 +156,11 @@ test_files.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
 
 def find_fix(task: Task, mirror: Path, refs: tuple[str, ...] = ("origin/dev",)) -> str:
     """The first commit after the base on *refs* (in order) holding every hidden test, or ``""``."""
+    if not task.tests:
+        return ""
     files = test_files(task)
+    if not files:
+        return ""
     log = [sha for ref in refs for sha in _git(
         mirror, "rev-list", "--reverse", "--topo-order", f"{task.base_sha}..{ref}", "--", *files).decode().split()]
     for sha in log:

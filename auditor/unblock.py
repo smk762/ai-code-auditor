@@ -48,14 +48,15 @@ from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-STATES = ("red", "conflict", "review")  # what blocks a PR: the states an agent can act on
+STATES = ("red", "conflict", "test_missing", "review")  # what blocks a PR: the states an agent can act on
+_COMMIT_STATES = frozenset({"red", "conflict", "test_missing"})  # states that push commits: strictly in-family
 CACHE_NAME = "unblock.json"
 DONE_NAME = "unblock_done.json"  # registered PRs the forge showed merged or closed: never read again
 CACHE_S = 60
 VIEW_WORKERS = 8
 NEEDS_HUMAN = "needs-human"
 _PR_URL = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d{1,9})\Z")
-_FIELDS = "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft,isCrossRepository,commits"
+_FIELDS = "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft,isCrossRepository,commits,body"
 # A head branch name that is safe in the shell lines the steps give agents to run: no quoting, no option.
 _BRANCH = re.compile(r"\A[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}\Z")
 
@@ -137,7 +138,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
 
 _VIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    state mergeable headRefName headRefOid isDraft isCrossRepository
+    state mergeable headRefName headRefOid isDraft isCrossRepository body
     labels(first: 50) { nodes { name } }
     commits(last: 100) { nodes { commit { messageHeadline messageBody
       statusCheckRollup { contexts(first: 100) { nodes { __typename
@@ -159,7 +160,8 @@ def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]
     commits = [(n or {}).get("commit") or {} for n in (pr.get("commits") or {}).get("nodes") or []]
     head = (commits[-1].get("statusCheckRollup") or {}) if commits else {}
     return {"state": pr.get("state"), "mergeable": pr.get("mergeable"), "headRefName": pr.get("headRefName"),
-            "headRefOid": str(pr.get("headRefOid") or ""), "isDraft": bool(pr.get("isDraft")), "isCrossRepository": bool(pr.get("isCrossRepository")),
+            "headRefOid": str(pr.get("headRefOid") or ""), "isDraft": bool(pr.get("isDraft")),
+            "isCrossRepository": bool(pr.get("isCrossRepository")), "body": str(pr.get("body") or ""),
             "labels": [{"name": str((lb or {}).get("name") or "")} for lb in (pr.get("labels") or {}).get("nodes") or []],
             "commits": [{"messageHeadline": c.get("messageHeadline") or "", "messageBody": c.get("messageBody") or ""}
                         for c in commits],
@@ -193,7 +195,7 @@ def gh_view(url: str) -> dict[str, Any]:
 
 
 def state_of(view: Mapping[str, Any]) -> str:
-    """red, conflict, review, pending, green, merged, closed, draft or needs_human: what the PR waits on."""
+    """red, conflict, test_missing, review, pending, green, merged, closed, draft or needs_human: what the PR waits on."""
     from auditor import pack_loop
 
     st = pack_loop.ci_state(dict(view))
@@ -206,30 +208,64 @@ def state_of(view: Mapping[str, Any]) -> str:
         return waiting_pr.STATE
     if pr_labels.BLOCKED_BY_DEV in names:
         return dev_blocked.STATE
+    wants_test = (
+        pr_labels.TEST_MISSING in names
+        and pr_labels.NEEDS_HUMAN not in names
+        and pr_labels.HUMAN_ONLY not in names
+    )
     if view.get("isDraft") and not pr_progress.marked(view):  # a marked draft is one a session drafted
-        return "draft"
-    if st == "red" and pack_loop.review_only(dict(view)):
+        reasons = pr_labels.draft_reasons(str(view.get("body") or ""))
+        if not (wants_test and (not reasons or reasons == {pr_labels.DRAFT_EVIDENCE})):
+            return "draft"
+    if st == "conflict":
+        return "conflict"
+    is_review_only = st == "red" and pack_loop.review_only(dict(view))
+    if st == "red" and not is_review_only:
+        return "red"
+    if wants_test:
+        return "test_missing"
+    if is_review_only:
         return "pending" if any(check_runs.pending(c) for c in view.get("statusCheckRollup") or []) else "review"
     return st
 
 
 TAKE_WHY = "the agent that opened the PR fixes it, so its cost and track record are its own"
-REVIEW_WHY = "any listed model may review it, never the session that wrote what it reviews; the author's model reviews it unattended"
+REVIEW_WHY = ("any listed model may review it (read-only external oversight when not the author family; commits stay "
+              "in-family), never the session that wrote what it reviews; the author's model reviews it unattended")
+
+
+def requires_in_family_commit(state: str) -> bool:
+    """Whether *state* requires code commits on the PR branch (strictly in-family: author agent only)."""
+    return state in _COMMIT_STATES
+
+
+def may_push_commits(agent: str, author: str) -> bool:
+    """Whether *agent* may push commits to a PR opened by *author*: strictly in-family (same canonical agent id)."""
+    from auditor.trailers import parse_agent
+
+    who = parse_agent(agent)
+    owner = parse_agent(author)
+    return bool(who and owner and who == owner)
 
 
 def may_take(caller: str, item: Mapping[str, Any]) -> bool:
     """Whether agent *caller* may take *item*: its author, compared as canonical agent ids (as suspensions compare
-    them), in any state; any listed model (``agent_tokens.LISTED_MODELS``) for a review. A CI fix or a conflict never
-    goes to another agent."""
+    them), in any state; any listed model (``agent_tokens.LISTED_MODELS``) for read-only external review oversight.
+    A CI fix, conflict, or missing evidence test never goes to another agent."""
     from auditor.agent_tokens import LISTED_MODELS
     from auditor.trailers import parse_agent
 
     who = parse_agent(caller)
     if not who:
         return False
-    if who == parse_agent(str(item.get("author") or "")):
+    if may_push_commits(who, str(item.get("author") or "")):
         return True
-    return item.get("state") == "review" and who in {parse_agent(a) for _, a, _ in LISTED_MODELS}
+    state = str(item.get("state") or "")
+    return (
+        state == "review"
+        and not requires_in_family_commit(state)
+        and who in {parse_agent(a) for _, a, _ in LISTED_MODELS}
+    )
 
 
 # ── the selection ────────────────────────────────────────────────────────────
@@ -249,16 +285,35 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
         return dict(pool.map(one, urls))
 
 
-def _row(v: Mapping[str, Any]) -> dict[str, Any]:
-    """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
-    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines). A view that failed to read
-    is the same shape (empty branch, not a fork, no agents) with ``state`` ``unknown`` and an ``error``."""
+def _pr_key(url: str) -> tuple[str, int] | None:
+    m = _PR_URL.match(url)
+    return (f"{m.group(1)}/{m.group(2)}".lower(), int(m.group(3))) if m else None
+
+
+def _waits_for(v: Mapping[str, Any], url: str) -> list[list[Any]]:
+    body = str(v.get("body") or "")
+    if not body:
+        return []
+    m = _PR_URL.match(url)
+    if not m:
+        return []
+    owner, gh_repo, num = m.group(1), m.group(2), int(m.group(3))
+    self_key = (f"{owner}/{gh_repo}".lower(), num)
+    return [[slug, int(n)] for slug, n in waiting_pr.waits_for(body, owner=owner, repo=gh_repo)
+            if (slug.lower(), int(n)) != self_key]
+
+
+def _row(v: Mapping[str, Any], *, url: str = "") -> dict[str, Any]:
+    """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, the
+    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines), and any PRs its body
+    says it waits for. A view that failed to read is the same shape (empty branch, not a fork, no agents) with
+    ``state`` ``unknown`` and an ``error``."""
     from auditor.trailers import agents
 
     if "error" in v:
         # same keys as a read row: a consumer of branch, fork or agents must not KeyError on a failed lookup
         return {"state": "unknown", "branch": "", "head": "", "fork": False, "agents": [], "marked": False,
-                "merge_unknown": False, "error": v["error"]}
+                "merge_unknown": False, "waits_for": [], "error": v["error"]}
     branch = str(v.get("headRefName") or "")
     named: list[str] = []
     for c in v.get("commits") or []:
@@ -270,7 +325,7 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
             "fork": bool(v.get("isCrossRepository")),
             "agents": sorted(set(named)), "marked": pr_progress.marked(v),
-            "merge_unknown": pr_read.merge_unknown(v)}
+            "merge_unknown": pr_read.merge_unknown(v), "waits_for": _waits_for(v, url)}
 
 
 def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max_age_s: int) -> bool:
@@ -345,7 +400,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
         if _fresh(cached, prs, now, max_age_s):
             _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
-        rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
+        rows = {url: _row(v, url=url) for url, v in _views(sorted(prs), view).items()}
         # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
         # and a crash before the cache is written only means the next call reads the forge again.
         pr_fixes.note_states(output_dir, rows, now)
@@ -368,14 +423,47 @@ def _authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
     return parse_agent(p["author"]) in {parse_agent(a) for a in st.get("agents") or []}
 
 
+def _reverse_deps(prs: Mapping[str, Mapping[str, Any]],
+                  shown: Mapping[str, Mapping[str, Any]]) -> dict[tuple[str, int], list[str]]:
+    """Map ``(slug_lower, number)`` to sorted canonical ``"<repo>#<num>"`` refs of open PRs waiting on it."""
+    blocked_by: dict[tuple[str, int], dict[str, tuple[str, int]]] = {}
+    for wait_url, wait_p in prs.items():
+        st = shown.get(wait_url) or {}
+        if st.get("state") in ("merged", "closed", "unknown") or st.get("fork"):
+            continue
+        wait_key = _pr_key(wait_url)
+        wait_repo = str(wait_p.get("repo") or "")
+        wait_num_raw = wait_p.get("number")
+        ref = f"{wait_repo}#{wait_num_raw}"
+        try:
+            sort_num = int(wait_num_raw) if wait_num_raw is not None else 0
+        except (TypeError, ValueError):
+            sort_num = 0
+        for dep in st.get("waits_for") or []:
+            if not isinstance(dep, (list, tuple)) or len(dep) != 2:
+                continue
+            try:
+                target = (str(dep[0]).lower(), int(dep[1]))
+            except (TypeError, ValueError):
+                continue
+            if wait_key is not None and target == wait_key:
+                continue
+            blocked_by.setdefault(target, {})[ref] = (wait_repo, sort_num)
+    return {
+        target: [ref for ref, _ in sorted(refs.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))]
+        for target, refs in blocked_by.items()
+    }
+
+
 def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] | None = None,
               now: datetime | None = None, max_age_s: int = CACHE_S,
               states: Sequence[str] = STATES, with_head: bool = False) -> list[dict[str, Any]]:
-    """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
-    should take it and why, and its live lease (or None); with *with_head*, its head commit too, and whether it is
-    marked in progress (:mod:`auditor.pr_progress`). A green PR the merge
-    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one dev has the
-    fix for."""
+    """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), prioritized by reverse-dependency
+    impact (``blocks_count`` descending, then oldest-numbered first within a repo): each with its state, author, the
+    agent that should take it and why, ``blocks_count`` / ``blocks_prs``, and its live lease (or None); with
+    *with_head*, its head commit too, and whether it is marked in progress (:mod:`auditor.pr_progress`). A green PR
+    the merge route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`), and so is a red one
+    dev has the fix for."""
     from auditor import dev_moved
 
     out = Path(output_dir)
@@ -383,6 +471,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     prs = tracked(out)
     shown = _states(out, prs, view or gh_view, now, max_age_s)
     held = leases(out, now=now)
+    rev_deps = _reverse_deps(prs, shown)
     items = []
     for url, p in prs.items():
         st = shown.get(url) or {}
@@ -390,12 +479,15 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
         state = dev_moved.shown(out, url, str(st.get("head") or ""), str(state or ""))
         if state not in states or not _authored(p, st):
             continue
+        key = _pr_key(url)
+        blocks_prs = list(rev_deps.get(key, ())) if key is not None else []
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": state,
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
                       "model": p["model"], "take": p["author"],
                       "why": REVIEW_WHY if st["state"] == "review" else TAKE_WHY, "lease": held.get(url),
+                      "blocks_count": len(blocks_prs), "blocks_prs": blocks_prs,
                       **({"head": str(st.get("head") or ""), "marked": bool(st.get("marked"))} if with_head else {})})
-    return sorted(items, key=lambda i: (i["repo"], i["number"]))
+    return sorted(items, key=lambda i: (-i["blocks_count"], i["repo"], i["number"]))
 
 
 # ── the instructions ─────────────────────────────────────────────────────────
@@ -439,13 +531,23 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
            f"description, then add {pr_labels.WAITING_FOR_PR} the same way. If it is real, fix it on the branch.")
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
+    test_missing = (
+        "Missing evidence test (`test-missing`, in-family only — the PR's author agent): add a test that fails on "
+        "`origin/dev` and passes on this PR branch, run `POST " + base + "/audit/validate_patch` (or MCP "
+        "`validate_patch`) against the PR's diff with your own agent token to prove the pack resolves, and push the "
+        "commit to the PR's head branch."
+    )
     review = ("Review: review the PR's diff against dev as its reviewer, not its author: don't take its description's "
               "word for what it does (in Claude Code, run the code-review skill through the Skill tool: `" +
               pre_merge_review.review_command(url) + "`; elsewhere read `gh pr diff " + url + "` file by file for "
               "bugs, missed cases and broken house rules). "
-              "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
-              "leave LOWs to the nightly scan. " + pre_merge_review.NIT_RULE + " The marker, below, covers only a head "
-              "you did not write.")
+              "Re-check each finding's severity against the code, and leave LOWs to the nightly scan. "
+              "In-family commit rule: only the PR's author agent family may push commits to the branch; if you are "
+              "the author family, fix what stays MEDIUM or above on the branch. If you are an external reviewer (not "
+              "the author family), your review is strictly read-only external oversight — never push commits to "
+              "another family's PR branch; if MEDIUM or above findings require code changes, record them as PR "
+              "comments without pushing commits or recording the passing marker so the author family fixes them. "
+              + pre_merge_review.NIT_RULE + " The marker, below, covers only a head you did not write.")
     # a placeholder number stays a bare slot, as it is in the claim path; a real one is a JSON number
     reviewed = shlex.quote(json.dumps({"repo": repo, "pr": number, "head": "<the commit you read>", "level": "high"})
                            .replace('"<number>"', "<number>"))
@@ -461,22 +563,23 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               f"`curl -s -X POST {base}/audit/prs/reviewed {auth} -H 'Content-Type: application/json' -d {reviewed}` (add "
               "\"fix_head\" if you pushed fixes). If that fails, carry on: the marker decides. Never use the shared API "
               "token for it.")
-    work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
-        [f"Do what its state asks. {fix}", conflict, review]))
+    work_step = {"red": fix, "conflict": conflict, "test_missing": test_missing, "review": review}.get(
+        state, " ".join([f"Do what its state asks. {fix}", conflict, test_missing, review]))
     # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale.
-    # follow work_step: a review always records it; red and conflict never do; any other state (the combined
-    # fallback, whether or not there is an item) records it only if this session reviewed the PR.
+    # follow work_step: a review always records it; red, conflict and test_missing never do; any other state
+    # (the combined fallback, whether or not there is an item) records it only if this session reviewed the PR.
     # parentheses: a bare chain is ``A if review else ("" if item else C)`` and drops the marker for every
     # real item whose state is not review, even though work_step still includes the review.
     after_push = (
         (" Then " + marker) if state == "review"
-        else ("" if state in ("red", "conflict") else (" If you reviewed it, " + marker))
+        else ("" if state in ("red", "conflict", "test_missing") else (" If you reviewed it, " + marker))
     )
     return [
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "
         "or another session of yours): take the next. A 403 means it isn't yours: only the agent that opened a PR "
-        "fixes its CI or its conflicts; a review is anyone's.",
+        "fixes its CI, conflicts or missing evidence tests (strictly in-family commits); a review is anyone's "
+        "(read-only external oversight when not the author family).",
         f"Work on the PR's own head branch, in a worktree of your own, at the branch's tip on origin (never a stale "
         f"local copy): `git fetch origin {branch} && git worktree add -B {branch} ../{repo}-pr{number} "
         f"origin/{branch}`.",
@@ -484,7 +587,8 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         "Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard "
         "seed, or --no-verify. Run only the tests of the files you changed, once: CI runs the rest.",
         (f"Check `gh pr view {url} --json labels` before pushing: if `{pr_labels.HUMAN_ONLY}` was added meanwhile, stop "
-         f"without pushing or commenting and release. Otherwise commit (TZ=UTC) and push to {branch}: the PR's own "
+         f"without pushing or commenting and release. Otherwise commit (TZ=UTC) and push to {branch} (in-family only — "
+         f"never push commits to another agent family's PR branch): the PR's own "
          f"branch, never a new PR. Don't wait for CI.{after_push}"),
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
@@ -502,16 +606,20 @@ def instructions(base_url: str) -> dict[str, Any]:
     base = base_url.rstrip("/")
     url = f"{base}/audit/work/unblock"
     lines = [
-        "Unblock agent PRs: open PRs an agent opened whose CI is red, that conflict with dev, or whose only red check is "
-        "the pre-merge review. One at a time, each to a push on its own head branch.",
+        "Unblock agent PRs: open PRs an agent opened whose CI is red, that conflict with dev, that are missing "
+        "evidence tests (`test-missing`), or whose only red check is the pre-merge review. PRs that unblock other "
+        "open PRs (`blocks_count > 0`) are listed first. One at a time, each to a push on its own head branch "
+        "(or read-only external review oversight).",
         "",
         work.api_note(base) + " unblock_list and unblock_claim are the MCP tools for the list and the claim.",
         "",
         f"1. List what you may take: MCP unblock_list(), or curl -s \"{url}\" {work.AUTH_HEADER}. With your agent "
-        "token it answers `items`: the blocked PRs you opened yourself (their CI fixes and conflicts are yours "
-        "alone) and every agent PR waiting on its pre-merge review, whoever opened it, each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
-        "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
-        "is everyone's: stop and say so.",
+        "token it answers `items`: the blocked PRs you opened yourself (their CI fixes, conflicts and missing "
+        "evidence tests are yours alone — all code commits run strictly in-family) and every agent PR waiting on its "
+        "pre-merge review, whoever opened it (external agents review read-only and never push commits to another "
+        "family's PR branch), each with its state, `blocks_count`, `blocks_prs`, its `lease`, and its own `steps`. "
+        "Pass over an item whose `lease` another session holds. If the answer's `mine` is false, your request "
+        "carried no agent token and the list is everyone's: stop and say so.",
         *[f"{i}. {s}" for i, s in enumerate(steps(base), start=2)],
         f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list holds nothing but PRs you pushed "
         "review fixes to: those wait for a second reviewer, so don't take them again.",

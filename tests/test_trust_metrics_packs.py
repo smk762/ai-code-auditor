@@ -146,9 +146,11 @@ def test_octopus_merge_attributes_every_merged_parent(tmp_path: Path) -> None:
 
 
 def test_history_file_round_trip_is_unchanged(tmp_path: Path) -> None:
-    lines = [json.dumps({"at": f"2026-11-0{i}"}) for i in range(1, 4)]
-    out = _history(tmp_path, ("\n".join(lines) + "\n").encode())
-    assert [e["at"] for e in tm.load_history(out)] == ["2026-11-01", "2026-11-02", "2026-11-03"]
+    entries = [{"at": f"2026-11-0{i}", "run": f"r{i}", "findings": i, "extra": {"k": [i]}} for i in range(1, 4)]
+    body = ("\n".join(json.dumps(e) for e in entries) + "\n").encode()
+    out = _history(tmp_path, body)
+    assert tm.load_history(out) == entries
+    assert (out / tm.HISTORY_NAME).read_bytes() == body
 
 
 # ── refresh commit order ─────────────────────────────────────────────────────
