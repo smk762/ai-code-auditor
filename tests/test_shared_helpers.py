@@ -158,6 +158,16 @@ def _in_cortex(module: str) -> bool:
     return module == "argus_cortex" or module.startswith("argus_cortex.")
 
 
+def _helper_origin(obj: object, module: ModuleType) -> str:
+    """The module a registry helper is *defined* in, which is what says cortex, not the dotted path it is reached
+    by: a module can re-export a helper from elsewhere (`join = os.path.join` in a cortex module), and then every
+    module-level check above passes while the implementation is another package's. A function or class names its
+    own module; a plain constant (a tuple of labels, say) carries no such name, so its origin is the module it is
+    bound in, which the checks above already proved is cortex's."""
+    origin = getattr(obj, "__module__", None)
+    return origin if isinstance(origin, str) and origin else getattr(module, "__name__", "")
+
+
 def test_every_registry_helper_is_one_cortex_ships() -> None:
     allowed = _cortex_modules()
     for rule, entry in sh.load_registry().items():
@@ -169,11 +179,16 @@ def test_every_registry_helper_is_one_cortex_ships() -> None:
             assert imported is not None, (
                 f"{rule}: {dotted} isn't in the installed cortex allowlist; add {module} to _cortex_modules()"
             )
-            loaded = getattr(imported, "__name__", "")
-            assert _in_cortex(loaded), f"{rule}: {dotted} isn't in the installed cortex"
+            # Identity, not a prefix on a name the entry already carries: the allowlist must hand back the module
+            # the dotted path named. (`_in_cortex(module)` above already rules out another package's module.)
+            assert getattr(imported, "__name__", None) == module, f"{rule}: {dotted} isn't in the installed cortex"
             file = getattr(imported, "__file__", None)
             assert file and "argus_cortex" in Path(file).parts, f"{rule}: {dotted} isn't in the installed cortex"
             assert hasattr(imported, name), f"{rule}: {dotted} isn't in the installed cortex"
+            # The object itself, not only the path it is reached by: a cortex module re-exporting a helper
+            # (`join = os.path.join`) names cortex in every check above while shipping someone else's code.
+            origin = _helper_origin(getattr(imported, name), imported)
+            assert _in_cortex(origin), f"{rule}: {dotted} isn't in the installed cortex"
 
 
 def test_a_helper_sourced_outside_cortex_is_not_one_it_ships(monkeypatch) -> None:
@@ -192,6 +207,29 @@ def test_a_helper_module_outside_the_allowlist_is_not_dynamically_imported(monke
     monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.unlisted.helper"]}})
     with pytest.raises(AssertionError, match="isn't in the installed cortex"):
         test_every_registry_helper_is_one_cortex_ships()
+
+
+def test_a_helper_cortex_only_re_exports_from_elsewhere_is_not_one_it_ships(monkeypatch) -> None:
+    """A cortex module re-exporting another package's callable (`join = os.path.join`) names cortex in the dotted
+    path, in the module's `__name__`, in its `__file__` and in `hasattr`, so only the helper object's own origin
+    tells the two apart."""
+    import math
+
+    from argus_cortex import fs
+
+    monkeypatch.setattr(fs, "safe_join", math.ceil)  # a callable whose origin is math, not cortex
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.safe_join"]}})
+    with pytest.raises(AssertionError, match="isn't in the installed cortex"):
+        test_every_registry_helper_is_one_cortex_ships()
+
+
+def test_a_cortex_helper_that_is_no_callable_still_ships_with_its_module(monkeypatch) -> None:
+    """A constant (a tuple of labels) carries no `__module__` of its own: bound in a cortex module it is cortex's."""
+    from argus_cortex import fs
+
+    monkeypatch.setattr(fs, "LABELS", ("a", "b"), raising=False)
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["argus_cortex.fs.LABELS"]}})
+    test_every_registry_helper_is_one_cortex_ships()  # no AssertionError
 
 
 def test_every_silencing_nosemgrep_form_is_a_copy_unless_it_names_the_rule_with_a_reason(suite, tmp_path: Path) -> None:
