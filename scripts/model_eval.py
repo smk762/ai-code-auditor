@@ -724,7 +724,7 @@ def suite_reader(repo: str, mirrors: dict[str, Path], ref: str = "HEAD") -> Any:
     home = mirror_reader(mirrors[repo], ref=ref)
     suite = suite_repo_names() if active() is None else set()
     siblings = {n: Path(p) for n, p in mirrors.items() if n != repo and n in suite} if repo in suite else {}
-    return SuiteReader(repo, home, siblings) if siblings else home
+    return SuiteReader(repo, home, siblings) if repo in suite else home
 
 def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, str, str]]:
     """Return (unit, repo_root, repo_briefing) triples, weighted toward security-relevant code. A bucket too

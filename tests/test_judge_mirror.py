@@ -282,6 +282,21 @@ def test_the_judge_follows_an_input_into_the_suite_repo_that_produces_it(tmp_pat
         assert me.ground(_finding("real", ev), reader)["findings"][0]["verdict"] == "unclear", ev
 
 
+def test_a_suite_repo_without_mirrored_siblings_still_uses_suite_reader(tmp_path, monkeypatch) -> None:
+    from auditor import profile
+
+    me = _load(monkeypatch)
+    repo, reviewed = _repo(tmp_path)
+    monkeypatch.setattr(profile, "suite_repo_names", lambda: {"consumer"})
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
+
+    reader = me.suite_reader("consumer", {"consumer": repo}, ref=reviewed)
+
+    assert isinstance(reader, me.SuiteReader)
+    assert reader.sibling_names == []
+    assert reader.sha == reviewed
+
+
 def test_a_repo_outside_the_suite_reads_only_itself(tmp_path, monkeypatch) -> None:
     from auditor import profile
 
