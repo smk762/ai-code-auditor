@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import itertools
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -398,3 +400,38 @@ def test_a_dry_run_of_the_judge_prices_what_is_left_and_sends_nothing(tmp_path: 
     text = dry_run()
     assert "1 baseline calls" in text and "1 judge calls" in text
     assert abs(float(text.split("rough cost estimate $")[1].split()[0]) - first / 2) <= 0.01
+
+
+def test_two_runs_in_the_same_second_do_not_share_an_output_directory(tmp_path: Path, monkeypatch, capsys) -> None:
+    """pack-ai-code-auditor-400ac50828: the directory name was a one-second timestamp and mkdir took
+    exist_ok=True, so a second run in that same second reused the first run's directory, overwrote
+    its prompts.json, and write_raw() then overwrote raw results that came from billed calls."""
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    oe = _load(monkeypatch)
+    monkeypatch.setattr(oe, "configured_models", lambda: ["gemini/x"])
+    monkeypatch.setattr(oe, "PublicScope", lambda *a, **kw: object())  # public_prompts is faked below
+    prompts: dict[str, dict] = {"u1": {"prompt": "review u1", "unit": {"id": "u1"}}}
+
+    class Frozen(datetime):  # both invocations start in the very same second
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 2, 3, 4, 5)
+
+    monkeypatch.setattr(oe, "datetime", Frozen)
+    monkeypatch.setattr(oe, "public_prompts", lambda n, seed, risky_share, scope: (dict(prompts), {}, 1))
+
+    def one_run() -> Path:
+        monkeypatch.setattr(sys, "argv", ["overflow_eval.py", "--dry-run"])
+        assert oe.main() == 0
+        return Path(capsys.readouterr().out.strip().split(" prompts written to ")[1])
+
+    first = one_run()
+    paid = '{"arm": "gemini/x", "unit": "u1", "cost": 1.5, "parse_ok": true}\n'
+    (first / "raw.jsonl").write_text(paid)  # results already paid for by the first run
+    prompts["u1"]["prompt"] = "review u1 again"
+    second = one_run()
+
+    assert second != first, "the second run reused the directory the first run was writing into"
+    assert json.loads((first / "prompts.json").read_text())["u1"]["prompt"] == "review u1"
+    assert (first / "raw.jsonl").read_text() == paid
+    assert json.loads((second / "prompts.json").read_text())["u1"]["prompt"] == "review u1 again"
