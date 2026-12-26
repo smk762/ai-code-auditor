@@ -145,6 +145,26 @@ def test_the_shared_read_is_what_merge_trusts_own_read_returns(monkeypatch) -> N
     assert reads is not None and reads.pull("lantern", 7) == merge_trust.fetch_pr("lantern", 7)
 
 
+def test_pull_rejects_non_mapping_metadata_as_pr_unavailable() -> None:
+    from concurrent.futures import Future
+
+    from auditor.merge_trust import PrUnavailable
+
+    def ready(value):
+        future = Future()
+        future.set_result(value)
+        return future
+
+    reads = opened_prs.PrReads.__new__(opened_prs.PrReads)
+    reads._meta = ready(["not metadata"])
+    reads._commits = ready([])
+    reads._diff = ready("diff")
+    reads._files = ready([])
+
+    with pytest.raises(PrUnavailable):
+        reads.pull("lantern", 7)
+
+
 def test_metadata_without_labels_is_unknown_so_a_lifted_hold_is_still_read(client: TestClient, monkeypatch) -> None:
     gh = FakeGitHub(monkeypatch, labels=None)
     r = _post(client, _token(OPUS)).json()
