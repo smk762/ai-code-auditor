@@ -451,9 +451,11 @@ def test_the_loop_hand_off_stops_at_the_pr_and_the_page_hand_off_is_unchanged(tm
     assert trailers.LOOP_PR_STEP in loop["prompt"] and trailers.PR_STEP not in loop["prompt"]
     for said in ("watch CI,", "GET /audit/house-rules", "/audit/autonomy/decide"):
         assert said not in loop["prompt"]
-    # only the last step and the several-packs note differ, and the page's copy line and URL are the same
+    # only the last step, the several-packs note and whom to ask about a person's choice differ, and the page's copy
+    # line and URL are the same
     assert work.SEVERAL_PACKS in page["prompt"] and work.SEVERAL_PACKS not in loop["prompt"]
-    assert loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP) == page["prompt"].replace(work.SEVERAL_PACKS, "")
+    as_page = loop["prompt"].replace(trailers.LOOP_PR_STEP, trailers.PR_STEP).replace(work.LOOP_CHOICE, work.USER_CHOICE)
+    assert as_page == page["prompt"].replace(work.SEVERAL_PACKS, "")
     assert (loop["instruction"], loop["url"]) == (page["instruction"], page["url"])
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))

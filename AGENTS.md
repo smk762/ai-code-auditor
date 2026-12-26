@@ -100,11 +100,15 @@ curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
 **Stuck, or the pack is wrong?** Say why before you move on, so the next agent and the person reviewing packs
 see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
 `blocked_by_env`, `blocked_on_repo`, `too_big`, `unclear`, `already_fixed`, `harness_problem` (our tools or
-instructions failed you), `other`; `blocked_on_repo` when the fix lives in another
+instructions failed you), `needs_human`, `other`; `blocked_on_repo` when the fix lives in another
 repo, which you name, and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
-separately. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
+separately. A pack agents refused is offered to no agent again (one report of `needs_human`, `false_positive`, `too_big` or
+`blocked_*`, or any two sessions' reports): it waits in `GET /audit/work/triage?kind=decide` (MCP `triage_list`) for a
+person. When what to do is a person's choice, ask your user, with the options and what each gains, costs and breaks,
+and send their answer as `decided`, which puts the pack back at once; with nobody to ask, or if they choose to wait,
+send `needs_human` with the question and the options. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`
 with `"copied_from": "<path>:<line>"` of the original: `ai-audit feedback-patterns` ranks the places several packs
 name, so the root example gets fixed or banned instead of each copy.
 

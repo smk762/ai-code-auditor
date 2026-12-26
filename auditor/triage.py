@@ -2,15 +2,14 @@
 
 The nightly loop takes packs one at a time, so it gains most from what a session does better: the urgent ones now,
 many packs in one file in a single PR, and what the loop may not touch. :func:`listing` sorts a repo's open packs into
-those three kinds of task, each pack in at most one:
+those four kinds of task, each pack in at most one:
 
 * ``urgent``: one CRITICAL or HIGH pack;
-* ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs, worth one PR, not counting those whose feedback
-  stops the loop (``pack_loop.BLOCKING_FEEDBACK``: judged wrong, too big for one PR, or untestable);
-* ``person``: a file (or a pack with none) whose change needs a person (``person_packs.person_only``), so no night clears it.
-
-A task says what agents have already reported on its packs that stops the loop (``reported``: judged wrong, too big for
-one PR, untestable), so nobody picks up a doubtful one unawares; the brief has the reports themselves.
+* ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs, worth one PR;
+* ``person``: a file (or a pack with none) whose change needs a person (``person_packs.person_only``), so no night clears it;
+* ``decide``: one pack agents refused (``pack_feedback.needs_decision``), whatever its severity. No selection offers it
+  again until a person decides, so it is in no other task. ``reported`` has the categories it was refused with and
+  ``asked`` the latest report; its hand-off has the agent put the options and their costs to the user.
 
 Left out: a pack blocked on another repo, as the hand-off leaves it out, and one a fixed comparison sample is waiting
 for (working it would cost that comparison a result).
@@ -28,15 +27,16 @@ from urllib.parse import quote
 
 from auditor import pack_feedback, person_packs, work
 
-KINDS = ("urgent", "file", "person")
+KINDS = ("urgent", "file", "person", "decide")
+MAX_ASKED = 600  # characters of a refusal shown on its task; the brief has it whole
 MIN_FILE_PACKS = 5  # fewer than this and the loop's one pack at a time does as well
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 
 def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, why: str = "",
-          reported: dict[str, set[str]] | None = None) -> dict[str, Any]:
-    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``. *reported* is
-    the loop-stopping feedback per pack id; the task counts its packs under each category."""
+          refusals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``. *refusals* is
+    the feedback a ``decide`` task's pack was refused with."""
     packs = sorted(entries, key=work.work_order)
     sev = Counter(str(e.get("severity") or "").upper() for e in packs)
     first = packs[0]
@@ -44,26 +44,28 @@ def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, wh
     return {"kind": kind, "repo": repo, "path": work.repo_path(first), "title": str(first.get("title") or first["id"]),
             "why": why, "severity": next((s for s in _SEVERITIES if sev[s]), ""),
             "by_severity": {s: sev[s] for s in _SEVERITIES if sev[s]}, "packs": len(packs), "ids": ids,
-            "reported": dict(sorted(Counter(c for e in packs for c in (reported or {}).get(str(e["id"]), ())).items())),
+            "reported": sorted({str(f.get("category")) for f in refusals or ()}),
+            "asked": " ".join(str(refusals[-1].get("message") or "").split())[:MAX_ASKED] if refusals else "",
             "url": f"{base_url.rstrip('/')}/audit/work/handoff?repo={quote(repo, safe='')}"
                    f"&ids={quote(','.join(ids), safe=',')}&format=text"}
 
 
 def _rank(t: dict[str, Any], entries: list[dict[str, Any]]) -> tuple[Any, ...]:
     """Urgent first, in the order the loop works packs (``work.work_order``), then files, then a person's: those by how
-    many MEDIUM packs one PR could clear, then by all, then by their first pack's place in that same order."""
+    many MEDIUM packs one PR could clear, then by all, then by their first pack's place in that same order. Last the
+    refused ones, in the work order."""
     by = t["by_severity"]
-    size = (0, 0) if t["kind"] == "urgent" else (-by.get("MEDIUM", 0), -t["packs"])
+    size = (0, 0) if t["kind"] in ("urgent", "decide") else (-by.get("MEDIUM", 0), -t["packs"])
     return KINDS.index(t["kind"]), *size, min(work.work_order(e) for e in entries)
 
 
 def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
     """Every repo's tasks, the most worth doing first."""
-    from auditor import clear_packs, pack_loop
+    from auditor import clear_packs
 
     out = Path(output_dir)
     sampled = clear_packs.awaiting_sample(out)
-    reported: dict[str, set[str]] = {}
+    decide: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
     groups: list[tuple[str, str, str, list[dict[str, Any]]]] = []
     files: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for e in work.work_entries(out):
@@ -72,19 +74,21 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
             continue
         if pack_feedback.blocked_on_repo(out, pid):
             continue
-        reported[pid] = {str(f.get("category")) for f in pack_feedback.for_pack(out, pid)} & pack_loop.BLOCKING_FEEDBACK
         repo, why = str(e["repo"]), person_packs.person_only(e)
+        if refusals := pack_feedback.refusals(pack_feedback.for_pack(out, pid)):
+            decide.append((_task("decide", repo, [e], base_url, why, refusals), [e]))
+            continue
         if str(e.get("severity") or "").upper() in work.FIRST_SEVERITIES:
             groups.append(("urgent", repo, why, [e]))
             continue
         path = work.repo_path(e)
         if why:
             files["person", repo, path or pid, why].append(e)
-        elif path and not reported[pid]:
+        elif path:
             files["file", repo, path, ""].append(e)
     groups += [(kind, repo, why, es) for (kind, repo, _, why), es in files.items()
                if kind == "person" or len(es) >= MIN_FILE_PACKS]
-    ranked = [(_task(kind, repo, es, base_url, why, reported), es) for kind, repo, why, es in groups]
+    ranked = [(_task(kind, repo, es, base_url, why), es) for kind, repo, why, es in groups] + decide
     return [t for t, es in sorted(ranked, key=lambda x: _rank(*x))]
 
 

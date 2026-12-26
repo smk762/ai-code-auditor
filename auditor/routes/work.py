@@ -99,13 +99,13 @@ def get_work_clear_packs(
 @router.get("/audit/work/triage", responses=answers(Triage))
 def get_work_triage(
     repo: str = Query(default="", max_length=200, description="omit: every repo"),
-    kind: Literal["", "urgent", "file", "person"] = Query(default="", description="one kind of task; empty: all"),
+    kind: Literal["", "urgent", "file", "person", "decide"] = Query(default="", description="one kind of task; empty: all"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     out_dir: str = Depends(output_dir),
 ) -> JSONResponse:
     """The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
-    packs, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``
+    packs, what only a person may change, and each pack agents refused until a person decides. Read-only, no auth: a task is picked up through the hand-off its ``url``
     names, and an agent claims its packs there."""
     from auditor import comparisons, triage
     from conductor.publish import agent_api_base

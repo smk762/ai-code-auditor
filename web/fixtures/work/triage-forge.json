@@ -16,10 +16,9 @@
       "ids": [
         "pack-forge-0000"
       ],
-      "reported": {
-        "too_big": 1
-      },
-      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0000&format=text"
+      "reported": [],
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0000&format=text",
+      "asked": ""
     },
     {
       "kind": "file",
@@ -60,8 +59,9 @@
         "pack-forge-0033",
         "pack-forge-0034"
       ],
-      "reported": {},
-      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0010,pack-forge-0011,pack-forge-0012,pack-forge-0013,pack-forge-0014,pack-forge-0015,pack-forge-0016,pack-forge-0017,pack-forge-0018,pack-forge-0019,pack-forge-0020,pack-forge-0021,pack-forge-0022,pack-forge-0023,pack-forge-0024,pack-forge-0025,pack-forge-0026,pack-forge-0027,pack-forge-0028,pack-forge-0029,pack-forge-0030,pack-forge-0031,pack-forge-0032,pack-forge-0033,pack-forge-0034&format=text"
+      "reported": [],
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0010,pack-forge-0011,pack-forge-0012,pack-forge-0013,pack-forge-0014,pack-forge-0015,pack-forge-0016,pack-forge-0017,pack-forge-0018,pack-forge-0019,pack-forge-0020,pack-forge-0021,pack-forge-0022,pack-forge-0023,pack-forge-0024,pack-forge-0025,pack-forge-0026,pack-forge-0027,pack-forge-0028,pack-forge-0029,pack-forge-0030,pack-forge-0031,pack-forge-0032,pack-forge-0033,pack-forge-0034&format=text",
+      "asked": ""
     },
     {
       "kind": "person",
@@ -79,17 +79,39 @@
         "pack-forge-0040",
         "pack-forge-0041"
       ],
-      "reported": {},
-      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text"
+      "reported": [],
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text",
+      "asked": ""
+    },
+    {
+      "kind": "decide",
+      "repo": "forge",
+      "path": "forge/schema.py",
+      "title": "Manifest rows accept any text as a hash",
+      "why": "",
+      "severity": "LOW",
+      "by_severity": {
+        "LOW": 1
+      },
+      "packs": 1,
+      "ids": [
+        "pack-forge-0050"
+      ],
+      "reported": [
+        "needs_human"
+      ],
+      "asked": "A pattern on the hash fields is a breaking change: take it in the next major version, or leave the fields as they are?",
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0050&format=text"
     }
   ],
-  "total": 3,
+  "total": 4,
   "limit": 50,
   "offset": 0,
   "counts": {
     "urgent": 1,
     "file": 1,
-    "person": 1
+    "person": 1,
+    "decide": 1
   },
   "min_file_packs": 5,
   "repos": [
@@ -97,13 +119,15 @@
       "repo": "forge",
       "urgent": 1,
       "file": 1,
-      "person": 1
+      "person": 1,
+      "decide": 1
     },
     {
       "repo": "harbour",
       "urgent": 1,
       "file": 0,
-      "person": 0
+      "person": 0,
+      "decide": 0
     }
   ]
 }

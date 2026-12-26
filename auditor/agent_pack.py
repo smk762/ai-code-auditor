@@ -14,6 +14,7 @@ import re
 import shlex
 import threading
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1682,6 +1683,7 @@ def build_pack_bundle(
     limit_specialists: int = 5,
     status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
+    refused: Callable[[str], bool] = lambda _pack_id: False,
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
 
@@ -1689,6 +1691,7 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+    *refused* says which packs agents already refused: they are left out, and ``refused`` counts them.
 
     Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
@@ -1705,7 +1708,9 @@ def build_pack_bundle(
         ),
         key=lambda t: (-t[0], str(t[1].get("id", ""))),
     )
-    ranked = consolidation_first(ranked)
+    offered = [(rank, entry) for rank, entry in ranked if not refused(str(entry.get("id") or ""))]
+    left_out = len(ranked) - len(offered)
+    ranked = consolidation_first(offered)
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
@@ -1792,6 +1797,7 @@ def build_pack_bundle(
         "char_budget": char_budget,
         "approx_tokens": len(briefs_markdown) // CHARS_PER_TOKEN,
         "candidates": candidates,
+        "refused": left_out,
         "included_ids": included,
         "dropped_ids": dropped,
         "discovery": discovery,
