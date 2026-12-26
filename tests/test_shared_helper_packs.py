@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,10 +17,14 @@ from auditor import (
     evidence,
     extraction,
     lifecycle_cost,
+    pack_classes,
     pack_feedback,
+    pack_gc,
     rankings,
+    revalidate,
     shared_helper_packs as shp,
     task_routing,
+    trust_metrics,
     untrusted,
 )
 
@@ -496,3 +501,57 @@ def test_emit_agent_packs_wires_shared_helpers_and_honors_disable_flag(tmp_path:
     assert pack["kind"] == "cortex_dedupe"
     idx = json.loads((agent_pack.packs_dir(tmp_path) / "INDEX.json").read_text(encoding="utf-8"))
     assert any(e["id"] == pid and e["kind"] == "cortex_dedupe" for e in idx["packs"])
+
+
+def test_cortex_dedupe_is_excluded_from_finding_pipelines(tmp_path: Path) -> None:
+    for excluded in (
+        pack_classes.NON_FINDING_KINDS,
+        trust_metrics.NON_FINDING_KINDS,
+        evidence.FINDING_PACK_EXCLUDE,
+        revalidate.FINDING_KINDS_EXCLUDED,
+        agent_pack.ROOTLESS_KINDS,
+    ):
+        assert shp.KIND in excluded
+
+    report = _make_report({
+        "cortex-fs-copy": [
+            {
+                "repo": "argus-mint",
+                "pin": "v1.3.0",
+                "reaches": True,
+                "copies": ["app/fs_local.py:42"],
+                "exempt": [],
+                "scanned": True,
+            },
+        ],
+    })
+    shp.emit_packs(report, tmp_path, registry=SAMPLE_REGISTRY)
+
+    # pack_classes must never send cortex_dedupe packs to the 3-model LLM council or strip finding_class
+    assert pack_classes.finding_packs(tmp_path) == []
+
+    # pack_gc must skip cortex_dedupe packs even if the cited file is absent from a mirror
+    views = trust_metrics.load_packs(tmp_path)
+    assert len(views) == 1
+    assert views[0].kind == shp.KIND
+    assert views[0].is_finding is False
+    class _EmptyMirror(pack_gc.Mirror):
+        def __init__(self) -> None:
+            super().__init__(None)
+
+        @property
+        def ok(self) -> bool:
+            return True
+
+        def files(self) -> set[str]:
+            return set()
+
+    gc_plan = pack_gc.plan(
+        views,
+        [],
+        {"argus-mint": _EmptyMirror()},
+        now=datetime(2026, 12, 26, tzinfo=UTC),
+    )
+    assert gc_plan["open_considered"] == 0
+    assert gc_plan["closures"] == []
+
