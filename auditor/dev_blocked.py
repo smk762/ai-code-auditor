@@ -165,21 +165,28 @@ def waiting(prs: Mapping[str, Mapping[str, Any]]) -> dict[tuple[str, str], list[
     return got
 
 
-def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None:
-    """When *label* last went on. Events are oldest-first, a hundred a page, so every page is read."""
+def _labelled_at_info(slug: str, number: int, label: str, api: Api) -> tuple[datetime | None, bool]:
+    """Return the last label time and whether the forge supplied a real events page."""
     on: list[datetime | None] = []
     # Labeled rows, then the raw page length. The filter drops the rest, so the reply's own length is not
     # the page's; an api that already paginates returns every page's length in one reply, short last page included.
     jq = ('(.[] | select(.event == "labeled") | {name: .label.name, at: .created_at}), {n: length}')
+    known = False
     for page in range(1, _EVENT_PAGES + 1):
         rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
-        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
+        known |= bool(counts)
+        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         if not counts or any(n < 100 for n in counts):
             break
     else:
         raise ValueError(f"{slug}#{number}: more than {_EVENT_PAGES} pages of issue events")
-    return max((t for t in on if t), default=None)
+    return max((t for t in on if t), default=None), known
+
+
+def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None:
+    """When *label* last went on, or None when it is not in the readable event history."""
+    return _labelled_at_info(slug, number, label, api)[0]
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
@@ -187,9 +194,13 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     failed would otherwise be handed over at the next pass, however soon dev is fixed."""
     what, why = verdict(slug, head, api, now)
     if what == "person":
-        since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
-            return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+        since, history = _labelled_at_info(slug, number, pr_labels.BLOCKED_BY_DEV, api)
+        # A readable events page without this label means it was only just parked (or
+        # the label event has not appeared yet).  Keep it parked; an old-style or
+        # unreadable forge response has no evidence and preserves the legacy hand-off.
+        if (history and since is None) or (since and now - since < WAIT):
+            parked = since.isoformat(timespec="minutes") if since else "an unknown time"
+            return "wait", f"{why}, but parked only since {parked}"
     return what, why
 
 
