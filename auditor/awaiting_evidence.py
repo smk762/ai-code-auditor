@@ -56,13 +56,13 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels
+from auditor import http_open, limits, pr_labels, pre_escalation
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -215,7 +215,7 @@ def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]
 
 
 def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_hold: bool = False,
-             to_person: bool = True) -> str:
+             to_person: bool = True, senior_diagnosis: str = "") -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
         if o.held:
@@ -238,18 +238,19 @@ def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_ho
            "no_patch": "this PR's diff couldn't be validated",
            "rejected": "the audit API refused the validation request",
            "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
+    diag_block = f"\n\n**Senior diagnosis:** {senior_diagnosis}" if senior_diagnosis else ""
     if not to_person:
         held = f" `{NEEDS_HUMAN}` was already on, and a person takes it off." if on_hold else ""
         return (f"{SWEEP_FAILED}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has labelled this PR "
-                f"`{SWEEP_FAILED}` and leaves this commit alone.{held}\n\n{o.detail}\n\nThe way past: fix the cause and "
+                f"`{SWEEP_FAILED}` and leaves this commit alone.{held}\n\n{o.detail}{diag_block}\n\nThe way past: fix the cause and "
                 "push (the next night re-validates a new head), or re-run validate_patch by hand.")
     if o.relands and o.result == "weak":
         return (f"{NEEDS_HUMAN}: this PR puts back reverted work, so the nightly sweeper (`ai-audit awaiting-evidence`) "
-                f"has handed it to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: a person "
+                f"has handed it to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}{diag_block}\n\nThe way past: a person "
                 "reviews the change against the reason for the revert, then re-runs validate_patch with "
                 f"`reland_reviewed` and takes `{NEEDS_HUMAN}` off; or drop the reverted part and push.")
     return (f"{NEEDS_HUMAN}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has handed this "
-            f"PR to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
+            f"PR to a person and labelled it `{SWEEP_FAILED}`.\n\n{o.detail}{diag_block}\n\nThe way past: fix the cause and push (the next night re-validates "
             f"a new head), or re-run validate_patch by hand; a person takes `{NEEDS_HUMAN}` off.")
 
 
@@ -281,8 +282,45 @@ def labels_hold(pr: dict[str, Any]) -> Held:
     return lambda diff: {x: f"labelled {x}" for x in on}
 
 
+def _pr_author_and_model(pr: Mapping[str, Any], output_dir: Path | None) -> tuple[str, str]:
+    """Identify ``(author, model)`` for *pr* from PR fields, ``pack_loop/prs.json``, or commit trailers."""
+    from auditor import pack_loop, trailers
+    from auditor.textio import read_text_lenient
+
+    author = str(pr.get("author") or "").strip()
+    model = str(pr.get("model") or "").strip()
+    if output_dir is not None and (not author or not model):
+        prs_path = output_dir / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+        entry: Any = None
+        if prs_path.exists():
+            try:
+                loaded = json.loads(read_text_lenient(prs_path))
+                if isinstance(loaded, Mapping):
+                    entry = loaded.get(str(pr.get("url") or ""))
+            except (OSError, ValueError):
+                entry = None
+        if isinstance(entry, Mapping):
+            author = author or str(entry.get("author") or "").strip()
+            model = model or str(entry.get("model") or "").strip()
+            if not author and model:
+                try:
+                    author = trailers.session_agent(model)
+                except ValueError:
+                    author = ""
+    if not author:
+        for msg in pr.get("messages") or []:
+            found = trailers.agents(str(msg or ""))
+            if found:
+                author = found[0]
+                break
+    return author, model
+
+
 def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,
-            timeout_s: int | None = None, dry_run: bool = False, held: Held | None = None) -> Outcome:
+            timeout_s: int | None = None, dry_run: bool = False, held: Held | None = None,
+            output_dir: Path | None = None,
+            senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
+            routing_cfg: Any = None) -> Outcome:
     """Re-validate one labelled PR and act on the result. *state* is its saved record (count, head). *timeout_s* is
     per test run (default ``validate.test_timeout_s``). *held* (``pr_labeller.held_for``) gives the ``touches-*``
     labels a diff earns: a proven draft with any stays a draft, with ``needs-human`` added."""
@@ -293,6 +331,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     o.packs = pack_ids(pr)
     prev = state if state.get("head") == o.head else {}
     o.env_failures = int(prev.get("env_failures") or 0)
+    diff = ""
     if not o.packs:
         o.result = "no_packs"
     else:
@@ -340,6 +379,72 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
     if dry_run or o.result in ("env", "error"):
         return o
     slug, n = pr["slug"], o.number
+    had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
+    senior_diagnosis = ""
+    if output_dir is not None and o.result not in ("proven", "weak") and _to_person(o, had_lower):
+        author, model = _pr_author_and_model(pr, output_dir)
+        hub_close = getattr(hub, "close_pr", None)
+
+        def _close_with_comment(comment_body: str) -> bool:
+            if not callable(hub_close):
+                return False
+            try:
+                hub.comment(slug, n, comment_body)
+                hub_close(slug, n)
+                return True
+            except Exception as exc:
+                logger.warning("awaiting-evidence: could not close %s#%s for tier-up: %s", slug, n, exc, exc_info=True)
+                return False
+
+        decision = pre_escalation.evaluate_pre_escalation(
+            output_dir,
+            pr_url=o.url,
+            head=o.head,
+            state=o.result,
+            reason=o.detail or o.result,
+            author=author,
+            model=model,
+            pack_ids=o.packs,
+            labels=pr.get("labels") or (),
+            held=o.held,
+            relands=o.relands,
+            diff_excerpt=diff,
+            failure_detail=o.detail,
+            close_pr_fn=_close_with_comment if callable(hub_close) else None,
+            routing_cfg=routing_cfg,
+            senior_llm_fn=senior_llm_fn,
+        )
+        if decision.action == "tier_up":
+            o.result = "tier_up"
+            o.detail = f"{o.detail} ({decision.reason})"[:500] if o.detail else decision.reason
+            return o
+        if decision.action == "retry_in_family" and o.result == "failed":
+            retry_add = [x for x in (LABEL, pr_labels.TEST_FAILING) if x.lower() not in had_lower]
+            retry_remove = [
+                x for x in (LEGACY, *sorted(pr_labels.REVALIDATE))
+                if x.lower() in had_lower and x != pr_labels.TEST_FAILING
+            ]
+            try:
+                hub.labels(slug, n, add=retry_add, remove=retry_remove)
+            except Exception as exc:
+                logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
+                o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
+                return o
+            try:
+                hub.comment(slug, n, decision.comment)
+            except Exception as exc:
+                logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
+                o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
+                try:
+                    had = set(pr.get("labels") or [])
+                    hub.labels(slug, n, add=retry_remove, remove=[a for a in retry_add if a not in had])
+                except Exception:
+                    logger.warning("awaiting-evidence: could not restore labels on %s#%s", slug, n, exc_info=True)
+                return o
+            o.result = "retry_in_family"
+            o.detail = f"senior counsel granted 1 in-family retry: {decision.diagnosis}"[:500]
+            return o
+        senior_diagnosis = decision.diagnosis
     try:
         # Comment last, and (for a draft) ready before the label drop. A comment posted first survives a
         # failed label update, and the PR still carries LABEL, so the next night re-validates and posts
@@ -357,9 +462,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         o.detail, o.unposted = f"{o.detail} (PR update failed: {exc})"[:500], True
         return o
     try:
-        had_lower = {str(x).lower() for x in (pr.get("labels") or [])}
         hub.comment(slug, n, _comment(o, hold_lifted=pr_labels.HOLD_LIFTED in had_lower, draft=bool(pr.get("draft")),
-                                      on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower)))
+                                      on_hold=NEEDS_HUMAN in had_lower, to_person=_to_person(o, had_lower),
+                                      senior_diagnosis=senior_diagnosis))
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
@@ -376,7 +481,9 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
 
 def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
         repos: set[str] | None = None, limit: int = 0, timeout_s: int | None = None,
-        dry_run: bool = False, held: Held | None = None) -> dict[str, Any]:
+        dry_run: bool = False, held: Held | None = None,
+        senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
+        routing_cfg: Any = None) -> dict[str, Any]:
     from auditor.validate_client import test_timeout_s
 
     timeout_s = timeout_s or test_timeout_s()
@@ -426,7 +533,8 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         prs = prs[:limit]
     outcomes: list[Outcome] = []
     for p in prs:
-        outcomes.append(process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held))
+        outcomes.append(process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run,
+                                held=held, output_dir=out, senior_llm_fn=senior_llm_fn, routing_cfg=routing_cfg))
         if not dry_run:
             # After each PR, not once at the end: the record alone says a commit was given up on, so a run stopped
             # half way must keep it, or the next one validates that PR again and posts the same handoff twice.
@@ -775,3 +883,6 @@ class GitHubHub:
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
                       "{ pullRequest { isDraft } } }", {"id": node_id})
+
+    def close_pr(self, slug: str, number: int) -> None:
+        self._call("PATCH", f"/repos/{slug}/pulls/{int(number)}", {"state": "closed"})

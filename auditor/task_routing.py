@@ -41,7 +41,7 @@ import yaml
 from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
-from auditor import hash_deal, model_scope, risk, yamlio
+from auditor import hash_deal, model_scope, pre_escalation, risk, yamlio
 from auditor.fsutil import atomic_write_text
 from auditor.providers import is_free_variant, provider_of
 
@@ -1001,11 +1001,13 @@ def route_task(
     allow_outside_models: bool = True,
     provider_usable: Callable[[str], bool] | None = None,
     circuit_store: CircuitBreakerStore | str | Path | None = None,
+    output_dir: str | Path | None = None,
     today: date | None = None,
 ) -> TaskRoute:
     """Route *item_id* through the proving-ground ladder (``trial -> standby -> regular_share``)."""
     cfg = load_routing_config(config)
-    store = _coerce_circuit_store(circuit_store)
+    store = _coerce_circuit_store(circuit_store if circuit_store is not None else output_dir)
+    esc_dir = Path(output_dir) if output_dir is not None else (store.output_dir if store is not None else None)
     day = today or datetime.now(UTC).date()
 
     resolved_task_type = str(task_type or "").strip() or classify_task_type(kind=kind, finding_class=finding_class)
@@ -1025,6 +1027,24 @@ def route_task(
     else:
         requested_tier = risk.UNKNOWN_SEVERITY_TIER
 
+    escalation = pre_escalation.get_pack_escalation(esc_dir, item_id) if esc_dir is not None else None
+    effective_provider_usable = provider_usable
+    if escalation is not None:
+        if requested_tier != "CRITICAL" and escalation.min_severity in ROUTING_TIERS:
+            requested_tier = escalation.min_severity
+        esc_agent = escalation.escalated_from_agent
+        esc_model = escalation.escalated_from_model
+        base_usable = provider_usable
+
+        def _excluding_escalated(cand_model: str) -> bool:
+            if pre_escalation.same_agent_or_model(cand_model, esc_model) or pre_escalation.same_agent_or_model(
+                cand_model, esc_agent
+            ):
+                return False
+            return base_usable is None or bool(base_usable(cand_model))
+
+        effective_provider_usable = _excluding_escalated
+
     is_critical = raw_sev == "CRITICAL" or requested_tier == "CRITICAL"
     guarded = is_critical or bool(sensitive)
     cell = _resolve_cell(cfg, resolved_task_type, requested_tier)
@@ -1043,6 +1063,10 @@ def route_task(
         "standby_pct": effective_standby_pct,
         "configured_standby_pct": cell.standby_pct,
     }
+    if escalation is not None:
+        deal_meta["escalated_from_agent"] = escalation.escalated_from_agent
+        deal_meta["escalated_from_model"] = escalation.escalated_from_model
+        deal_meta["escalated_min_severity"] = escalation.min_severity
 
     # Step B — Fixed-sample trial check (skipped for CRITICAL / sensitive work).
     trial_holds: list[dict[str, str]] = []
@@ -1065,7 +1089,7 @@ def route_task(
                 public_repo=public_repo,
                 allow_outside_models=allow_outside_models,
                 disallow_public_only=False,
-                provider_usable=provider_usable,
+                provider_usable=effective_provider_usable,
                 circuit_store=store,
             )
             if not hold_reason:
@@ -1106,7 +1130,7 @@ def route_task(
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
             disallow_public_only=False,
-            provider_usable=provider_usable,
+            provider_usable=effective_provider_usable,
             circuit_store=store,
         )
         if why_out:
@@ -1127,7 +1151,7 @@ def route_task(
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
             disallow_public_only=False,
-            provider_usable=provider_usable,
+            provider_usable=effective_provider_usable,
             circuit_store=store,
         )
         if why_out:
@@ -1219,7 +1243,7 @@ def route_task(
         requested_tiers=tiers_to_check,
         public_repo=public_repo,
         allow_outside_models=allow_outside_models,
-        provider_usable=provider_usable,
+        provider_usable=effective_provider_usable,
         circuit_store=store,
         today=day,
     )
@@ -1247,3 +1271,6 @@ def route_task(
         fallback_from=primary_model,
         deal=deal_meta,
     )
+
+
+route_pack = route_task
