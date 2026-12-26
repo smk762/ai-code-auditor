@@ -126,6 +126,8 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit chancellor digest` | Show the Chancellor human decision digest (default action) |
 | `ai-audit chancellor defer` | Snooze a Chancellor card ('Decide later') for a preset duration |
 | `ai-audit chancellor undefer` | Clear an active deferral so a Chancellor card resurfaces |
+| `ai-audit chancellor reject` | Turn an eval-bot routing proposal down; it returns only on new evidence |
+| `ai-audit chancellor reopen` | Take back the rejection of an eval-bot routing proposal |
 | `ai-audit pr-summary` | Commit trailers and the PR-body table for packs a change fixes (#73) |
 | `ai-audit pr-body` | Render a v1 structured PR body with at-a-glance status card (#1458) |
 | `ai-audit issue-body` | Render a v1 structured GitHub issue body (#1458) |

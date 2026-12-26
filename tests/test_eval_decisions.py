@@ -1,0 +1,137 @@
+"""A person's rejection of an eval-bot routing proposal is kept, and held to the evidence it was made on."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import agent_tokens, audit_api, chancellor, eval_bot, governance_surfaces
+
+WHY = "Luna's PRs still wait for a person to merge them"
+PROMOTE: dict[str, Any] = {"proposal_id": "ep-aaaaaaaaaaaa", "kind": "promote_to_regular_share", "summary": "Promote luna",
+                           "target_file": "config/routing.yaml", "evidence": {"challenger": {"n_total": 32}}}
+TRIP: dict[str, Any] = {"proposal_id": "ep-bbbbbbbbbbbb", "kind": "investigate_circuit_trip", "summary": "Look at grok",
+                        "evidence": {"tripped_at": "2026-12-25", "circuit_reason": "timeouts"}}
+SEED: dict[str, Any] = {"proposal_id": "ep-cccccccccccc", "kind": "seed_proving_ground", "summary": "Seed luna",
+                        "evidence": {"regular_share": ["b", "a"], "candidate_unit_price_usd": 1.0}}
+
+
+def _run(out: Path, *proposals: dict[str, Any]) -> None:
+    """What a run leaves: the whole file is written again."""
+    (out / eval_bot.PROPOSALS_FILENAME).write_text(json.dumps({"proposals": list(proposals)}), encoding="utf-8")
+
+
+def _status(out: Path) -> dict[str, str]:
+    return {p["proposal_id"]: p.get("status", "") for p in eval_bot.load_proposals(out)["proposals"]}
+
+
+def _cards(out: Path) -> set[str]:
+    src = chancellor.DefaultChancellorSources(output_dir=out)
+    return {i.item_id for i in chancellor._collect_eval_proposals(src, repo=None)}
+
+
+def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    eval_bot.reject(tmp_path, "eval:ep-aaaaaaaaaaaa", reason=WHY, recorded_by="cli")
+    grown = {**PROMOTE, "evidence": {"challenger": {"n_total": 40, "resolve_rate": 0.9}}}
+    for again in (PROMOTE, grown):
+        _run(tmp_path, again, TRIP)
+        assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "rejected", "ep-bbbbbbbbbbbb": ""}
+        assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
+    assert eval_bot.load_proposals(tmp_path)["proposals"][0]["decision"]["reason"] == WHY
+
+
+@pytest.mark.parametrize(("then", "now", "says"), [
+    (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
+    (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
+    (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
+])
+def test_it_returns_on_new_evidence_and_says_what_changed(
+        tmp_path: Path, then: dict[str, Any], now: dict[str, Any], says: str) -> None:
+    _run(tmp_path, then)
+    eval_bot.reject(tmp_path, then["proposal_id"], reason=WHY, recorded_by="cli")
+    assert set(_status(tmp_path).values()) == {"rejected"}
+    _run(tmp_path, {**then, "evidence": now})
+    (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert p["status"] == "pending" and says in p["returned_because"]
+    item = chancellor._collect_eval_proposals(chancellor.DefaultChancellorSources(output_dir=tmp_path), repo=None)[0]
+    assert item.metadata["returned_because"] == p["returned_because"]
+
+
+def test_the_order_of_a_list_is_not_new_evidence(tmp_path: Path) -> None:
+    _run(tmp_path, SEED)
+    eval_bot.reject(tmp_path, SEED["proposal_id"], reason=WHY, recorded_by="cli")
+    _run(tmp_path, {**SEED, "evidence": {**SEED["evidence"], "regular_share": ["a", "b"]}})
+    assert set(_status(tmp_path).values()) == {"rejected"}
+
+
+def test_a_saved_status_never_outlives_the_decision(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE)
+    eval_bot.reject(tmp_path, PROMOTE["proposal_id"], reason=WHY, recorded_by="cli")
+    _run(tmp_path, *eval_bot.load_proposals(tmp_path)["proposals"])  # a caller that saves what it read
+    eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="cli")
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": ""} and _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
+    with pytest.raises(ValueError, match="not rejected"):
+        eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="cli")
+
+
+@pytest.mark.parametrize(("item", "reason", "says"), [
+    ("ep-aaaaaaaaaaaa", "no", "at least 20"),
+    ("ep-dddddddddddd", WHY, "no proposal"),
+    ("pr:repo#1", WHY, "not an eval-bot proposal"),
+])
+def test_a_rejection_needs_a_reason_and_a_current_proposal(tmp_path: Path, item: str, reason: str, says: str) -> None:
+    _run(tmp_path, PROMOTE)
+    with pytest.raises(ValueError, match=says):
+        eval_bot.reject(tmp_path, item, reason=reason, recorded_by="cli")
+    assert not (tmp_path / eval_bot.DECISIONS_FILENAME).exists()
+
+
+def test_an_unreadable_line_hides_nothing(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_bytes(b'{"proposal_id": "ep-aaaaaaaaaaaa", "deci\n\xff\n[]\n')
+    assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa", "eval:ep-bbbbbbbbbbbb"}
+    eval_bot.reject(tmp_path, TRIP["proposal_id"], reason=WHY, recorded_by="cli")
+    assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
+
+
+def test_the_fallback_digest_leaves_a_rejected_proposal_out(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    eval_bot.reject(tmp_path, PROMOTE["proposal_id"], reason=WHY, recorded_by="cli")
+    assert [c["item_id"] for c in governance_surfaces._fallback_collect_eval_proposals(tmp_path)] == [
+        "eval:ep-bbbbbbbbbbbb"]
+
+
+def test_the_card_gives_the_command_that_rejects_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import cli
+
+    _run(tmp_path, PROMOTE)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "chancellor", "reject", "eval:ep-aaaaaaaaaaaa", "--why", WHY])
+    cli.main()
+    assert "rejected: ep-aaaaaaaaaaaa" in capsys.readouterr().out
+    assert _cards(tmp_path) == set()
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "chancellor", "reopen", "ep-aaaaaaaaaaaa"])
+    cli.main()
+    assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
+
+
+def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "s" * 30)
+    _run(tmp_path, PROMOTE)
+    token = agent_tokens.add("claude-code:claude-opus-5.6", "admin")
+    client = TestClient(audit_api.app)
+    body = {"item_id": "eval:ep-aaaaaaaaaaaa", "reason": WHY}
+    assert client.post("/audit/chancellor/reject", json=body, headers={"X-API-Token": token}).status_code == 403
+    assert not (tmp_path / eval_bot.DECISIONS_FILENAME).exists()
+    ok = client.post("/audit/chancellor/reject", json=body, headers={"X-API-Token": "shared-" + "s" * 30})
+    assert ok.status_code == 200 and ok.json()["decision"] == "rejected"
+    short = client.post("/audit/chancellor/reject", json={**body, "reason": "no"},
+                        headers={"X-API-Token": "shared-" + "s" * 30})
+    assert short.status_code == 422

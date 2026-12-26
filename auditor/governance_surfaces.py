@@ -930,6 +930,17 @@ def apply_chancellor_deferral(
     }
 
 
+def decide_eval_proposal(
+    output_dir: str | Path, *, item_id: str, reason: str = "", reopen: bool = False, recorded_by: str
+) -> dict[str, Any]:
+    """Record a person's rejection of an eval-bot proposal, or take one back (:func:`auditor.eval_bot.reject`)."""
+    from auditor import eval_bot
+
+    if reopen:
+        return eval_bot.reopen(output_dir, item_id, recorded_by=recorded_by)
+    return eval_bot.reject(output_dir, item_id, reason=reason, recorded_by=recorded_by)
+
+
 # ── Chancellor Digest (delegated + standalone fallback) ──────────────────────
 
 
@@ -1112,7 +1123,7 @@ def _fallback_collect_eval_proposals(out_dir: Path) -> list[dict[str, Any]]:
         return []
     cards: list[dict[str, Any]] = []
     for prop in proposals:
-        if not isinstance(prop, Mapping):
+        if not isinstance(prop, Mapping) or prop.get("status") == "rejected":
             continue
         pid = str(prop.get("proposal_id") or "").strip()
         if not pid:
@@ -1271,6 +1282,14 @@ class ChancellorDeferRequest(BaseModel):
     )
 
 
+class ChancellorRejectRequest(BaseModel):
+    """Request body for ``POST /audit/chancellor/reject``."""
+
+    item_id: str = Field(..., min_length=1, max_length=200, description="An eval-bot proposal: eval:ep-… or ep-…")
+    reason: str = Field(default="", max_length=1000, description="Why it is turned down (20 characters or more)")
+    reopen: bool = Field(default=False, description="Take an earlier rejection back instead")
+
+
 def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
     """Build the non-UI governance API router (rankings, eval-proposals, chancellor)."""
     router = APIRouter()
@@ -1336,6 +1355,18 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(result)
+
+    @router.post("/audit/chancellor/reject", dependencies=[Depends(person_auth)])
+    def post_chancellor_reject_route(
+        body: ChancellorRejectRequest,
+        out_dir: str = Depends(dep_output_dir),
+    ) -> JSONResponse:
+        """Turn an eval-bot routing proposal down, so the next run doesn't ask again without new evidence."""
+        try:
+            return JSONResponse(decide_eval_proposal(
+                out_dir, item_id=body.item_id, reason=body.reason, reopen=body.reopen, recorded_by="api"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return router
 
@@ -1493,6 +1524,17 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     ch_und = ch_sub.add_parser("undefer", help="Clear an active deferral so a Chancellor card resurfaces")
     ch_und.add_argument("item_id", help="Canonical Chancellor item ID to clear")
     ch_und.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print result as JSON")
+    _add_reject_parsers(ch_sub)
+
+
+def _add_reject_parsers(ch_sub: argparse._SubParsersAction[Any]) -> None:
+    rej = ch_sub.add_parser("reject", help="Turn an eval-bot routing proposal down; it returns only on new evidence")
+    rej.add_argument("item_id", help="The proposal's card or own ID (eval:ep-… or ep-…)")
+    rej.add_argument("--why", required=True, help="The reason, 20 characters or more")
+    rej.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print the decision as JSON")
+    reo = ch_sub.add_parser("reopen", help="Take back the rejection of an eval-bot routing proposal")
+    reo.add_argument("item_id", help="The proposal's card or own ID (eval:ep-… or ep-…)")
+    reo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print the decision as JSON")
 
 
 def _print_rankings(report: Mapping[str, Any]) -> None:
@@ -1525,7 +1567,8 @@ def _print_eval_bot(payload: Mapping[str, Any]) -> None:
         f"estimated_usd=${est_usd:.6f} proposals={payload.get('proposal_count', 0)}"
     )
     for prop in payload.get("proposals") or []:
-        print(f"  - [{prop.get('kind')}] {prop.get('proposal_id')}: {prop.get('summary')}")
+        said = " (rejected)" if prop.get("status") == "rejected" else ""
+        print(f"  - [{prop.get('kind')}] {prop.get('proposal_id')}: {prop.get('summary')}{said}")
 
 
 def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
@@ -1605,6 +1648,11 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
                 else:
                     status = "Cleared deferral for" if result.get("cleared") else "No active deferral found for"
                     print(f"{status} {result['item_id']}")
+                return
+            if subcmd in {"reject", "reopen"}:
+                row = decide_eval_proposal(output_dir, item_id=args.item_id, reason=getattr(args, "why", ""),
+                                           reopen=subcmd == "reopen", recorded_by="cli")
+                print(json.dumps(row, indent=2) if as_json else f"{row['decision']}: {row['proposal_id']}")
                 return
             digest = get_chancellor_digest(
                 output_dir,

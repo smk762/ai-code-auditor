@@ -44,6 +44,7 @@ from argus_cortex.timestamps import utc_now_iso
 from auditor import (
     autonomy,
     chancellor_deferrals,
+    eval_bot,
     decisions as decision_store,
     extraction,
     harm_labels,
@@ -654,10 +655,9 @@ class DefaultChancellorSources:
             return []
         pending_states = {"", "pending", "open", "proposed"}
         return [
-            dict(item)
-            for item in rows
-            if isinstance(item, Mapping)
-            and str(item.get("status") or "pending").strip().lower() in pending_states
+            item
+            for item in eval_bot.with_decisions(self.output_dir, (r for r in rows if isinstance(r, Mapping)))
+            if str(item.get("status") or "pending").strip().lower() in pending_states
         ]
 
     def list_adr_files(self, repo: str | None = None) -> list[AdrFile]:
@@ -1659,6 +1659,9 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             )
     elif item.feed == "eval_proposals":
         why = f"Strict-Weismann germline routing proposal `{item.item_id}` awaits human approval."
+        if back := item.metadata.get("returned_because"):
+            was = (item.metadata.get("decision") or {}).get("reason") or "no reason kept"
+            why += f" It was rejected before ({was}) and is back because {back}."
         counsel = (
             "Verify benchmark deltas and spend impact before promoting germline routing changes; "
             "agents never self-approve routing changes."
@@ -1669,14 +1672,14 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Approve & promote routing proposal",
                 tradeoffs="Applies measured routing gain; changes production model mix.",
                 recommended=True,
-                action=f"Approve eval proposal {item.item_id}",
+                action=f"Open a PR applying the proposal's snippet to {item.metadata.get('target_file') or 'its config'}",
             ),
             DecisionOption(
                 id="reject_proposal",
                 label="Reject routing proposal",
                 tradeoffs="Keeps current routing unchanged.",
                 recommended=False,
-                action=f"Reject eval proposal {item.item_id}",
+                action=f'ai-audit chancellor reject {item.item_id} --why "<reason>"',
             ),
             decide_later,
         )
