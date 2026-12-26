@@ -806,6 +806,14 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
 @pytest.mark.parametrize(("run", "workdir", "found"), [
     ("bash demo/bombadil/run.sh", "", True),
     ("LIMIT=1m ./bombadil/run.sh  # the walk", "demo", True),
+    ("cd demo/bombadil && ./run.sh", "", True),
+    ("npm ci && ./run.sh", "demo/bombadil", True),
+    ("make || ./run.sh", "demo/bombadil", True),
+    ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
+    ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
+    ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
+    ("echo 'npm ci && ./run.sh'", "demo/bombadil", False),
+    ("echo hi > ./run.sh", "demo/bombadil", False),
     ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here
     ("../../demo/bombadil/run.sh", "demo/bombadil", False),
     ("./run.sh", "../argus-mask/demo/bombadil", False),
