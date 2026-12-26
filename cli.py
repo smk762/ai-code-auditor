@@ -1058,6 +1058,9 @@ def _build_parser() -> argparse.ArgumentParser:
     evt.add_argument("--no-record", action="store_true", help="Don't write trust_eval.json or append the history")
 
     evc = ev_sub.add_parser("classes", help="Score finding classifiers on the private gold set (#53)")
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
     evc.add_argument("--llm", default="", help="Also score these models, comma-separated (e.g. claude-haiku-5-5)")
     evc.add_argument("--dry-run", action="store_true", help="With --llm: price it, send nothing")
     evc.add_argument("--sync", action="store_true", help="With --llm: streaming API (2x price, no batch wait)")
@@ -4471,6 +4474,10 @@ def main() -> None:
         _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
+    elif args.command in {"rankings", "eval-bot", "chancellor"}:
+        from auditor import governance_surfaces
+
+        governance_surfaces.run_cli(args, cfg.output_dir)
     elif args.command == "pr-summary":
         from auditor import trailers
 

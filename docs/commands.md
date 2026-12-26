@@ -120,6 +120,12 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
 | `ai-audit eval classes` | Score finding classifiers on the private gold set (#53) |
+| `ai-audit rankings` | Unified task_type x severity economic and accuracy rankings over pack lifecycle telemetry |
+| `ai-audit eval-bot` | Strict-Weismann advisory routing evaluator; writes only to eval_proposals.json (--dry-run prices it) |
+| `ai-audit chancellor` | Leverage-prioritized human decision digest and 'Decide later' deferrals (--dry-run prices it) |
+| `ai-audit chancellor digest` | Show the Chancellor human decision digest (default action) |
+| `ai-audit chancellor defer` | Snooze a Chancellor card ('Decide later') for a preset duration |
+| `ai-audit chancellor undefer` | Clear an active deferral so a Chancellor card resurfaces |
 | `ai-audit pr-summary` | Commit trailers and the PR-body table for packs a change fixes (#73) |
 | `ai-audit pr-body` | Render a v1 structured PR body with at-a-glance status card (#1458) |
 | `ai-audit issue-body` | Render a v1 structured GitHub issue body (#1458) |

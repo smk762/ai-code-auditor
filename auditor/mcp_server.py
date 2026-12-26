@@ -38,7 +38,7 @@ from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import agent_tokens, clear_packs, trailers, untrusted
+from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
 from auditor.pack_feedback import Category as FeedbackCategory
 
@@ -547,6 +547,9 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or
     v* tag any other way. A refusal is the answer: don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
+
+
+governance_surfaces.register_mcp_tools(_tool, _call)
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────

@@ -50,6 +50,14 @@ prompts as a supported capability; where it offers no way to pick one, paste the
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
+### `agent_rankings(by, task_type, severity, min_sample)`
+
+**Read-only.** Lifecycle economic and accuracy rankings by task_type x severity (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context).
+
+### `chancellor_digest(include_deferred, limit)`
+
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only; never spends paid LLM tokens.
+
 ### `cleanup_status()`
 
 **Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
@@ -109,6 +117,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
+
+### `chancellor_defer(item_id, duration, note, clear)`
+
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Person-authenticated write.
 
 ### `cleanup_run(bot)`
 
