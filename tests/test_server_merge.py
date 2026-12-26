@@ -134,7 +134,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _validated(out: Path, diff: str, agent: str, packs: list[dict] | None = None) -> None:
     assert merge_trust.record(out, repo="demo", patch=diff, agent=agent, base_sha="0123456789abcdef",
-                              packs=packs or [{"id": "pack-demo-1", "class": "style"}])
+                              packs=packs if packs is not None else [{"id": "pack-demo-1", "class": "style"}])
 
 
 def _rank(out: Path, agent: str, rank: str) -> None:
