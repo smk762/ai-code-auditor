@@ -101,6 +101,25 @@ def test_a_run_recorded_after_the_merge_credits_no_one() -> None:
     assert got[pr["url"]]["attribution"] == "unverified"
 
 
+def test_an_unclassified_pack_never_shares_a_scope_with_a_class_named_unclassified() -> None:
+    """An empty ``finding_class`` is *no* class, not a class called "unclassified": the two keep distinct scope
+    keys, so the packs of one never land in the other's window (and can't move its trust)."""
+    assert tm.scope_key("a", "") != tm.scope_key("a", "unclassified")
+    ok = "validate_patch passed (repo=a, tool=pytest, evidence=repro)"
+    made = {c: tm.PackView(id=f"p{i}", kind="finding", repo="a", path="x.py", line=1, title="t",
+                           status="resolved", detected_at=None, run_id="r", finding_class=c,
+                           history=[{"status": "resolved", "note": ok, "at": "2026-11-01T00:00:00+00:00"}])
+            for i, c in ((1, ""), (2, "unclassified"))}
+    packs = list(made.values())
+    rows = [{"url": "u", "repo": "a", "merged_at": "2026-11-02T00:00:00+00:00", "mature": True, "observed": True,
+             "reverts": [], "pack_ids": ["p1", "p2"], "agent": CC, "attribution": "verified",
+             "verified_packs": ["p1", "p2"]}]
+    out = tm.scope_metric(packs, tm.resolution_events(packs), {}, rows)
+    none, named = tm.scope_key("a", "", CC), tm.scope_key("a", "unclassified", CC)
+    assert set(out) == {none, named}
+    assert (out[none]["packs"], out[named]["packs"]) == (1, 1)  # one pack each, never both in one window
+
+
 def test_a_shared_token_only_pr_is_unknown_and_a_shared_run_cancels_no_agent() -> None:
     merged = BEGAN + timedelta(days=1)
     only, both = _pr(4, merged), _pr(5, merged)
