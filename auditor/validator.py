@@ -645,16 +645,33 @@ def _install_lines(root: Path) -> list[str]:
             for text in _workflow_texts(root)]
 
 
+# pip install short options that take a value (-r is read apart): -c, -e, -t, -C, -i, -f
+_PIP_SHORT_VALUE_FLAGS = frozenset("cetCif")
+
+
+def _pip_short_value(t: str) -> tuple[str, str | None] | None:
+    """The value-taking short option a single-dash token holds, as (flag, inline): *inline* is the text after
+    the flag in the same token, or None when the value is the next token. optparse reads a group left to right
+    and the first value-taking flag ends it, so ``-qr f``, ``-Ur f``, ``-rf`` and ``-qrf`` all hold ``-r``, while
+    ``-ir`` is ``--index-url r``."""
+    if len(t) < 2 or not t.startswith("-") or t.startswith("--"):
+        return None
+    for j, ch in enumerate(t[1:], start=1):
+        if ch == "r" or ch in _PIP_SHORT_VALUE_FLAGS:
+            return ch, (t[j + 1:] or None)
+    return None
+
+
 def _pip_requirement_args(toks: list[str]) -> list[str]:
-    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
+    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``-qr f``, ``--requirement=f``)."""
     out: list[str] = []
     for i, t in enumerate(toks):
-        if t in ("-r", "--requirement"):
+        if t == "--requirement":
             out += toks[i + 1:i + 2]
         elif t.startswith("--requirement="):
             out.append(t.split("=", 1)[1])
-        elif t.startswith("-r") and not t.startswith("--"):
-            out.append(t[2:].lstrip("="))
+        elif (short := _pip_short_value(t)) and short[0] == "r":
+            out += toks[i + 1:i + 2] if short[1] is None else [short[1].lstrip("=")]
     return [f for f in out if f]
 
 
@@ -693,7 +710,8 @@ def ci_tool_deps(root: Path) -> list[str]:
                 if skip:
                     skip = False
                     continue
-                if t in _PIP_VALUE_OPTS:  # its value is the next token, never a package
+                short = _pip_short_value(t)
+                if t in _PIP_VALUE_OPTS or (short and short[1] is None):  # its value is the next token, never a package
                     skip = True
                     continue
                 found.append(t)
