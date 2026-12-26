@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Render docs/statecharts.md: the pack lifecycle as a statechart and the merge and tag decisions as flowcharts,
-in Mermaid (GitHub renders it), from the code so the picture can't drift.
+"""Render docs/statecharts.md: the agent mix, the pack lifecycle and the merge and tag decisions as diagrams, in
+Mermaid (GitHub renders it), from the code so the picture can't drift.
 
     python scripts/render_statecharts.py           # rewrite the doc
     python scripts/render_statecharts.py --check   # exit 1 when it differs (tests/test_statecharts.py)
@@ -9,11 +9,23 @@ The lifecycle's states, which of them a claim may take, which are offered and wh
 ``auditor/agent_pack.py``'s constants; the edges are written here in plain words (who moves a pack, and how), and
 rendering fails when a status has no words or an edge names one that doesn't exist. Each decision step carries the
 line of code it stands for: rendering fails when that line is gone or the steps no longer run in that order.
+
+The agent mix's models and shares come from the checked-in ``config/comparisons.yaml`` and ``config/models.yaml``,
+through the pack loop's own ``comparisons.tier_mix``. They are read as they stand once every start and stop date in
+the file has passed, so the doc changes only when a file does, never because a day went by.
 """
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from auditor.comparisons import Arm, Comparison
+    from auditor.model_registry import Mix
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -75,6 +87,110 @@ def in_order(path: str, name: str, anchors: list[str]) -> None:
             where = "is gone" if a not in body else "runs earlier than the step before it"
             raise SystemExit(f"{path}:{name}: {a!r} {where}: update scripts/render_statecharts.py")
         at = i + len(a)
+
+
+def _short(model: str) -> str:
+    return model.rsplit("/", 1)[-1]
+
+
+def _pct(share: float) -> str:
+    return f"{share:.0f}%" if share >= 1 else "under 1%"
+
+
+def _shares(mix: Mix, sep: str) -> str:
+    """*mix*'s models with their shares, largest first (a tie keeps the config's order)."""
+    return sep.join(f"{_short(a.model)} {_pct(a.share_pct)}" for a in sorted(mix.arms, key=lambda a: -a.share_pct))
+
+
+def settled(comps: list[Comparison]) -> date:
+    """The day from which no date in *comps* changes the deal any more: its latest start or stop."""
+    days = [d for c in comps for d in (c.start, *(a.stop for a in c.arms)) if d]
+    return max(days, default=date.min)
+
+
+def tier_shares(tier: str, comps: list[Comparison], held: Callable[[Arm], bool] = lambda arm: False) -> Mix:
+    """Who works *tier*'s packs, by the pack loop's own rule, once every date in *comps* has passed. An arm *held* back
+    passes its packs on, exactly as a stopped one does."""
+    from auditor import comparisons, model_registry
+
+    shown = [replace(c, arms=tuple(replace(a, stop=date.min) if held(a) else a for a in c.arms)) for c in comps]
+    return comparisons.tier_mix(tier, model_registry.REGISTRY.pack_loop_tiers[tier], today=settled(comps),
+                                comparisons=shown)
+
+
+def agent_mix(comps: list[Comparison] | None = None) -> str:
+    from auditor import (
+        comparisons,
+        model_registry,
+        model_scope,
+        pack_loop,
+        pre_escalation,
+        providers,
+    )
+
+    in_order("auditor/pack_loop.py", "route", ["if use_task_routing()", "in OPUS_SEVERITIES", "security_reason(",
+                                               "get_pack_escalation(", "comparisons.walk(", "TIER_MODEL[tier]"])
+    in_order("auditor/pre_escalation.py", "evaluate_pre_escalation", ["can_tier_up(", "execute_tier_up(",
+                                                                      "consult_senior("])
+    in_order("auditor/unblock.py", "may_take", ["may_push_commits(", "== 'review'", "LISTED_MODELS"])
+    registry = model_registry.REGISTRY
+    if comps is None:
+        comps = comparisons.load(ROOT / comparisons.CONFIG_PATH)
+    finders = {job: registry.jobs[job].mix for job in ("batch_review", "weekly_hunt")}
+    found = {_shares(mix, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
+    if len(found) != 1:
+        raise SystemExit("the nightly review and the weekly hunt no longer share a mix: update "
+                         "scripts/render_statecharts.py")
+    top = _short(registry.pack_loop_tiers["HIGH"])
+    senior = _short(pre_escalation.pinned_senior_model(ROOT / "config" / "routing.yaml")[0])
+
+    def public_only(arm: Arm) -> bool:
+        return providers.provider_of(arm.model) in model_scope.PUBLIC_ONLY
+
+    def outside(arm: Arm) -> bool:
+        return providers.provider_of(arm.model) != model_scope.ANTHROPIC
+
+    tiers = [t for t in ("HIGH", "MEDIUM", "LOW") if t in registry.pack_loop_tiers]
+    lines = [
+        "flowchart LR",
+        '    scan["Scanners<br/>no model"] --> pack["Pack"]',
+        f'    find["Finders: nightly review, weekly hunt<br/>{found.pop()}"] --> pack',
+        '    pack --> router{"Router<br/>risk, then a hash of the pack id"}',
+        f'    router -- "CRITICAL, security, sensitive" --> TOP["{top} 100%"]',
+        "    TOP --> validate",
+    ]
+    for t in tiers:
+        lines += [f'    router -- {t} --> {t}["{_shares(tier_shares(t, comps), "<br/>")}"]', f"    {t} --> validate"]
+    lines += [
+        '    validate{"validate_patch<br/>no model"} -- proven --> pr["Pull request"]',
+        '    pr -- "red CI or a conflict" --> crew["Fix session<br/>the PR author\'s model"]',
+        "    crew --> pr",
+        '    pr -- "review required" --> review["Pre-merge review<br/>the author\'s model, in a fresh session"]',
+        "    review --> pr",
+        '    pr -- green --> merge{"Merge decision<br/>no model"}',
+        '    merge -- held --> person(["A person"])',
+        '    merge -- merged --> audit["Merge audit<br/>the configured scan model"]',
+        '    audit -- "new findings" --> pack',
+        '    crew -- "out of attempts" --> tierup{"Can the pack move up a tier?"}',
+        '    tierup -- "yes: PR closed, pack goes back as HIGH" --> router',
+        f'    tierup -- no --> senior["Senior counsel, read only<br/>{senior}"]',
+        '    senior -- "one last try" --> crew',
+        "    senior -- stuck --> person",
+    ]
+    rows = ["| Tier | Public repo | Private repo, outside models allowed | Outside models not allowed |",
+            "|---|---|---|---|"]
+    rows += [f"| {t} | {_shares(tier_shares(t, comps), ', ')} | {_shares(tier_shares(t, comps, public_only), ', ')} | "
+             f"{_shares(tier_shares(t, comps, outside), ', ')} |" for t in tiers]
+    day = settled(comps)
+    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stopped(day))})"
+              for c in comps if c.sample]
+    notes = [(f"A PR gets at most {pack_loop.MAX_CI_FIXES} CI fixes, {pack_loop.MAX_CONFLICTS} conflict fixes and "
+              f"{pack_loop.MAX_REVIEWS} reviews before it moves up or goes to a person.")]
+    if trials:
+        notes.append(f"Fixed-sample trials take their own packs first, outside these shares: {'; '.join(trials)}.")
+    notes.append("By hand, these models may also work packs or review: "
+                 f"{', '.join(name for name, _, _ in registry.listed_models)}.")
+    return "```mermaid\n" + "\n".join(lines) + "\n```\n\n" + "\n".join(rows) + "\n\n" + "\n\n".join(notes) + "\n"
 
 
 def lifecycle() -> str:
@@ -176,10 +292,19 @@ def render() -> str:
 
     return f"""# Statecharts
 
-How a pack moves from a finding to a fix, and how the server decides whether an agent's PR merges or a repo gets a
-tag. Generated from the code by `scripts/render_statecharts.py`: don't edit by hand, run the script. A test fails when
-this file differs from what the script renders, or when a step below is no longer in the code in this order.
+Which model does which job, how a pack moves from a finding to a fix, and how the server decides whether an agent's
+PR merges or a repo gets a tag. Generated from the code and config by `scripts/render_statecharts.py`: don't edit by
+hand, run the script. A test fails when this file differs from what the script renders, or when a step below is no
+longer in the code in this order.
 
+## Agent mix
+
+Who finds, fixes, reviews and merges. Each share is the part of a tier's packs a model is dealt, from
+`config/comparisons.yaml` and `config/models.yaml`, once every start and stop date in them has passed. Spend caps, a
+provider that is down and `AI_AUDIT_ROUTING_MODE` (which can switch the router to `config/routing.yaml`) are not in it.
+The chart shows a public repo; the table shows the others.
+
+{agent_mix()}
 ## Pack lifecycle
 
 Each arrow says who moves the pack and how. A pack is `resolved` only two ways: `validate_patch` with evidence, or
