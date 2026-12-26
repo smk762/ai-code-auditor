@@ -439,6 +439,9 @@ def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool |
         # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass
         if (ruleset_restricts and not ruleset_layer) or (classic_restricts and not classic_layer):
             return None
+        # an unread classic protection may restrict updates too, and may omit the App: unknown, not a bypass
+        if row.get("classic_read") is False:
+            return None
         return True
     if not row.get("rulesets_read") or app_id is None:
         return None
