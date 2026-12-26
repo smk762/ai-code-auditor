@@ -225,6 +225,7 @@ def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until
     # a revoked token can't be rotated, and the new one can, with no grace
     assert api.post(f"/audit/agents/tokens/{o['sha256']}/rotate", headers=_h(SHARED), json={}).status_code == 422
     r = api.post(f"/audit/agents/tokens/{n['sha256']}/rotate", headers=_h(SHARED), json={"grace_hours": 0})
+    assert r.status_code == 200, r.text
     with pytest.raises(agent_tokens.TokenRefused):
         agent_tokens.resolve(new)
     assert agent_tokens.resolve(r.json()["token"]).scope == "work"
