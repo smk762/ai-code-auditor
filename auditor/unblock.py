@@ -436,7 +436,7 @@ def _reverse_deps(prs: Mapping[str, Mapping[str, Any]],
         wait_num_raw = wait_p.get("number")
         ref = f"{wait_repo}#{wait_num_raw}"
         try:
-            sort_num = int(wait_num_raw)
+            sort_num = int(wait_num_raw) if wait_num_raw is not None else 0
         except (TypeError, ValueError):
             sort_num = 0
         for dep in st.get("waits_for") or []:

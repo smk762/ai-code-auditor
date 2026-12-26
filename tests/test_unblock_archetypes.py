@@ -9,8 +9,10 @@ Covers:
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -180,8 +182,7 @@ def test_plumber_cross_repo_reverse_dependencies_and_legacy_cache(tmp_path: Path
     ]
 
 
-def test_graphql_view_and_fields_include_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert "body" in unblock._FIELDS.split(",")
+def test_graphql_view_and_gh_cli_fallback_include_body(monkeypatch: pytest.MonkeyPatch) -> None:
     pr = {
         "state": "OPEN",
         "mergeable": "MERGEABLE",
@@ -197,6 +198,26 @@ def test_graphql_view_and_fields_include_body(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(pr_intel, "github_graphql", lambda _t: lambda _q, _v: {"repository": {"pullRequest": pr}})
     got = unblock.gh_view(_url(9))
     assert got["body"] == "Waiting for #42"
+
+    # CLI fallback path: verify --json requests body and returns it cleanly.
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
+        seen_cmd.extend(cmd)
+        return SimpleNamespace(stdout=json.dumps({
+            "state": "OPEN",
+            "mergeable": "MERGEABLE",
+            "headRefName": "fix/x",
+            "body": "Depends on #7",
+        }))
+
+    monkeypatch.setattr("auditor.github_auth.github_token", lambda: "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    cli_got = unblock.gh_view(_url(9))
+    assert "--json" in seen_cmd
+    fields = seen_cmd[seen_cmd.index("--json") + 1].split(",")
+    assert "body" in fields
+    assert cli_got["body"] == "Depends on #7"
 
 
 # ── 2. examiner test_missing state ───────────────────────────────────────────
