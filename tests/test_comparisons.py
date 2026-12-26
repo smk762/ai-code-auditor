@@ -198,6 +198,17 @@ def test_a_bad_comparison_is_refused_on_load(set_comparisons, bad, says):
         comparisons.load()
 
 
+@pytest.mark.parametrize("arms, says", [
+    ((comparisons.Arm("fix-loop:grok-4.7", "xai/grok-4.7", 10.0),
+      comparisons.Arm("claude-code:claude-sonnet-5.5", "claude-sonnet-5-5")), "every arm or on none"),
+    ((comparisons.Arm("fix-loop:grok-4.7", "xai/grok-4.7", 60.0),
+      comparisons.Arm("fix-loop:gemini-4-neon", "gemini/gemini-4-neon", 60.0)), "more than every pack"),
+])
+def test_a_comparison_built_directly_with_bad_shares_is_refused_not_read_from_arm_one(arms, says):
+    with pytest.raises(comparisons.ComparisonsError, match=says):
+        comparisons.Comparison("mixed", "LOW", "salt", arms)
+
+
 def test_a_name_used_twice_is_refused(set_comparisons):
     set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1])
     with pytest.raises(comparisons.ComparisonsError, match="used twice"):
