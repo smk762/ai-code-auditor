@@ -186,3 +186,16 @@ def test_the_real_bandit_flags_the_watchdog_canary(local_semgrep_rules) -> None:
 
     [c] = [c for c in watchdog.check_canary() if c.name == "canary:bandit"]
     assert c.status == "ok", c.detail
+
+
+def test_the_semgrep_lock_holds_its_whole_closure() -> None:
+    """A lock of semgrep alone passed every check that reads the Dockerfile and could not be installed: with
+    --require-hashes, uv refuses the first dependency that isn't written out. Each package semgrep needs at once is in
+    the file, and every package in it has a hash."""
+    _, pins = _semgrep_install_and_pins()
+    body = "\n".join(line for line in pins.splitlines() if not line.startswith("#"))
+    blocks = re.split(r"\n(?=[A-Za-z0-9])", body.strip())
+    unhashed = [b.split()[0] for b in blocks if not re.search(r"--hash=sha256:[0-9a-f]{64}\b", b)]
+    assert not unhashed, unhashed
+    names = {b.split("==")[0].lower().replace("_", "-") for b in blocks}
+    assert {"semgrep", "mcp", "click", "requests", "rich", "jsonschema", "opentelemetry-sdk"} <= names, names
