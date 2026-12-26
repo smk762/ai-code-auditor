@@ -25,6 +25,7 @@ import json
 import logging
 import os
 from collections.abc import Collection
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -650,7 +651,7 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
     private import that has not been dismissed gets an emitted pack while preserving lifecycle status across
     re-emits. With *dry_run*, computes counts without modifying packs or decisions on disk.
     """
-    from auditor.agent_pack import list_packs, load_pack, pack_lock, rebuild_index
+    from auditor.agent_pack import index_path, list_packs, load_pack, pack_lock, rebuild_index
 
     p = Path(path or private_import_decisions_path())
     repo_filter = set(repos) if repos is not None else None
@@ -665,7 +666,9 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
         "dry_run": dry_run,
     }
     changed = False
-    with locked(p), pack_lock(output_dir):
+    decisions_guard = nullcontext() if dry_run else locked(p)
+    packs_guard = nullcontext() if dry_run else pack_lock(output_dir)
+    with decisions_guard, packs_guard:
         decisions = load_decisions(p)
         scan = report if report is not None else _read_structure_report(output_dir)
         all_rows = private_import_rows(scan, decisions, _resolved_private_imports(output_dir, decisions))
@@ -747,7 +750,12 @@ def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = 
         if changed and not dry_run:
             save_decisions(p, decisions)
         repos_map = (scan or {}).get("repos") or {}
-        for entry in list_packs(output_dir, kind=PRIVATE_IMPORT_KIND, status="open", limit=1_000_000):
+        open_entries = (
+            list_packs(output_dir, kind=PRIVATE_IMPORT_KIND, status="open", limit=1_000_000)
+            if (not dry_run or index_path(output_dir).is_file())
+            else []
+        )
+        for entry in open_entries:
             pid = str(entry.get("id") or "")
             entry_repo = str(entry.get("repo") or "")
             if repo_filter is not None and entry_repo not in repo_filter:

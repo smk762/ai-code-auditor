@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from auditor import (
     agent_pack,
     evidence,
     lifecycle_cost,
     model_registry,
+    profile,
     spin_workflow,
     structure,
     structure_packs,
@@ -317,6 +321,7 @@ def test_llm_refiner_valid_accept_and_invalid_fallback(env: Path) -> None:
         return "```json\n" + json.dumps({
             "verdict": "fix",
             "confidence": "high",
+            "author": "spoofed-untrusted-author",
             "note": "Move LIMIT into app/constants.py so app/b.py no longer imports app/a.py.",
             "why": "Single constant back-edge cleanly extracts to a leaf constants module.",
             "remove": [{"from": "app/b.py", "to": "app/a.py"}],
@@ -490,3 +495,71 @@ def test_run_spin_workflow_end_to_end_cycles_and_private_imports(env: Path) -> N
     cleaned = spin_workflow.run_spin_workflow(env, auto_emit_private_imports=True)
     assert cleaned["private_imports"]["gone"] == 1
     assert (agent_pack.load_pack(env, pid) or {})["status"] == "obsolete"
+
+
+def test_solve_dense_k20_scc_bounded_time_and_valid_cut() -> None:
+    nodes = [f"dense/m{i:02d}.py" for i in range(20)]
+    edges = [
+        {"from": a, "to": b, "names": [f"sym_{i}"], "lazy": False, "implicit": False, "sites": [f"{a}:1"]}
+        for i, (a, b) in enumerate((u, v) for u in nodes for v in nodes if u != v)
+    ]
+    t0 = time.monotonic()
+    proposal = spin_workflow.solve_cycle_cut(edges, members=nodes)
+    elapsed = time.monotonic() - t0
+    assert proposal is not None
+    assert elapsed < 0.5, f"K20 solve took {elapsed:.3f}s (expected < 0.5s)"
+    assert proposal["cut_size"] == 190  # minimum feedback arc set of K_20 is C(20, 2) = 190
+    checked = structure_proposals.check(proposal, edges, structure_packs.NOTE_MIN)
+    have = _edge_pairs(edges)
+    rem = _edge_pairs(checked["remove"])
+    add = _edge_pairs(checked["add"])
+    assert structure.breaks_every_circle((have - rem) | add) is True
+
+
+def test_sync_private_import_dry_run_acquires_no_lock_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dec_file = tmp_path / "rules" / "private_import_decisions.json"
+    out = tmp_path / "reports"
+    out.mkdir(parents=True)
+    _write_report(out, {"mono": structure.scan_sources(PRIVATE_BASE)})
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    monkeypatch.setenv("AI_AUDIT_PRIVATE_IMPORT_DECISIONS_PATH", str(dec_file))
+
+    summary = structure_packs.sync_private_import_packs(out, auto_emit_unapproved=True, dry_run=True)
+    assert summary["written"] == 1 and summary["dry_run"] is True
+    assert not dec_file.exists()
+    assert not dec_file.with_name(dec_file.name + ".lock").exists()
+    assert not (out / "agent_packs").exists()
+
+
+def test_private_import_decisions_path_isolated_under_active_profile(tmp_path: Path) -> None:
+    prof_dir = tmp_path / "profiles" / "acme"
+    prof_dir.mkdir(parents=True)
+    state_dir = tmp_path / "state" / "acme"
+    (prof_dir / "profile.yaml").write_text(
+        yaml.safe_dump({"budget_usd": 5, "state_dir": str(state_dir)}),
+        encoding="utf-8",
+    )
+    (prof_dir / "ecosystem.yaml").write_text(
+        yaml.safe_dump({"repos": [{"name": "acme-app", "path": "~/mirrors/acme-app", "branch": "dev", "enabled": True}]}),
+        encoding="utf-8",
+    )
+    (prof_dir / "repo_mirrors.yaml").write_text(
+        yaml.safe_dump({
+            "mirror_root": "~/mirrors",
+            "default_branch": "dev",
+            "mirrors": [{"name": "acme-app", "url": "https://github.com/example-org/acme-app.git", "path": "~/mirrors/acme-app"}],
+        }),
+        encoding="utf-8",
+    )
+    saved_env = dict(os.environ)
+    try:
+        os.environ["AI_AUDIT_PRIVATE_IMPORT_DECISIONS_PATH"] = "/srv/suite/rules/private_import_decisions.json"
+        os.environ[profile.PROFILE_ENV] = str(prof_dir)
+        active = profile.apply_from_env()
+        assert active is not None
+        resolved = Path(structure_packs.private_import_decisions_path())
+        assert resolved == active.state_dir / "rules" / "private_import_decisions.json"
+        assert resolved.is_relative_to(active.state_dir)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)

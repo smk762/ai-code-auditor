@@ -25,7 +25,7 @@ import itertools
 import json
 import logging
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_AUTHOR = "spin:graph-solver"
 MAX_TWO_EDGE_CANDIDATES = 24
 MAX_TWO_EDGE_STEPS = 500
+MAX_GREEDY_PROBE = 32
 CHARS_PER_TOKEN = 4
 DEFAULT_OUTPUT_TOKENS_PER_CYCLE = 350
 
@@ -167,6 +168,28 @@ def _cycle_nodes(edges: set[tuple[str, str]]) -> set[str]:
     return in_cycle
 
 
+def _is_acyclic(edges: Collection[tuple[str, str]]) -> bool:
+    """O(V + E) acyclicity check via Kahn's topological sort for inner search/pruning loops."""
+    indeg: dict[str, int] = {}
+    adj: dict[str, list[str]] = defaultdict(list)
+    for a, b in edges:
+        if a == b:
+            return False
+        adj[a].append(b)
+        indeg.setdefault(a, 0)
+        indeg[b] = indeg.get(b, 0) + 1
+    queue = deque(node for node, deg in indeg.items() if deg == 0)
+    visited = 0
+    while queue:
+        node = queue.popleft()
+        visited += 1
+        for nxt in adj.get(node, ()):
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                queue.append(nxt)
+    return visited == len(indeg)
+
+
 def _greedy_pruned_cut(
     have: set[tuple[str, str]],
     meta: Mapping[tuple[str, str], Mapping[str, Any]],
@@ -175,22 +198,24 @@ def _greedy_pruned_cut(
     """Deterministic fallback feedback-arc set for complex multi-loop SCCs, pruned to minimal."""
     removed: set[tuple[str, str]] = set()
     remaining = set(have)
-    while not structure.breaks_every_circle(remaining):
+    edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
+    while not _is_acyclic(remaining):
         cyclic = _cycle_nodes(remaining)
-        active = [e for e in sorted(remaining) if e[0] in cyclic and e[1] in cyclic]
+        active = sorted((e for e in remaining if e[0] in cyclic and e[1] in cyclic), key=lambda e: edge_rank[e])
         if not active:
             break
-        pick = min(
-            active,
-            key=lambda e: (
-                len(_cycle_nodes(remaining - {e})),
-                _cut_rank((e,), meta, out_deg),
-            ),
-        )
+        if len(remaining) <= MAX_GREEDY_PROBE * 4:
+            probe = active[:MAX_GREEDY_PROBE]
+            pick = min(
+                probe,
+                key=lambda e: (len(_cycle_nodes(remaining - {e})), edge_rank[e]),
+            )
+        else:
+            pick = active[0]
         removed.add(pick)
         remaining.discard(pick)
     for edge in sorted(removed):
-        if structure.breaks_every_circle(have - (removed - {edge})):
+        if _is_acyclic(have - (removed - {edge})):
             removed.discard(edge)
     return tuple(sorted(removed))
 
@@ -324,7 +349,7 @@ def solve_cycle_cut(
     edge_list = [dict(e) for e in edges]
     meta = _edge_metadata(edge_list)
     have = set(meta)
-    if not have or structure.breaks_every_circle(have):
+    if not have or _is_acyclic(have):
         return None
     out_deg: dict[str, int] = defaultdict(int)
     all_nodes: set[str] = {str(m) for m in (members or ()) if str(m)}
@@ -340,12 +365,12 @@ def solve_cycle_cut(
             for c in suggested_cuts
             if (str(c.get("from") or ""), str(c.get("to") or "")) in have
         }))
-        if sug and structure.breaks_every_circle(have - set(sug)):
+        if sug and _is_acyclic(have - set(sug)):
             suggested_valid = sug
 
     # 1. Search all single-edge cuts first (minimal cardinality = 1).
     one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
-        (edge,) for edge in sorted(have) if structure.breaks_every_circle(have - {edge})
+        (edge,) for edge in sorted(have) if _is_acyclic(have - {edge})
     ]
     if suggested_valid and len(suggested_valid) == 1 and suggested_valid not in one_edge_cuts:
         one_edge_cuts.append(suggested_valid)
@@ -355,12 +380,11 @@ def solve_cycle_cut(
         chosen = min(one_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
     else:
         # 2. Multi-loop SCC: bounded 2-edge cut search prioritizing choke-point and low-coupling edges.
+        edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
+        probe_pool = sorted(have, key=lambda e: edge_rank[e])[:MAX_GREEDY_PROBE]
         ranked_edges = sorted(
-            have,
-            key=lambda e: (
-                len(_cycle_nodes(have - {e})),
-                _cut_rank((e,), meta, out_deg),
-            ),
+            probe_pool,
+            key=lambda e: (len(_cycle_nodes(have - {e})), edge_rank[e]),
         )[:MAX_TWO_EDGE_CANDIDATES]
         two_edge_cuts: list[tuple[tuple[str, str], ...]] = []
         if suggested_valid and len(suggested_valid) == 2:
@@ -369,7 +393,7 @@ def solve_cycle_cut(
             if steps > MAX_TWO_EDGE_STEPS:
                 break
             pair = (e1, e2) if e1 < e2 else (e2, e1)
-            if structure.breaks_every_circle(have - {e1, e2}):
+            if _is_acyclic(have - {e1, e2}):
                 two_edge_cuts.append(pair)
         if two_edge_cuts:
             chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
@@ -623,7 +647,7 @@ def generate_cycle_proposals(
                 parsed = _parse_llm_json(raw_reply)
                 candidate = {
                     **parsed,
-                    "author": str(parsed.get("author") or llm_author),
+                    "author": llm_author,
                     "edges_key": str(parsed.get("edges_key") or validated["edges_key"]),
                 }
                 validated = structure_proposals.check(candidate, edges, structure_packs.NOTE_MIN)
