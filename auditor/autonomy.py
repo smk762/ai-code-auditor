@@ -707,9 +707,13 @@ def effectiveness(prs: Iterable[Mapping[str, Any]], tier: Tier, cfg: Config, now
 
 
 def upper_bound(run: int) -> float:
-    """The 95% upper bound on a harm rate that *run* PRs in a row with no harm show (``auditor/binomial.py``)."""
+    """The 95% upper bound on a harm rate that *run* PRs in a row with no harm show (``auditor/binomial.py``). *run*
+    is a count of PRs, so anything but a non-negative integer is refused here rather than passed to
+    :func:`auditor.binomial.interval` as a run length it has no meaning for."""
     from auditor.binomial import interval
 
+    if not isinstance(run, int) or isinstance(run, bool) or run < 0:
+        raise ValueError(f"upper_bound: run must be a non-negative integer, got {run!r}")
     return round(interval(0, run)[1], 4) if run else 1.0
 
 
