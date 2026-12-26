@@ -288,8 +288,9 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     broken = FIX.replace("+    return a + b\n", "+    return a * b\n") + NEW_TEST
     three = post(second_tok, other, broken)
     assert not three["passed"] and "test_add" in " ".join(three["failure_summary"]), three
-    assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken),
-                                    merge_trust.context_fingerprint(broken))) == 0
+    bpr = pr_diff(Path(mono["out"]).parent / "mono", broken)
+    assert merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(bpr),
+                                merge_trust.context_fingerprint(bpr)) == []
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
