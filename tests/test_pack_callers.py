@@ -100,6 +100,28 @@ def test_enclosing_symbol_ts(repo: Path) -> None:
     assert callers.enclosing_symbol(repo, "web/price.ts", 5) == ""
 
 
+def test_enclosing_symbol_ts_skips_parenthesized_values_and_handles_function_type_annotations(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-c644d9a960: parenthesized arithmetic/await expressions must not be mistaken for
+    function definitions, while function type annotations containing ``=>`` must still match."""
+    src = (
+        "export function computeTotal(price: number, tax: number, qty: number) {\n"
+        "  const total = (price + tax) * qty;\n"
+        "  let parsed = (qty + 1).toString();\n"
+        "  return `${total}:${parsed}`;\n"
+        "}\n\n"
+        "export const handleReq: (req: Request) => Promise<Response> = async (req) => {\n"
+        "  const ok = (req.url !== '');\n"
+        "  return new Response(String(ok));\n"
+        "};\n"
+    )
+    (tmp_path / "app.ts").write_text(src, encoding="utf-8")
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 2) == "computeTotal"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 3) == "computeTotal"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 7) == "handleReq"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 8) == "handleReq"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 9) == "handleReq"
+
+
 def test_references_skip_definition_comments_imports_and_vendored(repo: Path) -> None:
     refs = callers.find_references(repo, "resolve_target")
     assert refs["callers"] == ['app.py:10: return resolve_target(" a ")']

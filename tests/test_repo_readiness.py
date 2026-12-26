@@ -302,6 +302,19 @@ def test_a_future_dated_readiness_report_is_not_a_merge_signal(tmp_path: Path) -
     assert skew and skew.dev_sha == "c" * 40
 
 
+def test_a_naive_now_is_read_as_utc_and_never_raises(tmp_path: Path) -> None:
+    """The report's generated_at is coerced to UTC when naive; an injected naive ``now`` must be too,
+    or the subtraction raises TypeError and a merge gate crashes instead of getting a no."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 6, 1, 12)  # naive
+    checks = {"ci_tests": PASS, "ci_green": PASS}
+    fresh = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=now.replace(tzinfo=UTC).isoformat()), now=now)
+    assert fresh and fresh.dev_sha == "c" * 40
+    stale = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now - timedelta(hours=37)).replace(tzinfo=UTC).isoformat()), now=now)
+    assert not stale and "old" in stale.reason
+
+
 # ── the mirror ───────────────────────────────────────────────────────────────
 
 def _git(cwd: Path, *a: str) -> str:
@@ -966,3 +979,12 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS
+
+
+def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
+    """json.loads accepts Infinity/-Infinity, so a malformed stored report can carry an infinite level."""
+    repos = json.loads('{"a": {"level": Infinity}, "b": {"level": -Infinity}, "c": {"level": 2}}')
+    cmp = rr.compare(repos, {})
+    unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
+    assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
+    assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]

@@ -66,7 +66,7 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
                 args = None
         except (TypeError, ValueError):
             args = None  # the reader refuses it, and the model is told so
-        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args or {}})
+        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args})
     return out
 
 
@@ -87,8 +87,8 @@ class ChatMessages:
             "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                         "parameters": t["input_schema"]}} for t in tools],
             "tool_choice": tool_choice["type"]}
-        if output_config:
-            body["reasoning_effort"] = output_config["effort"]
+        if effort := (output_config or {}).get("effort"):
+            body["reasoning_effort"] = effort
 
         data = post_chat(model, body, post=self._post)
         choice = (data.get("choices") or [{}])[0]

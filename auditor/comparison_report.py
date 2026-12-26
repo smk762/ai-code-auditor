@@ -470,14 +470,16 @@ def pair(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     n1, n2, k1, k2 = a["attempted"], b["attempted"], a["resolved"], b["resolved"]
     pooled = (k1 + k2) / (n1 + n2) if n1 + n2 else None
     mde = detectable_gap(n1, n2, pooled)
-    mde40 = detectable_gap(40, 40, pooled)
+    mde40 = detectable_gap(40, 40, pooled) if pooled is not None else None
     need = cost_efficiency.n_needed(pooled)
     out: dict[str, Any] = {"a": a["agent"], "b": b["agent"], "n_a": n1, "n_b": n2, "rate_a": a["resolve_rate"],
                            "rate_b": b["resolve_rate"], "gap": round(k1 / n1 - k2 / n2, 4) if n1 and n2 else None,
                            "gap_interval": None, "detectable_gap": mde, "n_for_10_points": need}
     can = (f"With {n1} and {n2} packs attempted, only a gap over ~{mde * 100:.0f} points in resolve rate would show"
            if mde is not None else "With no packs attempted on one side, no gap can show")
-    can += (f" (two-sided {ALPHA:.0%}, {POWER:.0%} power; with 40 packs per arm, ~{(mde40 or 0) * 100:.0f} points; a "
+    detectable_at_40 = (f"with 40 packs per arm, ~{mde40 * 100:.0f} points" if mde40 is not None
+                        else "with 40 packs per arm, no detectable gap can be computed")
+    can += (f" (two-sided {ALPHA:.0%}, {POWER:.0%} power; {detectable_at_40}; a "
             f"10-point gap needs about {need} per arm).")
     if min(n1, n2) < MIN_PER_ARM:
         out.update(state="not_enough_data",

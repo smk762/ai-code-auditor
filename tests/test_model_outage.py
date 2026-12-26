@@ -96,7 +96,7 @@ def test_only_plain_words_say_on_one_reply_that_credit_is_spent(exc: Any, want: 
 # ── the installed SDK against real sockets: a change of its HTTP library must not change what its errors mean ─────
 
 def _real(port: int, max_retries: int = 0) -> Any:
-    return anthropic_sdk_client(api_key="k", base_url=f"http://127.0.0.1:{port}", timeout=0.5, max_retries=max_retries)
+    return anthropic_sdk_client(api_key="k", base_url=f"http://127.0.0.1:{port}", timeout=2.0, max_retries=max_retries)
 
 
 def refused_connection() -> Exception:

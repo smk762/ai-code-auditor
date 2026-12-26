@@ -512,6 +512,19 @@ def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest
     assert final == gold and tmp.parent == gold.parent and tmp != gold and not tmp.exists()
 
 
+def test_non_object_label_lines_do_not_drop_the_rest(tmp_path: Path) -> None:
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    good = {"id": "valid", "label": "ssrf"}
+    (ed / "finding_classes_test2.jsonl").write_text(
+        "[]\n\"abc\"\n42\nnull\n" + json.dumps({"id": ["unhashable"]}) + "\n"
+        + json.dumps({"id": {"unhashable": True}}) + "\n"
+        + json.dumps(good) + "\n",
+        encoding="utf-8",
+    )
+    assert cg.load_labels(ed) == {"valid": good}
+
+
 def test_one_bad_label_line_does_not_drop_the_rest(tmp_path: Path) -> None:
     """A truncated JSONL line, or a row with no id, must not hide every other saved label."""
     ed = tmp_path / "gold"

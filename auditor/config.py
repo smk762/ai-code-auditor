@@ -137,8 +137,14 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     if not isinstance(items, list):
         raise ValueError(f"{path}: repos must be a list, got {type(items).__name__}")
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
-            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name, got {item!r}"[:300])
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("name"), str)
+            or not item["name"].strip()
+            or not isinstance(item.get("path"), str)
+            or not item["path"].strip()
+        ):
+            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name and path, got {item!r}"[:300])
     repos = [
         RepoConfig(
             name=item["name"],

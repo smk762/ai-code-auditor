@@ -260,8 +260,11 @@ def parse_findings(text: str) -> list[dict[str, Any]] | None:
 
 
 def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LINE_TOLERANCE) -> bool:
+    raw_line = finding.get("line")
+    if raw_line is None:
+        return False
     try:
-        line = int(finding.get("line") or 0)
+        line = int(raw_line)
     except (TypeError, ValueError):
         return False
     # Strip only the literal "./" prefix: lstrip("./") would also eat the leading dot of ".github/..." or ".env".

@@ -134,6 +134,27 @@ def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(t
     assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": [], "root_examples": []}
 
 
+def test_patterns_match_an_int_index_id_with_a_string_pack_id_in_the_feedback(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-5cd2882a1e: the index held ``3`` as an int while the feedback journal held ``"3"`` as text,
+    so the false positive never left the rule's open count and the blocked repo fell back to "". Both are normalised
+    with ``str()`` now, like ``repo_of`` and the ``blocked`` lookup already were."""
+    import json
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    packs = [{"id": i, "repo": "r", "title": "a.b.noisy-rule", "status": "wontfix", "detected_at": now.isoformat()}
+             for i in range(1, 6)]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    for p in packs:
+        pack_feedback.record(tmp_path, str(p["id"]), category="false_positive", message=MSG)
+        pack_feedback.record(tmp_path, str(p["id"]), category="blocked_on_repo",
+                             message="the fix belongs in the other repo's parser, not in this pack")
+    got = pack_feedback.patterns(tmp_path, now=now)
+    assert [(r["rule"], r["false_positive"], r["open"]) for r in got["noisy_rules"]] == [("a.b.noisy-rule", 5, 0)]
+    assert [(b["category"], b["repo"], b["packs"]) for b in got["blocked"]] == [("blocked_on_repo", "r", 5)]
+
+
 def test_patterns_read_a_long_snake_case_title_in_linear_time(tmp_path: Path) -> None:
     """pack-ai-code-auditor-9b772a4be8: "a_b_c_… and prose" made the rule-id pattern backtrack exponentially
     (about 2^n tries for n separators); a title that isn't a rule id is now read in one pass."""
@@ -208,6 +229,32 @@ def test_root_examples_rank_the_places_packs_copy_and_count_agent_introduced_one
         ("r", "lib/http.py", ["p1", "p2", "p3"], 2, ["10", "12", "22"])]
     text = pack_feedback.render_patterns(pack_feedback.patterns(tmp_path))
     assert "3 packs (2 agent-introduced)  r  lib/http.py  lines 10, 12, 22" in text
+
+
+def test_root_examples_show_the_newest_report_message_and_time(tmp_path: Path) -> None:
+    import json
+
+    packs = [{"id": "p1", "repo": "r"}, {"id": "p2", "repo": "r"}]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    reports = [
+        ("p1", "lib/x.py:1", "p1 old report", "2026-01-01T00:00:00+00:00"),
+        ("p1", "lib/x.py:2", "p1 newest report", "2026-01-05T00:00:00+00:00"),
+        ("p2", "lib/x.py:3", "p2 middle report", "2026-01-03T00:00:00+00:00"),
+    ]
+    for pid, copied_from, message, at in reports:
+        entry = pack_feedback.record(tmp_path, pid, category="root_example", message=message,
+                                     copied_from=copied_from)
+        entry["at"] = at
+        path = tmp_path / pack_feedback.DIR_NAME / f"{pid}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[-1] = entry
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    got = pack_feedback.patterns(tmp_path)["root_examples"]
+
+    assert got[0]["latest"] == "p1 newest report"
+    assert got[0]["at"] == "2026-01-05T00:00:00+00:00"
 
 
 def test_a_root_example_never_hides_the_verdict_before_it(tmp_path: Path) -> None:

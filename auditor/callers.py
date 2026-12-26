@@ -43,7 +43,10 @@ _GENERIC = frozenset({
 })
 _TS_DEFS = (
     re.compile(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*[<(]"),
-    re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)"),
+    re.compile(
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*(?:[^=\n]|=>)+)?=(?!=|>)\s*(?:async\s+)?"
+        r"(?:function\b|[A-Za-z_$][\w$]*\s*=>|(?:<[^>]*>\s*)?\((?:[^()]|\([^()]*\))*\)\s*(?::\s*(?:[^=;{\n]|=>)+)?=>)"
+    ),
     re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)"),
     re.compile(r"^\s*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*"
                r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^{;]*)?\{\s*$"),

@@ -140,6 +140,21 @@ def test_a_partly_labelled_queue_is_not_biased_toward_no_misses(tmp_path: Path) 
     assert r["missed_share"] == 0.18 and r["verdict"] == "continue"
 
 
+def test_a_labels_entry_with_no_label_is_unlabelled_not_a_crash(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-ee21f2f513: ``rl.report`` indexed v["label"], so a malformed entry in
+    ``AI_AUDIT_EVAL_DIR/recurrence_labels.json`` raised KeyError and ``ai-audit embeddings labels`` died."""
+    items = [_item(f"a{i}>b{i}", d=0.1) for i in range(60)]
+    _queue(tmp_path, items, sampled=100)
+    labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(55)}
+    # written by hand, or left half-written between the lock's read and its atomic write
+    labels["a55>b55"] = {}                       # no "label" key at all
+    labels["a56>b56"] = {"label": "made_up"}     # not in LABEL_CHOICES
+    labels["a57>b57"] = "unrelated"              # not even a mapping
+    r = rl.report(tmp_path, labels)              # KeyError before the fix
+    assert r["status"] == "measured" and r["n"] == 55
+    assert r["labels"] == {"same_issue": 0, "same_area_other_issue": 0, "unrelated": 55, "unclear": 0}
+
+
 # --- in the gate's terms ----------------------------------------------------------------------------------------
 
 @dataclass
@@ -301,6 +316,19 @@ def test_the_matched_queue_file_carries_no_answer_key(tmp_path: Path, monkeypatc
     rl.save_label("old1>new1", "same_issue", output_dir=tmp_path, round_="matched")
     r = rl.matched_report(tmp_path)  # scored from the key file kept beside it
     assert r["matched_labelled"] == 1 and r["rate"] == 0.06 and r["same_issue"]["corrected_rate"] == 0.06
+
+
+def test_a_legacy_matched_item_without_a_pair_id_is_skipped_not_fatal(tmp_path: Path) -> None:
+    """A queue written before the key had its own file carried the answer inline: an item that has no pair_id
+    (or is not a record at all) is skipped, and the rest of the key still loads."""
+    (tmp_path / rl.MATCHED_NAME).write_text(json.dumps({
+        "generated_at": "2026-12-04T00:00:00+00:00", "observed": 100, "regressed": 6, "rate": 0.06,
+        "items": [{"matched": True}, "half written", {"pair_id": "old1>new1", "matched": True},
+                  {"pair_id": "old2>new2", "matched": False}]}), encoding="utf-8")
+    assert rl.load_matched_key(tmp_path) == {"observed": 100, "regressed": 6, "rate": 0.06,
+                                             "matched": {"old1>new1": True, "old2>new2": False}}
+    # the caller of the key load survives the same queue (the seed is only in the key file)
+    assert rl.fresh_round_refusal(tmp_path, 7, tmp_path / "labels_matched.json") == ""
 
 
 def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside(tmp_path: Path, monkeypatch) -> None:

@@ -613,7 +613,9 @@ def test_an_api_open_for_local_dev_names_no_property(_failing: Path, monkeypatch
     monkeypatch.delenv("AI_AUDIT_API_TOKEN")
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
     for headers in ({}, {"X-API-Token": "anything"}):
-        assert "box:" not in TestClient(audit_api.app).get("/audit/watchdog.json", headers=headers).text
+        resp = TestClient(audit_api.app).get("/audit/watchdog.json", headers=headers)
+        assert resp.status_code == 200
+        assert "box:" not in resp.text
 
 
 def test_the_report_file_itself_is_the_public_form(_failing: Path, monkeypatch) -> None:

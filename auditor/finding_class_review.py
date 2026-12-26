@@ -85,7 +85,7 @@ def apply_reviews(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]
         final = rv.get("relabel") or rv.get("final")
         if final is None:
             if r["label"] != UNCLEAR:
-                out.append(r)
+                out.append({**r, "label_first": r["label"]})
         elif final != UNCLEAR:
             out.append({**r, "label": final, "label_first": r["label"]})
     return out

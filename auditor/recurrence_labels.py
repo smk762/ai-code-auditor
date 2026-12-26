@@ -323,7 +323,9 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         return {"status": "no_queue"}
     labels = load_labels() if labels is None else labels
     items = {it["pair_id"]: it for it in q["items"]}
-    got = {pid: v["label"] for pid, v in labels.items() if pid in items}
+    # a partially written entry (no "label", or a label that isn't a choice) is an unlabelled pair, not a crash
+    in_queue = {pid: v for pid, v in labels.items() if pid in items and isinstance(v, dict)}
+    got = {pid: lab for pid, v in in_queue.items() if (lab := v.get("label")) in LABEL_CHOICES}
     counts = Counter(got.values())
     counted = {pid: lab for pid, lab in got.items() if lab in LABELS}
     sampled = len(q.get("sampled") or [])
@@ -331,7 +333,7 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         "informational": True, "embedder": q.get("embedder"), "pool": q.get("pool"), "sampled": sampled,
         "candidates": len(items), "labels": {c: counts[c] for c in LABEL_CHOICES}, "n": len(counted),
         "min_sample": MIN_LABELS,
-        "labelling_minutes": round(labelling_seconds({p: v for p, v in labels.items() if p in items}) / 60, 1),
+        "labelling_minutes": round(labelling_seconds(in_queue) / 60, 1),
     }
     if len(counted) < MIN_LABELS or not sampled:
         # no sampled list (missing or empty) is not a measured share of zero: that would read as "stop"
@@ -438,10 +440,12 @@ def load_matched_key(output_dir: str | Path) -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     q = load_queue(output_dir, "matched") or {}
-    if not any("matched" in it for it in q.get("items") or []):
+    # a legacy item may carry "matched" but no pair_id, or not be a record at all: it is skipped, not fatal
+    items = [it for it in q.get("items") or [] if isinstance(it, dict) and "pair_id" in it]
+    if not any("matched" in it for it in items):
         return {}
     return {k: q.get(k) for k in ("observed", "regressed", "rate")} | {
-        "matched": {it["pair_id"]: bool(it.get("matched")) for it in q["items"]}}
+        "matched": {it["pair_id"]: bool(it.get("matched")) for it in items}}
 
 
 def fresh_round_refusal(output_dir: str | Path, seed: int, labels: Path | None = None) -> str:

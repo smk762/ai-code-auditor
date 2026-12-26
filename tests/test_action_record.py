@@ -63,7 +63,7 @@ def _fixture(t0: datetime = NOW - timedelta(hours=3)) -> dict:
     packs = [{"id": PACK,
               "history": [{"status": "claimed", "at": at(1), "request": "r-claim", "agent": OPUS},
                           {"status": "open", "at": at(8), "request": "r-rel", "agent": OPUS}],
-              "attempts": [{"at": at(6), "outcome": "failed", "request": "r-val", "agent": OPUS}]}]
+              "attempts": [{"at": at(5), "outcome": "failed", "request": "r-val", "agent": OPUS}]}]
     loop = [{"pick": {"id": PACK, "repo": "r", "severity": "MEDIUM"}, "started_at": at(0), "ended_at": at(10),
              "model": "claude-sonnet-5-5", "tier": "sonnet", "billing": "api", "cost_usd": 0.9, "duration_s": 600,
              "status_after": "open", "pr_url": "", "result_line": "RESULT: gave_up", "session_id": SID,
@@ -131,13 +131,37 @@ def test_every_write_route_has_an_action_type() -> None:
     assert all(t is None or t in action_record.ACTION_TYPES for t in action_record.ROUTE_TYPES.values())
 
 
+LANE_CONSTANT = re.compile(r'''\bLANE\s*=\s*["']([A-Za-z0-9_-]+)["']''')
+
+
+def _declared_lanes(root: Path) -> set[str]:
+    """Every lane the code names in a ``LANE = "..."`` constant. The character class is the lane names the ledger
+    takes as they are: digits, hyphens and single quotes included (``LANE = 'review-pass2'`` is a lane like any
+    other). ``[a-z_]+`` matched none of those, so such a lane was dropped from the scan in silence."""
+    return {name for src in root.rglob("*.py")
+            for name in LANE_CONSTANT.findall(src.read_text(encoding="utf-8"))}
+
+
 def test_every_ledger_lane_has_an_action_type() -> None:
     root = Path(action_record.__file__).resolve().parent
-    named = set(limits.LANE_DEFAULTS)
-    for src in root.rglob("*.py"):
-        named |= set(re.findall(r'\bLANE\s*=\s*"([a-z_]+)"', src.read_text(encoding="utf-8")))
+    declared = _declared_lanes(root)
+    assert declared, "the scan found no LANE constant: an empty scan cannot hold this guard"
+    named = set(limits.LANE_DEFAULTS) | declared
     named.add("ask")  # the wiki's ask lane (auditor/wiki), recorded by name
     assert named - set(action_record.LANE_TYPES) == set()
+
+
+def test_a_lane_named_with_digits_hyphens_or_single_quotes_is_found(tmp_path: Path) -> None:
+    """The ledger is charged under whatever lane string the caller passes, so the scan must read the constant as
+    written: a lane named ``lane2``, ``review-pass``, ``ingest`` (single-quoted) or ``Audit2`` is still a lane that
+    needs an action type, and skipping it let one go untyped without a word."""
+    for src, want in [('LANE = "lane2"', "lane2"), ('LANE = "review-pass"', "review-pass"),
+                      ("LANE = 'ingest'", "ingest"), ('LANE = "Audit2"', "Audit2"),
+                      ('LANE = "pack_loop"  # the lane every session is recorded in', "pack_loop")]:
+        root = tmp_path / want
+        root.mkdir()
+        (root / "mod.py").write_text(src + "\n", encoding="utf-8")
+        assert _declared_lanes(root) == {want}
 
 
 def test_the_tier_is_the_mapping_the_pack_loop_routes_by() -> None:
@@ -214,9 +238,13 @@ def test_an_unreadable_ledger_prices_nothing_from_it(tmp_path: Path) -> None:
 # ── the trace (#527 task 8) ──────────────────────────────────────────────────
 
 def test_a_failed_validate_is_followed_end_to_end_by_its_ids() -> None:
-    recs, _ = _build(_fixture())
+    fx = _fixture()
+    recs, _ = _build(fx)
     by_id = {r.id: r for r in recs}
     val = by_id["request:r-val"]
+    action_at = next(a["at"] for a in fx["actions"] if a["id"] == "r-val")
+    attempt_at = next(a["at"] for a in fx["packs"][0]["attempts"] if a["request"] == "r-val")
+    assert attempt_at == action_at
     assert (val.action_type, val.outcome, val.success, val.error_class) == ("validate", "failed", False, "failed")
     assert (val.session_id, val.model, val.tier, val.repo, val.path) == (SID, "claude-sonnet-5-5", "MEDIUM", "r",
                                                                           "pkg/m.py")

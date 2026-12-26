@@ -544,9 +544,14 @@ def judge(pack: dict[str, Any], base: dict[str, Any], patched: dict[str, Any]) -
 
 def _read_regular(p: Path) -> bytes | None:
     """*p*'s bytes, checked on the open file itself: a path swapped for a symlink, FIFO or a larger file after
-    the ``lstat`` is refused (``O_NOFOLLOW`` raises, ``O_NONBLOCK`` keeps a FIFO from blocking). None if it isn't
-    a regular file within ``MAX_FILE_BYTES``."""
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    the ``lstat`` is refused (``O_NOFOLLOW`` makes the open fail on a symlink, ``O_NONBLOCK`` keeps a FIFO from
+    blocking). None if it isn't a regular file within ``MAX_FILE_BYTES``, and None too when the open itself fails
+    (a symlink's ``ELOOP``, a path gone or unreadable since the ``lstat``): the caller gets a skip, never an
+    exception, so one such path can't abort a scan."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:  # ELOOP for a symlink, ENOENT/EACCES for a path that changed under us: not a readable file
+        return None
     with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:

@@ -163,6 +163,19 @@ def test_spend_over_the_cap_stops_the_job(tmp_path: Path) -> None:
             standing_agents.record("job", tmp_path / "other", outcome="quiet", cost_usd=bad, now=DAY2, path=cfg)
 
 
+def test_a_cap_of_zero_is_a_zero_cap_and_the_config_says_so(tmp_path: Path) -> None:
+    """0 is a cap of zero, not an absent cap: the prompt forbids a paid call and any spend recorded stops the job."""
+    job = copy.deepcopy(JOB)
+    job["term"]["spend_cap_usd"] = 0
+    cfg = _cfg(tmp_path, job)
+    agent = standing_agents.get("job", cfg)
+    st = standing_agents.state(agent, tmp_path, now=DAY2)
+    assert "no calls to a paid model" in standing_agents.prompt(agent, st, now=DAY2)
+    assert _record(cfg, tmp_path, "quiet", DAY2, cost_usd=0.01).status == "stopped"
+    header = (profile.REPO_ROOT / "config/standing_agents.yaml").read_text(encoding="utf-8")
+    assert "0 is a cap" in header and "(0: none)" not in header
+
+
 def test_the_term_ends_with_a_verdict_and_says_so_without_one(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
 
@@ -196,9 +209,16 @@ def test_a_run_other_than_quiet_needs_a_note_and_a_damaged_line_spoils_only_itse
     _record(cfg, tmp_path, "quiet", DAY2)
     log = tmp_path / standing_agents.RUNS_DIR / "job.jsonl"
     with log.open("ab") as fh:
-        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"')
+        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"\n')
+    # The damaged fragment is a line of its own, so the row recorded next starts on a fresh line and cannot be
+    # glued onto it: a whole line, damaged, spoils only itself.
+    assert log.read_bytes().endswith(b'\xff{"at"\n')
+    job = standing_agents.get("job", cfg)
+    # [] is not an object, {"at": 3} has no date, and the cut fragment is unparseable: all three are dropped
+    # whole, and nothing is glued together.
+    assert [(r["outcome"], r["note"]) for r in standing_agents.runs(job, tmp_path)] == [("quiet", "why")]
     _record(cfg, tmp_path, "messaged", DAY2 + timedelta(hours=1), note="two\nlines")
-    rows = standing_agents.runs(standing_agents.get("job", cfg), tmp_path)
+    rows = standing_agents.runs(job, tmp_path)
     assert [(r["outcome"], r["note"]) for r in rows] == [("quiet", "why"), ("messaged", "two lines")]
 
 

@@ -52,9 +52,10 @@ fi
 mkdir -p "$UNIT_DIR"
 
 rewrite_home() {  # units ship with %h/ai-code-auditor; point them at this clone wherever it lives
-  local dest="$ROOT"
-  [[ "$ROOT" == "$HOME"/* ]] && dest="%h/${ROOT#"$HOME"/}"
-  [[ "$dest" == *[[:space:]\|\&\\]* ]] && { echo "can't write unit paths for a clone at: $ROOT" >&2; exit 2; }
+  local dest="$ROOT" tail="$ROOT"
+  [[ "$ROOT" == "$HOME"/* ]] && { dest="%h/${ROOT#"$HOME"/}"; tail="${ROOT#"$HOME"/}"; }
+  # '%' introduces a systemd specifier, so it would mangle the path in the unit; the %h prefix is ours
+  [[ "$tail" == *[[:space:]\|\&\\%]* ]] && { echo "can't write unit paths for a clone at: $ROOT" >&2; exit 2; }
   for f in "$@"; do sed -i "s|%h/ai-code-auditor|$dest|g" "$UNIT_DIR/$f"; done
 }
 

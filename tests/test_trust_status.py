@@ -215,6 +215,20 @@ def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Pa
     assert not got["unlocks"]["may_open_pr"]
 
 
+def test_a_null_agent_suspension_is_consistent_in_badge_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A null suspension agent is the global suspension default in both checks."""
+    c = cfg()
+    _refresh(tmp_path, _units([]), c)
+    row = {"action": "suspend", "id": "sus-null", "at": NOW.isoformat(timespec="seconds"),
+           "agent": None, "reason": "agent was null", "by": "a person"}
+    monkeypatch.setattr(suspension, "active", lambda output_dir=None: [row])
+
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+
+    assert got["badges"]["suspended"][0]["id"] == "sus-null"
+    assert got["history"]
+
+
 def test_an_automatic_suspension_says_it_lifts_itself_when_its_gate_passes(tmp_path: Path) -> None:
     c = cfg()
     _refresh(tmp_path, _units([_pr(1)]), c)
@@ -300,6 +314,24 @@ def test_an_old_state_without_the_new_fields_still_renders(tmp_path: Path) -> No
     got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
     assert got["run"]["maturing"]["count"] == 1 and got["run"]["maturing"]["listed"] is False
     assert got["last_harm"]["kind"] == "revert"
+
+
+def test_a_stored_zero_threshold_is_the_threshold_and_to_go_counts_from_it(tmp_path: Path) -> None:
+    """``n`` and ``to_go`` are the same numbers: a stored ``n`` of 0 is a value, not a missing key."""
+    c = cfg()
+    unit = au.compute(_units([]), c, NOW)[f"{CC}/LOW"]
+    unit["run"], unit["n"] = 0, 0
+    unit.pop("to_go")
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert got["run"]["n"] == 0 and got["run"]["to_go"] == 0, "to_go comes from the stored n and run"
+    assert got["next"]["progress"]["n"] == 0
+    # a unit from before n was stored at all still takes the tier's earn, and its to_go that same earn
+    for key in ("n", "to_go"):
+        unit.pop(key, None)
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    old = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert (old["run"]["n"], old["run"]["to_go"]) == (c.earn["LOW"], c.earn["LOW"])
 
 
 def test_a_state_from_before_ranks_is_said_so(tmp_path: Path) -> None:

@@ -376,13 +376,35 @@ def test_an_import_line_change_reviews_the_units_that_use_it(world) -> None:
 
 
 def test_an_ambiguous_short_before_is_unknown_not_a_no(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    """rev-parse exits 1 for an ambiguous prefix too: only a full sha's absence is a definite no."""
+    """An ambiguous short prefix returns None (unknown), not False (no)."""
     from auditor.merge_hook import _is_ancestor
 
     merged = _commit(world.upstream, "x = 1\n")
     _git(world.mirror, "fetch", "-q")
     git_dir = world.mirror / ".git"
     assert _is_ancestor(git_dir, "ef" * 20, merged) is False
+
+    c1 = _commit(world.upstream, "c1\n")
+    prefix = c1[:7]
+    import auditor.validate_base
+    original_git_fn = auditor.validate_base._git
+    def mock_git(*args, **kwargs):
+        if "merge-base" in args and "--is-ancestor" in args:
+            return SimpleNamespace(returncode=128, stdout="", stderr="ambiguous argument")
+        return original_git_fn(*args, **kwargs)
+
+    monkeypatch.setattr(auditor.validate_base, "_git", mock_git)
+
+    assert _is_ancestor(git_dir, prefix, merged) is None
+
+
+def test_a_not_found_short_before_is_unknown_not_a_no(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short sha the repository can't find returns None (unknown)."""
+    from auditor.merge_hook import _is_ancestor
+
+    merged = _commit(world.upstream, "x = 1\n")
+    _git(world.mirror, "fetch", "-q")
+    git_dir = world.mirror / ".git"
     assert _is_ancestor(git_dir, "efefefe", merged) is None  # a short sha it can't find: unknown
 
 

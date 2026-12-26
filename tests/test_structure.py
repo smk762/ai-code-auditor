@@ -357,10 +357,22 @@ def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_pa
     from auditor import structure
 
     monkeypatch.setattr(structure, "MAX_FILE_BYTES", 8)
+    read_bytes = structure._read_regular
     p = tmp_path / "grows.py"
     p.write_bytes(b"x" * 9)
     real = os.fstat
     monkeypatch.setattr(structure.os, "fstat", lambda fd: SimpleNamespace(st_mode=real(fd).st_mode, st_size=4))
-    assert structure._read_regular(p) is None
+    assert read_bytes(p) is None
     p.write_bytes(b"x" * 8)
-    assert structure._read_regular(p) == b"x" * 8
+    assert read_bytes(p) == b"x" * 8
+
+
+def test_a_symlink_at_the_path_is_no_file_rather_than_an_exception(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-65b6b35f93: ``O_NOFOLLOW`` makes the open raise ELOOP on a symlink, before the
+    ``fstat`` check: the documented contract is None for anything that isn't a regular file, so the OSError must
+    not escape the function. (Callers wrap it today, but the None contract is what they rely on.)"""
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'outside'\n")
+    link = tmp_path / "link.py"
+    link.symlink_to(secret)
+    assert structure._read_regular(link) is None

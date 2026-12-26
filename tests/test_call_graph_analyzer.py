@@ -196,6 +196,20 @@ def test_an_open_target_takes_calls_from_any_repo_but_a_library(tmp_path: Path) 
     assert allowed == {"worker-a": True, "core-lib": False}
 
 
+def test_an_open_target_with_exclude_role_excludes_repos(tmp_path: Path) -> None:
+    """Wildcard edge with exclude-role excludes repos matching that role."""
+    rules = {"service_url_env_vars": [{"env_fragment": "COMPOSER", "service": "agent-composer"}],
+             "allowed_calls": [{"from": "*", "to": "agent-composer", "exclude-role": "library"}]}
+    files = {}
+    for repo in ("argus-iris", "argus-cortex"):
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", 'import os, httpx\nU = os.getenv("COMPOSER_URL")\nhttpx.get(U)\n')]
+    roles = [{"name": "argus-iris", "role": "worker"}, {"name": "argus-cortex", "role": "library"}]
+    allowed = {e.from_repo: e.allowed for e in analyze_call_graph(files, rules, service_roles=roles)}
+    assert allowed == {"argus-iris": True, "argus-cortex": False}
+
+
 def test_a_domain_rule_forbids_by_role_and_never_its_owner() -> None:
     from patterns.boundary_violation_detector import detect_boundary_violations
 

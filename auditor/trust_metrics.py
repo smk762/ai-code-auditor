@@ -1289,7 +1289,12 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
                         reverted.setdefault(i, {"repo": repo, "revert": c["sha"], "of": t["sha"]})
     mature = [i for i, f in fixes.items() if (at := _parse_ts(f["at"])) and now - at >= timedelta(days=window_days)]
     return {
-        "commits": commits_seen, "packs": len(fixes), "reverted": len(reverted),
+        "commits": commits_seen,
+        "commits_by_mirror": {
+            repo: sum(1 for c in commits if pack_ids(c["message"]) and not c["message"].lstrip().lower().startswith("revert"))
+            for repo, commits in commits_by_repo.items()
+        },
+        "packs": len(fixes), "reverted": len(reverted),
         "rate": _rate(len(reverted), len(fixes)),
         "mature": len(mature), "mature_rate": _rate(sum(1 for i in mature if i in reverted), len(mature)),
         "window_days": window_days,
@@ -1492,7 +1497,9 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
     def fp(pr: dict[str, Any]) -> dict[str, Any] | None:
         sha = str(pr.get("merge_sha") or "")
         hit = cache.get(str(pr.get("url") or "")) or {}
-        got = hit.get("merged")
+        # "merged" held the fingerprints before the key was named for what it holds (``attribute``): a cache written
+        # then is still read, one merge commit's diff never changing
+        got = hit.get("fingerprint", hit.get("merged"))
         kept: dict[str, Any] | None = None
         if sha and hit.get("merge_sha") == sha and isinstance(got, dict) and isinstance(got.get("fingerprint"), str):
             kept = dict(got)
@@ -1554,16 +1561,20 @@ def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
 
 def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dict[str, Any]]],
               began: datetime | None, fingerprint_of: PrFingerprint) -> dict[str, dict[str, Any]]:
-    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, merged}}`` for each merged PR (see
-    the module docstring). Only runs recorded no later than the merge count: a run on a merged diff can't have
-    made it. ``agent`` is "unknown" unless ``attribution`` is ``verified``."""
+    """``{url: {agent, attribution, problem, claimed_agents, merge_sha, merged, fingerprint}}`` for each merged PR
+    (see the module docstring). ``merged`` is when the PR merged (None when its ``merged_at`` can't be read) and
+    ``fingerprint`` is the merged diff's fingerprints (:func:`merged_fingerprints`, None while the mirror doesn't have
+    the merge commit): the two are separate keys, on every row whatever its attribution. Only runs recorded no later
+    than the merge count: a run on a merged diff can't have made it. ``agent`` is "unknown" unless ``attribution`` is
+    ``verified``."""
     out: dict[str, dict[str, Any]] = {}
     for pr in prs:
         url, merged = str(pr.get("url") or ""), _parse_ts(pr.get("merged_at"))
         if not url:
             continue
         got: dict[str, Any] = {"agent": UNKNOWN_AGENT, "claimed_agents": claimed_agents(pr),
-                               "merge_sha": str(pr.get("merge_sha") or "")}
+                               "merge_sha": str(pr.get("merge_sha") or ""), "fingerprint": None,
+                               "merged": merged.isoformat(timespec="seconds") if merged else None}
         out[url] = got
         if merged is None:  # a merged PR with no readable merge time can't be dated against the record
             got["attribution"] = UNVERIFIED
@@ -1577,7 +1588,7 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         if fps is None:
             got["attribution"], got["problem"] = PENDING, "the mirror doesn't have the merge commit yet"
             continue
-        got["merged"] = fps
+        got["fingerprint"] = fps
         repo = str(pr.get("repo") or "")
         fp, bfp = str(fps.get("fingerprint") or ""), str(fps.get("binary_fingerprint") or "")
         blobs = fps.get("binary_blobs")
@@ -2135,9 +2146,18 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
         else:
             noun = "scan" if has == 1 else "scans"
             out.append(f"the findings DB returned {has} {noun}, down from {had} (under half the last report)")
-    had = (last.get("pack_commits") or {}).get("commits") or 0
-    if had and not (report.get("pack_commits") or {}).get("commits"):
+    old_commits = last.get("pack_commits") or {}
+    new_commits = report.get("pack_commits") or {}
+    had = old_commits.get("commits") or 0
+    if had and not new_commits.get("commits"):
         out.append(f"no mirror showed a pack commit (the last report read {had})")
+    old_by_mirror = old_commits.get("commits_by_mirror") or {}
+    new_by_mirror = new_commits.get("commits_by_mirror") or {}
+    for mirror in sorted(old_by_mirror):
+        # A present mirror can legitimately have no matching commit in the rolling
+        # lookback.  Only a missing key means the mirror was not read at all.
+        if old_by_mirror[mirror] and mirror not in new_by_mirror:
+            out.append(f"mirror {mirror} no longer showed a pack commit (the last report read {old_by_mirror[mirror]})")
     return out
 
 

@@ -988,6 +988,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
+    ma = sub.add_parser("memory-audit", help="Agent memory notes that events have overtaken: closed issues, passed "
+                        "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
+    ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
+
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
@@ -1894,6 +1898,14 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_memory_audit(args) -> None:
+    from auditor import memory_audit, profile
+    try:
+        print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
+    except ValueError as exc:
+        raise SystemExit(f"memory-audit: {exc}") from exc
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -4737,6 +4749,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "memory-audit":
+        _run_memory_audit(args)
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":

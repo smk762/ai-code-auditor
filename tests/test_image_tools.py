@@ -7,6 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _is_semgrep_requirement(requirement: str) -> bool:
+    return re.match(r"semgrep\b", requirement, re.IGNORECASE) is not None
+
+
+def test_semgrep_requirement_check_is_case_insensitive() -> None:
+    assert _is_semgrep_requirement("Semgrep>=1.0")
+    assert _is_semgrep_requirement("SemGrep")
+    assert not _is_semgrep_requirement("some-package")
+
+
 def test_the_scanners_semgrep_is_the_images_pin() -> None:
     # The image's pin matches argus-ci's suite-rules/catalogue.toml; the night scanners must run the same one, or
     # suite-rule hits in the container would differ from the host's and from CI's. semgrep stays out of the
@@ -16,7 +26,40 @@ def test_the_scanners_semgrep_is_the_images_pin() -> None:
     assert image and scanners and image.group(1) == scanners.group(1)
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     every = [*deps["dependencies"], *(r for rs in deps.get("optional-dependencies", {}).values() for r in rs)]
-    assert not [r for r in every if re.match(r"semgrep\b", r)]
+    assert not [r for r in every if _is_semgrep_requirement(r)]
+
+
+def _semgrep_install_and_pins() -> tuple[str, str]:
+    """The image's semgrep install instruction, continuations joined, and the text of the locked file it reads."""
+    text = (ROOT / "Dockerfile").read_text()
+    joined, buf = [], ""
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        buf += line.rstrip().rstrip("\\").strip() + " "
+        if not line.rstrip().endswith("\\"):
+            joined.append(buf)
+            buf = ""
+    [install] = [i for i in joined if "uv pip install" in i and "semgrep" in i]
+    req = re.search(r"-r (\S+)", install)[1]
+    copied = re.search(r"^COPY (\S*semgrep-requirements\.txt) ", text, re.M)
+    assert copied and copied[1].rsplit("/", 1)[-1] == req.rsplit("/", 1)[-1], (copied, req)  # it is in the build
+    return install, (ROOT / copied[1]).read_text()
+
+
+def test_semgrep_is_installed_by_hash_at_the_images_pin() -> None:
+    """pack-ai-code-auditor-80164a2881: `uv pip install semgrep==<version>` pinned the scanner but resolved its whole
+    dependency closure afresh at build time, alone among the image's downloads (test_lockfile noted the gap). It now
+    installs a hashed set, and that set has to be the release the rest of the repo names."""
+    install, pins = _semgrep_install_and_pins()
+    assert "--require-hashes" in install, install
+    assert not re.search(r"semgrep==", install), "the version belongs in the locked file, not on the command line"
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert "COPY docker/semgrep-requirements.txt " in dockerfile, "the pinned file is not in the build context"
+    version = re.search(r"^ARG SEMGREP_VERSION=(\S+)$", dockerfile, re.M)[1]
+    pinned = re.search(r"^semgrep==(\S+?)(?: \\)?$", pins, re.M)
+    assert pinned and pinned[1] == version, (pinned, version)
+    assert re.search(r"^\s+--hash=sha256:[0-9a-f]{64}", pins, re.M), "no hashes: --require-hashes would nail nothing"
 
 
 def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:

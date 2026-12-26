@@ -97,6 +97,11 @@ def _scanner_repeated(rec: dict[str, Any] | None) -> list[str]:
     return [str(k) for k in keys] if isinstance(keys, list) else []
 
 
+def _cut(text: str, limit: int) -> str:
+    """*text* in at most *limit* characters, ending in … when some was dropped."""
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
 def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Things a human should look at, grouped so 12 identical failures read as one line."""
     reasons: dict[str, list[str]] = {}
@@ -109,18 +114,19 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
         summary = str(m.get("summary") or "").strip()
         if m["status"] in ("FAILED", "ESCALATED", "ESCALATE"):  # a worker's own word is ESCALATE
             reason = str(m.get("escalate_reason") or "").strip() or summary or "no reason recorded"
-            reasons.setdefault(f"{m['status'].lower()}: {reason.splitlines()[0][:300]}", []).append(m["id"])
+            reasons.setdefault(f"{m['status'].lower()}: {_cut(reason.splitlines()[0], 300)}", []).append(m["id"])
         elif re.search(r"\bnot (available|found)\b", summary, re.IGNORECASE):
-            reasons.setdefault(f"incomplete: {summary.splitlines()[0][:300]}", []).append(m["id"])
+            reasons.setdefault(f"incomplete: {_cut(summary.splitlines()[0], 300)}", []).append(m["id"])
     out = [{"kind": "mission", "text": text, "missions": ids} for text, ids in reasons.items()]
     # A scanner's silence is not a clean result (#648): a failed scanner run is a problem to look at.
     repeated = set(_scanner_repeated(rec))
     for err in _scanner_errors(rec):
         again = sorted(repeated & scanner_keys(err))
-        out.append({"kind": "scanner", "text": f"scanner failed: {err[:400]}",
+        out.append({"kind": "scanner", "text": f"scanner failed: {_cut(err, 400)}",
                     "repeated": [label(k) for k in again]})
     for d in decisions:
-        out.append({"kind": "decision", "text": str(d.get("summary") or "").strip()[:400],
+        # whole: this is what a person is asked to do, and the page has no other place that shows it uncut
+        out.append({"kind": "decision", "text": str(d.get("summary") or "").strip(),
                     "repo": d.get("repo"), "id": d.get("id")})
     return out
 

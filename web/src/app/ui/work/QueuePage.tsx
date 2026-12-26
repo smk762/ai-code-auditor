@@ -35,7 +35,12 @@ const SEVERITY = [["", "all"], ["CRITICAL,HIGH", "high+"], ["CRITICAL", "critica
 const SORTS = { severity: "most severe", updated: "last moved", found: "newest found" };
 type Sort = keyof typeof SORTS;
 const OLD_SORTS: Record<string, Sort> = { priority: "severity", moved: "updated" };
-const isSort = (s: string): s is Sort => s in SORTS;
+export const isSort = (s: string): s is Sort => Object.hasOwn(SORTS, s); // `in` would take toString, constructor, __proto__: keys every object has
+/** The order a page asks for: the names the packs list this page replaced used still work, anything else is the default. */
+export function sortOf(s: string): Sort {
+  if (isSort(s)) return s;
+  return Object.hasOwn(OLD_SORTS, s) ? OLD_SORTS[s] ?? "severity" : "severity";
+}
 const LAYERS = { world_model: null };
 const LAYER_NAMES = { world_model: "world model" }; // reference for agents, not work
 const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, null]));
@@ -49,7 +54,7 @@ export function QueuePage() {
   const [keptShow, keepShow] = usePref("work-show-v2");
   const legacyShow = !f.show ? groupsOfStatus(f.status || f.cols) : "";
   const show = shownGroups(f.show || legacyShow, keptShow);
-  const sort: Sort = isSort(f.sort) ? f.sort : OLD_SORTS[f.sort] ?? "severity";
+  const sort = sortOf(f.sort);
   const severity = f.severity.toUpperCase();
   const layer = f.layer === "specialist" ? "" : f.layer; // the work: the old links named it
   const offset = Math.max(0, Number(f.offset) || 0);

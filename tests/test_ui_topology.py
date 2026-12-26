@@ -268,6 +268,12 @@ def test_flow_connects_only_the_names_touching_each_arrow() -> None:
     assert not phantom & set(flow)
 
 
+def test_parse_ecosystem_doc_duplicate_repo_raises_value_error() -> None:
+    doc = DOC + "\n| Area | [argus-quarry](https://github.com/o/argus-quarry2) | Duplicate |\n"
+    with pytest.raises(ValueError, match="Duplicate repository entry"):
+        ui_topology.parse_ecosystem_doc(doc)
+
+
 def test_head_of_a_repo_without_commits_is_empty(tmp_path: Path) -> None:
     import subprocess
 

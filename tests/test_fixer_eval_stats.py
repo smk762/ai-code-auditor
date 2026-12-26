@@ -98,10 +98,18 @@ def test_a_row_without_repo_takes_it_from_a_hyphenated_pack_id():
                                                                "odd": ""}
 
 
+def test_a_high_case_missing_a_fixer_is_none_not_its_expected_cost():
+    """A fixer *high* doesn't name has no high case, so ``high_usd`` is None rather than its expected cost,
+    which would read as a real worst case (#b20107da06)."""
+    got = st.price(10, fixers={"a": 0.1, "b": 0.2}, high={"a": 0.3}, run_cap=1.0)
+    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", None)]
+    assert [r["high_usd"] for r in st.price(10, fixers={"a": 0.1, "b": 0.2}, run_cap=1.0)] == [None, None]
+
+
 def test_a_high_case_missing_a_fixer_falls_back_to_its_expected_cost():
     """A partial *high* mapping prices the fixers it lacks at their expected cost (#b20107da06)."""
     got = st.price(10, fixers={"a": 0.1, "b": 0.2}, high={"a": 0.3}, run_cap=1.0)
-    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", 8.0)]
+    assert [(r["fixer"], r["high_usd"]) for r in got] == [("a", 12.0), ("b", None)]
 
 
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsys):
@@ -143,14 +151,19 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path, monkeypatch, capsy
 
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
     root = SRC / "auditor"
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes",
-                "pack_classes", "repro_fidelity", "audit_api", "work", "mcp_server"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
+    # These modules implement or account for the eval itself; references there are
+    # intentional.  Every other auditor module is part of the guard by default.
+    allowed = {
+        "action_record.py", "fixer_eval.py", "fixer_eval_stats.py", "fixer_proxy.py", "fixer_quality.py",
+        "limits.py", "secret_screen.py", "spend_forecast.py", "spend_ledger.py", "watchdog.py",
+    }
+    modules = sorted(root.rglob("*.py")) + [SRC / "cli.py"]
+    for path in modules:
+        if path.parent == root and path.name in allowed:
+            continue
+        src = path.read_text(encoding="utf-8")
         for name in ("fixer_eval", "fixer_proxy", "fixer_quality", "fixer-eval"):
-            assert name not in src, f"{mod}.py reads the fixer eval: its results are a report, never evidence"
-    cli = (SRC / "cli.py").read_text(encoding="utf-8")
-    assert "fixer_eval" not in cli and "fixer-eval" not in cli
+            assert name not in src, f"{path.relative_to(SRC)} reads the fixer eval: its results are a report, never evidence"
 
 
 def test_a_deeply_nested_json_line_is_skipped_and_the_other_runs_still_load(tmp_path):
