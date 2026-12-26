@@ -158,6 +158,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -179,6 +180,7 @@ from typing import Any, NamedTuple
 
 import yaml
 from argus_cortex.fs import safe_name
+from argus_cortex.timestamps import utc_now_iso
 
 from auditor import (
     action_log,
@@ -403,6 +405,8 @@ merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a
 {detail}
 """
 
+_SAFE_PR_URL = re.compile(r"\Ahttps://[A-Za-z0-9._/-]+\Z")
+
 TEST_MISSING_FIX = """You are running unattended in the evidence-test pass of the ai-code-auditor's pack loop. Nobody
 will answer a question: decide, act, and finish.
 
@@ -412,33 +416,45 @@ PR. The problem: this PR is labelled `test-missing` — its tests pass, but no r
 and passes on this PR branch to prove the pack resolves.
 
 1. Inspect the PR's diff against `origin/dev` (`git fetch origin dev && git diff origin/dev...HEAD`) and the pack's
-   brief (`GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/{pack_id}/brief` if needed) to see the exact defect fixed.
+   brief (`GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/{brief_pack}/brief` if needed) to see the exact defect fixed.
 2. Write or strengthen a focused regression test on this branch that fails on `origin/dev` (without this PR's
    production fix) and passes on this PR branch (with the fix). Run only that test file once to verify it passes.
 3. Validate the full PR diff against `origin/dev` by calling `POST $AI_AUDIT_PUBLIC_BASE_URL/audit/validate_patch`
-   using your own agent token (`-H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN")`), with `"repo": "{repo}"`,
-   `"patch"` set to `git diff origin/dev...HEAD`, `"pack_id": "{pack_id}"` (or `"pack_ids"` for every `Pack:` trailer
+   using your own agent token (`-H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN")`), with `"repo": {repo_json}`,
+   `"patch"` set to `git diff origin/dev...HEAD`, `"pack_id": {pack_json}` (or `"pack_ids"` for every `Pack:` trailer
    in the PR commits), and `"pack_tests"` naming your new regression test, saving the output to
-   `/tmp/vp-{pack_id}.json` (`--max-time {validate_max_time}`). Confirm `passed` is true and the pack resolves with
+   {out_file} (`--max-time {validate_max_time}`). Confirm `passed` is true and the pack resolves with
    `repro` evidence.
-4. Commit (TZ=UTC) and push to this PR's own head branch `{branch}` (`git push origin HEAD:{branch}`). NEVER open a
+4. Commit (TZ=UTC) and push to this PR's own head branch {branch_quoted} (`git push origin {push_ref}`). NEVER open a
    second PR, and NEVER force-push or rebase.
 - Never make tests pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
   seed, or `--no-verify`.
 - Don't watch CI: the loop checks it again.
 - End with one line: RESULT: pushed|cant_fix, then why in one sentence.
-"""
+
+""" + untrusted.NOTE + "\n"
 
 
 def test_missing_prompt(*, repo: str, branch: str, pr_url: str, pack_id: str, attempt: int, max_fixes: int) -> str:
-    """Build the focused in-family prompt for a ``test_missing`` PR fix session."""
+    """Build the focused in-family prompt for a ``test_missing`` PR fix session with validated, shell-safe values."""
+    safe_repo = safe_name(repo, label="repo")
+    safe_pack_id = safe_name(pack_id, label="pack id")
+    safe_branch = plain_branch(branch)
+    if not _SAFE_PR_URL.match(pr_url):
+        raise ValueError(f"not a safe PR URL: {pr_url[:80]!r}")
     return TEST_MISSING_FIX.format(
-        repo=repo,
-        branch=branch,
+        repo=safe_repo,
+        branch=safe_branch,
+        branch_quoted=shlex.quote(safe_branch),
+        push_ref=shlex.quote(f"HEAD:{safe_branch}"),
         pr_url=pr_url,
-        pack_id=pack_id,
-        attempt=attempt,
-        max_fixes=max_fixes,
+        pack_id=safe_pack_id,
+        brief_pack=urllib.parse.quote(safe_pack_id, safe=""),
+        repo_json=json.dumps(safe_repo),
+        pack_json=json.dumps(safe_pack_id),
+        out_file=shlex.quote(f"/tmp/vp-{safe_pack_id}.json"),
+        attempt=int(attempt),
+        max_fixes=int(max_fixes),
         validate_max_time=request_timeout_s(),
     )
 
@@ -863,16 +879,114 @@ def may_have(pick: Pick, tier: str, hold: Callable[[str, Pick], tuple[str, str]]
     return [m for m in comparisons.tier_mix(tier, TIER_MODEL[tier]).models if not hold(m, pick)[1]]
 
 
+def _task_routing_hosted_providers(
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    *,
+    today: date,
+    queued: set[str],
+) -> set[str]:
+    """Providers referenced by active arms (regular_share, standby, or matching trials) in ``task_routing``."""
+    loaded = _load_task_routing_config(routing_cfg)
+    active_models: set[str] = set()
+    for tiers in loaded.tasks.values():
+        for cell in tiers.values():
+            for share_arm in cell.regular_share:
+                if not share_arm.stopped(today):
+                    active_models.add(share_arm.model)
+            if cell.standby_pct > 0:
+                for standby_arm in cell.standby:
+                    if not standby_arm.stopped(today):
+                        active_models.add(standby_arm.model)
+    for trial in loaded.trials:
+        if not trial.active(today):
+            continue
+        if trial.sample_ids and not (trial.sample_ids & queued):
+            continue
+        for trial_arm in trial.arms:
+            if not trial_arm.stopped(today):
+                active_models.add(trial_arm.model)
+    return {provider_of(m) for m in active_models}
+
+
+def _task_routing_cell_models(
+    pick: Pick,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    *,
+    output_dir: str | Path | None = None,
+    hold: Callable[[str, Pick], tuple[str, str]] | None = None,
+    today: date | None = None,
+) -> list[str]:
+    """Eligible models in *pick*'s ``task_routing`` cell (regular_share + standby, honoring scope & circuit breakers)."""
+    from auditor import model_scope
+
+    loaded = _load_task_routing_config(routing_cfg)
+    day = today or datetime.now(UTC).date()
+    task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
+    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    if not tier:
+        return [MODEL]
+    cell = (loaded.tasks.get(task_type) or {}).get(tier)
+    if cell is None:
+        return [MODEL]
+    is_public = model_scope.public(pick.repo)
+    allow_outside = model_scope.opted_in(pick.repo)
+    store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
+    models: list[str] = []
+    seen: set[str] = set()
+    arms: list[tuple[str, str, bool]] = [
+        *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
+        *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
+    ]
+    for agent, model, stopped in arms:
+        if model in seen or stopped:
+            continue
+        if not is_public and task_routing.is_public_only_model(model):
+            continue
+        if not allow_outside and is_outside(model):
+            continue
+        if pick.outside_failed and is_outside(model):
+            continue
+        if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
+            continue
+        if hold is not None and hold(model, pick)[1]:
+            continue
+        seen.add(model)
+        models.append(model)
+    return models
+
+
 # ── the work only one provider may do goes first ─────────────────────────────
 
-def exclusive(pick: Pick, r: Route, hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code) -> bool:
+def exclusive(
+    pick: Pick,
+    r: Route,
+    hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code,
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> bool:
     """Whether only one provider may work *pick*, which :func:`route` gave *r*: no comparison was asked (CRITICAL,
     security), or the models of its tier that may have it are all one provider's."""
     tier = r.deal.get("tier")
-    return not tier or len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
+    if not tier:
+        return True
+    if routing_cfg is not None or r.deal.get("routing_mode") == "task_routing" or use_task_routing():
+        models = _task_routing_cell_models(
+            pick,
+            routing_cfg=routing_cfg,
+            output_dir=output_dir,
+            hold=None if routing_cfg is not None else hold,
+        )
+        return len({provider_of(m) for m in models}) <= 1
+    return len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
 
 
-def exclusive_first(picks: list[Pick]) -> list[Pick]:
+def exclusive_first(
+    picks: list[Pick],
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> list[Pick]:
     """*picks* with each provider's :func:`exclusive` packs of a severity before its shared ones, both in the order they
     were in; below HIGH, ``limits.shared_share_below_high_pct`` of the places, spread evenly, are the shared ones'. They
     trade only the places that provider had at that severity: nothing else moves."""
@@ -885,10 +999,22 @@ def exclusive_first(picks: list[Pick]) -> list[Pick]:
         return known[key]
 
     cfg = security_cfg()
+    use_tr = routing_cfg is not None or use_task_routing()
     places: dict[tuple[str, str], list[tuple[int, bool]]] = {}
     for i, p in enumerate(picks):
-        r = route(p, cfg=cfg, hold=hold)
-        places.setdefault((provider_of(r.model), p.severity), []).append((i, exclusive(p, r, hold)))
+        if use_tr:
+            r = route(
+                p,
+                cfg=cfg,
+                hold=None if routing_cfg is not None else hold,
+                routing_cfg=routing_cfg,
+                output_dir=output_dir,
+            )
+            is_excl = exclusive(p, r, hold, routing_cfg=routing_cfg, output_dir=output_dir)
+        else:
+            r = route(p, cfg=cfg, hold=hold)
+            is_excl = exclusive(p, r, hold)
+        places.setdefault((provider_of(r.model), p.severity), []).append((i, is_excl))
     got, below_high = list(picks), limits.shared_share_below_high_pct()
     for (_, severity), at in places.items():
         pct = 0 if severity in URGENT else below_high
@@ -2949,15 +3075,21 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
         elif r.state == "test_missing":
-            prompt = test_missing_prompt(
-                repo=r.repo,
-                branch=branch,
-                pr_url=r.url,
-                pack_id=r.pack_id,
-                attempt=int(p.get(COUNTERS[r.state]) or 1),
-                max_fixes=max_fixes,
-            )
-            detail = prompt if outside else ""
+            if outside:
+                # fix_loop builds its own trusted system/user prompt for its file/diff tools; detail carries only
+                # untrusted PR metadata (never shell instructions).
+                prompt = ""
+                detail = str(v.get("body") or "")[:DETAIL_MAX_CHARS]
+            else:
+                prompt = test_missing_prompt(
+                    repo=r.repo,
+                    branch=branch,
+                    pr_url=r.url,
+                    pack_id=r.pack_id,
+                    attempt=int(p.get(COUNTERS[r.state]) or 1),
+                    max_fixes=max_fixes,
+                )
+                detail = ""
         else:
             marked = "" if output_dir is None else dev_moved.problem(output_dir, r.url, str(v.get("headRefOid") or ""))
             problem = ((marked or "it conflicts with dev.") if r.state == "conflict"
@@ -3135,7 +3267,7 @@ def _hold_rule(out: Path, night: str, o: Outcome) -> None:
         logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
 
 
-def _standby_obs_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
+def _standby_obs_from_row(row: Mapping[str, Any], *, default_ts: str = "") -> dict[str, Any] | None:
     """Extract a compact standby observation from a pack-loop Outcome dict, or None if not a standby attempt."""
     deal = row.get("deal")
     if not isinstance(deal, Mapping) or deal.get("pool") != "standby":
@@ -3161,8 +3293,10 @@ def _standby_obs_from_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
     failed = is_error or bool(error_signatures.without_box_note(error)) or (
         not hit and status_after not in ("resolved", "wontfix", "obsolete")
     )
+    raw_ts = str(row.get("ended_at") or row.get("started_at") or "").strip()
+    ts = raw_ts if _parse_iso_utc(raw_ts) is not None else default_ts
     return {
-        "ts": str(row.get("ended_at") or row.get("started_at") or "").strip(),
+        "ts": ts,
         "started_at": str(row.get("started_at") or "").strip(),
         "pack_id": str(pick.get("id") or "").strip(),
         "session_id": str(row.get("session_id") or "").strip(),
@@ -3192,6 +3326,9 @@ def _standby_dedupe_key(obs: Mapping[str, Any]) -> tuple[str, str, str, str] | N
     return (started, str(obs.get("pack_id") or ""), str(obs.get("agent") or ""), sid)
 
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 def record_routing_outcome(
     output_dir: str | Path,
     entry: Outcome | Mapping[str, Any],
@@ -3208,7 +3345,7 @@ def record_routing_outcome(
     :class:`task_routing.CircuitState`, or ``None`` when *entry* is not a standby attempt.
     """
     row: Mapping[str, Any] = asdict(entry) if isinstance(entry, Outcome) else entry
-    obs = _standby_obs_from_row(row)
+    obs = _standby_obs_from_row(row, default_ts=utc_now_iso())
     if obs is None:
         return None
 
@@ -3294,9 +3431,19 @@ def record_routing_outcome(
         filtered: list[dict[str, Any]] = []
         for r in matching:
             obs_ts = _parse_iso_utc(str(r.get("ts") or r.get("started_at") or ""))
-            if obs_ts is None or obs_ts > reset_at:
+            if obs_ts is not None and obs_ts > reset_at:
                 filtered.append(r)
         matching = filtered
+
+    matching = [
+        r for _, r in sorted(
+            enumerate(matching),
+            key=lambda pair: (
+                _parse_iso_utc(str(pair[1].get("ts") or pair[1].get("started_at") or "")) or _EPOCH_UTC,
+                pair[0],
+            ),
+        )
+    ]
 
     n_completed = len(matching)
     n_resolved = sum(1 for r in matching if r.get("resolved"))
@@ -3564,7 +3711,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                         for pid in assign if pid not in found]
     if not (ids or model or order or ci_only):
         try:
-            rep.picks = exclusive_first(rep.picks)
+            if routing_cfg is not None or use_task_routing():
+                rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
+            else:
+                rep.picks = exclusive_first(rep.picks)
         except (ValueError, OSError, yaml.YAMLError):  # a broken config: the clean-up and the CI pass still run
             logger.exception("pack-loop: couldn't put the exclusive packs first; the queue stays in work order")
     if dry_run:
@@ -3660,9 +3810,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             try:
                 today = datetime.now(UTC).date()
                 queued = {p.id for p in picks}
-                no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
-                             for a in c.arms if not a.stopped(today)
-                             and (not c.sample or any(pid in queued and g == a.agent for pid, g in c.sample_ids))}
+                if routing_cfg is not None or use_task_routing():
+                    no_packs -= _task_routing_hosted_providers(routing_cfg, today=today, queued=queued)
+                else:
+                    no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
+                                 for a in c.arms if not a.stopped(today)
+                                 and (not c.sample or any(pid in queued and g == a.agent for pid, g in c.sample_ids))}
             except (ValueError, OSError):  # a broken config fails the run at the first pack to route, never before
                 logger.exception("pack-loop: couldn't read which providers the comparisons name")
         rank = {p.id: i for i, p in enumerate(picks)}  # the work order
@@ -3743,6 +3896,41 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 p = provider_of(m)
                 return (m not in tried and p in budgets and ended_no(m, pick) is None
                         and seat((p, pick.severity), True) is not None)
+
+            if routing_cfg is not None or use_task_routing():
+                while True:
+                    hold_fn = None if routing_cfg is not None else arm_hold_code
+                    among = [
+                        m for m in _task_routing_cell_models(
+                            pick, routing_cfg=routing_cfg, output_dir=out, hold=hold_fn
+                        )
+                        if usable(m)
+                    ]
+                    try:
+                        fb = route_with_task_policy(
+                            pick,
+                            routing_cfg=routing_cfg,
+                            output_dir=out,
+                            provider_usable=usable,
+                            hold=hold_fn,
+                        )
+                    except task_routing.NoEligibleModelError:
+                        return no
+                    taker = fb.model
+                    if taker in tried or not usable(taker):
+                        return no
+                    tried.add(taker)
+                    if provider_of(taker) == ANTHROPIC and secure_waits():
+                        return _Wait(ANTHROPIC)  # that pack goes first: this one could take its money
+                    answer = admit(pick, Route(
+                        taker, "handed", f"{pick.severity}: from {r.model}, which is down ({no.why})"[:300],
+                        deal=fb.deal,
+                        handed={"from": r.model, "comparison": r.comparison, "code": no.code, "reason": no.down,
+                                "why": no.why[:200], "among": among or [taker]}))
+                    if isinstance(answer, _Flight) and answer.room and answer.route:
+                        answer.route.handed["room"] = True
+                    if not isinstance(answer, _No):
+                        return answer
 
             while got := next_model(pick, r.deal["tier"], usable):
                 taker, among = got

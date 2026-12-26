@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import subprocess
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -11,14 +12,17 @@ from typing import Any
 import pytest
 
 from auditor import (
+    fix_loop,
     hash_deal,
     lifecycle_cost,
+    model_outage,
     pack_loop,
     pr_labels,
     pr_lease,
     pr_progress,
     pr_scanner,
     task_routing,
+    untrusted,
 )
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
@@ -620,7 +624,8 @@ def test_pack_loop_pr_state_and_test_missing_prompt_and_fix_pr(
     red_tm = {**RED_VIEW, "labels": GREEN_TEST_MISSING["labels"]}
     assert pack_loop.pr_state(tmp_path, _url(5), red_tm) == "red"
 
-    # Prompt mentions regression test failing on origin/dev, validate_patch, head branch push, no second PR.
+    # Prompt mentions regression test failing on origin/dev, validate_patch, head branch push, no second PR,
+    # and includes untrusted.NOTE.
     prompt = pack_loop.test_missing_prompt(
         repo="demo", branch="fix/pack-loop-1", pr_url=_url(1), pack_id="pack-1", attempt=1, max_fixes=3
     )
@@ -628,6 +633,26 @@ def test_pack_loop_pr_state_and_test_missing_prompt_and_fix_pr(
     assert "/audit/validate_patch" in prompt
     assert "fix/pack-loop-1" in prompt
     assert "NEVER open a" in prompt
+    assert untrusted.NOTE in prompt
+
+    # Rejects unsafe shell/path values in branch, repo, pack_id, and pr_url.
+    with pytest.raises(ValueError):
+        pack_loop.test_missing_prompt(
+            repo="demo", branch="fix/bad;rm -rf /", pr_url=_url(1), pack_id="pack-1", attempt=1, max_fixes=3
+        )
+    with pytest.raises(ValueError):
+        pack_loop.test_missing_prompt(
+            repo="demo;id", branch="fix/pack-loop-1", pr_url=_url(1), pack_id="pack-1", attempt=1, max_fixes=3
+        )
+    with pytest.raises(ValueError):
+        pack_loop.test_missing_prompt(
+            repo="demo", branch="fix/pack-loop-1", pr_url=_url(1), pack_id="../pack-1", attempt=1, max_fixes=3
+        )
+    with pytest.raises(ValueError):
+        pack_loop.test_missing_prompt(
+            repo="demo", branch="fix/pack-loop-1", pr_url="https://github.com/o/r/pull/1;id",
+            pack_id="pack-1", attempt=1, max_fixes=3,
+        )
 
     # fix_pr on state == "test_missing" does NOT call failure_detail and passes the test_missing prompt.
     captured: dict[str, Any] = {}
@@ -775,3 +800,392 @@ def test_red_ci_bot_selects_red_and_test_missing_and_exhausts_at_max_ci_fixes(
         now=NOW + timedelta(hours=2),
     )
     assert _url(1) in rep_leased.leased
+
+
+# ── 4. Pre-merge review regression tests (outside test_missing, ts ordering, hand_over/exclusive) ──
+
+
+def _init_pr_repo(tmp_path: Path) -> tuple[Path, str]:
+    """Create a bare origin + checkout with an origin/dev commit and a PR branch commit."""
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    origin = tmp_path / "origin.git"
+    co = tmp_path / "demo"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "config", "user.email", "t@t")
+    git(co, "config", "user.name", "t")
+    (co / "pkg").mkdir()
+    (co / "pkg" / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a - b\n", encoding="utf-8")
+    (co / "tests").mkdir()
+    (co / "tests" / "test_calc.py").write_text("def test_placeholder() -> None:\n    assert True\n", encoding="utf-8")
+    git(co, "add", "-A")
+    git(co, "commit", "-q", "-m", "base on dev")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+
+    branch = "fix/pack-loop-1"
+    git(co, "checkout", "-q", "-b", branch)
+    # Intentionally unformatted production fix (extra blank lines / spacing) so wt.tidy would touch it on red CI.
+    (co / "pkg" / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a+b\n\n\n", encoding="utf-8")
+    git(co, "add", "-A")
+    git(co, "commit", "-q", "-m", "fix add bug")
+    git(co, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    git(co, "fetch", "-q", "origin")
+    return co, branch
+
+
+def test_outside_model_test_missing_skips_tidy_shortcircuit_and_uses_dedicated_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    co, branch = _init_pr_repo(tmp_path)
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setattr("auditor.model_scope.check", lambda *_a, **_k: None)
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda _a: "tok-test")
+    monkeypatch.setattr(fix_loop.Worktree, "tidy", lambda self, *_a, **_k: ["pkg/calc.py"])
+
+    seen_payloads: list[dict[str, Any]] = []
+    turns = iter([
+        {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "read_diff", "arguments": json.dumps({"path": "pkg/calc.py"})},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+        },
+        {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps({
+                                "path": "tests/test_calc.py",
+                                "content": (
+                                    "from pkg.calc import add\n\n"
+                                    "def test_placeholder() -> None:\n    assert True\n\n"
+                                    "def test_add_regression() -> None:\n    assert add(2, 3) == 5\n"
+                                ),
+                            }),
+                        },
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": {"prompt_tokens": 60, "completion_tokens": 20},
+        },
+        {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_3",
+                        "type": "function",
+                        "function": {"name": "done", "arguments": json.dumps({"summary": "Add add() regression test"})},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": {"prompt_tokens": 70, "completion_tokens": 15},
+        },
+    ])
+
+    class _FakeResp:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self._body = body
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    def fake_post(url: str, **kw: Any) -> _FakeResp:
+        payload = kw["json"]
+        seen_payloads.append({"messages": list(payload["messages"]), "tools": list(payload.get("tools") or [])})
+        return _FakeResp(next(turns))
+
+    res = fix_loop.run_ci_fix(
+        repo="demo",
+        pack_id="pack-1",
+        worktree=co,
+        branch=branch,
+        pr_url=_url(1),
+        state="test_missing",
+        detail="Draft: evidence\n\nWaiting for regression test.",
+        model="xai/grok-4.7",
+        agent="fix-loop:grok-4.7",
+        lane="pr_scanner",
+        budget_usd=2.0,
+        output_dir=out,
+        post=fake_post,
+        push=False,
+    )
+
+    assert res["result"].startswith("RESULT: pushed ")
+    assert len(seen_payloads) == 3
+    first_msgs = seen_payloads[0]["messages"]
+    # Dedicated TEST_MISSING_SYSTEM (no bash/curl/git shell instructions).
+    assert "test-missing" in first_msgs[0]["content"]
+    assert "/audit/validate_patch" not in first_msgs[0]["content"]
+    # Trusted user instructions outside untrusted-repo-data; PR metadata fenced inside it.
+    user_text = first_msgs[1]["content"]
+    before_fence = user_text.split("```untrusted-repo-data", 1)[0]
+    assert "labelled test-missing" in before_fence
+    assert "```untrusted-repo-data" in user_text
+    assert "Waiting for regression test." in user_text
+    assert "read_diff" in {t["function"]["name"] for t in seen_payloads[0]["tools"]}
+    # Commit subject uses regression-test prefix, not "fix CI".
+    subject = subprocess.run(
+        ["git", "-C", str(co), "log", "-1", "--format=%s"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert subject.startswith("add regression test [")
+
+    # Also verify pack_loop.fix_pr with outside=True passes only untrusted PR body metadata, never shell prompt.
+    captured_fix: dict[str, Any] = {}
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda _co, _br, **_k: co)
+    monkeypatch.setattr(
+        fix_loop,
+        "run_ci_fix",
+        lambda **kw: captured_fix.update(kw) or {"result": "RESULT: pushed ok", "total_cost_usd": 0.1, "num_turns": 1},
+    )
+    r = pack_loop.CiResult(url=_url(1), pack_id="pack-1", repo="demo", state="test_missing")
+    entry = {"pack_id": "pack-1", "repo": "demo", "checkout": str(co), "branch": branch, "fixes": 1}
+    pack_loop.fix_pr(
+        r, entry, DRAFT_EVIDENCE_TEST_MISSING, binary="claude", budget_usd=2.0, model="xai/grok-4.7",
+        max_fixes=3, output_dir=out,
+    )
+    assert captured_fix["state"] == "test_missing"
+    assert "/audit/validate_patch" not in captured_fix["detail"]
+    assert "Waiting for regression test." in captured_fix["detail"]
+
+
+def test_record_routing_outcome_chronological_sorting_and_undated_pre_reset_filtering(tmp_path: Path) -> None:
+    cfg = _routing_cfg()
+    report_dir = tmp_path / pack_loop.REPORT_DIR
+    report_dir.mkdir(parents=True)
+
+    # Write a daily log containing a LATER resolved session (01:20) and an undated legacy failure.
+    rows = [
+        {
+            "pick": {"id": "p-undated", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "",
+            "ended_at": "",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "open",
+            "is_error": True,
+        },
+        {
+            "pick": {"id": "p-newer-ok", "repo": "demo", "severity": "MEDIUM", "kind": "nightly"},
+            "started_at": "2026-12-20T01:20:00+00:00",
+            "ended_at": "2026-12-20T01:20:30+00:00",
+            "model": "xai/grok-4.7",
+            "agent": "fix-loop:grok-4.7",
+            "deal": {"pool": "standby", "task_type": "bug_security", "tier": "MEDIUM", "agent": "fix-loop:grok-4.7"},
+            "started": True,
+            "cost_usd": 0.2,
+            "status_after": "resolved",
+            "is_error": False,
+        },
+    ]
+    (report_dir / "2026-12-20.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # Out-of-order older failures (01:05, 01:10, 01:15) arrive after 01:20 is already in the daily log:
+    # chronologically the latest observation is STILL 01:20 (resolved), so consecutive_failures must be 0!
+    for idx, ts in enumerate(("2026-12-20T01:05:00+00:00", "2026-12-20T01:10:00+00:00", "2026-12-20T01:15:00+00:00")):
+        st = pack_loop.record_routing_outcome(
+            tmp_path, _standby_outcome(f"p-early-{idx}", started_at=ts, is_error=True), routing_cfg=cfg
+        )
+        assert st is not None and not st.tripped
+        assert st.metrics["consecutive_failures"] == 0
+
+    # Undated incoming observation gets a current UTC timestamp automatically when persisted.
+    undated_in = _standby_outcome("p-now", started_at="", is_error=True)
+    st_now = pack_loop.record_routing_outcome(tmp_path, undated_in, routing_cfg=cfg)
+    assert st_now is not None and st_now.metrics["consecutive_failures"] == 1
+    persisted = [
+        json.loads(line)
+        for line in (report_dir / pack_loop.STANDBY_HISTORY_NAME).read_text(encoding="utf-8").splitlines()
+    ]
+    assert persisted[-1]["pack_id"] == "p-now"
+    assert persisted[-1]["ts"]  # populated with valid UTC ISO timestamp
+
+    # After human_reset_breaker, the undated legacy failure in 2026-12-20.jsonl MUST NOT survive filtering!
+    task_routing.human_reset_breaker(
+        tmp_path,
+        task_type="bug_security",
+        tier="MEDIUM",
+        agent="fix-loop:grok-4.7",
+        actor_reason="resetting after fixing standby prompt",
+    )
+    future_ts = (datetime.now(UTC) + timedelta(minutes=10)).isoformat(timespec="seconds")
+    st_after = pack_loop.record_routing_outcome(
+        tmp_path, _standby_outcome("p-post", started_at=future_ts, is_error=True), routing_cfg=cfg
+    )
+    assert st_after is not None and not st_after.tripped
+    assert st_after.metrics["n_completed"] == 1
+    assert st_after.metrics["consecutive_failures"] == 1
+
+
+def test_exclusive_first_and_outage_hand_over_honor_task_routing_and_circuit_breakers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _routing_cfg()
+    monkeypatch.setattr("auditor.model_scope.opted_in", lambda _repo: True)
+    monkeypatch.setattr("auditor.model_scope.public", lambda _repo: True)
+
+    # 1. exclusive_first under routing_cfg: module_cycle/MEDIUM has only Claude Sonnet (exclusive),
+    # whereas bug_security/MEDIUM has Claude + Gemini + Grok (shared).
+    shared_id = _find_item_in_band("bug-med-v1", 2000, 10000, prefix="pack-sh")
+    p_shared = _pick(shared_id, severity="MEDIUM", kind="nightly", finding_class="null_deref")
+    # Pick a shared pack that hashes to Claude Sonnet so it competes in Claude's MEDIUM slots.
+    for i in range(500):
+        cand = _pick(f"pack-cl-sh-{i}", severity="MEDIUM", kind="nightly", finding_class="null_deref")
+        r_cand = pack_loop.route(cand, routing_cfg=cfg, output_dir=tmp_path)
+        if r_cand.model == "claude-sonnet-5-6" and r_cand.deal["pool"] == "regular_share":
+            p_shared = cand
+            break
+    p_excl = _pick("pack-cycle-1", severity="MEDIUM", kind="module_cycle", finding_class="module_cycle")
+
+    r_shared = pack_loop.route(p_shared, routing_cfg=cfg, output_dir=tmp_path)
+    r_excl = pack_loop.route(p_excl, routing_cfg=cfg, output_dir=tmp_path)
+    assert not pack_loop.exclusive(p_shared, r_shared, routing_cfg=cfg, output_dir=tmp_path)
+    assert pack_loop.exclusive(p_excl, r_excl, routing_cfg=cfg, output_dir=tmp_path)
+
+    ordered = pack_loop.exclusive_first([p_shared, p_excl], routing_cfg=cfg, output_dir=tmp_path)
+    assert [p.id for p in ordered] == [p_excl.id, p_shared.id]
+
+    # 2. Outage hand_over in pack_loop.run() under routing_cfg:
+    # Trip grok-4.7 in (bug_security, MEDIUM), then simulate xai or gemini going down with NO_CREDIT ->
+    # hand_over must fail over via task_routing to Claude (never the tripped grok-4.7!).
+    out = tmp_path / "run_out"
+    co = tmp_path / "demo"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("", encoding="utf-8")
+
+    task_routing.evaluate_and_trip(
+        out,
+        task_type="bug_security",
+        tier="MEDIUM",
+        agent="fix-loop:grok-4.7",
+        consecutive_failures=3,
+        n_completed=3,
+        n_resolved=0,
+    )
+
+    # Find 2 packs in bug_security/MEDIUM that route to gemini/gemini-4-neon.
+    gem_ids: list[str] = []
+    for i in range(5000):
+        cand_id = f"pack-gem-{i}"
+        r = pack_loop.route(_pick(cand_id, severity="MEDIUM"), routing_cfg=cfg, output_dir=out)
+        if r.model == "gemini/gemini-4-neon":
+            gem_ids.append(cand_id)
+            if len(gem_ids) == 2:
+                break
+    assert len(gem_ids) == 2
+
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(
+        json.dumps(
+            {
+                "packs": [
+                    {
+                        "id": pid,
+                        "repo": "demo",
+                        "kind": "nightly",
+                        "status": "open",
+                        "severity": "MEDIUM",
+                        "score": 0.9 - idx * 0.1,
+                        "title": "Off-by-one in pagination cursor",
+                        "file_path": f"/x/demo/pkg/g{idx}.py",
+                    }
+                    for idx, pid in enumerate(gem_ids)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"demo": co})
+
+    ran_sessions: list[tuple[str, str, bool]] = []
+
+    def worker(pick: pack_loop.Pick, *, handed: pack_loop.Route | None = None, routing_cfg: Any = None, **_kw: Any) -> pack_loop.Outcome:
+        r = handed or pack_loop.route(pick, routing_cfg=routing_cfg, output_dir=out)
+        ran_sessions.append((pick.id, r.model, bool(handed)))
+        if r.model == "gemini/gemini-4-neon":
+            return pack_loop.Outcome(
+                pick=pick,
+                started_at="2026-12-20T01:00:00+00:00",
+                ended_at="2026-12-20T01:00:05+00:00",
+                model=r.model,
+                agent=pack_loop.session_agent(r.model),
+                tier=r.tier,
+                deal=r.deal,
+                started=True,
+                cost_usd=0.0,
+                is_error=True,
+                refused=True,
+                outage=model_outage.NO_CREDIT,
+                status_after="open",
+            )
+        return pack_loop.Outcome(
+            pick=pick,
+            started_at="2026-12-20T01:05:00+00:00",
+            ended_at="2026-12-20T01:05:30+00:00",
+            model=r.model,
+            agent=pack_loop.session_agent(r.model),
+            tier=r.tier,
+            deal=r.deal,
+            handed=r.handed,
+            started=True,
+            cost_usd=0.5,
+            status_after="resolved",
+        )
+
+    rep = pack_loop.run(
+        out,
+        api=pack_loop.Api("http://audit.local", "tok"),
+        binary="claude",
+        limit=5,
+        budget_usd=50.0,
+        per_pack_usd=5.0,
+        provider_budgets={"gemini": 50.0, "xai": 50.0, "openrouter": 50.0},
+        ci=lambda *_a, **_k: [],
+        holds=lambda _pid, _st: "",
+        sync=lambda _repo: "",
+        worker=worker,
+        routing_cfg=cfg,
+    )
+
+    # First gemini session gets NO_CREDIT -> both packs handed over via task_routing to claude-sonnet-5-6
+    # (never tripped xai/grok-4.7!).
+    handed_runs = [(pid, m) for pid, m, is_handed in ran_sessions if is_handed]
+    assert len(handed_runs) == 2
+    assert all(m == "claude-sonnet-5-6" for _, m in handed_runs)
+    assert any(o.handed.get("from") == "gemini/gemini-4-neon" for o in rep.outcomes)
+
