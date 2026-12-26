@@ -235,6 +235,20 @@ def test_a_rule_fix_pack_with_a_malformed_entry_still_takes_new_false_positives(
     assert yaml.safe_load(p.read_text())["governance"]["related_findings"] == ["a", "b"]
 
 
+def test_a_rule_fix_pack_whose_stored_rule_fix_is_null_still_takes_a_false_positive(tmp_path):
+    out = tmp_path
+    rule_hold.ensure_fix_pack(out, "suite", RULE, {"pack_id": "a", "repo": "r", "why": "false_positive",
+                                                   "at": "2026-12-08T19:00:00+00:00"})
+    p = out / "agent_packs" / f"{FIX}.yaml"
+    d = yaml.safe_load(p.read_text())
+    d["governance"]["rule_fix"] = None  # hand-edited / half-written: the key is there, its value is null
+    p.write_text(yaml.safe_dump(d))
+    _, happened = rule_hold.ensure_fix_pack(out, "suite", RULE, {"pack_id": "b", "repo": "r", "why": "false_positive",
+                                                                 "at": "2026-12-09T19:00:00+00:00"})
+    assert happened == "updated"
+    assert yaml.safe_load(p.read_text())["governance"]["related_findings"] == ["b"]
+
+
 @pytest.mark.parametrize("closed", ["obsolete", "wontfix", "resolved"])
 def test_a_closed_rule_fix_pack_keeps_its_status_when_a_new_false_positive_is_listed(tmp_path, closed):
     out = tmp_path
