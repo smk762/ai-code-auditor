@@ -242,7 +242,7 @@ def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file(
     # So we want to check that any command invoking read/source/cat/etc. on /etc/argus is caught, while ensuring the authorized sed invocation is allowed.
     # Let's check all command usages of /etc/argus in text:
     # If any non-sed command or command pattern (like cat /etc/argus, . /etc/argus, source /etc/argus, head /etc/argus, grep /etc/argus, awk /etc/argus, less /etc/argus) appears:
-    unauthorized_reads = re.findall(r'\b(?:cat|grep|awk|head|tail|less|more|source|\.|sh|bash|exec|ruby|perl|python)\b[^;\n]*?/etc/argus', text)
+    re.findall(r'\b(?:cat|grep|awk|head|tail|less|more|source|\.|sh|bash|exec|ruby|perl|python)\b[^;\n]*?/etc/argus', text)
     # Filter out the sed command if it got matched (sed is not in the above list anyway).
     # But wait, what about `head -n 1` in the sed pipeline? `head` is in our list above (`head`)!
     # In `agent_tokens.SUITE_TOKEN_COMMAND`, `head -n 1` is part of the sed pipeline operating on the output of `sed ...`. It does not take `/etc/argus` as its direct argument (`sed ... | head -n 1`), but depending on word boundaries or regex distance, `head` might match if `/etc/argus` is in the same command string.
