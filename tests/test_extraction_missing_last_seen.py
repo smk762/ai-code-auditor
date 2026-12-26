@@ -14,9 +14,6 @@ from auditor.agent_pack import (
     list_packs,
     load_pack,
     pack_lock,
-    rebuild_index,
-    update_pack_status,
-    write_pack,
 )
 
 
