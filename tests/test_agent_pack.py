@@ -940,6 +940,32 @@ def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan
     assert {r["pack"] for r in rows} == {"pack-other", "pack-new"}
 
 
+def test_wontfix_log_rows_without_a_pack_do_not_count_as_another_pack(tmp_path: Path, monkeypatch):
+    """A row with no usable ``pack`` was counted as one more pack named "None", so malformed lines
+    sharing the note pushed the bulk-close check over its threshold: it must count packs, not rows."""
+    import json as _json
+    from datetime import UTC, datetime
+
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 2)
+    for pid in ("pack-seed", "pack-new"):
+        write_pack(_mk_pack(pid), tmp_path)
+    rebuild_index(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    note = "the guard at line 40 already checks the scheme"
+    assert client.post("/audit/packs/pack-seed/status", json={"status": "wontfix", "note": note}).status_code == 200
+    log = next(p for p in (tmp_path / "agent_packs").iterdir() if p.name.endswith(".jsonl"))
+    seed = _json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    now = datetime.now(UTC).isoformat()
+    rows = [{**seed, "at": now, "pack": None}, {**seed, "at": now, "pack": ""},
+            {"at": now, "key": seed["key"]}]
+    log.write_text("".join(_json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": note})
+    assert resp.status_code == 200, resp.text
+    assert load_pack(tmp_path, "pack-new")["status"] == "wontfix"
+
+
 def test_wontfix_log_rewrite_keeps_unparseable_lines_under_its_lock(tmp_path: Path, monkeypatch):
     """A status write rewrites the bulk-wontfix log. Lines this version cannot parse (a partial append,
     a row with no usable ``at``) used to be deleted with the expired rows, and the read-filter-rewrite
