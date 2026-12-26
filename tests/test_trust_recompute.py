@@ -303,6 +303,33 @@ def test_a_granted_repo_with_no_mirror_fails_the_run(granted, local, monkeypatch
     assert not rep["ok"] and "demo: no mirror" in rep["steps"]["trust_metrics"]["error"]
 
 
+def test_the_fetch_failure_names_every_repo_not_only_a_280_character_head(local, monkeypatch) -> None:
+    """Several granted repos whose dev can't be fetched: the message drops no repo's name.
+
+    The joined list was sliced with ``[:280]``, so with long fetch errors (``validate_base`` caps one at 300
+    characters) the tail of the failing repos never reached the operator."""
+    from auditor import tag_grants, validate_base
+
+    repos = [f"repo-{i}" for i in range(4)]
+    why = "git fetch failed: " + "connection reset by peer " * 5
+    monkeypatch.setattr(trust_metrics, "mirror_paths", lambda *a, **k: {r: local / r for r in repos})
+    monkeypatch.setattr(tag_grants, "live", lambda *a, **k: [
+        {"id": f"g{i}", "repo": r, "level": "nightly"} for i, r in enumerate(repos)])
+    monkeypatch.setattr(validate_base, "resolve_base", lambda *a, **k: validate_base.BaseRef(
+        git_dir=None, ref="copy", source="mirror", fetch_error=why))
+    with pytest.raises(RuntimeError) as raised:
+        trust_recompute.dev_tips(local)
+    message = str(raised.value)
+    assert len(message) > 280, message  # the old slice would have cut into this list
+    for repo in repos:
+        assert f"{repo}: {why}" in message, repo
+    # and the run's own report of that failure keeps them too (the step caps at trust_metrics.ERROR_CHARS)
+    rep = trust_recompute.run(local)
+    assert not rep["ok"] and rep["failed"][:2] == ["trust_metrics", "autonomy"], rep
+    for repo in repos:
+        assert f"{repo}: {why}" in rep["steps"]["trust_metrics"]["error"], repo
+
+
 def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monkeypatch) -> None:
     import fcntl
 
