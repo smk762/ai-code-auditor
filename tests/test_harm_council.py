@@ -94,6 +94,15 @@ def test_the_prompt_leaves_out_who_wrote_the_later_commit() -> None:
     assert text.count("fix: it (#7)\n\nPack: pack-a\n```\n") == 2  # the rest of the message, its block still closed
 
 
+def test_a_came_back_annotation_closes_its_parenthesis() -> None:
+    back = {"id": "pack-a", "title": "t", "came_back": "fixed", "later": "pack-b", "later_in_commit": True}
+    text = harm_council.prompt(_cand(), {**CTX, "packs": [back]})
+    assert "[came back (fixed as pack-b), which the later commit works]" in text
+    back.pop("later_in_commit")
+    text = harm_council.prompt(_cand(), {**CTX, "packs": [{**back, "later": None}]})
+    assert "[came back (fixed)]" in text
+
+
 def test_an_unreadable_grok_reply_is_asked_again_for_the_councils_object(monkeypatch) -> None:
     sent: list[list[dict]] = []
 
