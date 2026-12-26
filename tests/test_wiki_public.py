@@ -305,8 +305,6 @@ def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
     The pre-copy scan and the copy are separate passes. The swap is injected inside the copy of
     that file, after the scan has already accepted it — the window a later check cannot close.
     """
-    import shutil
-
     from wiki import publish as pub
 
     deny = wiki.parent / "deny.txt"
@@ -317,28 +315,23 @@ def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
     secret = tmp_path / "host-secret.txt"
     secret.write_bytes(b"super-secret-key-material\n")
 
-    armed = False
+    swapped = False
     real_git = pub._git
 
-    def arm_after_validation(cwd, *args, **kwargs):
-        nonlocal armed
-        armed = True  # verify has returned; the checkout copy has not run
-        return real_git(cwd, *args, **kwargs)
-
-    real_copy = shutil.copyfile
-
-    def copy_after_swap(src, dst, *, follow_symlinks=True):
-        # src is the path the copy already decided was a regular file
-        if armed and Path(src) == victim and not victim.is_symlink():
+    def swap_after_validation(cwd, *args, **kwargs):
+        nonlocal swapped
+        result = real_git(cwd, *args, **kwargs)
+        if not swapped and victim.exists() and not victim.is_symlink():
             victim.unlink()
             victim.symlink_to(secret)
-        return real_copy(src, dst, follow_symlinks=follow_symlinks)
+            swapped = True
+        return result
 
-    monkeypatch.setattr(pub, "_git", arm_after_validation)
-    monkeypatch.setattr(shutil, "copyfile", copy_after_swap)
+    monkeypatch.setattr(pub, "_git", swap_after_validation)
 
     co = tmp_path / "co"
     pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
+    assert swapped
     published = co / "argus-good" / "overview.html"
     assert published.is_file() and not published.is_symlink()
     assert published.read_bytes() == original
