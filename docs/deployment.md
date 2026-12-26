@@ -276,7 +276,9 @@ and fetches with the timer host's git credentials.
 server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged,
 the repo's CI is a merge signal and no person holds the PR (the `needs-human` label, a review requesting changes, an
 unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
-the only way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
+the only automated way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
+They do not make it the only way in: the owner's bypass and the cases listed under "What is not the route" below
+are outside it.
 
 **1. A merge identity of its own.** Not the owner's account and not the read token (`GITHUB_TOKEN`), so the forge can
 tell the route's merges from a person's, and the identity can be cut off alone. It is one of two kinds, never both:
@@ -352,16 +354,25 @@ Classic branch protection can do the same with "Restrict who can push", but only
 - The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
   anyone else.
 
-Where `dev` is `restricted`, an out-of-band merge is refused, except one made with the owner's own login through
-its admin bypass: the reconciliation lists that as the owner's merge. So an agent session should not carry the
-owner's GitHub login; the house rules forbid agents every merge but the route's. Everywhere else, an out-of-band
-merge is caught the next morning.
+**What is not the route.** These merge paths stay outside it, and how each is seen:
 
-A known gap: the merge credential holds Contents write, so the route is the only way into `dev` only while the
-ruleset holds. A direct push to `dev` (by the credential where its bypass is "always" or `dev` isn't restricted, or
-by anyone where `dev` is `open`) is no PR merge: neither the reconciliation nor the watchdog's `merges` check sees
-it, since both read only PRs merged into `dev`. Keep the bypass at pull requests only, and look for `dev` commits
-that no merged PR produced (`git log --first-parent origin/dev` against the PRs' merge commits) when in doubt.
+- **The owner's own login, through its admin bypass.** Refused where `dev` is `restricted`, except for the owner:
+  the reconciliation lists that merge as the owner's and never alerts, as nothing separates a hand release from an
+  agent using the owner's login. So an agent session should not carry the owner's GitHub login; the house rules
+  forbid agents every merge but the route's.
+- **Anyone else with write access where `dev` is `open`.** `merge-enforcement check` reports `open`, and the
+  reconciliation and the watchdog's `merges` check report the merge the next morning.
+- **The merge identity itself, outside the route.** Reported as soon as the reconciliation runs or the watchdog
+  polls: a merge in GitHub's history that the route's log lacks.
+- **Any PR merged where the token can't read the rules (`unknown`).** Only the reconciliation and the watchdog
+  catch it, and only once a merge identity is set: with `AI_AUDIT_MERGE_IDENTITY` unset every merge outside the
+  log reads as "a person's or unattributed" and nothing alerts, except a merge whose merge-route call ended in error.
+- **A direct push to `dev`** (by the credential where its bypass is "always" or `dev` isn't restricted, or by
+  anyone where `dev` is `open`). A known gap: a direct push is no PR merge, so neither the reconciliation nor the
+  watchdog's `merges` check sees it, since both read only PRs merged into `dev`. Keep the bypass at pull requests only, and look for `dev` commits that
+  no merged PR produced (`git log --first-parent origin/dev` against the PRs' merge commits) when in doubt.
+
+Classic branch protection is an alternative to the ruleset, with the same bypass and the same gaps.
 
 ## Status reports and webhooks
 
