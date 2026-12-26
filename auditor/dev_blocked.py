@@ -176,11 +176,11 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
         on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
         if not counts:
-            # Older callers/tests may provide only the filtered event rows.  They
-            # cannot establish a recent parking time, so retain the historical
-            # behaviour (an apparently old label); a real paginated response has
-            # the explicit count marker, including n=0.
-            return datetime.min.replace(tzinfo=UTC) if rows else None
+            # Older callers/tests may provide only the filtered event rows.  In
+            # that shape the timestamps are still useful; use the latest label
+            # rather than treating it as infinitely old.  A real paginated
+            # response has the explicit count marker, including n=0.
+            return max((t for t in on if t), default=None)
         if any(n < 100 for n in counts):
             break
     else:
