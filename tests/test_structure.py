@@ -374,6 +374,23 @@ def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_pa
     assert read_bytes(p) == b"x" * 8
 
 
+def test_scan_tree_reports_symlinked_files_and_directories_as_skipped(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "ok.py").write_text("x = 1\n")
+    (root / "linked.py").symlink_to(root / "ok.py")
+    linked_dir = tmp_path / "linked-dir"
+    linked_dir.mkdir()
+    (linked_dir / "hidden.py").write_text("y = 1\n")
+    (root / "dir-link").symlink_to(linked_dir, target_is_directory=True)
+
+    out = structure.scan_tree(root)
+
+    assert "linked.py" in out["unparsed"]
+    assert "dir-link/" in out["unparsed"]
+    assert not out["complete"]
+
+
 def test_a_symlink_at_the_path_is_no_file_rather_than_an_exception(tmp_path: Path) -> None:
     """pack-ai-code-auditor-65b6b35f93: ``O_NOFOLLOW`` makes the open raise ELOOP on a symlink, before the
     ``fstat`` check: the documented contract is None for anything that isn't a regular file, so the OSError must

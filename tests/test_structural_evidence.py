@@ -101,7 +101,12 @@ def test_scan_tree_matches_and_never_follows_symlinks(tmp_path: Path) -> None:
     _write(tmp_path / "t", BASE)
     (tmp_path / "out.py").write_text("def (:\n")
     (tmp_path / "t/app/link.py").symlink_to(tmp_path / "out.py")
-    assert structure.scan_tree_isolated(tmp_path / "t") == structure.scan_sources(BASE)
+    scanned = structure.scan_tree_isolated(tmp_path / "t")
+    expected = structure.scan_sources(BASE)
+    assert scanned["modules"] == expected["modules"]
+    assert scanned["cycles"] == expected["cycles"]
+    assert scanned["unparsed"] == ["app/link.py"]
+    assert not scanned["complete"]
 
 
 CODE = ["app/a.py"]
