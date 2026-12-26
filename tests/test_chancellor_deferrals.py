@@ -160,3 +160,16 @@ def test_evaluate_deferral_smart_auto_wake_before_expiry(
     still, reason = evaluate_deferral(rec, current_fingerprint=curr_fp, now=now + timedelta(hours=2))
     assert still is False
     assert reason == expected_reason
+
+
+def test_evaluate_deferral_without_baseline_fingerprint_waits_for_timer(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
+    rec = defer_item(tmp_path, item_id="pr:repo#88", duration="7d", fingerprint=None, now=now)
+    live_fp = {"blocks_count": 2, "head_sha": "abc123", "labels": ["needs-human", "touches-auth"]}
+
+    # Must not immediately wake at t=0s or t+2d just because no baseline fingerprint was stored
+    assert evaluate_deferral(rec, current_fingerprint=live_fp, now=now) == (True, "")
+    assert evaluate_deferral(rec, current_fingerprint=live_fp, now=now + timedelta(days=2)) == (True, "")
+    # Still expires cleanly on schedule
+    assert evaluate_deferral(rec, current_fingerprint=live_fp, now=now + timedelta(days=7)) == (False, "expired")
+

@@ -26,6 +26,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import posixpath
 import re
 import shlex
 import subprocess
@@ -36,11 +37,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import (
     autonomy,
     chancellor_deferrals,
+    decisions as decision_store,
+    extraction,
     harm_labels,
     harness_changes,
     model_registry,
@@ -48,6 +52,7 @@ from auditor import (
     pr_labels,
     repo_paths,
     spend_ledger,
+    structure_packs,
     untrusted,
     waiting_pr,
     yamlio,
@@ -96,6 +101,7 @@ _POST_MERGE_CMD_RE = re.compile(
 )
 _REVERT_RE = re.compile(r"\brevert\b", re.IGNORECASE)
 _CODE_FENCE_STRIP_RE = re.compile(r"^```[A-Za-z0-9_-]*\s*$|^```\s*$", re.MULTILINE)
+_SAFE_HEADER_RE = re.compile(r"[^A-Za-z0-9._:#/-]+")
 
 
 # ── Domain records ───────────────────────────────────────────────────────────
@@ -459,11 +465,15 @@ class DefaultChancellorSources:
         mirrors: Mapping[str, Path] | None = None,
         forge: ForgeClient | None = None,
         owner: str = "smk762",
+        structure_decisions_path: str | Path | None = None,
+        extraction_decisions_path: str | Path | None = None,
     ) -> None:
         self.output_dir = Path(output_dir)
         self._mirrors = dict(mirrors) if mirrors is not None else None
         self.owner = owner
         self._forge = forge
+        self._structure_decisions_path = structure_decisions_path
+        self._extraction_decisions_path = extraction_decisions_path
 
     def _get_mirrors(self) -> dict[str, Path]:
         if self._mirrors is not None:
@@ -528,22 +538,19 @@ class DefaultChancellorSources:
         if struct_path.is_file():
             try:
                 rep = json.loads(struct_path.read_text(encoding="utf-8"))
-                dec_path = self.output_dir / "structure_decisions.json"
-                dec_raw = (
-                    json.loads(dec_path.read_text(encoding="utf-8"))
-                    if dec_path.is_file()
-                    else {}
+                dec_fallback = self.output_dir / "structure_decisions.json"
+                dec_path = (
+                    Path(self._structure_decisions_path)
+                    if self._structure_decisions_path is not None
+                    else (dec_fallback if dec_fallback.is_file() else Path(structure_packs.decisions_path()))
                 )
-                decisions = dec_raw.get("decisions") if isinstance(dec_raw, Mapping) else {}
-                decisions = decisions if isinstance(decisions, Mapping) else {}
+                decisions = decision_store.load_decisions(dec_path)
                 for repo_name, rdata in sorted((rep.get("repos") or {}).items()):
                     for cyc in (rdata.get("cycles") or []) if isinstance(rdata, Mapping) else []:
                         members = [str(m) for m in (cyc.get("members") or [])]
                         cid = str(cyc.get("id") or "")
                         if not cid and members:
-                            from auditor.structure_packs import cycle_id
-
-                            cid = cycle_id(str(repo_name), members)
+                            cid = structure_packs.cycle_id(str(repo_name), members)
                         if cid and cid not in decisions:
                             out.append({
                                 "kind": "module_cycle",
@@ -560,14 +567,13 @@ class DefaultChancellorSources:
         if ext_path.is_file():
             try:
                 ext_raw = yamlio.safe_load(ext_path.read_text(encoding="utf-8")) or {}
-                dec_path = self.output_dir / "extraction_decisions.json"
-                dec_raw = (
-                    json.loads(dec_path.read_text(encoding="utf-8"))
-                    if dec_path.is_file()
-                    else {}
+                dec_fallback = self.output_dir / "extraction_decisions.json"
+                dec_path = (
+                    Path(self._extraction_decisions_path)
+                    if self._extraction_decisions_path is not None
+                    else (dec_fallback if dec_fallback.is_file() else Path(extraction.decisions_path()))
                 )
-                decisions = dec_raw.get("decisions") if isinstance(dec_raw, Mapping) else {}
-                decisions = decisions if isinstance(decisions, Mapping) else {}
+                decisions = decision_store.load_decisions(dec_path)
                 for cand in (ext_raw.get("candidates") or []) if isinstance(ext_raw, Mapping) else []:
                     if not isinstance(cand, Mapping) or not cand.get("id"):
                         continue
@@ -693,14 +699,23 @@ def extract_adr_title(content: str, fallback: str) -> str:
 
 
 def extract_cited_paths(content: str) -> list[str]:
-    """Extract repo-relative file paths referenced in backticks inside an ADR."""
+    """Extract normalized repo-relative file paths referenced in backticks inside an ADR.
+
+    Absolute paths and paths containing ``..`` traversal segments are dropped so downstream
+    ``git log -- <paths>`` calls never fail with ``outside repository``.
+    """
     seen: list[str] = []
     for match in _CITED_PATH_RE.findall(str(content or "")):
-        cleaned = match.strip().removeprefix("./").lstrip("/")
-        if cleaned.startswith("docs/adr/"):
+        raw = match.strip().replace("\\", "/")
+        if not raw or raw.startswith("/") or "\x00" in raw:
             continue
-        if cleaned and cleaned not in seen:
-            seen.append(cleaned)
+        norm = posixpath.normpath(raw)
+        if norm in ("", ".", "..") or norm.startswith(("../", "/")):
+            continue
+        if norm.startswith("docs/adr/"):
+            continue
+        if norm not in seen:
+            seen.append(norm)
     return seen
 
 
@@ -720,11 +735,11 @@ def _scan_repo_adrs(repo_name: str, mirror: Path, *, owner: str = "smk762") -> l
         rel_paths = [line.strip() for line in ls_out.splitlines() if line.strip()]
     else:
         adr_dir = mirror / "docs" / "adr"
-        if adr_dir.is_dir():
-            rel_paths = [
-                p.relative_to(mirror).as_posix()
-                for p in sorted(adr_dir.rglob("*.md"))
-            ]
+        if adr_dir.is_dir() and not adr_dir.is_symlink():
+            for p in sorted(adr_dir.rglob("*.md")):
+                if p.is_symlink() or not p.is_file():
+                    continue
+                rel_paths.append(p.relative_to(mirror).as_posix())
 
     adrs: list[AdrFile] = []
     for rel in sorted(rel_paths):
@@ -736,8 +751,11 @@ def _scan_repo_adrs(repo_name: str, mirror: Path, *, owner: str = "smk762") -> l
                 continue
         else:
             try:
-                content = (mirror / rel).read_text(encoding="utf-8", errors="replace")
-            except OSError:
+                adr_file = safe_join(mirror, rel, label="ADR path")
+                if adr_file.is_symlink() or not adr_file.is_file():
+                    continue
+                content = adr_file.read_text(encoding="utf-8", errors="replace")
+            except (OSError, PathRefused):
                 continue
 
         landed_sha = ""
@@ -850,22 +868,41 @@ def _is_harness_pr_recorded(
     commands: Sequence[str],
     recorded_rows: Sequence[Mapping[str, Any]],
 ) -> bool:
-    pr_ref_re = re.compile(rf"(?<!\d)#{pr.number}(?!\d)")
+    repo_lower = pr.repo.lower()
+    qualified_this_re = re.compile(
+        rf"(?i)(?:^|[^A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+/)?{re.escape(pr.repo)}#{pr.number}(?!\d)"
+    )
+    qualified_any_re = re.compile(rf"(?i)([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)#{pr.number}(?!\d)")
+    bare_ref_re = re.compile(rf"(?<!\d)#{pr.number}(?!\d)")
+
     for row in recorded_rows:
-        change_txt = str(row.get("change") or "")
-        rationale_txt = str(row.get("rationale") or "")
-        if pr_ref_re.search(change_txt) or pr_ref_re.search(rationale_txt):
+        row_repo = str(row.get("repo") or "").strip().lower()
+        if row_repo and row_repo != repo_lower:
+            continue
+        combined = f"{row.get('change') or ''}\n{row.get('rationale') or ''}"
+        if qualified_this_re.search(combined):
             return True
+        if bare_ref_re.search(combined):
+            named_repos = {m.split("/")[-1].lower() for m in qualified_any_re.findall(combined)}
+            if named_repos:
+                if repo_lower in named_repos:
+                    return True
+            elif repo_lower == "ai-code-auditor" or row_repo == repo_lower:
+                return True
 
     for cmd in commands:
         metric, change_arg = _parse_harness_cmd_args(cmd)
         if not metric or not change_arg:
             continue
         norm_arg = " ".join(change_arg.lower().split())
+        if not norm_arg:
+            continue
         for row in recorded_rows:
             if str(row.get("metric") or "").strip() != metric:
                 continue
             norm_row = " ".join(str(row.get("change") or "").lower().split())
+            if not norm_row:
+                continue
             if norm_arg == norm_row or norm_arg in norm_row or norm_row in norm_arg:
                 return True
     return False
@@ -973,10 +1010,10 @@ def _collect_unapplied_harness_commands(
             commands[0]
             if commands
             else (
-                f'ai-audit harness-change add --component other '
-                f'--change "PR #{pr.number}: {pr.title}" '
-                f'--rationale "Record merged harness change from {pr.repo}#{pr.number}" '
-                f'--metric manual:review --better up'
+                f"ai-audit harness-change add --component other "
+                f"--change {shlex.quote(f'PR #{pr.number}: {pr.title}')} "
+                f"--rationale {shlex.quote(f'Record merged harness change from {pr.repo}#{pr.number}')} "
+                f"--metric manual:review --better up"
             )
         )
         items.append(
@@ -1294,13 +1331,22 @@ def _apply_deferrals(
 # ── Prompt builders with untrusted fencing & dry-run pricing ─────────────────
 
 
+def _safe_header_id(value: str) -> str:
+    """Restrict unfenced prompt header identifiers to safe single-line characters."""
+    cleaned = _SAFE_HEADER_RE.sub("_", str(value or "")).strip("_")
+    return cleaned[:160] or "unknown"
+
+
 def _fence_item_prose(item: RawFeedItem) -> str:
     """Wrap all repo/PR/ADR/comment untrusted fields in ``untrusted.block``."""
     payload: dict[str, Any] = {
+        "item_id": item.item_id,
         "title": item.title,
         "summary": item.summary,
     }
-    for key in ("body_excerpt", "content_excerpt", "details", "primary_command", "drift_commits", "reverts"):
+    if item.resurfaced_from_deferral and item.resurfaced_from_deferral.get("note"):
+        payload["resurfaced_note"] = str(item.resurfaced_from_deferral["note"])
+    for key in ("slug", "body_excerpt", "content_excerpt", "details", "primary_command", "drift_commits", "reverts"):
         if item.metadata.get(key):
             payload[key] = item.metadata[key]
     return untrusted.block(json.dumps(payload, indent=2, sort_keys=True, default=str))
@@ -1317,8 +1363,9 @@ def build_prescreen_prompt(items: Sequence[RawFeedItem]) -> str:
     ]
     for item in items:
         lines.append(
-            f"ITEM {item.item_id} | feed={item.feed} | repo={item.repo} | "
-            f"blocks={item.blocks_count} | rethink={item.rethink_suggested}"
+            f"ITEM {_safe_header_id(item.item_id)} | feed={_safe_header_id(item.feed)} | "
+            f"repo={_safe_header_id(item.repo)} | blocks={item.blocks_count} | "
+            f"rethink={item.rethink_suggested}"
         )
         lines.append(_fence_item_prose(item))
         lines.append("")
@@ -1337,15 +1384,13 @@ def build_counsel_prompt(items: Sequence[RawFeedItem]) -> str:
     ]
     for item in items:
         lines.append(
-            f"ITEM {item.item_id} | feed={item.feed} | repo={item.repo} | "
-            f"score={item.priority_score} | blocks={item.blocks_count} | "
-            f"rethink_suggested={item.rethink_suggested}"
+            f"ITEM {_safe_header_id(item.item_id)} | feed={_safe_header_id(item.feed)} | "
+            f"repo={_safe_header_id(item.repo)} | score={item.priority_score} | "
+            f"blocks={item.blocks_count} | rethink_suggested={item.rethink_suggested}"
         )
         if item.resurfaced_from_deferral:
-            lines.append(
-                f"RESURFACED: wake_reason={item.resurfaced_from_deferral.get('wake_reason')} "
-                f"note={untrusted.escape(str(item.resurfaced_from_deferral.get('note') or ''))}"
-            )
+            wake = _safe_header_id(str(item.resurfaced_from_deferral.get("wake_reason") or ""))
+            lines.append(f"RESURFACED: wake_reason={wake}")
         lines.append(_fence_item_prose(item))
         lines.append("")
     return "\n".join(lines).strip()
@@ -1426,6 +1471,7 @@ def _decide_later_option(item_id: str) -> DecisionOption:
 
 def _default_card(item: RawFeedItem) -> DecisionCard:
     decide_later = _decide_later_option(item.item_id)
+    options: tuple[DecisionOption, ...]
 
     if item.feed == "needs_human_prs":
         reasons = item.metadata.get("human_reasons") or []

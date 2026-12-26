@@ -257,29 +257,34 @@ def evaluate_deferral(
     if until_dt is not None and at >= until_dt:
         return False, "expired"
 
-    if current_fingerprint is not None:
-        prev = record.fingerprint or {}
+    if current_fingerprint is not None and record.fingerprint:
+        prev = record.fingerprint
         curr = dict(current_fingerprint)
 
-        if _int_val(curr, "blocks_count") > _int_val(prev, "blocks_count"):
+        if "blocks_count" in prev and _int_val(curr, "blocks_count") > _int_val(prev, "blocks_count"):
             return False, "unblock_leverage_increased"
 
-        if _int_val(curr, "reverts") > _int_val(prev, "reverts"):
+        if "reverts" in prev and _int_val(curr, "reverts") > _int_val(prev, "reverts"):
             return False, "new_revert"
 
         if (
-            _int_val(curr, "drift_commits") > _int_val(prev, "drift_commits")
-            or _int_val(curr, "open_packs") > _int_val(prev, "open_packs")
-            or (bool(curr.get("rethink_suggested")) and not bool(prev.get("rethink_suggested")))
+            ("drift_commits" in prev and _int_val(curr, "drift_commits") > _int_val(prev, "drift_commits"))
+            or ("open_packs" in prev and _int_val(curr, "open_packs") > _int_val(prev, "open_packs"))
+            or (
+                "rethink_suggested" in prev
+                and bool(curr.get("rethink_suggested"))
+                and not bool(prev.get("rethink_suggested"))
+            )
         ):
             return False, "new_post_merge_drift"
 
-        prev_sha = str(prev.get("head_sha") or "").strip()
-        curr_sha = str(curr.get("head_sha") or "").strip()
-        if curr_sha and curr_sha != prev_sha:
-            return False, "new_commit"
+        if "head_sha" in prev:
+            prev_sha = str(prev.get("head_sha") or "").strip()
+            curr_sha = str(curr.get("head_sha") or "").strip()
+            if curr_sha and curr_sha != prev_sha:
+                return False, "new_commit"
 
-        if _label_set(curr) - _label_set(prev):
+        if "labels" in prev and (_label_set(curr) - _label_set(prev)):
             return False, "labels_changed"
 
         if record.duration == "until-change":
