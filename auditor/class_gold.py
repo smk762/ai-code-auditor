@@ -355,6 +355,9 @@ def load_settle(directory: Path | None = None) -> dict[str, Any] | None:
         q = json.loads(((directory or eval_dir()) / SETTLE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    # valid JSON that isn't an object (a list, string, number, null) is as unusable as a missing round: no q.get
+    if not isinstance(q, dict):
+        return None
     return q if q.get("set") == current_set(directory) else None
 
 
