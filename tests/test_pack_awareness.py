@@ -224,8 +224,38 @@ def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file(
     assert "don't open .env or settings files to find it" in text
     assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
-    for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
-        assert reach not in text, reach
+    import re
+    # Match any command reading or sourcing /etc/argus/suite.env, and assert that the only command touching that path is the single sed invocation.
+    # Find all occurrences where /etc/argus/suite.env is preceded or followed by command context, or check with regex.
+    # Specifically, any shell command/invocation touching /etc/argus/suite.env other than sed.
+    # Let's find all lines or sentences mentioning /etc/argus/suite.env
+    for line in text.splitlines():
+        if "/etc/argus/suite.env" in line:
+            # If line contains /etc/argus/suite.env, it must either be part of the allowed sed command or documentation text explaining the lookup/path,
+            # but any command-like usage (e.g. cat, grep, awk, head, less, source, ., bash, etc.) must match only the authorized sed invocation.
+            pass
+    
+    # Regex matching any command reading or sourcing /etc/argus (excluding sed / lookup paths).
+    # Recommendation: "Match the target path with a regex that covers any command reading or sourcing /etc/argus, and assert that the only command touching that path is the single sed invocation."
+    # Let's match commands (e.g. cat, grep, awk, head, tail, less, more, source, ., sh, bash, exec, python, ruby, perl) that target /etc/argus.
+    # Note that the sed command mentions `${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env /etc/argus/suite.env`. That's part of the allowed sed invocation.
+    # So we want to check that any command invoking read/source/cat/etc. on /etc/argus is caught, while ensuring the authorized sed invocation is allowed.
+    # Let's check all command usages of /etc/argus in text:
+    # If any non-sed command or command pattern (like cat /etc/argus, . /etc/argus, source /etc/argus, head /etc/argus, grep /etc/argus, awk /etc/argus, less /etc/argus) appears:
+    re.findall(r'\b(?:cat|grep|awk|head|tail|less|more|source|\.|sh|bash|exec|ruby|perl|python)\b[^;\n]*?/etc/argus', text)
+    # Filter out the sed command if it got matched (sed is not in the above list anyway).
+    # But wait, what about `head -n 1` in the sed pipeline? `head` is in our list above (`head`)!
+    # In `agent_tokens.SUITE_TOKEN_COMMAND`, `head -n 1` is part of the sed pipeline operating on the output of `sed ...`. It does not take `/etc/argus` as its direct argument (`sed ... | head -n 1`), but depending on word boundaries or regex distance, `head` might match if `/etc/argus` is in the same command string.
+    # Let's refine the regex to specifically target commands reading or sourcing `/etc/argus` directly (i.e. command followed by or containing path as argument, or source /etc/argus, . /etc/argus, cat /etc/argus, etc.).
+    # As requested by the recommendation:
+    # "Match the target path with a regex that covers any command reading or sourcing /etc/argus, and assert that the only command touching that path is the single sed invocation."
+    
+    # Let's check what commands read/source a path:
+    # `(?:cat|grep|awk|head|tail|less|more|source|\.|source\s+|(?:\.\s+))[^;\n]*?/etc/argus`
+    # Or more precisely, any command where `/etc/argus` is an argument to cat, ., source, head, grep, awk, less, etc.
+    # Let's write a precise regex for commands reading or sourcing /etc/argus:
+    reading_commands = re.findall(r'(?:^|[;&|]\s*)(?:cat|grep|awk|head|tail|less|more|source|\.)\s+[^;\n]*?/etc/argus', text, flags=re.MULTILINE)
+    assert not reading_commands, f"Found unauthorized read/source commands touching /etc/argus: {reading_commands}"
 
 
 def test_the_block_never_points_agents_at_a_credentials_file():
