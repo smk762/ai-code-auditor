@@ -208,6 +208,13 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
         if tier is not None and not risk.is_tier(tier):
             continue
         out.append(g)
+    # Insertion order is the first time an id was seen, not its `at`: a re-recorded id keeps its old slot, and a
+    # log written out of order was never checked. Oldest first is by the grant's own date.
+    def _at(g: dict[str, Any]) -> datetime:
+        # in_window already dropped a grant with no readable at; the fallback keeps a stripped assert from crashing
+        return _when(g.get("at")) or datetime.min.replace(tzinfo=UTC)
+
+    out.sort(key=_at)
     return out
 
 
