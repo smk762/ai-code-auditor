@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from auditor import pack_awareness as pa
+from auditor import yamlio
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "pack_awareness_drift"
@@ -181,8 +182,21 @@ def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None
 
 def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
-    assert "scripts/check_pack_awareness.py" in text
-    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in text
+    data = yamlio.safe_load(text)
+    jobs = data.get("jobs", {})
+    found_checker = False
+    found_checkout = False
+    for job_id, job in jobs.items():
+        steps = job.get("steps", [])
+        for step in steps:
+            run = step.get("run")
+            if run and "scripts/check_pack_awareness.py" in run:
+                found_checker = True
+            uses = step.get("uses")
+            if uses and "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in uses:
+                found_checkout = True
+    assert found_checker, "Workflow does not run scripts/check_pack_awareness.py in a step"
+    assert found_checkout, "Workflow does not check out with the pinned commit SHA"
 
 
 # ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────

@@ -30,7 +30,10 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    return scheme, (parts.hostname or "").lower().rstrip("."), _PORTS.get(scheme) if port is None else port
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:  # 'http:///path', 'http://:80/': no host to compare, so no origin that any URL shares
+        return None
+    return scheme, host, _PORTS.get(scheme) if port is None else port
 
 
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):

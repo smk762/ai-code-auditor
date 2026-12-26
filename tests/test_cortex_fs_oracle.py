@@ -287,12 +287,32 @@ def test_a_kept_helper_is_kept_for_a_gap(table: dict) -> None:
     assert KEEP <= set(GAPS) | {"safe_paths.normalize_rel"}  # normalize_rel: no disk root to join under
 
 
+def _same_file(lo: Any, co: Any) -> bool:
+    """Do both results name one file? A ``str`` result is a path, not a literal: a relative, trailing-separator,
+    ``..`` or symlinked spelling of the same file is the same file, so every branch resolves both sides."""
+    return os.path.realpath(lo) == os.path.realpath(co)
+
+
 def test_what_both_accept_is_the_same_file(table: dict) -> None:
     for name, rows in table.items():
         for case, (lo, co) in rows.items():
             if REFUSED in (lo, co) or isinstance(lo, (bool, list)) or name in KEEP:
                 continue
-            if isinstance(lo, str) and isinstance(co, str):
-                assert lo == co, (name, case)
-            else:
-                assert os.path.realpath(lo) == os.path.realpath(co), (name, case)
+            assert _same_file(lo, co), (name, case)
+
+
+def test_string_results_are_the_same_file_in_any_spelling(tmp_path: Path) -> None:
+    """A ``str`` result is compared as a path: two spellings of one file must not read as a mismatch."""
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path)
+    canonical = str(tmp_path / "a.txt")
+    spellings = [canonical,
+                 os.path.join(str(tmp_path), "d", os.pardir, "a.txt"),
+                 canonical + "/",
+                 os.path.join(str(tmp_path / "link"), "a.txt"),
+                 os.path.relpath(canonical)]
+    for spelled in spellings:
+        test_what_both_accept_is_the_same_file({"evidence._inside": {"plain": (canonical, spelled)}})
+    with pytest.raises(AssertionError):
+        test_what_both_accept_is_the_same_file({"evidence._inside": {"plain": (canonical, str(tmp_path / "d"))}})

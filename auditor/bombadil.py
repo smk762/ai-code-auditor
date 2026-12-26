@@ -1248,7 +1248,13 @@ def _held(past: list[dict[str, Any]], run_id: str, ran_at: str = "") -> str:
     resolved = [e for e in past if e.get("status") == "resolved"]
     since = min(_utc(ran_at) or datetime.now(UTC), datetime.now(UTC)) - timedelta(days=RESOLVED_HOLD_DAYS)
     for e in resolved:
-        if (at := _utc(str(e.get("status_updated_at") or ""))) and at > since:
+        at = _utc(str(e.get("status_updated_at") or ""))
+        if at is None:
+            # No usable resolution time (an older or hand-edited entry): hold rather than read it as outside the
+            # window, which would make a new pack, and a paid session, every night.
+            return (f"its pack was resolved, but less than {RESOLVED_HOLD_DAYS} days before this run, or at an "
+                    "unknown time: the run may not have had the fix")
+        if at > since:
             return (f"its pack was resolved less than {RESOLVED_HOLD_DAYS} days before this run, or after it: the run "
                     "may not have had the fix")
     return ""

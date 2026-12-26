@@ -127,7 +127,9 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
         elif kind == "result" and row.get("state") == "failed":
             st.failures += (row,)
         elif kind == "answer" and st.answers is not None:
-            st.answers[str(row.get("id") or "")] = row
+            rid = row.get("id")
+            key = "" if rid is None else str(rid)
+            st.answers[key] = row
     return out
 
 
@@ -293,7 +295,10 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     since = time.time()
     row: dict[str, Any] = {"kind": "result", "repo": repo, "pr": pr}
     try:
-        row |= {"state": "done", **(review or audit)(output_dir, repo, pr, parent_head=found.parent_head)}
+        res = (review or audit)(output_dir, repo, pr, parent_head=found.parent_head)
+        if isinstance(res, dict) and "state" in res:
+            raise ValueError("review or audit result cannot contain 'state'")
+        row |= {**(res or {}), "state": "done"}
     except Exception as exc:  # recorded as the PR's state; the trial never fails a registration
         logger.warning("pre-merge audit of %s#%s failed", repo, pr, exc_info=True)
         row |= {"state": "failed", "reason": f"{type(exc).__name__}: {exc}"[:400]}

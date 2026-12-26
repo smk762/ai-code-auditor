@@ -189,7 +189,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -496,7 +496,9 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/grants/{grant_id}/revoke"),
     ("POST", "/audit/autonomy/tag-grants"),
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
+    ("POST", "/audit/chancellor/defer"),
 })
+app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
 
 def _path_repo(request: Request) -> str:
@@ -2816,15 +2818,35 @@ def _reland_scan(readings: list[str], base: Any) -> tuple[list[dict[str, Any]], 
     return found
 
 
-def _sources_named_as_tests(changed: list[str], fresh_base: Callable[[], Path | None]) -> frozenset[str]:
-    """The patch's files that only their name makes a test, as the untouched base has them
-    (``structure.sources_named_as_tests``). The base is read only when a changed file's name asks for it."""
+def _sources_named_as_tests(
+    changed: list[str],
+    fresh_base: Callable[[], Path | None],
+    cited: list[str] | tuple[str, ...] = (),
+) -> frozenset[str]:
+    """The files in *changed* or *cited* that only their name makes a test, as the untouched base has them
+    (``structure.sources_named_as_tests``). The base is read only when a file's name asks for it."""
+    from auditor import evidence
     from auditor.change_kinds import named_like_a_test
     from auditor.structure import sources_named_as_tests
 
     asked = {p for p in changed if named_like_a_test(p)}
-    base = fresh_base() if asked else None
-    return sources_named_as_tests(base) & asked if base is not None else frozenset()
+    rel_cited = {c for c in cited if c and not c.startswith("/") and named_like_a_test(c)}
+    abs_cited = [
+        c for c in cited
+        if c.startswith("/")
+        and not (evidence.TEST_SEGMENTS & set(c.split("/")[:-1]))
+        and named_like_a_test(c.rsplit("/", 1)[-1])
+    ]
+    if not (asked or rel_cited or abs_cited):
+        return frozenset()
+    base = fresh_base()
+    if base is None:
+        return frozenset()
+    all_sources = sources_named_as_tests(base)
+    return frozenset(
+        s for s in all_sources
+        if s in asked or s in rel_cited or any(evidence.suffix_match_non_test_parent(c, s) for c in abs_cited)
+    )
 
 
 def _judge_evidence(
@@ -2848,7 +2870,13 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     cache = repro_cache if repro_cache is not None else {}
     if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
-        cache["sources"] = _sources_named_as_tests(changed, fresh_base)
+        req_ids = _request_pack_ids(request) or [pid]
+        cited_paths = [
+            evidence.cited_rel(p)
+            for rid in req_ids
+            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
+        ]
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
     sources = cache["sources"]
     ch = evidence.classify_changes(changed, sources)
     repro = None
@@ -2863,7 +2891,7 @@ def _judge_evidence(
     # in progress whatever the evidence (below).
     wants_repro = evidence.needs_repro(pack) or (
         pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_in_patch(pack, changed), sources)
+        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
         and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
         if "repro" not in cache:

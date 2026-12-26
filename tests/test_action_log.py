@@ -96,6 +96,10 @@ def test_an_origin_that_is_not_a_label_is_dropped_whole(api: TestClient, value: 
     assert "origin" not in row and "session" not in row
 
 
+def test_patch_sha_distinguishes_lone_surrogates_from_replacement_characters() -> None:
+    assert action_log.patch_sha("patch\udc80") != action_log.patch_sha("patch?")
+
+
 def test_validate_patch_says_what_it_was_asked_without_the_patch(api: TestClient) -> None:
     """Refused before any work (an unknown repo), the line still names the repo, the packs and the patch's hash."""
     patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
@@ -308,8 +312,11 @@ def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
     held = httpx.Response(409, json={"detail": {"error": "pack p is already claimed; pick another pack: "
                                                          "packs_bundle lists only packs a claim can take"}})
     assert mcp_server._explain(held).lower().count("pick another pack") == 1
+    # pack-ai-code-auditor-1868e52950: a 409 whose own text never names packs_bundle must not send the agent to it
     other = httpx.Response(409, json={"detail": "conflict"})
-    assert mcp_server._explain(other).endswith("Pick another pack from packs_bundle.")
+    text = mcp_server._explain(other)
+    assert "packs_bundle" not in text
+    assert text.startswith("conflict") and "retry" in text.lower()
 
 
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:

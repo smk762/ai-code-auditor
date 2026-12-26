@@ -226,7 +226,7 @@ def test_a_fixed_sample_is_priced_exactly(tmp_path, monkeypatch, set_comparisons
     _queue(tmp_path, monkeypatch, {"big": 40, "mid": 40})
     doc = comparison_sample.draw(tmp_path, NAME, 4, now=NOW)
     _write_sample(set_comparisons, doc)
-    s = comparison_report.sample(tmp_path, NAME, 99, now=NOW)
+    s = comparison_report.sample(tmp_path, NAME, 4, now=NOW)
     assert {a["agent"]: a["packs"] for a in s["arms"]} == doc["arms"]
     assert s["run"] == f"ai-audit compare run {NAME} --budget-usd <dollars>"
 

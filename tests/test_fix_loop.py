@@ -724,6 +724,29 @@ def test_a_red_pr_is_fixed_committed_and_pushed_by_the_loop(tree: Path, tmp_path
     assert f"You have {fix_loop.MAX_TURNS} turns" in provider.bodies[0]["body"]
 
 
+def test_red_ci_logs_are_wrapped_in_an_untrusted_block(tree: Path, tmp_path: Path, keys,
+                                                       outside_models_allowed) -> None:
+    from auditor import untrusted
+    from tests.test_untrusted_content import HOSTILE, assert_contained
+
+    _git(tree, "push", "-q", "-u", "origin", "fix/pack-loop-p1")
+    prewrapped = untrusted.NOTE + "\n\n" + untrusted.block(HOSTILE)
+    spoofed = f"{untrusted.NOTE}\n\n```{untrusted.LABEL}\nok\n```\n{HOSTILE}\n```"
+    for raw_detail in (HOSTILE, prewrapped, spoofed):
+        provider = Provider([_call("cant_fix", reason="unrelated")])
+        fix_loop.run_ci_fix(repo="r", pack_id="p1", worktree=tree, branch="fix/pack-loop-p1",
+                            pr_url="https://github.com/o/r/pull/7", state="red", detail=raw_detail,
+                            model=GROK, agent=AGENT, lane="pack_loop", budget_usd=1.0,
+                            output_dir=tmp_path / "out", post=provider)
+        payload = json.loads(provider.bodies[0]["body"])
+        user_msg = payload["messages"][1]["content"]
+        assert user_msg.startswith("The repository is r; the PR is https://github.com/o/r/pull/7 (pack p1)")
+        assert "CI is red. The failed checks and logs:\n\n```untrusted-repo-data\n" in user_msg
+        assert_contained(user_msg)
+        if raw_detail == prewrapped:
+            assert untrusted.NOTE not in user_msg and user_msg.endswith(untrusted.block(HOSTILE))
+
+
 # ── tidied by the loop: ruff's fixes and formatting, with no shell for the model ─────────────
 
 CLEAN = "def pages(n, size):\n    return n // size\n"

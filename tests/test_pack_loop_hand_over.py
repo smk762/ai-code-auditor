@@ -909,7 +909,7 @@ def test_a_stale_claim_the_refused_session_released_is_not_released_again(night)
     entries = _packs(ids)
     entries[0] |= {"status": "claimed", "status_updated_at": "2026-01-01T00:00:00+00:00"}
     night.run(entries, worker=worker)
-    assert sorted(x for x in seen if x[0] == ids[0]) == [(ids[0], "claimed", True), (ids[0], "open", False)]
+    assert [x for x in seen if x[0] == ids[0]] == [(ids[0], "claimed", True), (ids[0], "open", False)]
 
 
 # ── the room a provider that is down opens ───────────────────────────────────

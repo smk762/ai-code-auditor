@@ -645,8 +645,8 @@ def _install_lines(root: Path) -> list[str]:
             for text in _workflow_texts(root)]
 
 
-# pip install short options that take a value (-r is read apart): -c, -e, -t, -C, -i, -f
-_PIP_SHORT_VALUE_FLAGS = frozenset("cetCif")
+# pip install short options that take a value (-r is read apart): -c, -e, -b, -t, -d, -i, -f, -C
+_PIP_SHORT_VALUE_FLAGS = frozenset("cebtdifC")
 
 
 def _pip_short_value(t: str) -> tuple[str, str | None] | None:

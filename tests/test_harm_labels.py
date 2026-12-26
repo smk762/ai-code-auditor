@@ -79,7 +79,7 @@ def test_a_label_file_that_cant_be_read_fails_the_gates_closed(tmp_path: Path) -
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/trust/harm-candidates.json " in doc
-    assert "POST /audit/trust/harm-labels" in doc
+    assert "POST /audit/trust/harm-labels " in doc
 
 
 def test_the_labels_are_merge_policy() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import posixpath
 from pathlib import Path
 
 from auditor.config import RepoConfig
@@ -25,6 +26,12 @@ SOURCE_EXTENSIONS = {
 IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 
 
+def _subpath(repo: RepoConfig) -> str:
+    """``repo.subpath`` as a posix prefix with no './' parts or edge slashes; "" for the repo root."""
+    sub = posixpath.normpath((repo.subpath or "").strip().replace("\\", "/"))
+    return "" if sub == "." else sub.strip("/")
+
+
 def scan_repo(repo: RepoConfig) -> list[Path]:
     root = resolve_scan_root(repo)
     if not root.exists():
@@ -36,8 +43,7 @@ def scan_repo(repo: RepoConfig) -> list[Path]:
 
     real_root = root.resolve()
     # exclude globs are relative to the repo root, so a subpath scan prefixes it
-    sub = (repo.subpath or "").strip().replace("\\", "/").strip("/")
-    sub = "" if sub == "." else sub
+    sub = _subpath(repo)
     vend = vendored.for_checkout(root, IGNORE_DIRS)
     read = vendored.disk_reader(root)
     skipped_vendored = skipped_excluded = 0
@@ -75,6 +81,5 @@ def scanned_paths(repo: RepoConfig) -> set[str]:
     """The files :func:`scan_repo` reads, as posix paths relative to the repo root (``subpath`` included): the
     nightly scan's scope. A file the batch prefetch only defers while it churns is still in it."""
     root = resolve_scan_root(repo)
-    sub = (repo.subpath or "").strip().replace("\\", "/").strip("/")
-    sub = "" if sub == "." else sub
+    sub = _subpath(repo)
     return {f"{sub}/{rel}" if sub else rel for rel in (p.relative_to(root).as_posix() for p in scan_repo(repo))}

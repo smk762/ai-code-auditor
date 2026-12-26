@@ -69,6 +69,8 @@ def price(repos: list[RepoConfig], *, mix: str = "finders", units: int = 200) ->
     from auditor.repo_resolver import resolve_scan_root
 
     models = REGISTRY.mixes[mix].models
+    if len(models) < 2:
+        raise ValueError(f"paired price requires at least two models in mix {mix}, got {len(models)}")
     chosen = draw(repos, models, units)
     out_tokens = {m: output_tokens(m) for m in models}
     usd = dict.fromkeys(models, 0.0)
@@ -83,9 +85,9 @@ def price(repos: list[RepoConfig], *, mix: str = "finders", units: int = 200) ->
             usd[m] += estimate_usd(m, prompt, out_tokens[m]) * (2 * (1 + SECOND_ASK) if provider_of(m) == "xai" else 1)
     pairs = len(models) * (len(models) - 1) // 2
     z = statistics.NormalDist()
-    reach = z.inv_cdf(1 - 0.025 / pairs) + z.inv_cdf(0.8)
+    reach = z.inv_cdf(1 - 0.025 / pairs) + z.inv_cdf(0.8) if pairs > 0 else 0.0
     bugs = len(chosen) // 2
-    scored = bugs * (len(models) - 2) // len(models)  # for one pair: neither of the two found it
+    scored = (bugs * (len(models) - 2) // len(models)) if len(models) >= 2 else 0  # for one pair: neither of the two found it
     return {"mix": mix, "asked": units, "units": len(chosen), "repos": len(clients), "reviews": len(chosen) * len(models),
             "usd": {m: round(v, 4) for m, v in usd.items()}, "total_usd": round(sum(usd.values()), 4),
             "known_bugs": bugs, "known_bugs_per_pair": scored,

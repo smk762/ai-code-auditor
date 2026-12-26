@@ -430,7 +430,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                                   *(p for p, _, _ in tried.get(rid, []))]):
             chains[(r.agent, pid)].append(r)
     for (agent, pid), rs in chains.items():
-        rs.sort(key=lambda x: x.at)
+        rs.sort(key=_at)
         unit: list[ActionRecord] = []
         for nxt in [*rs, None]:
             if unit and (nxt is None or _at(nxt) - _at(unit[-1]) > UNIT_GAP):

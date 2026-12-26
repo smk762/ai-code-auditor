@@ -146,7 +146,7 @@ def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
     own copy of them on disk."""
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert _copied_before_installs(text) == _COPIED_BEFORE_INSTALLS
-    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN curl"):
+    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN wget"):
         moved = text.replace(step, f"COPY auditor /app/auditor\n{step}")
         assert _copied_before_installs(moved) == _COPIED_BEFORE_INSTALLS | {"auditor"}, step
 
@@ -188,10 +188,22 @@ def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     assert not any("ok.yml" in line or line.startswith("Dockerfile:") or "notes.txt" in line for line in bad), bad
 
 
+_UV_PIN = re.compile(r'''uv==([^\s\\\\;,#"']+)''')
+
+
+def _uv_pins(text: str) -> list[str]:
+    return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
+
+
 def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
+    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
     assert script and len(set(script + image)) == 1, (script, image)
+
+
+def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:
+    assert _uv_pins("pip install uv==0.4.1rc1") != _uv_pins("pip install uv==0.4.1")
+    assert _uv_pins("see uv==0.4.1.") == ["0.4.1"]
 
 
 def test_ci_runs_the_suite_in_parallel_workers() -> None:

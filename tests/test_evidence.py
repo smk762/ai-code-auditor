@@ -1926,3 +1926,123 @@ CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
 def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
+
+
+def test_untouched_code_citation_blocks_docs_plus_repro_resolution() -> None:
+    repro = evidence.ReproResult(
+        tool="pytest",
+        patched={"svc/tests/test_calc.py::test_doc": "passed"},
+        base={"svc/tests/test_calc.py::test_doc": "failed"},
+    )
+    # A source module named like a test (with an absolute scan path) and a repo checked out under a /tests/ directory
+    # are both code citations even when the patch leaves the cited file untouched.
+    named_pack = {**BUG, "location": {"file_path": f"/m/r/{NAMED}"}}
+    sources = frozenset({NAMED})
+    d_docs = decide(named_pack, tool="pytest", changed=["README.md"], repro=None, sources=sources)
+    assert d_docs.status == "unverified" and "cites test_env.py, code" in d_docs.reason
+
+    d_repro = decide(named_pack, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro,
+                     sources=sources)
+    assert d_repro.status == "unverified" and "cites test_env.py, code" in d_repro.reason
+
+    under_tests = {
+        **BUG,
+        "repo": {"path": "/tmp/tests/myrepo"},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_root = decide(under_tests, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_root.status == "unverified" and "cites calc.py, code" in d_root.reason
+
+    anchored_by_name = {
+        **BUG,
+        "repo": {"name": "myrepo", "path": ""},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_name = decide(anchored_by_name, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_name.status == "unverified" and "cites calc.py, code" in d_name.reason
+
+    # A relative or nested test citation is never rewritten or satisfied by suffix-matching a shallower file.
+    rel_test_pack = {
+        **CONTRACT,
+        "repo": {"name": "myrepo", "path": "/m/myrepo"},
+        "location": {"file_path": "tests/test_env.py"},
+    }
+    d_rel_test = decide(
+        rel_test_pack,
+        tool="pytest",
+        changed=["test_env.py", "helper.py", "tests/test_other.py"],
+        repro=None,
+        tests={"passed": 3, "failed": 0},
+        sources=frozenset({"test_env.py"}),
+    )
+    assert d_rel_test.status == "unverified" and "which the patch doesn't change" in d_rel_test.reason
+
+    nested_unanchored_test = {
+        **CONTRACT,
+        "repo": {"name": "foo", "path": ""},
+        "location": {"file_path": "/mirrors/foo/foo/tests/unit/helper.py"},
+    }
+    d_nested = decide(
+        nested_unanchored_test,
+        tool="pytest",
+        changed=["helper.py", "unit/helper.py", "tests/test_other.py"],
+        repro=None,
+        tests={"passed": 3, "failed": 0},
+    )
+    assert d_nested.status == "unverified" and "which the patch doesn't change" in d_nested.reason
+
+
+def test_untouched_source_named_like_a_test_through_validate_patch(mono, named_source) -> None:
+    only_test = _judge(
+        mono,
+        _diff("svc/tests/test_only_check.py", "", "def test_ok():\n    assert True\n"),
+        pack_tests=["svc/tests/test_only_check.py"],
+    )
+    assert only_test["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in only_test["pack"]["reason"]
+
+    doc_test = (
+        "from pathlib import Path\n\n\n"
+        "def test_doc():\n"
+        "    assert Path(__file__).resolve().parents[1].joinpath('NOTES.md').is_file()\n"
+    )
+    docs_and_repro = _judge(
+        mono,
+        _diff("svc/NOTES.md", "", "doc\n") + _diff("svc/tests/test_doc.py", "", doc_test),
+        pack_tests=["svc/tests/test_doc.py"],
+    )
+    assert docs_and_repro["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in docs_and_repro["pack"]["reason"]
+
+    caller_fix = "from app import test_env\n\n\ndef go(n):\n    return test_env.ready(n + 1)\n"
+    caller_test = "from app.run import go\n\n\ndef test_go():\n    assert go(1)\n"
+    cross_file = _judge(
+        mono,
+        _diff("svc/app/run.py", IMPORTER, caller_fix) + _diff("svc/tests/test_go.py", "", caller_test),
+        pack_tests=["svc/tests/test_go.py"],
+    )
+    assert cross_file["pack"]["status"] == "resolved" and cross_file["pack"]["evidence"] == "repro", cross_file["pack"]
+
+    # An unanchored absolute citation to svc/app/test_env.py is not shadowed by a shallower test_env.py in the patch.
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f_unanchored = Finding(
+        id="llm:unanchored:1",
+        type="bug",
+        severity="HIGH",
+        repo="mono",
+        file_path="/work/mono/mono/svc/app/test_env.py",
+        line=1,
+        title="unanchored ready bug",
+        description="d",
+        evidence="e",
+        recommendation="r",
+        source="llm",
+    )
+    [unanchored_pack] = emit_packs_from_findings([f_unanchored], output_dir=mono["out"], kind="nightly", run_id="run-u")
+    shallow = _post(
+        patch=_diff("test_env.py", "", "def test_root():\n    assert True\n"),
+        pack_id=unanchored_pack.work_item_id,
+    )
+    assert shallow["pack"]["status"] == "unverified" and "cites test_env.py, code" in shallow["pack"]["reason"]

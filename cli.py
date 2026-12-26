@@ -988,6 +988,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
+    ma = sub.add_parser("memory-audit", help="Agent memory notes that events have overtaken: closed issues, passed "
+                        "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
+    ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
+
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
@@ -1077,6 +1081,10 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--settle", action="store_true",
                      help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
                           "re-picked blind on /ui/class-gold?settle=1")
+
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -1894,6 +1902,14 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_memory_audit(args) -> None:
+    from auditor import memory_audit, profile
+    try:
+        print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
+    except ValueError as exc:
+        raise SystemExit(f"memory-audit: {exc}") from exc
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -4459,6 +4475,10 @@ def main() -> None:
         _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
+    elif args.command in {"rankings", "eval-bot", "chancellor"}:
+        from auditor import governance_surfaces
+
+        governance_surfaces.run_cli(args, cfg.output_dir)
     elif args.command == "pr-summary":
         from auditor import trailers
 
@@ -4737,6 +4757,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "memory-audit":
+        _run_memory_audit(args)
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":

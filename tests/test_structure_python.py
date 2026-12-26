@@ -85,7 +85,7 @@ def _pinned_tarball(text: str, step: str) -> bool:
     """True when the step fetches the interpreter, checks that tarball against a recorded sha256, and only then
     unpacks it: the hash may be written out or come from the ARG (the micromamba shape)."""
     sha = re.search(r"^ARG SCAN_PYTHON_SHA256=([0-9a-f]{64})$", text, re.M)
-    fetched = re.search(r"curl\b[^\n]*-o (\S+)[^\n]*python-build-standalone", step)
+    fetched = re.search(r"wget\b[^\n]*-O (\S+)[^\n]*python-build-standalone", step)  # the final image has no curl
     if not (sha and fetched and "sha256sum -c -" in step):
         return False
     verified = [f'{sha[1]}  {fetched[1]}', f'${{SCAN_PYTHON_SHA256}}  {fetched[1]}']

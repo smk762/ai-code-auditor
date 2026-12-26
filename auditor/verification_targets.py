@@ -886,17 +886,19 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
 
 def rank(cands: Iterable[Candidate], *, top: int = TOP_N) -> list[Candidate]:
     """The *top* candidates at ``MIN_SCORE`` or above: highest score, then the most kinds of signal; one per file."""
+    if top <= 0:
+        return []
     ordered = sorted((c for c in cands if c.score >= MIN_SCORE),
                      key=lambda c: (-c.score, -len(c.kinds), c.path, c.line))
     out: list[Candidate] = []
     files: set[str] = set()
     for c in ordered:
+        if len(out) >= top:
+            break
         if c.path in files:
             continue
         files.add(c.path)
         out.append(c)
-        if len(out) >= top:
-            break
     return out
 
 

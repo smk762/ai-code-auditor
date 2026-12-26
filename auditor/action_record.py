@@ -118,6 +118,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "DELETE /audit/extraction/{candidate_id}/decision": "decision",
     "POST /audit/cycles/{cycle_id}/decision": "decision",
     "DELETE /audit/cycles/{cycle_id}/decision": "decision",
+    "POST /audit/chancellor/defer": "decision",
     "POST /audit/cycles/{cycle_id}/proposal": "decision",
     "POST /audit/class-relabel": "label",
     "POST /audit/class-gold": "label",

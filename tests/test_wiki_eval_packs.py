@@ -350,7 +350,7 @@ def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_p
 def test_numbered_does_not_split_on_form_feed_or_unicode_line_separators(we) -> None:
     src = "a = '\x0c'\nb = '\u2028'\nc = 3\n"
     out = we.numbered(src)
-    assert out.splitlines()[0] == "    1| a = '\x0c'" or "    3| c = 3" in out
+    assert out.split("\n")[0] == "    1| a = '\x0c'"
     assert "    3| c = 3" in out
     assert "    4|" not in out
 
@@ -428,3 +428,19 @@ def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monke
     assert data["lines"] == 2
 
 
+
+
+def test_a_cited_file_the_extractor_cannot_parse_does_not_abort_the_check(we, repo, monkeypatch) -> None:
+    root = Path(repo.path)
+    (root / "bad.py").write_text("def g():\n    return 2\n")
+    real = we.extract_code_units
+
+    def extract(name, f):
+        if f.name == "bad.py":
+            raise ValueError("extractor cannot handle this file")
+        return real(name, f)
+
+    monkeypatch.setattr(we, "extract_code_units", extract)
+    c = we.check_citations("`f` [bad.py:L1] and `f` [app.py:L1]", repo)
+    assert (c["total"], c["valid"]) == (2, 1)
+    assert c["invalid_examples"] == ["[bad.py:L1]"]

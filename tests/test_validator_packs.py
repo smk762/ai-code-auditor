@@ -684,15 +684,17 @@ def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, mo
     escaped_missing = tmp_path / "missing_dep.py"
     _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
     monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
-    monkeypatch.setattr(
-        validator,
-        "_run_project_tests",
-        lambda *a, **k: (
-            "env_gap",
-            ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
-                             tests={"missing_modules": ["missing_dep"]}),
-        ),
-    )
+    missing: list[str] = ["outside", "missing_dep"]
+    seen_calls: list[tuple[tuple, dict]] = []
+
+    def stub(*a, **k):
+        seen_calls.append((a, k))
+        return "env_gap", ValidationResult(
+            passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
+            tests={"missing_modules": list(missing)},
+        )
+
+    monkeypatch.setattr(validator, "_run_project_tests", stub)
     forbidden = {escaped_existing.resolve(strict=False), escaped_missing.resolve(strict=False)}
     probed: list[Path] = []
     real_is_file = Path.is_file
@@ -712,9 +714,25 @@ def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, mo
 
     monkeypatch.setattr(Path, "is_file", checked_is_file)
     monkeypatch.setattr(Path, "exists", checked_exists)
-    res = validator.validate_patch_tree(
-        _Repo(), tree, ["ok.py", "../outside.py", "../missing_dep.py"], cache_dir=tmp_path / "cache"
-    )
+    changed = ["ok.py", "../outside.py", "../missing_dep.py"]
+    res = validator.validate_patch_tree(_Repo(), tree, changed, cache_dir=tmp_path / "cache")
+    # nothing outside the tree was probed or read
     assert probed == []
-    assert any("the env lacks missing_dep" in reason for reason in res.lint_only_why), res.lint_only_why
+    # the test run got no path from outside the tree
+    assert seen_calls
+    sent = " ".join(str(v) for args, kwargs in seen_calls for v in (*args, *kwargs.values()))
+    assert str(escaped_existing.resolve(strict=False)) not in sent
+    assert str(escaped_missing.resolve(strict=False)) not in sent
+    assert "../outside.py" not in sent and "../missing_dep.py" not in sent
+    # the diagnosis comes from the module name the run reported, never from the escaping paths:
+    # both `outside` and `missing_dep` are files outside the tree, so a name the env lacks is not repo code.
+    lacks = [reason for reason in res.lint_only_why if "the env lacks" in reason]
+    assert len(lacks) == 1, res.lint_only_why
+    assert "outside" in lacks[0] and "missing_dep" in lacks[0], res.lint_only_why
     assert not any("repo code" in reason for reason in res.lint_only_why), res.lint_only_why
+    # and the reason is absent when the run reports no missing module: the escaping paths alone never make one
+    missing.clear()
+    empty = validator.validate_patch_tree(_Repo(), tree, changed, cache_dir=tmp_path / "cache2")
+    assert not any("the env lacks" in reason for reason in empty.lint_only_why), empty.lint_only_why
+    assert any("failed at import" in reason for reason in empty.lint_only_why), empty.lint_only_why
+    assert probed == []

@@ -1587,10 +1587,55 @@ def cited_in_patch(pack: dict[str, Any], changed: list[str]) -> str:
     return max((c for c in changed if cited == c or cited.endswith("/" + c.lstrip("/"))), key=len, default=cited)
 
 
-def _changes_cited(pack: dict[str, Any], changed: list[str]) -> bool:
-    """Whether the patch changes the file the pack cites (its path is absolute in the scan, relative in the patch)."""
+TEST_SEGMENTS = frozenset({"test", "tests", "__tests__"})
+
+
+def suffix_match_non_test_parent(cited: str, candidate: str) -> bool:
+    rel = candidate.removeprefix("./").lstrip("/")
+    if not rel:
+        return False
+    if cited == rel:
+        return True
+    if not cited.endswith("/" + rel):
+        return False
+    prefix_segs = cited[: -(len(rel) + 1)].split("/")
+    return not (TEST_SEGMENTS & set(prefix_segs))
+
+
+def cited_rel(
+    pack: dict[str, Any],
+    changed: list[str] | tuple[str, ...] = (),
+    sources: frozenset[str] = frozenset(),
+) -> str:
+    """The pack's cited path relative to its repo root when known, else matched against *changed* or *sources*."""
+    from auditor import repo_paths
+
     cited = cited_path(pack)
-    return any(cited == c or cited.endswith("/" + c.lstrip("/")) for c in changed)
+    while cited.startswith("./"):
+        cited = cited[2:]
+    if not cited:
+        return ""
+    if not cited.startswith("/"):
+        return cited
+    repo_root = str((pack.get("repo") or {}).get("path") or "").replace("\\", "/").rstrip("/")
+    if repo_root and cited.startswith(repo_root + "/"):
+        return cited[len(repo_root) + 1 :].lstrip("/")
+    repo_name = str((pack.get("repo") or {}).get("name") or "").strip()
+    if repo_name and repo_paths.anchored(repo_name, cited):
+        return repo_paths.rel_path(repo_name, cited)
+    candidates = [*changed, *sources]
+    return max((c for c in candidates if suffix_match_non_test_parent(cited, c)), key=len, default=cited)
+
+
+def _changes_cited(pack: dict[str, Any], changed: list[str], sources: frozenset[str] = frozenset()) -> bool:
+    """Whether the patch changes the file the pack cites (its path is absolute in the scan, relative in the patch)."""
+    rel = cited_rel(pack, changed, sources)
+    if not rel:
+        return False
+    norm_changed = [c.removeprefix("./").lstrip("/") for c in changed]
+    if not rel.startswith("/"):
+        return rel in norm_changed
+    return any(suffix_match_non_test_parent(rel, c) for c in norm_changed)
 
 
 def names_test(wanted: set[str], test_id: str) -> bool:
@@ -1688,7 +1733,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
     why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason.
-    *sources* are the changed files that only look like a test, read from the base (``is_test_file``)."""
+    *sources* are the files that only look like a test, read from the base (``is_test_file``)."""
     ch = classify_changes(changed, sources)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
@@ -1739,8 +1784,8 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     if not ch["code"] and not ch["tests"]:
         # Only for a pack that cites docs or config (or nothing): a README edit doesn't fix the code or the test
         # a pack cites, and must not slip past the test-file check and the repro bar below.
-        cited = cited_path(pack)
-        what = next((k for k, v in classify_changes([cited]).items() if v), "non_code") if cited else "non_code"
+        cited = cited_rel(pack, changed, sources)
+        what = next((k for k, v in classify_changes([cited], sources).items() if v), "non_code") if cited else "non_code"
         if what == "non_code":
             if ev["needs_repro"]:
                 # Citing nothing (or only docs or config) used to resolve here and skip the repro bar.
@@ -1751,19 +1796,19 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, "
                     f"{'a test' if what == 'tests' else 'code'}, but the patch changes only docs or config: change "
                     "what it cites, or pass evidence_waiver")
-    if is_test_file(cited_in_patch(pack, changed), sources):
+    if is_test_file(cited_rel(pack, changed, sources), sources):
         # A finding about a test is fixed by changing that test, and is proven by it running. Another pack's
         # repro in the same diff says nothing about it (argus-puppet's eight test packs were each credited
         # with three code fixes' tests).
-        if not _changes_cited(pack, changed):
+        if not _changes_cited(pack, changed, sources):
             return done("unverified", "none", f"the pack cites {cited_path(pack).rsplit('/', 1)[-1]}, which the "
                         "patch doesn't change")
         if tests_ran(tool, tests):
             return done("resolved", "test_only", "the test the pack cites is changed, and the tests ran and passed")
         return done("unverified", "none", "the cited test is changed, but " + _no_tests(tests, lint_only_why))
     if not ch["code"]:
-        cited = cited_path(pack)
-        cites_code = bool(cited and classify_changes([cited_in_patch(pack, changed)], sources)["code"])
+        cited = cited_rel(pack, changed, sources)
+        cites_code = bool(cited and classify_changes([cited], sources)["code"])
         if ev["needs_repro"] and cites_code:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.

@@ -19,6 +19,10 @@ SHAPES = {
     "a repo that is a string": "repos:\n  - a\n",
     "a repo without a name": "repos:\n  - path: /x\n",
     "a repo whose name is not a string": "repos:\n  - name: [a]\n    path: /x\n",
+    "a repo without a path": "repos:\n  - name: a\n",
+    "a repo whose path is null": "repos:\n  - name: a\n    path:\n",
+    "a repo whose path is not a string": "repos:\n  - name: a\n    path: [x]\n",
+    "a repo whose path is blank": "repos:\n  - name: a\n    path: '   '\n",
 }
 
 

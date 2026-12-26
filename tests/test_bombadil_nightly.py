@@ -374,6 +374,30 @@ def test_a_property_that_fails_every_night_is_one_pack_also_after_it_resolves(me
     assert night(6)["packs"] == [again]
 
 
+@pytest.mark.parametrize("stamp", ["", "not-a-time", "None"])
+def test_a_resolved_pack_with_no_readable_resolution_time_still_holds(memdb, tmp_path: Path, stamp: str) -> None:
+    """An index entry written before ``status_updated_at`` was kept, or hand-edited, has no usable resolution time.
+    Reading that as outside the hold window makes a new pack, and a paid session, on every nightly run."""
+    _audit_run(memdb, "night-1", NOW)
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    gh = _GitHub(_zip('{"url":"http://127.0.0.1:4173/","violations":[{"name":"noResourceLeak","violation":{}}]}'))
+
+    def night(run_id: int) -> dict:
+        gh.run_id = run_id
+        return ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+
+    [pack] = night(1)["packs"]
+    update_pack_status(out, pack, "resolved", override_reason="the fix is validated and its PR is open")
+    index = out / "agent_packs" / "INDEX.json"
+    entry = list_packs(out, kind="bombadil")[0]
+    assert entry["status_updated_at"]  # the index does carry it, so replacing it is the whole edit
+    index.write_text(index.read_text().replace(entry["status_updated_at"], stamp))
+    for run_id in (2, 3, 4):
+        got = night(run_id)
+        assert got["packs"] == [] and [h["title"] for h in got["held"]] == ["noResourceLeak"]
+    assert [p["id"] for p in list_packs(out, kind="bombadil")] == [pack]
+
+
 def test_a_run_from_before_the_fix_could_merge_makes_no_pack_however_late_it_is_read(memdb, tmp_path: Path) -> None:
     """The schedule stopped after a failing run, or the audit read it hours later: the date of the run decides. A pack
     here would be work on a fixed bug, and count against the fix as the property coming back."""

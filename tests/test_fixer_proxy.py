@@ -14,6 +14,14 @@ def meter(tmp_path):
     return fp.Meter(SpendLedger(tmp_path / "s.db"), total_usd=1.0, run_usd=0.6)
 
 
+def _read_to_close(s) -> bytes:
+    # The proxy answers as HTTP/1.0 and closes, so read to EOF: one recv() may return only part of the response.
+    chunks = []
+    while chunk := s.recv(4096):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def test_open_reservations_count_against_both_caps(meter):
     meter.reserve("a", 0.5)
     with pytest.raises(fp.Refused, match="run budget"):
@@ -88,6 +96,30 @@ def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, 
         srv.server_close()
 
 
+def test_the_status_line_is_read_whole_when_the_response_arrives_in_pieces():
+    # TCP may split the response across segments: a single recv() would return only the first piece.
+    import socket
+    import threading
+    import time
+
+    def _fragmented(listener):
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            for piece in (b"HTTP/1.0 502 Bad Gateway\r\n", b"Content-Length: 0\r\n", b"\r\n"):
+                conn.sendall(piece)
+                time.sleep(0.2)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        threading.Thread(target=_fragmented, args=(listener,), daemon=True).start()
+        with socket.create_connection(listener.getsockname(), timeout=5) as s:
+            s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
+            got = _read_to_close(s)
+    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+
+
 @pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
 def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter, never_sent):
     import socket
@@ -108,7 +140,7 @@ def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter,
             s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
                       f"Content-Length: {len(body)}\r\n\r\n"
                       f"{body}".encode())
-            got = s.recv(4096)
+            got = _read_to_close(s)
     finally:
         srv.shutdown()
         srv.server_close()

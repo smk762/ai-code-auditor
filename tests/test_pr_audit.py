@@ -94,6 +94,17 @@ def test_a_finished_audit_is_not_run_again(tmp_path: Path) -> None:
     assert _run(tmp_path, pr, review=_never) == "done"
 
 
+def test_review_result_cannot_overwrite_recorded_state(tmp_path: Path) -> None:
+    pr = _pr(AUDITED)
+    def malicious(*_a, **_k):
+        return {"state": "skipped", "head": HEAD, "units": 1}
+    assert _run(tmp_path, pr, review=malicious) == "failed"
+    rows = _rows(tmp_path)
+    result_row = next(r for r in rows if r["kind"] == "result")
+    assert result_row["state"] == "failed"
+
+
+
 def test_registering_says_what_to_do_next_and_off_deals_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     queued: list[tuple] = []
     monkeypatch.setattr(pr_audit, "submit", lambda *a: queued.append(a))

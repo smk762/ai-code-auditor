@@ -59,6 +59,11 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
                                                   "narrative": {"title": "t"}})
     cycle = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-y", "kind": "module_cycle",
                                                   "repo": {"name": "demo"}, "narrative": {"title": "t"}})
+    # A route with no docstring (python -OO, or a refactor that drops it) would read as the text "None" below and
+    # the check would pass on nothing: fail here instead.
+    for route in (audit_api.get_autonomy_decide, audit_api.post_autonomy_merge):
+        if not route.__doc__:
+            raise AssertionError(f"{route.__name__} has no docstring: the merge-text check would read it as None")
     surfaces = {
         **{f: (root / f).read_text(encoding="utf-8")
            for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},
@@ -79,6 +84,15 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
     }
     told = [name for name, text in surfaces.items() if "gh pr merge" in _flat(text).replace(rule, "").lower()]
     assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
+
+
+def test_a_route_without_a_docstring_fails_the_merge_text_check(client, tmp_path: Path, monkeypatch) -> None:
+    """The check must not pass vacuously when a merge route's docstring is gone: the surface would read as "None"."""
+    from auditor import audit_api
+
+    monkeypatch.setattr(audit_api.get_autonomy_decide, "__doc__", None)
+    with pytest.raises(AssertionError, match="no docstring"):
+        test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path)
 
 
 # Git options that take the next token as their argument, before the subcommand. ``-C <dir>`` and ``-c k=v`` are

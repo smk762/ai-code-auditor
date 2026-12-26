@@ -9,10 +9,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from auditor import pack_awareness as pa
 
 ROOT = Path(__file__).resolve().parents[1]
 CORTEX_RULE = (ROOT / "tests" / "fixtures" / "pack_awareness_drift" / "argus-cortex" / pa.RULE_RELPATH)
+# The same stale copy in another suite repo (pack-ai-code-auditor-df547b5b2c), and this repo's own rule.
+IRIS_RULE = (ROOT / "tests" / "fixtures" / "pack_awareness_drift" / "argus-iris" / pa.RULE_RELPATH)
+OWN_RULE = ROOT / ".cursor" / "rules" / "agent-coding-packs.mdc"
 
 
 def _flat(text: str) -> str:
@@ -29,3 +34,12 @@ def test_the_copy_installed_in_argus_cortex_says_the_same() -> None:
     flat = _flat(CORTEX_RULE.read_text(encoding="utf-8"))
     assert "do not waive your own evidence" in flat
     assert 'for a bug or security pack, `"evidence_waiver":"<why>"` resolves it only after a human reviewer' in flat
+
+
+@pytest.mark.parametrize("rule", [IRIS_RULE, OWN_RULE], ids=["argus-iris-copy", "this-repo-rule"])
+def test_a_self_issued_waiver_is_not_offered_as_a_way_to_close_a_bug_or_security_pack(rule: Path) -> None:
+    """`"evidence_waiver":"<why>"` beside "recorded and counted" alone let an agent close a pack unaided."""
+    flat = _flat(rule.read_text(encoding="utf-8"))
+    assert "do not waive your own evidence" in flat
+    assert "for a bug or security pack" in flat
+    assert "resolves it only after a human reviewer" in flat

@@ -532,6 +532,23 @@ def test_escaping_symlink_matching_tip_content_is_not_dropped_as_stale(repo: Pat
     assert [i.kind for i in items] == ["uncommitted"]
 
 
+def test_attribution_answers_a_list_for_both_kinds_of_worktree(repo: Path, tmp_path: Path) -> None:
+    """One return type, never a bool on one branch: a linked worktree is marked by its whole path."""
+    wt = _wt(repo, "linked")
+    trees = st.worktrees(repo)
+    main_tree = next(t for t in trees if t.path.resolve() == repo.resolve())
+    linked_tree = next(t for t in trees if t.path.resolve() == wt.resolve())
+    others = [wt]
+    named = st.attributed(linked_tree, repo, others, [f"cd {wt} && ls"], base="dev")
+    assert named == [str(wt)]  # the whole worktree, by its path
+    assert st.attributed(linked_tree, repo, others, ["git status"], base="dev") == []  # not this session's
+    assert st.attributed(main_tree, repo, others, ["git status"], base="dev") == []  # nothing touched
+    (repo / "README.md").write_text("changed\n")
+    touched = st.attributed(main_tree, repo, others, [str(repo / "README.md")], base="dev")
+    assert touched == ["README.md"]
+    assert all(isinstance(r, list) for r in (named, touched))
+
+
 def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: Path, tmp_path: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feat/in-main")
     _commit(repo, "fix.py")

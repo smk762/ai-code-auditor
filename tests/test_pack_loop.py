@@ -1052,7 +1052,8 @@ def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     rest = [r for pid, r in routes.items() if pid not in opus]
     assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert {(r.tier, r.comparison) for r in rest} == {
+        ("compare", "low-luna-1"), ("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
     assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 

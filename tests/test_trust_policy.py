@@ -219,12 +219,13 @@ def test_the_tier_data_is_what_route_does() -> None:
     trial = comparisons.by_name("low-haiku-vs-sonnet-1")
     assert [a.model for a in trial.arms if a.stop] == ["claude-sonnet-5-5"]  # the 5.5 arm, stopped before 5.6
     for sev in pack_loop.LOW_SEVERITIES:
-        # repo r never opted in to outside models: every LOW pick past Opus 5.6's 20% falls to the trial, and from its
-        # stopped Sonnet arm on to the tier's model
+        # repo r never opted in to outside models: past Opus 5.6's 20%, low-luna-1 deals its Haiku share; its held
+        # Luna picks and the rest fall to the trial, and from its stopped Sonnet arm on to the tier's model
         dealt = [pack_loop.route(pick(f"pack-r-{i}", sev)) for i in range(40)]
         assert {r.model for r in dealt if r.comparison == "low-opus-5-6-1"} == {"claude-opus-5-6"}
         routes = [r for r in dealt if r.comparison != "low-opus-5-6-1"]
-        assert {r.model for r in routes} == {pack_loop.HAIKU} and len({r.comparison for r in routes}) == 2
+        assert {r.model for r in routes} == {pack_loop.HAIKU}
+        assert {r.comparison for r in routes} == {"low-luna-1", "low-haiku-vs-sonnet-1", ""}
     assert pack_loop.TIER_MODEL["MEDIUM"] == pack_loop.SONNET
 
 

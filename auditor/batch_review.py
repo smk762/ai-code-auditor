@@ -312,7 +312,7 @@ def churning_files(root: str | Path, *, now: float | None = None, window_h: floa
     try:
         top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True,
                              timeout=30, check=True, **LENIENT_TEXT).stdout.strip()
-        log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent",
+        log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames",
                               f"--since={int(window_h) + 1}.hours.ago", "--format=%x00%ct", "--name-only", "HEAD"],
                              capture_output=True, timeout=60, check=True, **LENIENT_TEXT).stdout
     except (OSError, subprocess.SubprocessError):

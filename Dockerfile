@@ -98,10 +98,11 @@ RUN chmod 755 /usr/local/bin/semgrep && su nobody -s /bin/sh -c 'HOME=/ semgrep 
 # SCAN_PYTHON_SHA256 before anything is unpacked (test_structure_python fails without that check), and only then
 # extracted: release, version and hash move together.
 ARG SCAN_PYTHON_VERSION=3.14
-ARG SCAN_PYTHON_RELEASE=20260115
-ARG SCAN_PYTHON_SHA256=1f6c0e9f0ffe04d4b1eec29ebd3a7a1a4b7d0ee0f2c9b0d7c3b5f1c8a9e4d6b2
-RUN curl -fsSL --retry 3 -o /tmp/scan-python.tar.gz \
-        "https://github.com/astral-sh/python-build-standalone/releases/download/${SCAN_PYTHON_RELEASE}/cpython-${SCAN_PYTHON_VERSION}.0+${SCAN_PYTHON_RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+ARG SCAN_PYTHON_PATCH=4
+ARG SCAN_PYTHON_RELEASE=20260414
+ARG SCAN_PYTHON_SHA256=fe9a9c32d13870af632cbac3dfc7528ae53597e94472aa4c7d6a42e8166136cd
+RUN wget -q --tries=3 -O /tmp/scan-python.tar.gz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/${SCAN_PYTHON_RELEASE}/cpython-${SCAN_PYTHON_VERSION}.${SCAN_PYTHON_PATCH}+${SCAN_PYTHON_RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
     && echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" | sha256sum -c - \
     && mkdir -p /opt/scan-python \
     && tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-components=1 \

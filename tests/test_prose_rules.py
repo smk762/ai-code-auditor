@@ -729,3 +729,18 @@ def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() 
     assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
     assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
     assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
+
+
+def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> None:
+    # pack-ai-code-auditor-ea2a1caf59: hits was built over idx.files, a frozenset, so hits[0] — and with it the
+    # check a rule was credited with — followed set iteration order when several files ended in the same path.
+    files: dict[str, str] = {"CLAUDE.md": ""}
+    rows = []
+    for i in range(8):
+        rows.append(f"| A schema {i} drifts | `ci{i}.yaml` |")
+        for d in ("alpha", "beta", "gamma"):
+            files[f"engine/{d}/ci{i}.yaml"] = "name: CI\njobs:\n  b:\n    steps:\n      - run: echo ok\n"
+    files["CLAUDE.md"] = "| Must never happen | Enforced by |\n|---|---|\n" + "\n".join(rows) + "\n"
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    for i in range(8):
+        assert [c["where"] for c in r[f"A schema {i} drifts"]["checks"]] == [f"engine/alpha/ci{i}.yaml"], r

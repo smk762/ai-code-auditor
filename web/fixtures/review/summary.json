@@ -33,15 +33,15 @@
   "run_id": "repo-audit-0001",
   "pipeline": "repo-audit",
   "started_at": "2026-01-28T02:00:00+00:00",
-  "repos": 6,
+  "repos": 2,
   "by_severity": {
    "CRITICAL": 1,
    "HIGH": 2,
-   "MEDIUM": 8,
-   "LOW": 8,
-   "INFO": 2
+   "MEDIUM": 4,
+   "LOW": 5,
+   "INFO": 0
   },
-  "total": 21
+  "total": 12
  },
  "packs": {
   "total": 53,
