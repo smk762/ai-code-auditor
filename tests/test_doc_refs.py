@@ -286,10 +286,29 @@ class _Checkout(rr.Tree):
     def __init__(self, root: Path):
         self.root, self.sha = root, "checkout"
         out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
-        self.files = frozenset(p for p in out.decode().split("\0") if p and (root / p).is_file())
+        # -z prints raw path bytes: surrogateescape keeps a non-UTF-8 name usable as a filesystem path.
+        self.files = frozenset(p for p in out.decode("utf-8", errors="surrogateescape").split("\0")
+                               if p and (root / p).is_file())
 
     def text(self, path: str) -> str:
         return (self.root / path).read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_tracked_file_with_a_non_utf8_name_does_not_abort_the_checkout_read(tmp_path: Path) -> None:
+    """``git ls-files -z`` prints raw bytes: one oddly named tracked file must not raise out of the reader."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    odd = "caf\udce9.py"
+    (repo / odd).write_text("x = 1\n")
+    (repo / "AGENTS.md").write_text("See `scripts/gone.py`.\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "one")
+    tree = _Checkout(repo)
+    assert odd in tree.files  # the raw name survived the decode and is still a path on disk
+    tree.history = {"scripts/gone.py"}  # this checkout's history: the reference was deleted
+    got = dr.assess(tree, "demo", Mirrors())
+    assert [r["text"] for r in got["dead"]] == ["scripts/gone.py"]
 
 
 def test_this_repos_agent_docs_name_only_what_is_here() -> None:
