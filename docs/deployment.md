@@ -295,7 +295,10 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
      write), and a person merges it.
   2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
      `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
-     can read those, and the route refuses a key there (`key_exposed`).
+     can read those, and the route refuses a key there (`key_exposed`). Any process running as your Unix user can still
+     read a `0600` file under your home, so the merge guarantee depends on running interactive agent sessions as a
+     separate Unix user ([A separate user for interactive agents](#a-separate-user-for-interactive-agents)) and
+     unattended sessions in the agent box (`config/agent_box.yaml`), never as the account holding this key.
   3. Install the App on the suite repos only ("Only select repositories").
   4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
      unset:

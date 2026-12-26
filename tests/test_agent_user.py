@@ -120,3 +120,15 @@ def test_the_owner_and_root_are_refused_rather_than_answered(host, uid):
     host.uid = uid
     with pytest.raises(agent_user.NotTheAgentUser):
         _check(host)
+
+
+def test_deployment_doc_states_merge_key_same_user_access_boundary() -> None:
+    """pack-ai-code-auditor-2d417e18c1: the merge-app.pem setup instructions must state that any process
+    running as the same Unix user can read a 0600 file under home and link the separate-user boundary."""
+    from pathlib import Path
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "deployment.md").read_text(encoding="utf-8")
+    section = doc.split("## Server-side merge", 1)[1]
+    assert "merge-app.pem" in section
+    assert "#a-separate-user-for-interactive-agents" in section
+    assert "same" in section or "Unix user" in section
