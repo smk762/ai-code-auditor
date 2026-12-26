@@ -235,7 +235,7 @@ class Modules:
 def _own_package(a: str, b: str) -> bool:
     """*b* is the ``__init__.py`` of a package *a* is inside."""
     p = PurePosixPath(b)
-    return p.name == "__init__.py" and p.parent in PurePosixPath(a).parents
+    return p.name == "__init__.py" and p.parent != PurePosixPath(".") and p.parent in PurePosixPath(a).parents
 
 
 # ── the scan ─────────────────────────────────────────────────────────────────
@@ -355,7 +355,7 @@ def scan_sources(sources: dict[str, str]) -> dict[str, Any]:
             if target is None:
                 continue
             loaded = {target, mods.targets(ref, path)[0] or target}  # the package named may re-export the target
-            for init in {f"{d.as_posix()}/__init__.py" for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
+            for init in {PurePosixPath(d / "__init__.py").as_posix() for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
                 if init != target:
                     add_edge(path, init, f"via {target}", ref, implicit=True)
             if not name and ref.bound:
