@@ -147,6 +147,7 @@ def test_the_hand_off_of_a_refused_pack_asks_the_user_and_the_loops_leaves_it_ou
     hand = work.handoff(out, "r", ["b0", "b1"], base_url=BASE)
     assert hand["ids"] == ["b0", "b1"] and "Needs a decision first: b0 (needs_human)." in hand["prompt"]
     assert "two to four options" in hand["prompt"] and "Never choose for them" in hand["prompt"]
+    assert "chooses to wait for an event, send" in hand["prompt"]  # "decided" would offer it again that night
     loop = work.handoff(out, "r", ["b0", "b1"], base_url=BASE, loop=True)
     assert loop["ids"] == ["b1"] and [s["id"] for s in loop["skipped"]] == ["b0"]
     assert "Needs a decision" not in loop["prompt"] and "ask them" not in loop["prompt"]

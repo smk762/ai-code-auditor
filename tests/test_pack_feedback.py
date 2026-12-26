@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -325,6 +326,12 @@ def test_when_a_pack_counts_as_refused(entries: list[dict], refused: bool) -> No
     assert bool(pack_feedback.refusals(entries)) is refused
 
 
+def test_the_brief_says_a_decided_entry_is_the_users_answer() -> None:
+    said = "is the user's answer to the reports before it"
+    assert said not in pack_feedback.brief_section([_entry("needs_human")])
+    assert said in pack_feedback.brief_section([_entry("needs_human"), _entry("decided", day=2)])
+
+
 def test_an_unattended_agent_is_never_offered_decided_as_a_reason_to_stop() -> None:
     from auditor import fix_loop, pack_loop
 
@@ -361,3 +368,17 @@ def test_no_selection_offers_a_refused_pack_and_a_decision_puts_it_back(tmp_path
     assert bundle["refused"] == 1 and "kind=decide" in bundle["hints"][-1]
     pack_feedback.record(tmp_path, "pack-one", category="decided", message="the user: take the smaller fix")
     assert offered() == [{"pack-one", "pack-two"}] * 4
+
+
+def test_the_cli_bundle_leaves_a_refused_pack_out_too(tmp_path: Path, monkeypatch, capsys) -> None:
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    for pid in ("pack-one", "pack-two"):
+        write_pack(_mk_pack(pid, repo="demo", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    pack_feedback.record(tmp_path, "pack-one", category="needs_human", message=MSG)
+    monkeypatch.setattr("sys.argv", ["ai-audit", "packs", "--bundle", "--repo", "demo", "--json"])
+    cli.main()
+    bundle = json.loads(capsys.readouterr().out)
+    assert [p["work_item_id"] for p in bundle["specialists"]] == ["pack-two"] and bundle["refused"] == 1

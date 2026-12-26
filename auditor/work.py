@@ -281,8 +281,9 @@ LOOP_CHOICE = ("If what to do is a person's choice (a breaking change, a version
                "needs_human and the message has the question, the options and what each costs.")
 USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version bump, a design question), ask them: the "
                "question, two to four options with what each gains, costs and breaks, and the one you recommend. Send "
-               "their answer as feedback with \"category\": \"decided\", then act on it. If they can't answer now, send "
-               "\"needs_human\" with the same question and options, and set the pack back to \"open\".")
+               "their answer as feedback with \"category\": \"decided\", then act on it. If they can't answer now, or choose to "
+               "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
+               "the pack back to \"open\": \"decided\" would offer it to agents again at once.")
 
 
 def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
@@ -404,8 +405,10 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                   "despite the objection, a smaller fix, wait for a named event, wontfix: whichever are real here), and "
                   "say which you recommend. Never choose for them. Record the answer: "
                   f"POST {base}/audit/packs/<id>/feedback with \"category\": \"decided\" and the option chosen and why "
-                  "as the message. Then act on it: work the pack by the steps above, or set it \"wontfix\" with a note. If "
-                  "the user puts it off, record nothing: it stays on the list. With nobody to ask, leave these packs."]
+                  "as the message. Then act on it: work the pack by the steps above, or set it \"wontfix\" with a note. "
+                  "\"decided\" offers the pack to agents again at once, so if the user chooses to wait for an event, send "
+                  "\"needs_human\" that names it instead. If the user puts it off, record nothing. Either way it stays on "
+                  "the list. With nobody to ask, leave these packs."]
     rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout

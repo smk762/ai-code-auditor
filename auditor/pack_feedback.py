@@ -170,6 +170,9 @@ def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> st
     lines = ["", "## Agent feedback", "",
              f"{len(entries)} report(s) from agents that worked on this pack (newest first). "
              "Feedback doesn't change the pack's status; read it before you start.", ""]
+    if any(e.get("category") == DECIDED for e in entries[-limit:]):
+        lines += [f"A **{DECIDED}** entry is the user's answer to the reports before it, as the agent that asked recorded "
+                  "it: work by the option it names, and don't refuse the pack again for the question it answers.", ""]
     for e in reversed(entries[-limit:]):
         agent = _AGENT_UNSAFE.sub("", str(e.get("agent") or ""))[:MAX_AGENT]
         who = f" ({agent})" if agent else ""
