@@ -1000,7 +1000,7 @@ POLICY_PATHS: tuple[str, ...] = (
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
     # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
-    "config/agents.yaml", "*/agents.yaml", "config/routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
+    "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
     # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and

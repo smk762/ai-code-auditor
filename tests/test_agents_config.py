@@ -12,7 +12,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pytest
 import yaml
 
-from auditor import agents_config, autonomy, pr_labeller, pr_labels, pr_scanner, profile, standing_agents
+from auditor import (
+    agents_config,
+    autonomy,
+    issues_audit,
+    pack_loop,
+    pr_labeller,
+    pr_labels,
+    pr_scanner,
+    profile,
+    standing_agents,
+)
 from auditor.agents_config import (
     ALL_TIERS,
     ARCHETYPES,
@@ -195,8 +205,10 @@ def test_checked_in_routing_yaml_loads_and_validates() -> None:
 @pytest.mark.parametrize(
     "path",
     [
+        "agents.yaml",
         "config/agents.yaml",
         "profiles/acme/agents.yaml",
+        "routing.yaml",
         "config/routing.yaml",
         "profiles/acme/routing.yaml",
         "auditor/agents_config.py",
@@ -209,6 +221,12 @@ def test_weismann_barrier_protects_germline_configs_and_loader(path: str) -> Non
     assert reason, f"{path} must be protected by autonomy.POLICY_PATHS"
     labels = pr_labeller.sensitive([path], "chore: adjust routing")
     assert pr_labels.TOUCHES_HARNESS in labels, f"{path} must earn {pr_labels.TOUCHES_HARNESS}"
+
+
+@pytest.mark.parametrize("rel", ["config/agents.yaml", "config/routing.yaml", "auditor/agents_config.py"])
+def test_weismann_barrier_blocks_pack_loop_autonomous_edits(rel: str) -> None:
+    """pack_loop.person_only() refuses packs targeting germline configs or their loader."""
+    assert pack_loop.person_only({"file_path": f"/host/r/{rel}"}), f"{rel} must be blocked by person_packs.HARNESS_PATHS"
 
 
 def test_agents_config_rejects_invalid_entries(tmp_path: Path) -> None:
@@ -344,16 +362,23 @@ def test_routing_config_rejects_invalid_entries(tmp_path: Path) -> None:
 
 
 def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A profile with neither agents.yaml nor standing_agents.yaml gets zero jobs (never leaks the suite's).
+    assert "agents.yaml" in profile.REPO_SET_FILES
+
+    # A profile with neither agents.yaml nor standing_agents.yaml gets zero jobs and never leaks suite config/agents.yaml.
     prof_dir = tmp_path / "profile-empty"
     prof_dir.mkdir()
     monkeypatch.setattr(profile, "active", lambda: SimpleNamespace(dir=prof_dir))
+    assert agents_config.agents_config_file() == prof_dir / "agents.yaml"
+    with pytest.raises(AgentsConfigError, match="file not found"):
+        load_agents_config()
     assert standing_agents.config_file() == prof_dir / "standing_agents.yaml"
     assert standing_agents.load() == {}
 
     # A profile with its own agents.yaml reads only its own jobs.
     own_agents = prof_dir / "agents.yaml"
     own_agents.write_text(yaml.safe_dump({"agents": {"prof-bot": _minimal_agent()}}), encoding="utf-8")
+    assert agents_config.agents_config_file() == own_agents
+    assert list(load_agents_config().agents) == ["prof-bot"]
     assert standing_agents.config_file() == own_agents
     assert list(standing_agents.load()) == ["prof-bot"]
 
@@ -386,3 +411,75 @@ def test_profile_isolation_and_pr_scanner_agents_yaml_path(tmp_path: Path, monke
     assert agents_config.routing_config_file() == custom_routing
     assert load_routing_config().version == 1
     assert datetime(2026, 12, 26, tzinfo=UTC) < load_agents_config().agents["red-ci-bot"].ends
+
+
+def test_issues_audit_settings_reads_agents_yaml_and_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Default call reads config/agents.yaml.
+    shipped = issues_audit.settings()
+    assert (shipped.model, shipped.comment, shipped.min_merged_prs, shipped.recheck) == (
+        "claude-sonnet-5-5",
+        False,
+        10,
+        timedelta(days=7),
+    )
+
+    # Custom agents.yaml overrides issues_audit.settings() without touching cleanup_crew.yaml.
+    custom_agents = tmp_path / "agents.yaml"
+    ia_entry = {
+        **_minimal_agent("meta_agent"),
+        "aliases": ["issues_audit_bot"],
+        "runtime": {
+            "enabled": True,
+            "retry_minutes": 1200,
+            "max_sessions": 1,
+            "model": "claude-opus-5-6",
+            "comment": True,
+            "min_merged_prs": 4,
+            "recheck_days": 3,
+        },
+    }
+    custom_agents.write_text(yaml.safe_dump({"agents": {"issues-audit-bot": ia_entry}}), encoding="utf-8")
+    from_path = issues_audit.settings(custom_agents)
+    assert (from_path.model, from_path.comment, from_path.min_merged_prs, from_path.recheck) == (
+        "claude-opus-5-6",
+        True,
+        4,
+        timedelta(days=3),
+    )
+    monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", custom_agents)
+    assert issues_audit.settings() == from_path
+
+    # Absent agents.yaml falls back to cleanup_crew.yaml; explicit legacy path also works.
+    monkeypatch.setattr(agents_config, "AGENTS_CONFIG_PATH", tmp_path / "missing-agents.yaml")
+    fallback = issues_audit.settings()
+    assert (fallback.model, fallback.comment, fallback.min_merged_prs, fallback.recheck) == (
+        "claude-sonnet-5-5",
+        False,
+        10,
+        timedelta(days=7),
+    )
+    legacy = tmp_path / "legacy-crew.yaml"
+    legacy.write_text(
+        yaml.safe_dump(
+            {
+                "bots": {
+                    "issues_audit_bot": {
+                        "model": "claude-haiku-5-5",
+                        "comment": True,
+                        "min_merged_prs": 2,
+                        "recheck_days": 5,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    from_legacy = issues_audit.settings(legacy)
+    assert (from_legacy.model, from_legacy.comment, from_legacy.min_merged_prs, from_legacy.recheck) == (
+        "claude-haiku-5-5",
+        True,
+        2,
+        timedelta(days=5),
+    )

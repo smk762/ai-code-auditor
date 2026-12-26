@@ -150,12 +150,7 @@ def config_file() -> Path:
     """This checkout's ``config/agents.yaml`` (falling back to ``config/standing_agents.yaml``), or the profile's own."""
     if CONFIG_PATH is not None:
         return CONFIG_PATH
-    if (active := profile.active()) is not None:
-        own_agents = active.dir / "agents.yaml"
-        if own_agents.exists():
-            return own_agents
-        return profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
-    agents_path = profile.REPO_ROOT / "config" / "agents.yaml"
+    agents_path = profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
     if agents_path.exists():
         return agents_path
     return profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
