@@ -449,6 +449,12 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
     return packs_dir(output_dir) / f"{safe}.yaml"
 
 
+def _repo_slug(repo: str) -> str:
+    """The repo's name as an id segment: lowercase [a-z0-9] runs joined by '-'. Never empty: a name
+    with no such characters ('---', '日本') falls back to 'repo', so ids never read 'pack--<digest>'."""
+    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32] or "repo"
+
+
 def stable_pack_id(
     *,
     repo: str,
@@ -464,8 +470,7 @@ def stable_pack_id(
     digest = hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         f"{repo}|{file_path}|{title}|{source}|{run_id}".encode(), usedforsecurity=False
     ).hexdigest()[:10]
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-{digest}"
+    return f"pack-{_repo_slug(repo)}-{digest}"
 
 
 def read_code_snippet(
@@ -2160,8 +2165,7 @@ def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
     """The stable pack id for an architecture issue, the same on every run that reports it."""
     # an id, not a signature; sha256 would change every existing id
     digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode(), usedforsecurity=False).hexdigest()[:10]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-arch-{digest}"
+    return f"pack-{_repo_slug(repo)}-arch-{digest}"
 
 
 def architecture_findings(violations: list[RuleViolation]) -> list[Finding]:
