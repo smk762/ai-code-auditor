@@ -330,3 +330,20 @@ def test_a_versioned_line_is_only_its_own_models() -> None:
                           ("claude-code:claude-opus-6", "AUDIT_WORK_OPUS"),
                           ("claude-code:claude-sonnet-4-20250614", "AUDIT_WORK_SONNET")):
         assert agent_tokens.suite_var(unlisted, "work") == var, unlisted
+
+
+def test_revoking_by_label_is_stripped_like_the_agent_filter() -> None:
+    # A label from a CLI argument with stray spaces must still cut off its token; a blank label is no filter and
+    # is refused, never a silent no-op that revokes nothing.
+    tok = agent_tokens.add("claude-code:claude-haiku-5.5", "work", label="box-a")
+    with pytest.raises(ValueError, match="name an agent"):
+        agent_tokens.revoke(label="  ")
+    # a blank label with an agent is refused too, and must not revoke that agent's other live token
+    other = agent_tokens.add("claude-code:claude-haiku-5.5", "work", label="box-b")
+    with pytest.raises(ValueError, match="blank label"):
+        agent_tokens.revoke(agent="claude-code:claude-haiku-5.5", label="  ")
+    assert agent_tokens.resolve(tok).agent == "claude-code:claude-haiku-5.5"
+    assert agent_tokens.resolve(other).agent == "claude-code:claude-haiku-5.5"
+    assert agent_tokens.revoke(label=" box-a ") == 1
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve(tok)
