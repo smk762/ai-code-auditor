@@ -548,6 +548,13 @@ class RuleHit:
 RuleRunner = Callable[[str, str, dict[str, Any]], "list[RuleHit] | None"]
 
 
+def _source_rows(source: str) -> list[str]:
+    rows = re.split(r"\r\n|\r|\n", source)
+    if source.endswith(("\n", "\r")):  # a trailing break ends the last line; it is not another row
+        rows.pop()
+    return rows
+
+
 def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | None:
     """The guard rule's hits in *source* (as file *path*), noqa disabled: a waived line is still the
     pattern. None when the rule can't run (no ruff, no catalogue, a crash), which must never read as "no hits"."""
@@ -555,7 +562,7 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
         from auditor import suite_rules
 
         found = suite_rules.source_hits(source, path, rule["select"])
-        text = source.splitlines()
+        text = _source_rows(source)
         return None if found is None else [RuleHit(n, r, text[n - 1]) for r, n in found if 0 < n <= len(text)]
     exe = shutil.which("ruff") or str(Path(sys.executable).with_name("ruff"))
     if rule.get("tool") != "ruff" or not Path(exe).is_file():
@@ -576,9 +583,7 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
         return None
     # Ruff numbers rows only by \n, \r\n and \r. str.splitlines() also breaks on \v, \f,
     # \x1c-\x1e, \x85, U+2028 and U+2029, so every later row would be the wrong text.
-    lines = re.split(r"\r\n|\r|\n", source)
-    if source.endswith(("\n", "\r")):  # a trailing break ends the last line; it is not another row
-        lines.pop()
+    lines = _source_rows(source)
     out = []
     for h in data:
         row = int((h.get("location") or {}).get("row") or 0)
