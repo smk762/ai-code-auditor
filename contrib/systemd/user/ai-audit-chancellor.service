@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Code Auditor — governance crew: daily deterministic Chancellor human decision digest
+Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot: a run still going when the timer elapses starts no second one
+Type=oneshot
+Nice=10
+CPUWeight=20
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Deterministic $0 pass: collects the 5 feeds and refreshes reports/chancellor_latest.json without calling a paid LLM.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit chancellor digest --limit 25 --json
+TimeoutStartSec=30min

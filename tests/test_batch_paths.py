@@ -58,6 +58,7 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/harm_council.py::ask": BY_HAND + " (harm-council run: a few dozen calls on the backlog, then about three "
                                               "candidates a week; its Grok seat is a sync call either way)",
     "auditor/prose_rules.py::llm_pass": BY_HAND + " (prose-rules --llm, one call per repo, cached)",
+    "auditor/governance_surfaces.py::_call_anthropic_text": BY_HAND + " (chancellor --llm / eval-bot --use-llm, opt-in CLI)",
     "scripts/repo_readiness.py::llm_review": BY_HAND + " (--llm)",
     "scripts/wiki_eval.py::call": BY_HAND,
     "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; use "
