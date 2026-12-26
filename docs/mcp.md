@@ -118,9 +118,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
 
-### `chancellor_defer(item_id, duration, note, clear)`
+### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
 
-**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Person-authenticated write.
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. Person-authenticated write.
 
 ### `cleanup_run(bot)`
 

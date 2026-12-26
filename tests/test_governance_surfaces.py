@@ -22,6 +22,19 @@ from auditor import agent_tokens, audit_api, governance_surfaces, mcp_server
 
 MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 SHARED_TOKEN = "shared-" + "g" * 25
+SIBLING_MODULES = (
+    "auditor.rankings",
+    "auditor.eval_bot",
+    "auditor.chancellor",
+    "auditor.chancellor_deferrals",
+)
+
+
+@pytest.fixture
+def standalone_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force standalone fallback mode even after sibling modules (#2276, #2284) merge onto dev."""
+    for mod in SIBLING_MODULES:
+        monkeypatch.setitem(sys.modules, mod, None)
 
 
 def _seed_pack_loop(output_dir: Path) -> None:
@@ -166,8 +179,14 @@ def test_governance_routes_are_not_tagged_ui() -> None:
 # ── Standalone fallback mode: HTTP API ───────────────────────────────────────
 
 
-def test_http_rankings_standalone_grouping_and_filters(open_client: TestClient, tmp_path: Path) -> None:
+def test_http_rankings_standalone_grouping_and_filters(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
     _seed_pack_loop(tmp_path)
+    # Stray invalid UTF-8 bytes in a JSONL row must not crash rankings (lenient text read).
+    (tmp_path / "pack_loop" / "2026-12-23.jsonl").write_bytes(b"\xff\xfe bad utf8 line\n")
 
     r = open_client.get("/audit/rankings")
     assert r.status_code == 200, r.text
@@ -200,7 +219,11 @@ def test_http_rankings_standalone_grouping_and_filters(open_client: TestClient, 
     assert r_bad.status_code == 422
 
 
-def test_http_eval_proposals_standalone_read(open_client: TestClient, tmp_path: Path) -> None:
+def test_http_eval_proposals_standalone_read(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
     empty = open_client.get("/audit/eval-proposals")
     assert empty.status_code == 200
     assert empty.json()["proposal_count"] == 0
@@ -213,7 +236,11 @@ def test_http_eval_proposals_standalone_read(open_client: TestClient, tmp_path: 
     assert loaded.json()["proposals"][0]["proposal_id"] == "ep-abc123456789"
 
 
-def test_http_chancellor_digest_defer_and_undefer_standalone(open_client: TestClient, tmp_path: Path) -> None:
+def test_http_chancellor_digest_defer_and_undefer_standalone(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
     _seed_eval_proposals(tmp_path)
     (tmp_path / "harness_changes.jsonl").write_text(
         json.dumps({"id": "hc-1", "state": "pending", "summary": "Apply guard rule"}) + "\n",
@@ -234,7 +261,10 @@ def test_http_chancellor_digest_defer_and_undefer_standalone(open_client: TestCl
         json={"item_id": "eval:ep-abc123456789", "duration": "7d", "note": "Review Friday"},
     )
     assert defer_resp.status_code == 200, defer_resp.text
-    assert defer_resp.json()["deferred"] is True
+    defer_body = defer_resp.json()
+    assert defer_body["deferred"] is True
+    # Omitting fingerprint automatically snapshots the live card's material state.
+    assert defer_body["record"]["fingerprint"]["proposal_id"] == "ep-abc123456789"
     assert (tmp_path / "chancellor_deferrals.json").is_file()
 
     after_defer = open_client.get("/audit/chancellor").json()
@@ -257,7 +287,10 @@ def test_http_chancellor_digest_defer_and_undefer_standalone(open_client: TestCl
     assert "eval:ep-abc123456789" in {c["item_id"] for c in after_clear["cards"]}
 
 
-def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(tmp_path: Path) -> None:
+def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
     adr_dir = tmp_path / "repo" / "docs" / "adr"
     adr_dir.mkdir(parents=True)
     (adr_dir / "0000-template.md").write_text("# Template\nStatus: proposed\n", encoding="utf-8")
@@ -272,7 +305,10 @@ def test_chancellor_fallback_reads_proposed_adrs_and_skips_symlinks(tmp_path: Pa
     assert adr_ids == ["adr:repo:docs/adr/0001-real.md"]
 
 
-def test_http_chancellor_defer_enforces_person_auth(auth_client: TestClient) -> None:
+def test_http_chancellor_defer_enforces_person_auth(
+    auth_client: TestClient,
+    standalone_mode: None,
+) -> None:
     body = {"item_id": "pr:repo#42", "duration": "3d", "note": "later"}
 
     # No credentials -> 401
@@ -306,7 +342,11 @@ def test_http_chancellor_defer_enforces_person_auth(auth_client: TestClient) -> 
 # ── MCP tools ────────────────────────────────────────────────────────────────
 
 
-def test_mcp_governance_tools_roundtrip(open_client: TestClient, tmp_path: Path) -> None:
+def test_mcp_governance_tools_roundtrip(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
     _seed_pack_loop(tmp_path)
     _seed_eval_proposals(tmp_path)
 
@@ -331,9 +371,12 @@ def test_mcp_governance_tools_roundtrip(open_client: TestClient, tmp_path: Path)
         item_id="eval:ep-abc123456789",
         duration="until-change",
         note="snoozed via mcp",
+        fingerprint={"proposal_id": "ep-abc123456789", "blocks_count": 2},
     )
     assert not err, text
-    assert json.loads(text)["deferred"] is True
+    mcp_defer = json.loads(text)
+    assert mcp_defer["deferred"] is True
+    assert mcp_defer["record"]["fingerprint"] == {"proposal_id": "ep-abc123456789", "blocks_count": 2}
 
     err, text = _mcp_call(open_client, "chancellor_digest", include_deferred=False, limit=5)
     assert not err, text
@@ -351,6 +394,7 @@ def test_cli_rankings_eval_bot_and_chancellor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    standalone_mode: None,
 ) -> None:
     _seed_pack_loop(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
@@ -391,12 +435,25 @@ def test_cli_rankings_eval_bot_and_chancellor(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["ai-audit", "chancellor", "defer", "pr:repo#99", "--for", "14d", "--note", "wait for CI", "--json"],
+        [
+            "ai-audit",
+            "chancellor",
+            "defer",
+            "pr:repo#99",
+            "--for",
+            "until-change",
+            "--note",
+            "wait for CI",
+            "--fingerprint",
+            '{"head_sha":"abc123","blocks_count":1}',
+            "--json",
+        ],
     )
     cli.main()
     out_def = json.loads(capsys.readouterr().out)
     assert out_def["deferred"] is True
-    assert out_def["record"]["duration"] == "14d"
+    assert out_def["record"]["duration"] == "until-change"
+    assert out_def["record"]["fingerprint"] == {"head_sha": "abc123", "blocks_count": 1}
 
     monkeypatch.setattr(sys, "argv", ["ai-audit", "chancellor", "undefer", "pr:repo#99", "--json"])
     cli.main()
@@ -438,7 +495,7 @@ def test_delegation_to_sibling_modules_across_http_and_cli(
             "summary": {"total_groups": 0, "total_records": 42, "total_lifecycle_usd": 1.23},
         }
 
-    fake_rankings.compute_rankings = fake_compute_rankings  # type: ignore[attr-defined]
+    setattr(fake_rankings, "compute_rankings", fake_compute_rankings)
 
     fake_eval = types.ModuleType("auditor.eval_bot")
 
@@ -457,8 +514,8 @@ def test_delegation_to_sibling_modules_across_http_and_cli(
         calls["eval_load"].append({"output_dir": str(output_dir)})
         return {"generated_at": "2026-12-26T00:00:00Z", "weismann_compliant": True, "proposal_count": 3, "proposals": []}
 
-    fake_eval.run_eval_bot = fake_run_eval_bot  # type: ignore[attr-defined]
-    fake_eval.load_proposals = fake_load_proposals  # type: ignore[attr-defined]
+    setattr(fake_eval, "run_eval_bot", fake_run_eval_bot)
+    setattr(fake_eval, "load_proposals", fake_load_proposals)
 
     @dataclass
     class FakeDigest:
@@ -485,31 +542,51 @@ def test_delegation_to_sibling_modules_across_http_and_cli(
         cards = [{"item_id": f"pr:repo#{i}", "feed": "needs_human_prs", "title": f"PR {i}"} for i in range(1, 6)]
         return FakeDigest(dry_run=bool(kwargs.get("dry_run")), cards=cards)
 
-    fake_chancellor.build_digest = fake_build_digest  # type: ignore[attr-defined]
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
 
     @dataclass
     class FakeDeferral:
         item_id: str
         duration: str
         note: str
+        fingerprint: dict[str, Any]
 
         def to_dict(self) -> dict[str, Any]:
-            return {"item_id": self.item_id, "duration": self.duration, "note": self.note, "until": None}
+            return {
+                "item_id": self.item_id,
+                "duration": self.duration,
+                "note": self.note,
+                "fingerprint": self.fingerprint,
+                "until": None,
+            }
 
     fake_deferrals = types.ModuleType("auditor.chancellor_deferrals")
 
-    def fake_defer_item(output_dir: Any, *, item_id: str, duration: str = "7d", note: str = "") -> FakeDeferral:
+    def fake_defer_item(
+        output_dir: Any,
+        *,
+        item_id: str,
+        duration: str = "7d",
+        note: str = "",
+        fingerprint: dict[str, Any] | None = None,
+    ) -> FakeDeferral:
         calls["chancellor_defer"].append(
-            {"output_dir": str(output_dir), "item_id": item_id, "duration": duration, "note": note}
+            {
+                "output_dir": str(output_dir),
+                "item_id": item_id,
+                "duration": duration,
+                "note": note,
+                "fingerprint": fingerprint,
+            }
         )
-        return FakeDeferral(item_id=item_id, duration=duration, note=note)
+        return FakeDeferral(item_id=item_id, duration=duration, note=note, fingerprint=dict(fingerprint or {}))
 
     def fake_clear_deferral(output_dir: Any, *, item_id: str) -> bool:
         calls["chancellor_clear"].append({"output_dir": str(output_dir), "item_id": item_id})
         return True
 
-    fake_deferrals.defer_item = fake_defer_item  # type: ignore[attr-defined]
-    fake_deferrals.clear_deferral = fake_clear_deferral  # type: ignore[attr-defined]
+    setattr(fake_deferrals, "defer_item", fake_defer_item)
+    setattr(fake_deferrals, "clear_deferral", fake_clear_deferral)
 
     monkeypatch.setitem(sys.modules, "auditor.rankings", fake_rankings)
     monkeypatch.setitem(sys.modules, "auditor.eval_bot", fake_eval)
@@ -536,11 +613,17 @@ def test_delegation_to_sibling_modules_across_http_and_cli(
 
     r_def = open_client.post(
         "/audit/chancellor/defer",
-        json={"item_id": "pr:repo#7", "duration": "3d", "note": "delegated"},
+        json={
+            "item_id": "pr:repo#7",
+            "duration": "until-change",
+            "note": "delegated",
+            "fingerprint": {"head_sha": "deadbeef", "blocks_count": 3},
+        },
     )
     assert r_def.status_code == 200
     assert r_def.json()["record"]["note"] == "delegated"
-    assert calls["chancellor_defer"][-1]["duration"] == "3d"
+    assert calls["chancellor_defer"][-1]["duration"] == "until-change"
+    assert calls["chancellor_defer"][-1]["fingerprint"] == {"head_sha": "deadbeef", "blocks_count": 3}
 
     r_clr = open_client.post("/audit/chancellor/defer", json={"item_id": "pr:repo#7", "clear": True})
     assert r_clr.status_code == 200

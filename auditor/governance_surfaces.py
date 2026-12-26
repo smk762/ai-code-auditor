@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from auditor import binomial, model_registry, profile, risk, yamlio
 from auditor.fsutil import atomic_write_text
 from auditor.routes import output_dir as dep_output_dir
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +222,7 @@ def _read_pack_index(out_dir: Path) -> dict[str, dict[str, Any]]:
     if path is None or not path.is_file() or path.is_symlink():
         return {}
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text_lenient(path))
     except (OSError, ValueError) as exc:
         logger.warning("governance_surfaces: unreadable pack index %s: %s", path, exc)
         return {}
@@ -240,7 +241,7 @@ def _read_tripped_circuits(out_dir: Path) -> list[dict[str, Any]]:
     if path is None or not path.is_file() or path.is_symlink():
         return []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text_lenient(path))
     except (OSError, ValueError) as exc:
         logger.warning("governance_surfaces: unreadable routing_circuit.json %s: %s", path, exc)
         return []
@@ -281,7 +282,7 @@ def _read_autonomy_units(out_dir: Path) -> list[dict[str, Any]]:
     if path is None or not path.is_file() or path.is_symlink():
         return []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text_lenient(path))
     except (OSError, ValueError) as exc:
         logger.warning("governance_surfaces: unreadable autonomy.json %s: %s", path, exc)
         return []
@@ -304,7 +305,7 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
             continue
         is_ci = jsonl_path.name.startswith("ci-")
         try:
-            lines = jsonl_path.read_text(encoding="utf-8").splitlines()
+            lines = read_text_lenient(jsonl_path).splitlines()
         except OSError as exc:
             logger.warning("governance_surfaces: could not read %s: %s", jsonl_path, exc)
             continue
@@ -687,7 +688,7 @@ def get_eval_proposals(output_dir: str | Path) -> dict[str, Any]:
     if path is None or not path.is_file() or path.is_symlink():
         return empty
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text_lenient(path))
     except (OSError, ValueError) as exc:
         logger.warning("governance_surfaces: unreadable eval_proposals.json %s: %s", path, exc)
         return empty
@@ -786,7 +787,7 @@ def _fallback_read_deferrals(output_dir: Path) -> dict[str, dict[str, Any]]:
     if path is None or not path.is_file() or path.is_symlink():
         return {}
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(read_text_lenient(path))
     except (OSError, ValueError) as exc:
         logger.warning("governance_surfaces: unreadable deferrals store %s: %s", path, exc)
         return {}
@@ -815,6 +816,48 @@ def get_deferrals(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return _fallback_read_deferrals(Path(output_dir))
 
 
+def _fingerprint_digest(fingerprint: Mapping[str, Any]) -> str:
+    payload = json.dumps(dict(fingerprint), sort_keys=True, separators=(",", ":"), default=str)
+    return sha256_hex(payload.encode("utf-8"))
+
+
+def _card_fingerprint(card: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract or synthesize a material-state fingerprint from a Chancellor decision card."""
+    direct = card.get("fingerprint")
+    if isinstance(direct, Mapping) and direct:
+        return dict(direct)
+    meta = card.get("metadata") if isinstance(card.get("metadata"), Mapping) else {}
+    nested = meta.get("fingerprint") if isinstance(meta, Mapping) else None
+    if isinstance(nested, Mapping) and nested:
+        return dict(nested)
+    snap: dict[str, Any] = {}
+    if "blocks_count" in card:
+        snap["blocks_count"] = card["blocks_count"]
+    if "rethink_suggested" in card:
+        snap["rethink_suggested"] = bool(card["rethink_suggested"])
+    if isinstance(meta, Mapping):
+        for key in ("head_sha", "labels", "reverts", "drift_commits", "open_packs", "status", "state", "proposal_id"):
+            if key in meta and meta[key] is not None:
+                snap[key] = meta[key]
+    return snap
+
+
+def _snapshot_card_fingerprint(output_dir: str | Path, item_id: str) -> dict[str, Any]:
+    """Look up *item_id*'s current material fingerprint via a non-LLM digest pass."""
+    try:
+        digest = get_chancellor_digest(output_dir, include_deferred=True, limit=200, dry_run=False, llm=False)
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning("governance_surfaces: could not snapshot fingerprint for %s: %s", item_id, exc)
+        return {}
+    cards = digest.get("cards")
+    if not isinstance(cards, list):
+        return {}
+    for card in cards:
+        if isinstance(card, Mapping) and str(card.get("item_id") or "") == item_id:
+            return _card_fingerprint(card)
+    return {}
+
+
 def apply_chancellor_deferral(
     output_dir: str | Path,
     *,
@@ -822,6 +865,7 @@ def apply_chancellor_deferral(
     duration: str = "7d",
     note: str = "",
     clear: bool = False,
+    fingerprint: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record or clear a Chancellor 'Decide later' deferral."""
     mod = _load_optional_module("auditor.chancellor_deferrals")
@@ -849,21 +893,28 @@ def apply_chancellor_deferral(
 
     cid = _validate_item_id(item_id)
     dur = _validate_duration(duration)
+    resolved_fp: dict[str, Any] = (
+        dict(fingerprint)
+        if fingerprint is not None
+        else _snapshot_card_fingerprint(output_dir, cid)
+    )
     defer_fn = getattr(mod, "defer_item", None) if mod is not None else None
     if callable(defer_fn):
-        record_dict = _to_plain_dict(defer_fn(output_dir, item_id=cid, duration=dur, note=note))
+        record_dict = _to_plain_dict(
+            defer_fn(output_dir, item_id=cid, duration=dur, note=note, fingerprint=resolved_fp)
+        )
     else:
         at = datetime.now(UTC)
         days = PRESET_DAYS[dur]
         until = (at + timedelta(days=days)).isoformat() if days is not None else None
-        fp_hash = sha256_hex(b"{}")
+        fp_hash = _fingerprint_digest(resolved_fp)
         record_dict = {
             "item_id": cid,
             "duration": dur,
             "deferred_at": at.isoformat(),
             "until": until,
             "note": str(note or "").strip()[:1000],
-            "fingerprint": {},
+            "fingerprint": resolved_fp,
             "fingerprint_hash": fp_hash,
         }
         out_dir = Path(output_dir)
@@ -943,8 +994,8 @@ def _fallback_collect_adrs(adr_root: Path) -> list[dict[str, Any]]:
         if safe_entry is None or safe_entry.is_symlink():
             continue
         try:
-            text = safe_entry.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            text = read_text_lenient(safe_entry)
+        except OSError as exc:
             logger.warning("governance_surfaces: could not read ADR %s: %s", safe_entry, exc)
             continue
         status, title = _extract_adr_status_and_title(text, entry.stem)
@@ -996,7 +1047,7 @@ def _fallback_collect_harness_changes(out_dir: Path) -> list[dict[str, Any]]:
         return []
     cards: list[dict[str, Any]] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_text_lenient(path).splitlines()
     except OSError as exc:
         logger.warning("governance_surfaces: could not read %s: %s", path, exc)
         return []
@@ -1213,6 +1264,10 @@ class ChancellorDeferRequest(BaseModel):
     duration: DeferDuration = Field(default="7d", description="Snooze preset: 3d, 7d, 14d, or until-change")
     note: str = Field(default="", max_length=1000, description="Optional reason for deferring")
     clear: bool = Field(default=False, description="Clear an existing deferral instead of setting one")
+    fingerprint: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional material-state snapshot for smart auto-wake and until-change deferrals",
+    )
 
 
 def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
@@ -1275,6 +1330,7 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
                 duration=body.duration,
                 note=body.note,
                 clear=body.clear,
+                fingerprint=body.fingerprint,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1341,15 +1397,24 @@ def register_mcp_tools(
         duration: DeferDuration = "7d",
         note: str = "",
         clear: bool = False,
+        fingerprint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with
-        pr:, adr:, harness:, approval:, or eval:). Person-authenticated write."""
+        pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for
+        until-change and smart auto-wake; omitted fingerprints snapshot the live card when present.
+        Person-authenticated write."""
         return (
             await _call(
                 ctx,
                 "POST",
                 "/audit/chancellor/defer",
-                body={"item_id": item_id, "duration": duration, "note": note, "clear": clear},
+                body={
+                    "item_id": item_id,
+                    "duration": duration,
+                    "note": note,
+                    "clear": clear,
+                    "fingerprint": fingerprint,
+                },
             )
         ).json()
 
@@ -1417,6 +1482,11 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
         help="Snooze duration: 3d, 7d (default), 14d, or until-change",
     )
     ch_def.add_argument("--note", default="", help="Optional reason for deferring")
+    ch_def.add_argument(
+        "--fingerprint",
+        default="",
+        help="Optional JSON object snapshot for until-change / smart auto-wake (defaults to live card snapshot)",
+    )
     ch_def.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print deferral record as JSON")
 
     ch_und = ch_sub.add_parser("undefer", help="Clear an active deferral so a Chancellor card resurfaces")
@@ -1506,12 +1576,20 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
         if args.command == "chancellor":
             subcmd = getattr(args, "chancellor_command", None) or "digest"
             if subcmd == "defer":
+                raw_fp = str(getattr(args, "fingerprint", "") or "").strip()
+                parsed_fp: dict[str, Any] | None = None
+                if raw_fp:
+                    loaded_fp = json.loads(raw_fp)
+                    if not isinstance(loaded_fp, dict):
+                        raise ValueError("--fingerprint must be a JSON object")
+                    parsed_fp = loaded_fp
                 result = apply_chancellor_deferral(
                     output_dir,
                     item_id=args.item_id,
                     duration=args.for_duration,
                     note=args.note,
                     clear=False,
+                    fingerprint=parsed_fp,
                 )
                 if as_json:
                     print(json.dumps(result, indent=2))

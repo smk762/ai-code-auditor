@@ -1058,9 +1058,6 @@ def _build_parser() -> argparse.ArgumentParser:
     evt.add_argument("--no-record", action="store_true", help="Don't write trust_eval.json or append the history")
 
     evc = ev_sub.add_parser("classes", help="Score finding classifiers on the private gold set (#53)")
-    from auditor import governance_surfaces
-
-    governance_surfaces.register_cli_parsers(sub)
     evc.add_argument("--llm", default="", help="Also score these models, comma-separated (e.g. claude-haiku-5-5)")
     evc.add_argument("--dry-run", action="store_true", help="With --llm: price it, send nothing")
     evc.add_argument("--sync", action="store_true", help="With --llm: streaming API (2x price, no batch wait)")
@@ -1084,6 +1081,10 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--settle", action="store_true",
                      help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
                           "re-picked blind on /ui/class-gold?settle=1")
+
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
