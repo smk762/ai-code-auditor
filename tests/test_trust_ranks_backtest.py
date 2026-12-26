@@ -97,6 +97,20 @@ def test_a_run_of_no_units_is_rejected_rather_than_promoting_on_day_one() -> Non
         bt.simulate(_obs(0.0), 0, rule="pr", trials=1)
 
 
+def test_harm_runs_sort_merged_at_by_chronological_time() -> None:
+    data = {
+        "now": "2024-05-10T00:00:00+00:00",
+        "prs": [
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+00:00", "reverted": False,
+             "packs": [{"tier": "LOW", "proven": True}]},
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+01:00", "reverted": True,
+             "packs": [{"tier": "LOW", "proven": True}]},
+        ],
+    }
+
+    assert bt.harm_runs(data, "opus", fix_forward=False)["LOW"] == 1
+
+
 def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
     assert bt.rate_verdict(0, 100, 300, 0.06, mode="raw") == "short"  # fewer than W/2 packs
     assert bt.rate_verdict(3, 300, 300, 0.04, mode="raw") == "below"
