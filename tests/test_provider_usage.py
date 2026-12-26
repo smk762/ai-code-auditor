@@ -337,6 +337,19 @@ def test_sync_http_error_without_detail_uses_generic_fallback(monkeypatch: pytes
         tally_client.sync()
 
 
+def test_sync_deeply_nested_json_error_uses_generic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    nested = "[" * 10000 + "]" * 10000
+    monkeypatch.setattr(
+        tally_client,
+        "open_peer",
+        lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(503, nested)),
+    )
+
+    with pytest.raises(ValueError, match="argus-tally HTTP 503"):
+        tally_client.sync()
+
+
 @pytest.mark.parametrize("detail", ["", "   ", []])
 def test_sync_http_error_blank_detail_uses_generic_fallback(
     monkeypatch: pytest.MonkeyPatch, detail: object,

@@ -134,7 +134,7 @@ def _extract_http_detail(exc: urllib.error.HTTPError) -> str:
     if raw:
         try:
             body = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         if isinstance(body, dict) and "detail" in body:
             detail = body["detail"]
