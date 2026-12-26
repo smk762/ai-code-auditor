@@ -59,3 +59,5 @@ harm_labels.jsonl @smk762
 /auditor/finding_class.py @smk762
 /auditor/binomial.py @smk762
 /config/finding_classes.yaml @smk762
+/ecosystem/arch_contracts.py @smk762
+/auditor/suite_rules.py @smk762

@@ -229,3 +229,29 @@ def test_the_paid_summary_and_the_run_record_leave_rejected_proposals_out(
     assert all(s in prompts[0] for s in summarised)
     assert not any(p["summary"] in text for p in rejected for text in prompts)
     assert recorded == [outcome]
+
+
+def test_a_rejection_ends_an_earlier_snooze(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE)
+    item = f"eval:{PROMOTE['proposal_id']}"
+    governance_surfaces.apply_chancellor_deferral(tmp_path, item_id=item, duration="14d")
+    assert _cards(tmp_path) == set()
+    governance_surfaces.decide_eval_proposal(tmp_path, item_id=item, reason=WHY, recorded_by="cli")
+    _run(tmp_path, {**PROMOTE, "evidence": {"challenger": {"n_total": 64}}})
+    assert _cards(tmp_path) == {item}
+
+
+def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(tmp_path: Path) -> None:
+    _run(tmp_path, PROMOTE)
+    eval_bot.reject(tmp_path, PROMOTE["proposal_id"], reason=WHY, recorded_by="cli")
+    _run(tmp_path, {**PROMOTE, "evidence": {"challenger": {"n_total": 64}}})
+    item = f"eval:{PROMOTE['proposal_id']}"
+    counsel = json.dumps({"cards": {item: {"why_needed": "Luna is cheaper.", "options": [
+        {"id": "a", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
+    src = chancellor.DefaultChancellorSources(tmp_path, mirrors={}, forge=NoForge())
+    (card,) = chancellor.build_digest(tmp_path, sources=src, feed="eval_proposals",
+                                      llm_complete=lambda model, prompt: counsel).cards
+    assert card.why_needed.startswith("Luna is cheaper.")
+    assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
+    assert [o.id for o in card.options] == ["a", "reject_proposal", "decide_later"]
+    assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")

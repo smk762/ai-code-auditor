@@ -61,6 +61,8 @@ JUDGES: tuple[str, ...] = (
     "auditor/trust_eval.py", "auditor/gate_reports.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
     "auditor/class_packs.py", "auditor/finding_class.py", "config/finding_classes.yaml",
     "auditor/binomial.py",  # the intervals the gates and rankings are read with
+    # the rule proofs behind the `arch.contracts` and `rules.fixtures` gates, which suspend merging when one fails
+    "ecosystem/arch_contracts.py", "auditor/suite_rules.py",
 )
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.

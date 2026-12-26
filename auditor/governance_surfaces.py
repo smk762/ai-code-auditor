@@ -1333,7 +1333,10 @@ def decide_eval_proposal(
 
     if reopen:
         return eval_bot.reopen(output_dir, item_id, recorded_by=recorded_by)
-    return eval_bot.reject(output_dir, item_id, reason=reason, recorded_by=recorded_by)
+    row = eval_bot.reject(output_dir, item_id, reason=reason, recorded_by=recorded_by)
+    # An earlier snooze ends with the decision, or it would hide the proposal when new evidence brings it back.
+    apply_chancellor_deferral(output_dir, item_id=f"eval:{row['proposal_id']}", clear=True)
+    return row
 
 
 # ── Chancellor Digest (delegated + standalone fallback) ──────────────────────
