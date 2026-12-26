@@ -857,6 +857,15 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     return out
 
 
+def returned_note(proposal: Mapping[str, Any]) -> str:
+    """The sentence that says *proposal* was rejected before and why it is back, or "" when it isn't one of those."""
+    back = proposal.get("returned_because")
+    if not back:
+        return ""
+    was = (proposal.get("decision") or {}).get("reason") or "no reason kept"
+    return f" It was rejected before ({was}) and is back because {back}."
+
+
 def _bare_id(item_id: str) -> str:
     """The proposal's own id, from it or its Chancellor card's (``eval:ep-…``)."""
     pid = str(item_id or "").strip().removeprefix("eval:")

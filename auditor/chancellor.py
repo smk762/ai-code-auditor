@@ -1659,9 +1659,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             )
     elif item.feed == "eval_proposals":
         why = f"Strict-Weismann germline routing proposal `{item.item_id}` awaits human approval."
-        if back := item.metadata.get("returned_because"):
-            was = (item.metadata.get("decision") or {}).get("reason") or "no reason kept"
-            why += f" It was rejected before ({was}) and is back because {back}."
+        why += eval_bot.returned_note(item.metadata)
         counsel = (
             "Verify benchmark deltas and spend impact before promoting germline routing changes; "
             "agents never self-approve routing changes."
@@ -1773,7 +1771,9 @@ def _merge_llm_counsel(
         if not isinstance(override, Mapping):
             merged.append(card)
             continue
-        why = str(override.get("why_needed") or card.why_needed)
+        why = str(override.get("why_needed") or "")
+        # The model isn't told of an earlier rejection, so its text can't be what says why a proposal is back.
+        why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
         opts: list[DecisionOption] = []
@@ -1790,6 +1790,9 @@ def _merge_llm_counsel(
                         action=str(ro.get("action") or ""),
                     )
                 )
+        if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
+            # The command that records a rejection, never the model's wording of it.
+            opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
         if not opts:
             opts = list(card.options)
         elif not any(o.id == "decide_later" for o in opts):
