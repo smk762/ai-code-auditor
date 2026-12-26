@@ -188,8 +188,13 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
-            return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+        # A missing event is not proof that the PR has been parked long enough.  Be
+        # conservative: an API response can omit the event (and the label may
+        # have been added only moments ago), so keep it parked until its age is
+        # known to be at least WAIT.
+        if since is None or now - since < WAIT:
+            parked = since.isoformat(timespec="minutes") if since else "unknown"
+            return "wait", f"{why}, but parked only since {parked}"
     return what, why
 
 
