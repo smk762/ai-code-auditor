@@ -146,7 +146,7 @@ def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
     own copy of them on disk."""
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert _copied_before_installs(text) == _COPIED_BEFORE_INSTALLS
-    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN curl"):
+    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN wget"):
         moved = text.replace(step, f"COPY auditor /app/auditor\n{step}")
         assert _copied_before_installs(moved) == _COPIED_BEFORE_INSTALLS | {"auditor"}, step
 
