@@ -279,9 +279,11 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
             # A caller may supply an ask function that has a less specific verdict than the
             # parking rule.  Never release a still-blocked branch merely because that verdict
-            # said it was clear: an outstanding red check on dev remains an external cause
-            # until dev has passed it (or the branch has caught up with dev).
-            if what == "clear":
+            # said it was clear (or mergeable): an outstanding red check on dev remains an
+            # external cause until dev has passed it (or the branch has caught up with dev).
+            # Check both answers here, rather than relying only on the normal ``verdict``
+            # implementation; callers are allowed to provide ``ask`` functions of their own.
+            if what in ("clear", "merge"):
                 blocked = red_on_dev(url, head, api=forge_api)
                 if blocked:
                     comparison = forge_api(
