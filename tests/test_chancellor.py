@@ -718,7 +718,9 @@ def test_scan_repo_adrs_skips_symlinks_in_working_tree(tmp_path: Path) -> None:
     (adr_dir / "0001-safe.md").write_text("# Safe ADR\n\nStatus: proposed\n", encoding="utf-8")
     (adr_dir / "0002-link.md").symlink_to(secret)
 
-    adrs = chancellor._scan_repo_adrs("demo-nogit", mirror)
+    adrs = DefaultChancellorSources(
+        tmp_path / "reports", mirrors={"demo-nogit": mirror}
+    ).list_adr_files("demo-nogit")
     assert [a.slug for a in adrs] == ["0001-safe"]
 
 
