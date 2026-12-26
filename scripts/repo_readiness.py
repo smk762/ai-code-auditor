@@ -448,6 +448,30 @@ def _select_repos(spec: str, configured) -> tuple[list, list[tuple[str, str]]]:
     return repos, missing
 
 
+def _load_visibility(path: Path) -> dict[str, str]:
+    """The ``--visibility`` JSON, checked before any repo is audited.
+
+    A file that parses to a list or a string (a mistaken export) used to reach
+    ``vis.get(name)`` for every repo: each one became an ERROR row, none was audited, and
+    nothing named the file as the cause. A value that is not a string reads as "not PUBLIC",
+    so a typo silently made a repo private. Both are refused here, before any snapshot or
+    paid call, with the file named.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:  # the read: missing file, or bytes that aren't UTF-8
+        raise ValueError(f"{path}: {type(exc).__name__}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object of repo name -> PUBLIC|PRIVATE, "
+                         f"got {type(data).__name__}")
+    bad = sorted(k for k, v in data.items() if not isinstance(v, str))
+    if bad:
+        raise ValueError(f"{path}: value for {', '.join(bad)} is not a string (want PUBLIC|PRIVATE)")
+    return data
+
+
 def main() -> int:
     global MODEL, EFFORT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -468,7 +492,12 @@ def main() -> int:
             print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
         print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
         return 1
-    vis = json.loads(Path(args.visibility).read_text(encoding="utf-8")) if args.visibility else {}
+    try:
+        vis = _load_visibility(Path(args.visibility)) if args.visibility else {}
+    except ValueError as exc:
+        print(f"  ! --visibility: {exc}", file=sys.stderr, flush=True)
+        print("  nothing audited: fix --visibility and rerun", file=sys.stderr, flush=True)
+        return 1
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
     cl = anthropic_sdk_client(max_retries=4) if args.llm else None
