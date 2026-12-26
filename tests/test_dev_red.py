@@ -33,6 +33,7 @@ class Forge:
         self.heads = {n: f"h{n}" for n in red}
         self.dev_down = self.label_down = False
         self.labelled_at = ""
+        self.label_events: dict[int, str] = {}  # when this fixed forge put a label on, per PR
 
     def api(self, path: str, _jq: str) -> list[dict]:
         self.read.append(path)
@@ -41,7 +42,10 @@ class Forge:
         if "/compare/" in path:
             return [{"behind_by": 3}]
         if "/events" in path:
-            return [{"name": "blocked-by-dev", "at": self.labelled_at}, {"n": 1}] if self.labelled_at else [{"n": 0}]
+            # a label this forge put on is an event on it: the pass parks a PR now, so the wait runs from now
+            n = int(path.split("/issues/", 1)[1].split("/", 1)[0])
+            at = self.label_events.get(n) or self.labelled_at
+            return [{"name": "blocked-by-dev", "at": at}, {"n": 1}] if at else [{"n": 0}]
         if "/statuses" in path:
             return []
         if "/commits/dev/" in path:
@@ -59,6 +63,7 @@ class Forge:
         if self.label_down:
             raise subprocess.CalledProcessError(1, "gh")
         self.labels[number] += names
+        self.label_events[number] = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
     def dev_reads(self) -> int:
         return sum("/commits/dev/check-runs" in p for p in self.read)
