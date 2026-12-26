@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,7 @@ def _loop_row(
             "severity": severity,
             "score": 5.0,
             "status": "open",
-            "checkout": f"/tmp/{repo}",
+            "checkout": tempfile.mkdtemp(prefix=f"{repo}-"),
             "kind": kind,
             "finding_class": finding_class,
             "title": f"Finding for {pack_id}",
@@ -107,6 +108,15 @@ def _ci_row(
         "box_refused": box_refused,
         "session_id": f"ci-{state}-{pack_id}-{started_at}",
     }
+
+
+def test_loop_fixture_uses_private_unique_checkout_paths() -> None:
+    first = _loop_row("pack-one")["pick"]["checkout"]
+    second = _loop_row("pack-one")["pick"]["checkout"]
+
+    assert first != second
+    assert Path(first).parent == Path(tempfile.gettempdir())
+    assert Path(first).name.startswith("ai-code-auditor-")
 
 
 # ── Constants & classifiers ──────────────────────────────────────────────────
