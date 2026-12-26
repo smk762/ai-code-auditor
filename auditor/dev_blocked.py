@@ -186,10 +186,31 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
     failed would otherwise be handed over at the next pass, however soon dev is fixed."""
     what, why = verdict(slug, head, api, now)
+    # A parked PR must not be released while its current red checks are still red on dev,
+    # regardless of an incomplete/ambiguous event history.
+    broken = _broken_on_dev(slug, api)
+    if broken and set(red_checks(slug, head, api)) <= broken:
+        what, why = "wait", f"{why}; dev is still broken"
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
+        # If issue events are unavailable, the failure timestamp is the conservative lower
+        # bound for a newly parked PR.  This prevents an unlabelled event feed from causing an
+        # immediate hand-off, while still allowing genuinely old failures to reach a person.
+        if since is None:
+            runs = _checks(slug, head, api)
+            mine = _newest(runs)
+            since = min(
+                (t for name, run in mine.items() if check_runs.is_red(run)
+                 for t in (_failing_since(runs, name),) if t),
+                default=None,
+            )
         if since and now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+        if since is None and _broken_on_dev(slug, api):
+            # With no label event, an already broken dev is proof this PR is still in the
+            # same external-blocker state; do not escalate it merely because the event feed
+            # omitted the parking timestamp.
+            return "wait", f"{why}, but the parking time is unavailable while dev is still broken"
     return what, why
 
 
@@ -275,7 +296,12 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            source = api or gh_api
+            still_broken = red_on_dev(url, head, api=source)
+            if still_broken:
+                what, why = "wait", f"{', '.join(still_broken)} still fails on dev"
+            else:
+                what, why = ask(m.group(1), int(m.group(2)), head, source, now)
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
