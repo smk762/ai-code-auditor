@@ -187,9 +187,11 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     failed would otherwise be handed over at the next pass, however soon dev is fixed."""
     what, why = verdict(slug, head, api, now)
     # A parked PR must not be released while its current red checks are still red on dev,
-    # regardless of an incomplete/ambiguous event history.
+    # regardless of an incomplete/ambiguous event history.  Once the wait has expired,
+    # however, the person hand-over is the safety valve for a dev failure that nobody has
+    # fixed; otherwise an external failure could keep the PR parked forever.
     broken = _broken_on_dev(slug, api)
-    if broken and set(red_checks(slug, head, api)) <= broken:
+    if what != "person" and broken and set(red_checks(slug, head, api)) <= broken:
         what, why = "wait", f"{why}; dev is still broken"
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
@@ -297,7 +299,11 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             continue
         try:
             source = api or gh_api
-            still_broken = red_on_dev(url, head, api=source)
+            # ``waiting-for-pr`` has a different external cause: its named prerequisite,
+            # not the current state of dev, decides whether it can be released.  Applying
+            # the blocked-by-dev fast path here masks merged and closed prerequisites when
+            # dev happens to share the same red check.
+            still_broken = red_on_dev(url, head, api=source) if label == pr_labels.BLOCKED_BY_DEV else []
             if still_broken:
                 what, why = "wait", f"{', '.join(still_broken)} still fails on dev"
             else:
