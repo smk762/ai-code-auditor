@@ -339,12 +339,14 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
             if run_spent(db, since, run_id) >= args.max_usd:
                 judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
                 return
-            judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
+            judgements[tid] = judge_task(client, task_of[tid], by_task.get(tid) or {}, args.seed)
         except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
             judgements[tid] = {"labels": {}, "judgement": None, "error": f"{type(exc).__name__}: {exc}"}
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
-        list(ex.map(judge, list(by_task)))
+        # every task, not only the ones with rows: a task that produced no row must still show up as
+        # skipped in judgements.jsonl instead of vanishing from the report
+        list(ex.map(judge, [t.id for t in tasks]))
     with (out / "judgements.jsonl").open("w") as fh:
         for t in tasks:
             j = judgements.get(t.id)
@@ -352,6 +354,7 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
                 fh.write(json.dumps({"task_id": t.id, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
+                      "tasks_skipped": sum(1 for j in judgements.values() if j.get("skipped")),
                       "spent_usd": round(run_spent(db, 0, run_id), 4),
                       "judge_usd": round(sum(float(j.get("cost") or 0.0) for j in judgements.values()), 4),
                       "judge_errors": sum(1 for j in judgements.values()
