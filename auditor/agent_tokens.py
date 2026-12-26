@@ -59,6 +59,7 @@ import fcntl
 import functools
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -105,6 +106,7 @@ def refuse_agent_session(what: str) -> None:
                          "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
+MAX_EXPIRES_DAYS = 3650  # the API's cap on expires_days (audit_api.py); beyond it timedelta can overflow
 SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
@@ -450,8 +452,8 @@ def add(agent: str, scope: str, *, expires_days: float | None = None, note: str 
         raise ValueError(f"not an agent id: {agent!r}; want <tool>[:<model>], e.g. claude-code:claude-opus-5.5")
     if scope not in SCOPES:
         raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
-    if expires_days is not None and expires_days <= 0:
-        raise ValueError("expires_days must be more than 0")
+    if expires_days is not None and (not math.isfinite(expires_days) or not 0 < expires_days <= MAX_EXPIRES_DAYS):
+        raise ValueError(f"expires_days must be more than 0 and at most {MAX_EXPIRES_DAYS:g}")
     check_scope(aid, scope)
     if is_job(aid) and scope != "work":
         raise ValueError(f"{JOB_AGENT} (the host's jobs) is issued at work scope only; it may call only "
