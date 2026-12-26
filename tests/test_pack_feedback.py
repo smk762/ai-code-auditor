@@ -301,3 +301,63 @@ def test_the_packs_page_lists_feedback(tmp_path: Path, monkeypatch) -> None:
     client.post("/audit/packs/pack-one/feedback", json={"category": "blocked_by_env", "message": MSG})
     (got,) = client.get("/audit/packs/pack-one/detail.json").json()["feedback"]
     assert got["category"] == "blocked_by_env"
+
+
+def _entry(category: str, agent: str = "claude-code:a", day: int = 1) -> dict:
+    return {"category": category, "agent": agent, "at": f"2026-12-{day:02}T01:00:00+00:00", "message": MSG}
+
+
+@pytest.mark.parametrize("entries, refused", [
+    ([], False),
+    *[([_entry(c)], True) for c in sorted(pack_feedback.BLOCKING)],
+    *[([_entry(c)], False) for c in pack_feedback.STOP_CATEGORIES if c not in pack_feedback.BLOCKING],
+    ([_entry("other"), _entry("other")], False),  # one session writing twice
+    ([_entry("other"), _entry("other", day=4)], True),  # pack-argus-curator-2208f82f76: three sessions, all "other"
+    ([_entry("other"), _entry("unclear", agent="antigravity:b")], True),
+    ([_entry("other"), _entry("other", agent=pack_feedback.PREFLIGHT_AGENT, day=2)], False),
+    ([_entry("other"), _entry("root_example", day=2)], False),
+    ([_entry("needs_human"), _entry("root_example", day=2)], True),
+    ([_entry("needs_human"), _entry("decided", day=2)], False),
+    ([_entry("other"), _entry("other", day=2), _entry("decided", day=3), _entry("other", day=4)], False),
+    ([_entry("decided"), _entry("needs_human", day=2)], True),
+])
+def test_when_a_pack_counts_as_refused(entries: list[dict], refused: bool) -> None:
+    assert bool(pack_feedback.refusals(entries)) is refused
+
+
+def test_an_unattended_agent_is_never_offered_decided_as_a_reason_to_stop() -> None:
+    from auditor import fix_loop, pack_loop
+
+    assert "needs_human" in pack_feedback.STOP_CATEGORIES and "decided" not in pack_feedback.STOP_CATEGORIES
+    assert "needs_human" in pack_loop.PREAMBLE and "needs_human" in fix_loop.SYSTEM
+
+
+def test_no_selection_offers_a_refused_pack_and_a_decision_puts_it_back(tmp_path: Path, monkeypatch) -> None:
+    """Every way an agent is given packs it didn't name: the nightly loop, packs_next, the bundle, the work page."""
+    from auditor import clear_packs, comparisons, pack_loop, work
+
+    monkeypatch.setattr(comparisons, "load", lambda *a, **k: [])
+    for pid in ("pack-one", "pack-two"):
+        write_pack(_mk_pack(pid, repo="demo", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    mirror = tmp_path / "mirrors" / "demo"
+    mirror.mkdir(parents=True)
+    (mirror / "pyproject.toml").write_text("[project]\nname='demo'\n")
+    client = _client(tmp_path, monkeypatch)
+
+    def offered() -> list[set[str]]:
+        nxt = [clear_packs.next_pack(tmp_path, "demo", skip=skip, mirrors={"demo": mirror})["pack"]
+               for skip in ([], ["pack-one"], ["pack-two"])]
+        return [{p.id for p in pack_loop.select(tmp_path, checkout_map={"demo": mirror})[0]},
+                {p["id"] for p in nxt if p},
+                {p["work_item_id"] for p in client.get("/audit/packs/bundle?repo=demo").json()["specialists"]},
+                set(work.queue(tmp_path, "demo")["next_up"])]
+
+    assert offered() == [{"pack-one", "pack-two"}] * 4
+    pack_feedback.record(tmp_path, "pack-one", category="needs_human", message=MSG)
+    assert offered() == [{"pack-two"}] * 4
+    assert clear_packs.next_pack(tmp_path, "demo", mirrors={"demo": mirror})["needs_decision"] == 1
+    bundle = client.get("/audit/packs/bundle?repo=demo").json()
+    assert bundle["refused"] == 1 and "kind=decide" in bundle["hints"][-1]
+    pack_feedback.record(tmp_path, "pack-one", category="decided", message="the user: take the smaller fix")
+    assert offered() == [{"pack-one", "pack-two"}] * 4

@@ -25699,7 +25699,8 @@
               "enum": [
                 "urgent",
                 "file",
-                "person"
+                "person",
+                "decide"
               ]
             },
             "title": "Counts",
@@ -25761,6 +25762,10 @@
       "TriageRepo": {
         "additionalProperties": false,
         "properties": {
+          "decide": {
+            "title": "Decide",
+            "type": "integer"
+          },
           "file": {
             "title": "File",
             "type": "integer"
@@ -25782,7 +25787,8 @@
           "repo",
           "urgent",
           "file",
-          "person"
+          "person",
+          "decide"
         ],
         "title": "TriageRepo",
         "type": "object"
@@ -25790,6 +25796,10 @@
       "TriageTask": {
         "additionalProperties": false,
         "properties": {
+          "asked": {
+            "title": "Asked",
+            "type": "string"
+          },
           "by_severity": {
             "additionalProperties": {
               "type": "integer"
@@ -25808,7 +25818,8 @@
             "enum": [
               "urgent",
               "file",
-              "person"
+              "person",
+              "decide"
             ],
             "title": "Kind",
             "type": "string"
@@ -25826,11 +25837,11 @@
             "type": "string"
           },
           "reported": {
-            "additionalProperties": {
-              "type": "integer"
+            "items": {
+              "type": "string"
             },
             "title": "Reported",
-            "type": "object"
+            "type": "array"
           },
           "severity": {
             "title": "Severity",
@@ -25860,6 +25871,7 @@
           "packs",
           "ids",
           "reported",
+          "asked",
           "url"
         ],
         "title": "TriageTask",
@@ -37096,7 +37108,7 @@
     },
     "/audit/work/triage": {
       "get": {
-        "description": "The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open\npacks, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``\nnames, and an agent claims its packs there.",
+        "description": "The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open\npacks, what only a person may change, and each pack agents refused until a person decides. Read-only, no auth: a task is picked up through the hand-off its ``url``\nnames, and an agent claims its packs there.",
         "operationId": "get_work_triage_audit_work_triage_get",
         "parameters": [
           {
@@ -37124,7 +37136,8 @@
                 "",
                 "urgent",
                 "file",
-                "person"
+                "person",
+                "decide"
               ],
               "title": "Kind",
               "type": "string"

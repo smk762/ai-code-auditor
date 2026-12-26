@@ -12,6 +12,11 @@ pack's own file, so reading one pack's feedback costs the same however many pack
 elsewhere in the repo names that place (``path`` or ``path:line``, category ``root_example``). :func:`patterns` ranks
 the places several packs name, so a person fixes or bans the root instead of each copy, and counts how many of those
 packs were introduced by an agent's own PR (the diff audit's ``introduced`` packs): those are the examples agents copy.
+
+A pack agents refused (:func:`refused`) waits for a person instead of being offered to the next agent, who would refuse
+it again: every selection leaves it out, the triage list's ``decide`` tasks hold exactly those, and the hand-off of one
+has the agent put the options to the user. An unattended session, with nobody to ask, reports ``needs_human``. The
+person's answer is a ``decided`` entry, after which the pack is ordinary work again, the answer in its brief.
 """
 
 from __future__ import annotations
@@ -28,13 +33,18 @@ from auditor.agent_pack import pack_file_path
 from auditor.textio import read_text_lenient
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
-                   "already_fixed", "harness_problem", "root_example", "other"]
+                   "already_fixed", "harness_problem", "needs_human", "decided", "root_example", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
 # A report, not a verdict on the pack: the brief asks for it fixed or not, so it may follow a real verdict and must
 # never hide one from a reader of "the pack's latest feedback" (:func:`verdicts`).
 REPORT_ONLY = frozenset({"root_example"})
-# What an agent may stop on: every category but a report.
-STOP_CATEGORIES: tuple[str, ...] = tuple(c for c in CATEGORIES if c not in REPORT_ONLY)
+DECIDED = "decided"  # a person's answer, recorded by the agent that asked: it ends every refusal before it
+# What an agent may stop on: every category but a report and a person's answer.
+STOP_CATEGORIES: tuple[str, ...] = tuple(c for c in CATEGORIES if c not in REPORT_ONLY and c != DECIDED)
+# One of these is a refusal by itself; of the other stop categories it takes REFUSALS (:func:`refused`).
+BLOCKING = frozenset({"needs_human", "blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
+REFUSALS = 2
+PREFLIGHT_AGENT = "pack-loop:preflight"  # pre-flight's own notes (pack_preflight.AGENT): never a session's verdict
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
     "cant_reproduce": "no test could make the described failure happen on dev",
@@ -45,6 +55,8 @@ CATEGORY_HINTS = {
     "already_fixed": "dev already has the fix, and validate_patch can't prove it from the fixing commit",
     "harness_problem": "our tools or instructions got in the way: a tool that failed without an error, a missing file or "
                        "credential, instructions that contradict each other (say which)",
+    "needs_human": "only a person can choose what to do: message has the question, the options and what each costs",
+    "decided": "a person's answer to a refused pack, with the option chosen and why: it is offered to agents again",
     "root_example": "the flagged code copies a pattern from elsewhere in the repo: name it in copied_from (path:line), "
                     "whether or not you fixed this copy",
     "other": "anything else",
@@ -323,3 +335,29 @@ def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | No
     entries = verdicts(for_pack(output_dir, pack_id))
     last = entries[-1] if entries else None
     return last if last and last.get("category") == "blocked_on_repo" else None
+
+
+def refusals(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries that keep a pack from being offered to the next agent, oldest first ([]: offer it).
+
+    Counted since a person last ``decided``: each :data:`BLOCKING` one, or, without any, the other stops once
+    :data:`REFUSALS` sessions gave one (told apart by agent and day: one session may write twice). One such stop alone
+    may be that agent's own trouble, so the pack gets another try."""
+    since = max((i for i, e in enumerate(entries) if e.get("category") == DECIDED), default=-1) + 1
+    stops = [e for e in entries[since:] if e.get("category") in STOP_CATEGORIES and e.get("agent") != PREFLIGHT_AGENT]
+    if blocking := [e for e in stops if e.get("category") in BLOCKING]:
+        return blocking
+    sessions = {(str(e.get("agent") or ""), str(e.get("at") or "")[:10]) for e in stops}
+    return stops if len(sessions) >= REFUSALS else []
+
+
+def refused(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """The latest of the pack's :func:`refusals`, or None when it may be offered. The one rule every selection of
+    packs for an agent reads; it is still never evidence, and never changes the pack."""
+    stops = refusals(for_pack(output_dir, pack_id))
+    return stops[-1] if stops else None
+
+
+def needs_decision(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """:func:`refused`, but None for a pack whose fix lives in another repo: no choice here would unblock it."""
+    return None if blocked_on_repo(output_dir, pack_id) else refused(output_dir, pack_id)

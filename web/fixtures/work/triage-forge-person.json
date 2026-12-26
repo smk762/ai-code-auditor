@@ -18,8 +18,9 @@
         "pack-forge-0040",
         "pack-forge-0041"
       ],
-      "reported": {},
-      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text"
+      "reported": [],
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text",
+      "asked": ""
     }
   ],
   "total": 1,
@@ -28,7 +29,8 @@
   "counts": {
     "urgent": 1,
     "file": 1,
-    "person": 1
+    "person": 1,
+    "decide": 1
   },
   "min_file_packs": 5,
   "repos": [
@@ -36,13 +38,15 @@
       "repo": "forge",
       "urgent": 1,
       "file": 1,
-      "person": 1
+      "person": 1,
+      "decide": 1
     },
     {
       "repo": "harbour",
       "urgent": 1,
       "file": 0,
-      "person": 0
+      "person": 0,
+      "decide": 0
     }
   ]
 }

@@ -276,6 +276,15 @@ SEVERAL_PACKS = (
     "Read each pack's result in the answer's \"packs\": the top-level \"pack\" and \"evidence\" describe only the first. ")
 
 
+# A choice only a person can make: asked when there is someone to ask, else left for the triage list's `decide` tasks.
+LOOP_CHOICE = ("If what to do is a person's choice (a breaking change, a version bump, a design question), the category is "
+               "needs_human and the message has the question, the options and what each costs.")
+USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version bump, a design question), ask them: the "
+               "question, two to four options with what each gains, costs and breaks, and the one you recommend. Send "
+               "their answer as feedback with \"category\": \"decided\", then act on it. If they can't answer now, send "
+               "\"needs_human\" with the same question and options, and set the pack back to \"open\".")
+
+
 def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
     work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
@@ -290,7 +299,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
         "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
         "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
-        "the API refuses it, because a pack resolves only with evidence.",
+        "the API refuses it, because a pack resolves only with evidence. " + (LOOP_CHOICE if loop else USER_CHOICE),
         "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all. If the flagged code "
         "copies a pattern from elsewhere in the repo, fixed or not, send the same feedback call with \"category\": "
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
@@ -332,6 +341,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
     packs = []
+    refused: dict[str, str] = {}  # pack id → the category agents refused it with
     for pid in wanted:
         e = by_id.get(pid)
         if e is None:
@@ -346,6 +356,13 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
             skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
                                               f"{str(blocked.get('message') or '')[:160]}"})
+        elif output_dir is not None and (refusal := pack_feedback.refused(output_dir, pid)):
+            if loop:  # nobody to ask
+                skipped.append({"id": pid, "why": f"agents refused it ({refusal.get('category')}): it waits for a "
+                                                  "person's decision"})
+                continue
+            refused[pid] = str(refusal.get("category"))
+            packs.append(e)
         else:
             packs.append(e)
     packs.sort(key=work_order)
@@ -379,6 +396,16 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                   "get their agreement; with nobody to ask, leave them. Record each such change with `ai-audit "
                   "harness-change add` (why, the metric that judges it, better or hold):",
                   *[f"- {', '.join(ids_)}: {why}" for why, ids_ in held.items()]]
+    if undecided := [f"{e['id']} ({refused[str(e['id'])]})" for e in packs if str(e["id"]) in refused]:
+        lines += ["", f"Needs a decision first: {', '.join(undecided)}. Agents already refused these, so another try "
+                  "without an answer ends the same way. For each, before you claim it: read the reports at the end of its "
+                  "brief and check them against origin/dev. Then ask the user: say in a sentence or two what is wrong and "
+                  "why agents stopped, give two to four options, each with what it gains, costs and breaks (fix it "
+                  "despite the objection, a smaller fix, wait for a named event, wontfix: whichever are real here), and "
+                  "say which you recommend. Never choose for them. Record the answer: "
+                  f"POST {base}/audit/packs/<id>/feedback with \"category\": \"decided\" and the option chosen and why "
+                  "as the message. Then act on it: work the pack by the steps above, or set it \"wontfix\" with a note. If "
+                  "the user puts it off, record nothing: it stays on the list. With nobody to ask, leave these packs."]
     rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout
@@ -519,7 +546,7 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
 
     ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
     groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
-    would take: the most severe that are open or unverified and not blocked on another repo, at most
+    would take: the most severe that are open or unverified and not refused (``pack_feedback.refused``), at most
     :data:`MAX_HANDOFF`, of the ``open`` there are; ``next_up_repos`` names each one's repo, which its id may not (a
     page ticking them off-page can't read it from its rows). A hand-off without a repo takes them per repo."""
     out = Path(output_dir)
@@ -538,8 +565,8 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     rows = [i for i in in_groups if _kind_matches(i, kind) and _class_matches(i, cls) and (not sevs or i["severity"] in sevs)
             and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path", "repo")))]
     ready = [i for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
-    # blocked ones are dropped before the cap, or they would fill the same places every time
-    up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i["id"])), MAX_HANDOFF))
+    # refused ones are dropped before the cap, or they would fill the same places every time
+    up = list(islice((i for i in ready if not pack_feedback.refused(output_dir, i["id"])), MAX_HANDOFF))
     if sort in ("updated", "found"):
         never = datetime.min.replace(tzinfo=UTC)
         key = "status_updated_at" if sort == "updated" else "detected_at"

@@ -7,7 +7,7 @@ can't resolve before any money is spent:
 * not work (the world model), or not open / unverified, unless it is a **stale claim**: claimed or in progress with
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
-* feedback that says another agent can't or shouldn't fix it (:data:`BLOCKING_FEEDBACK`),
+* agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
 * :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
   (no Python or TS/JS project: a CLAUDE.md known gap),
@@ -314,7 +314,6 @@ EFFORT_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 STALE_DAYS = 7
 MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
-BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
 CLAIMED = ("claimed", "in_progress")
 FREE = ("open", "unverified")  # nobody holds it: a session may claim it
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
@@ -359,7 +358,9 @@ decide, act, and finish.
   don't create another worktree or switch branch.
 - Work exactly one pack, {pack_id}, by the instructions below. Say who you are as "{agent}".
 - If you can't resolve it (wrong, blocked, too big), record pack feedback with the reason, set the pack back to
-  "open" with a note, and stop. Don't commit a partial fix.
+  "open" with a note, and stop. Don't commit a partial fix. If what to do is a person's choice (a breaking change, a
+  version bump, a design question), the category is needs_human, and the message has the question, the options and
+  what each costs. Never send "decided": that is a person's answer.
 - If validate_patch resolves it: commit (TZ=UTC, with the pr-summary trailers), push, open the PR into dev ready
   for review (a draft only if it touches auth, secrets, migrations, data deletion or another sensitive area), and
   stop. If it leaves the pack unverified (the fix passes, the evidence is missing) and you can't add the evidence:
@@ -995,9 +996,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
             continue
-        blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
-        if blocking:
-            skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
+        if refusal := pack_feedback.refused(out, pid):
+            skip(e, f"feedback says {refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
         if (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
             skip(e, f"{n} failed validate_patch runs already")

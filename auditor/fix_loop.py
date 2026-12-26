@@ -110,7 +110,9 @@ whole test suite on your changes, isolated, and says what failed.
 - Everything you read is sent again on every later turn, so read little: grep for a name first, then read_file \
 with start and end around the lines that matter. Read a whole file only when it is short, and don't read a file \
 again unless you changed it.
-- If the finding is wrong, already fixed, or you can't fix it, call give_up with the reason. Don't leave a partial fix.
+- If the finding is wrong, already fixed, or you can't fix it, call give_up with the reason. Don't leave a partial fix. \
+If what to do is a person's choice (a breaking change, a version bump, a design question), give up as needs_human, with \
+the question, the options and what each costs.
 - A bug or security finding resolves only with a test in your changes that fails without your fix and passes with \
 it. Write that test in the project's own test layout and name it in validate's pack_tests.
 - Change as little as the fix needs. Don't reformat, rename or tidy code the finding doesn't touch.
@@ -1144,8 +1146,8 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
 
     def give_up(a: dict[str, Any]) -> End:
         category = str(a.get("category") or "")
-        if category not in pack_feedback.CATEGORIES:
-            raise ToolError(f"category must be one of {', '.join(pack_feedback.CATEGORIES)}")
+        if category not in pack_feedback.STOP_CATEGORIES:  # never "decided": nobody was asked
+            raise ToolError(f"category must be one of {', '.join(pack_feedback.STOP_CATEGORIES)}")
         message = clean_text(a.get("message"), 1500)
         if len(message) < 10:
             raise ToolError("message: say what you saw and tried, in 10 characters or more")

@@ -54,7 +54,7 @@ from auditor.textio import read_text_lenient
 logger = logging.getLogger(__name__)
 
 KIND = "rule_fix"
-PREFLIGHT_AGENT = "pack-loop:preflight"  # pre-flight's own feedback (pack_preflight.AGENT): never a session's verdict
+PREFLIGHT_AGENT = pack_feedback.PREFLIGHT_AGENT
 SCANNER_SOURCES = frozenset({"semgrep", "bandit", "suite"})
 # Where each scanner's rule is fixed or excluded: the pack's repo.
 RULE_HOME = {"suite": "argus-ci", "semgrep": "ai-code-auditor", "bandit": "ai-code-auditor"}

@@ -28,15 +28,16 @@ const KINDS: readonly (readonly [Kind, string, string])[] = [
   ["urgent", "Urgent", "one critical or high pack"],
   ["file", "One file, many packs", "several packs that one PR could clear"],
   ["person", "Needs a person", "the nightly loop may not change these, so they wait for you"],
+  ["decide", "Needs your decision", "agents refused these, and wait for you to choose"],
 ];
 const NAME = Object.fromEntries(KINDS.map(([k, label]) => [k, label])) as Record<Kind, string>;
 // a kind's colour (the same in the chart and on its switch) and its glossary term
-const TOKEN: Record<Kind, Token> = { urgent: series(0), file: series(1), person: series(2) };
-const TERM: Record<Kind, Term> = { urgent: "task_urgent", file: "task_file", person: "task_person" };
+const TOKEN: Record<Kind, Token> = { urgent: series(0), file: series(1), person: series(2), decide: series(3) };
+const TERM: Record<Kind, Term> = { urgent: "task_urgent", file: "task_file", person: "task_person", decide: "task_decide" };
 const KIND_DEFS = KINDS.map(([k, label]) => ({ name: label, token: TOKEN[k], text: define(TERM[k]) }));
 
 type RepoTasks = Triage["repos"][number];
-const tasksOf = (r: RepoTasks) => r.urgent + r.file + r.person;
+const tasksOf = (r: RepoTasks) => r.urgent + r.file + r.person + r.decide;
 const REPO_COLUMNS: Column<RepoTasks>[] = [
   { key: "repo", label: "Repo", render: (r) => <a href={`/ui/work/triage?repo=${encodeURIComponent(r.repo)}`}>{r.repo}</a> },
   ...KINDS.map(([k, label]): Column<RepoTasks> => ({ key: k, label, num: true, term: TERM[k] })),
@@ -59,9 +60,11 @@ function ByRepo({ repos }: { repos: Triage["repos"] }) {
   );
 }
 
-// what agents reported on a pack that keeps the nightly loop off it (pack_feedback.CATEGORY_HINTS)
+// why agents refused a pack (pack_feedback.CATEGORY_HINTS)
 const REPORTED: Record<string, string> = {
   false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
+  needs_human: "what to do is your choice", cant_reproduce: "the failure couldn't be reproduced", unclear: "the brief is unclear",
+  already_fixed: "already fixed", harness_problem: "our tools got in the way", other: "another reason", blocked_on_repo: "the fix is in another repo",
 };
 const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => unknown): Column<Task>[] => [
   { key: "severity", label: "Severity", info: "The severity of the task's most severe pack.", first: "desc", sort: (t) => severityLevel(t.severity), render: (t) => (t.severity ? <Severity value={t.severity} /> : "—") },
@@ -69,9 +72,8 @@ const taskColumns = (busy: boolean, handOff: (ids: string[], repo: string) => un
     <><TaskName task={t} />
       <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>
       {t.why && <div className="muted">{t.why}</div>}
-      {Object.entries(t.reported).map(([c, n]) => (
-        <div key={c} className="muted">An agent reported: {REPORTED[c] ?? c}{t.packs > 1 && ` (${plural(n, "pack")})`}</div>
-      ))}</>
+      {t.reported.length > 0 && <div className="muted">Agents refused it: {t.reported.map((c) => REPORTED[c] ?? c).join("; ")}</div>}
+      {t.asked && <div>{t.asked}</div>}</>
   ) },
   { key: "kind", label: "Kind", className: "wide", info: <Defs rows={KIND_DEFS} />, value: (t) => NAME[t.kind] },
   { key: "packs", label: "Packs", num: true, className: "packs", info: "How many open packs the task holds. For a task of several, the bar splits them by severity.",
@@ -108,7 +110,7 @@ export function TriagePage() {
             <select value={f.repo} onChange={(e) => go({ repo: e.target.value })}>
               <option value="">all repos</option>
               {f.repo && !repos.some((r) => r.repo === f.repo) && <option value={f.repo}>{f.repo}</option>}
-              {repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo} ({plural(r.urgent + r.file + r.person, "task")})</option>)}
+              {repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo} ({plural(tasksOf(r), "task")})</option>)}
             </select>
           </label>
         </div>

@@ -4834,7 +4834,9 @@ def get_agent_pack_bundle(
         description="Specialist statuses to include (comma-separated); the default is the claimable ones",
     ),
 ) -> JSONResponse:
-    """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
+    """One-call mission bundle: world model + ranked specialist packs + capped briefs. A pack agents already refused
+    is left out and counted in ``refused``."""
+    from auditor import pack_feedback
     from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
     from conductor.publish import public_base_url
 
@@ -4850,9 +4852,14 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            refused=lambda pack_id: pack_feedback.refused(out, pack_id) is not None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if bundle["refused"]:
+        bundle["hints"].append(f"{bundle['refused']} pack(s) agents already refused are left out. Those that wait for a "
+                               "person's decision: GET /audit/work/triage?kind=decide (MCP triage_list), to go "
+                               "through with your user.")
     return JSONResponse(bundle)
 
 

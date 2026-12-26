@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 from urllib.parse import quote
 
-from auditor import untrusted, work
+from auditor import pack_feedback, untrusted, work
 
 # A GitHub repo name pasted into a shell command and into prose an agent follows. Letters, digits,
 # `.`, `_` and `-`, at most 100 characters; a leading `.` or `_` is a real name (`.github`).
@@ -139,7 +139,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
 
     ``pack`` is the most severe eligible pack, ``remaining`` how many eligible packs are left per severity (this one
     included, *skip* left out), ``held_back`` what was left out on purpose and why, and ``not_eligible`` how many of
-    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...).
+    the repo's open packs the nightly loop's own rules skip (feedback said blocked, out of tries, a harness file...),
+    ``needs_decision`` how many of those agents refused and a person has to decide (the triage list's ``decide`` tasks).
     Raises ValueError for a bad severity."""
     from auditor import comparisons, pack_loop
     from auditor.repo_paths import mirror_paths
@@ -148,7 +149,8 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     sevs = severities(severity)
     skip_ids = {s.strip() for s in (skip or []) if s and s.strip()}
     res: dict[str, Any] = {"repo": repo, "severity": (severity or "all").lower(), "pack": None, "brief": "",
-                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0}
+                           "remaining": {"total": 0, "by_severity": {}}, "held_back": {}, "not_eligible": 0,
+                           "needs_decision": 0}
     if repo not in known_repos(out):
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
@@ -165,6 +167,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
         return {**res, "known": True, "none": f"config/comparisons.yaml can't be read ({exc}): stop and tell a person"}
     picks, skipped = pack_loop.select(out, repos=[repo], severities=sevs, checkout_map={repo: mirror},
                                       interactive=True)
+    undecided = [s for s in skipped if pack_feedback.needs_decision(out, s["id"])]
     held: Counter[str] = Counter()
     eligible = []
     for p in picks:
@@ -178,6 +181,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
             eligible.append(p)
     by_sev = Counter(p.severity or "UNKNOWN" for p in eligible)
     res.update({"known": True, "held_back": dict(held), "not_eligible": len(skipped),
+                "needs_decision": len(undecided),
                 "remaining": {"total": len(eligible), "by_severity": dict(by_sev)}})
     if not eligible:
         return {**res, "none": f"no eligible {res['severity']} pack is left in {repo}"}
@@ -252,7 +256,10 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
         "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "
-        "feedback (ids), what packs_next said is left per severity, and why you stopped.",
+        "feedback (ids), what packs_next said is left per severity, and why you stopped. If its `needs_decision` isn't 0, "
+        "say how many packs agents refused and wait for the user's decision, and offer to go through them: MCP "
+        f"triage_list(repo, kind=\"decide\") or curl -s \"{base}/audit/work/triage?repo={quote(name, safe='<>')}&kind=decide\", "
+        "then each task's `url`.",
         "",
         untrusted.NOTE,
     ]
