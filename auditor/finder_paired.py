@@ -69,6 +69,8 @@ def price(repos: list[RepoConfig], *, mix: str = "finders", units: int = 200) ->
     from auditor.repo_resolver import resolve_scan_root
 
     models = REGISTRY.mixes[mix].models
+    if len(models) < 2:
+        raise ValueError(f"paired price requires at least two models in mix {mix}, got {len(models)}")
     chosen = draw(repos, models, units)
     out_tokens = {m: output_tokens(m) for m in models}
     usd = dict.fromkeys(models, 0.0)
