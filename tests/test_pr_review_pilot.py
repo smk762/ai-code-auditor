@@ -103,6 +103,12 @@ def test_a_match_is_same_file_within_the_tolerance():
     assert not pilot.matches({"file": "auditor/a.py", "line": "n/a"}, o)
 
 
+def test_a_missing_line_does_not_match_an_oracle_near_the_file_start():
+    oracle = {"file": "a.py", "line": 2}
+    assert not pilot.matches({"file": "a.py"}, oracle)
+    assert not pilot.matches({"file": "a.py", "line": None}, oracle)
+
+
 def test_a_dot_prefixed_path_matches_its_oracle_entry():
     # lstrip("./") strips every leading '.' and '/', so ".github/..." became "github/..." and never matched.
     o = {"file": ".github/workflows/ci.yml", "line": 10}
