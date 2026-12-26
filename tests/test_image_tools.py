@@ -33,18 +33,56 @@ def _semgrep_install_and_pins() -> tuple[str, str]:
     """The image's semgrep install instruction, continuations joined, and the text of the locked file it reads."""
     text = (ROOT / "Dockerfile").read_text()
     joined, buf = [], ""
+    workdir = "/app"
     for line in text.splitlines():
         if line.lstrip().startswith("#"):
             continue
+        stripped_line = line.strip()
+        if stripped_line.startswith("WORKDIR "):
+            workdir = stripped_line.split(maxsplit=1)[1]
         buf += line.rstrip().rstrip("\\").strip() + " "
         if not line.rstrip().endswith("\\"):
-            joined.append(buf)
+            joined.append(buf.strip())
             buf = ""
     [install] = [i for i in joined if "uv pip install" in i and "semgrep" in i]
-    req = re.search(r"-r (\S+)", install)[1]
-    copied = re.search(r"^COPY (\S*semgrep-requirements\.txt) ", text, re.M)
-    assert copied and copied[1].rsplit("/", 1)[-1] == req.rsplit("/", 1)[-1], (copied, req)  # it is in the build
-    return install, (ROOT / copied[1]).read_text()
+    req_match = re.search(r"-r (\S+)", install)
+    assert req_match, f"No -r requirements path found in install instruction: {install}"
+    req_raw = req_match[1]
+    if req_raw.startswith("/"):
+        req_path = req_raw
+    else:
+        req_path = f"{workdir.rstrip('/')}/{req_raw}"
+
+    # Find all COPY lines matching semgrep-requirements.txt
+    # copy_matches = [m[1] for m in re.findall(r"^COPY\s+(.+?)\s+(\S+)\s*$", text, re.M) if "semgrep-requirements.txt" in m[0] or "semgrep-requirements.txt" in m[1]]
+    # Let's inspect how COPY lines are structured or use re.finditer / findall more precisely
+    # Or simply:
+    copies = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("COPY "):
+            parts = line.split()[1:]
+            if len(parts) >= 2:
+                src_part = parts[0]
+                dest_part = parts[-1]
+                if "semgrep-requirements.txt" in src_part or "semgrep-requirements.txt" in dest_part:
+                    copies.append((src_part, dest_part))
+
+    matching_copies = []
+    for src_raw, dest_raw in copies:
+        if dest_raw.endswith("/"):
+            dest_full = f"{dest_raw}{src_raw.split('/')[-1]}"
+        elif not dest_raw.startswith("/"):
+            dest_full = f"{workdir.rstrip('/')}/{dest_raw}"
+        else:
+            dest_full = dest_raw
+        
+        # normalize path (or simple equality)
+        if dest_full == req_path or dest_full.lstrip('/') == req_path.lstrip('/'):
+            matching_copies.append(src_raw)
+
+    assert len(matching_copies) == 1, f"Expected exactly one COPY matching semgrep requirements path {req_path}, found {matching_copies} (copies: {copies})"
+    src = matching_copies[0]
+    return install, (ROOT / src).read_text()
 
 
 def test_semgrep_is_installed_by_hash_at_the_images_pin() -> None:
