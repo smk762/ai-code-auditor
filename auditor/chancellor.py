@@ -1013,7 +1013,7 @@ def _collect_unapplied_harness_commands(
             else (
                 f"ai-audit harness-change add --component other "
                 f"--change {shlex.quote(f'PR #{pr.number}: {pr.title}')} "
-                f"--rationale {shlex.quote(f'Record merged harness change from {pr.repo}#{pr.number}')} "
+                f"--why {shlex.quote(f'Record merged harness change from {pr.repo}#{pr.number}')} "
                 f"--metric manual:review --better up"
             )
         )

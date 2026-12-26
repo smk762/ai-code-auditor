@@ -781,6 +781,7 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
     tokens = shlex.split(cmd)
     change_idx = tokens.index("--change")
     assert tokens[change_idx + 1] == f"PR #49: {hostile_title}"
+    assert "--why" in tokens and "--rationale" not in tokens
 
 
 def test_defer_without_fingerprint_stays_deferred_during_build_digest(tmp_path: Path) -> None:
