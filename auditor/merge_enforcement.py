@@ -241,6 +241,8 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
                                    "text": "repository admins (enforce_admins is off)"})
                 lists_without_person += not (users or teams or not admins_bound)
                 out["classic_apps"] = sorted({str(a) for a in apps if a})
+        elif c == 404 and isinstance(prot, dict) and prot.get("message") == "Branch not protected":
+            out["classic_read"] = True  # a dev protected only by rulesets has no classic protection to read
         else:
             out["classic_read"] = False
             unread.append(f"classic branch protection (HTTP {c or 'error'}; needs admin read)")
