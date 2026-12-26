@@ -424,8 +424,11 @@ def render_pr_body(doc: PrDocument, *, max_chars: int = 0) -> str:
         if room < len(summary):
             summary = (summary[: max(0, room - 1)].rstrip() + "…") if room > 0 else ""
 
-    rendered = head + (summary_prefix + summary if summary else "") + tail
-    return _redact(rendered, where="pr body")
+    rendered = _redact(head + (summary_prefix + summary if summary else "") + tail, where="pr body")
+    # Header plus tail can exceed the budget on their own; hard-cut the already-redacted body so max_chars holds.
+    if max_chars > 0 and len(rendered) > max_chars:
+        rendered = rendered[: max(0, max_chars - 1)].rstrip() + "…"
+    return rendered
 
 
 def render_issue_body(doc: IssueDocument) -> str:

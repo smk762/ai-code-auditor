@@ -396,6 +396,18 @@ def test_secrets_are_redacted_before_cell_and_body_truncation() -> None:
     assert "sk-ant-" not in body and "AAAAAA" not in body
 
 
+def test_max_chars_enforced_when_tail_sections_exceed_budget() -> None:
+    # Large audit packs and finding leave no room for the summary; the body must still fit max_chars.
+    doc = gs.PrDocument(
+        summary="short summary",
+        kind="bugfix",
+        finding="f" * 4000,
+        audit_packs_markdown="- pack line\n" * 2000,
+    )
+    body = gs.render_pr_body(doc, max_chars=5000)
+    assert len(body) <= 5000
+
+
 def test_invalid_pack_ids_rejected_by_api_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
