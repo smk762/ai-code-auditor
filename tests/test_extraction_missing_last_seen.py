@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 import pytest
-import yaml
 
 from auditor import extraction as ex
 
