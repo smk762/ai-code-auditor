@@ -1633,3 +1633,23 @@ def test_github_rest_refuses_oversized_response(monkeypatch) -> None:
     hub = server_merge.GitHubMergeHub("t")
     with pytest.raises(TooLarge):
         hub.tip("o/d", "dev")
+
+
+def test_flagged_merges_with_no_merge_sha_get_their_own_alert_keys() -> None:
+    """A flagged merge with no merge sha (none, or the "None" the reconciliation writes for a null merge commit) is
+    keyed by its repo and PR, so two different such merges don't share one alert key: a new one isn't hidden behind
+    an old notice."""
+    now = datetime.now(UTC)
+
+    def key(*rows: dict[str, Any]) -> str:
+        rep = {"at": now.isoformat(timespec="seconds"), "errors": [], "flagged": list(rows)}
+        [check] = [c for c in watchdog.check_merges(report=rep) if c.name == "merges:identity_unlogged"]
+        return check.alert_key
+
+    def row(pr: int, merge_sha: object) -> dict[str, Any]:
+        return {"repo": "demo", "pr": pr, "merged_by": "someone", "category": "identity_unlogged", "merge_sha": merge_sha}
+
+    assert key(row(9, None)) != key(row(10, None))
+    assert key(row(9, "None")) != key(row(10, "None"))
+    assert key(row(9, "")) != key(row(10, ""))
+    assert key(row(9, MERGE_SHA)) != key(row(10, "e" * 40))  # sha-keyed rows still differ
