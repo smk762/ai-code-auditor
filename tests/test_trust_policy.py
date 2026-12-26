@@ -413,15 +413,14 @@ def test_the_routes_are_in_the_api_docstring() -> None:
 
 
 def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path, monkeypatch) -> None:
-    """The document lists what the sources hold, not a copy: a kind, scope or policy path added to a source
-    appears at once, and one with no line to say what it means is shown blank, which the checks above refuse."""
+    """The document lists what the sources hold, not a copy: a kind or policy path added to a source appears at
+    once, and an evidence kind with no line to say what it means is shown blank, which the checks above refuse.
+    A scope with no SCOPE_PERMITS line is not shown blank: it fails the build (test_scope_without_permits_entry_fails_loudly)."""
     monkeypatch.setattr(trailers, "EVIDENCE_KINDS", (*trailers.EVIDENCE_KINDS, "seeded_kind"))
-    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "seeded_scope"))
     monkeypatch.setattr(autonomy, "POLICY_PATHS", (*autonomy.POLICY_PATHS, "seeded/policy.py"))
     p = trust_policy.build(tmp_path)
     kinds = {e["kind"]: e["needs"] for e in p["defines"]["evidence_kinds"]}
-    scopes = {s["scope"]: s["permits"] for s in p["unlocks"]["tokens"]["scopes"]}
-    assert kinds["seeded_kind"] == "" and scopes["seeded_scope"] == ""
+    assert kinds["seeded_kind"] == ""
     assert "seeded/policy.py" in p["overrides"]["policy_paths"]["paths"]
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
 
@@ -472,3 +471,10 @@ def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
     monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
     assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"
+
+
+def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A scope added to SCOPES with no SCOPE_PERMITS entry must not be shown as permitting nothing.
+    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "ghost"))
+    with pytest.raises(KeyError):
+        trust_policy.build(tmp_path)
