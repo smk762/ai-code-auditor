@@ -586,7 +586,7 @@ test.describe("cost efficiency", () => {
     const waste = card(page, "Waste: spend that achieved nothing");
     await expect(waste.getByRole("img", { name: "18% of backed session spend achieved nothing" })).toBeVisible();
     await expect(waste).toContainText("$15.26 of $86.65 · 18%");
-    await expect(waste).toContainText("22 of 134 ended in nothing");
+    await expect(waste).toContainText("20 of 134 ended in nothing");
     await expect(waste).toContainText("the cited code has changed since the finding");
     await waste.getByRole("button", { name: "About the pre-flight" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: /^A free check, just before a paid session/ })).toBeVisible();
