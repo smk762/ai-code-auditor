@@ -611,3 +611,78 @@ def test_corrupt_circuit_file_fails_closed(tmp_path: Path) -> None:
     (tmp_path / CIRCUIT_STATE_NAME).write_text("{not valid json", encoding="utf-8")
     with pytest.raises(RoutingStateError, match="corrupt"):
         get_circuit_state(tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7")
+
+
+def test_critical_circuit_breaker_not_bypassed_by_cross_tier_fallback(tmp_path: Path) -> None:
+    cfg = parse_routing_config(_base_config())
+    store = CircuitBreakerStore(tmp_path)
+    store.evaluate_and_trip(
+        task_type="bug_security",
+        tier="CRITICAL",
+        agent="claude-code:claude-opus-5.6",
+        consecutive_failures=0,
+        n_completed=1,
+        n_resolved=0,
+        harm=True,
+    )
+
+    # Opus is tripped on (bug_security, CRITICAL); fallback must NOT re-select Opus from bug_security.HIGH!
+    route = route_task(
+        cfg,
+        item_id="pack-crit-harm-1",
+        task_type="bug_security",
+        raw_severity="CRITICAL",
+        circuit_store=store,
+        today=date(2026, 12, 26),
+    )
+    assert route.pool == "regular_share"
+    assert route.agent == "fix-loop:gemini-4-carbon"
+    assert route.model == "gemini/gemini-4-carbon"
+    assert route.fallback_from == "claude-opus-5-6"
+    assert route.deal["cross_tier_fallback"]["to_tier"] == "HIGH"
+
+
+def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cell_and_breakers(tmp_path: Path) -> None:
+    cfg = parse_routing_config(_base_config())
+    store = CircuitBreakerStore(tmp_path)
+
+    # Without tripped breaker: tier="HIGH" + raw_severity="CRITICAL" must escalate to the CRITICAL cell.
+    normal = route_task(
+        cfg,
+        item_id="pack-crit-escalate-1",
+        task_type="bug_security",
+        tier="HIGH",
+        raw_severity="CRITICAL",
+        circuit_store=store,
+        today=date(2026, 12, 26),
+    )
+    assert normal.tier == "CRITICAL"
+    assert normal.agent == "claude-code:claude-opus-5.6"
+    assert normal.deal["standby_pct"] == 0.0
+    assert normal.deal["requested_tier"] == "CRITICAL"
+
+    # Tripping CRITICAL breaker must be enforced even when caller also passed tier="HIGH".
+    store.evaluate_and_trip(
+        task_type="bug_security",
+        tier="CRITICAL",
+        agent="claude-code:claude-opus-5.6",
+        consecutive_failures=3,
+        n_completed=3,
+        n_resolved=0,
+    )
+    tripped_route = route_task(
+        cfg,
+        item_id="pack-crit-escalate-1",
+        task_type="bug_security",
+        tier="HIGH",
+        raw_severity="CRITICAL",
+        circuit_store=store,
+        today=date(2026, 12, 26),
+    )
+    assert tripped_route.tier == "CRITICAL"
+    assert tripped_route.agent == "fix-loop:gemini-4-carbon"
+    assert tripped_route.fallback_from == "claude-opus-5-6"
+
+    # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
+    with pytest.raises(RoutingConfigError, match="unknown tier"):
+        route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")

@@ -906,6 +906,7 @@ def _fallback_approved_model(
     cfg: RoutingConfig,
     *,
     requested_task_type: str,
+    requested_tiers: Sequence[str],
     public_repo: bool,
     allow_outside_models: bool,
     provider_usable: Callable[[str], bool] | None,
@@ -924,11 +925,16 @@ def _fallback_approved_model(
                 enumerate(cand_cell.regular_share),
                 key=lambda pair: (-pair[1].share_pct, pair[0]),
             )
-            for _, arm in ordered:
+            for _, cand_arm in ordered:
+                if circuit_store is not None and any(
+                    circuit_store.is_tripped(task_type=requested_task_type, tier=t, agent=cand_arm.agent)
+                    for t in requested_tiers
+                ):
+                    continue
                 why = _ineligibility_reason(
-                    agent=arm.agent,
-                    model=arm.model,
-                    stopped=arm.stopped(today),
+                    agent=cand_arm.agent,
+                    model=cand_arm.model,
+                    stopped=cand_arm.stopped(today),
                     task_type=cand_task,
                     tiers_to_check=(cand_tier,),
                     public_repo=public_repo,
@@ -938,7 +944,7 @@ def _fallback_approved_model(
                     circuit_store=circuit_store,
                 )
                 if not why:
-                    return arm, cand_task, cand_tier
+                    return cand_arm, cand_task, cand_tier
     return None
 
 
@@ -1008,12 +1014,12 @@ def route_task(
 
     raw_sev = str(raw_severity or "").strip().upper()
     explicit_tier = str(tier or "").strip().upper()
-    if explicit_tier:
-        if explicit_tier not in ROUTING_TIERS:
-            raise RoutingConfigError(f"unknown tier {tier!r} (expected one of {ROUTING_TIERS})")
-        requested_tier = explicit_tier
-    elif raw_sev == "CRITICAL":
+    if explicit_tier and explicit_tier not in ROUTING_TIERS:
+        raise RoutingConfigError(f"unknown tier {tier!r} (expected one of {ROUTING_TIERS})")
+    if raw_sev == "CRITICAL":
         requested_tier = "CRITICAL"
+    elif explicit_tier:
+        requested_tier = explicit_tier
     elif raw_sev:
         requested_tier = risk.tier_of(raw_sev)
     else:
@@ -1049,11 +1055,11 @@ def route_task(
             if item_id not in trial.sample_ids:
                 continue
             arm_idx = hash_deal.hash_int(trial.salt, item_id) % len(trial.arms)
-            arm = trial.arms[arm_idx]
+            trial_arm = trial.arms[arm_idx]
             hold_reason = _ineligibility_reason(
-                agent=arm.agent,
-                model=arm.model,
-                stopped=arm.stopped(day),
+                agent=trial_arm.agent,
+                model=trial_arm.model,
+                stopped=trial_arm.stopped(day),
                 task_type=resolved_task_type,
                 tiers_to_check=tiers_to_check,
                 public_repo=public_repo,
@@ -1072,8 +1078,8 @@ def route_task(
                 if trial_holds:
                     deal_meta["trial_holds"] = trial_holds
                 return TaskRoute(
-                    agent=arm.agent,
-                    model=arm.model,
+                    agent=trial_arm.agent,
+                    model=trial_arm.model,
                     pool="trial",
                     task_type=resolved_task_type,
                     tier=cell.tier,
@@ -1081,18 +1087,20 @@ def route_task(
                     fallback_from="",
                     deal=deal_meta,
                 )
-            trial_holds.append({"trial": trial.name, "agent": arm.agent, "model": arm.model, "reason": hold_reason})
+            trial_holds.append(
+                {"trial": trial.name, "agent": trial_arm.agent, "model": trial_arm.model, "reason": hold_reason}
+            )
     if trial_holds:
         deal_meta["trial_holds"] = trial_holds
 
     # Step C — Eligibility filtering across standby and regular_share pools.
     eligible_standby: list[StandbyArm] = []
     excluded_standby: dict[str, str] = {}
-    for arm in cell.standby:
+    for standby_arm in cell.standby:
         why_out = _ineligibility_reason(
-            agent=arm.agent,
-            model=arm.model,
-            stopped=arm.stopped(day),
+            agent=standby_arm.agent,
+            model=standby_arm.model,
+            stopped=standby_arm.stopped(day),
             task_type=resolved_task_type,
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
@@ -1102,18 +1110,18 @@ def route_task(
             circuit_store=store,
         )
         if why_out:
-            excluded_standby[arm.agent] = why_out
+            excluded_standby[standby_arm.agent] = why_out
         else:
-            eligible_standby.append(arm)
+            eligible_standby.append(standby_arm)
 
     active_regular = [a for a in cell.regular_share if not a.stopped(day)]
     eligible_regular: list[ShareArm] = []
     excluded_regular: dict[str, str] = {}
-    for arm in cell.regular_share:
+    for share_arm in cell.regular_share:
         why_out = _ineligibility_reason(
-            agent=arm.agent,
-            model=arm.model,
-            stopped=arm.stopped(day),
+            agent=share_arm.agent,
+            model=share_arm.model,
+            stopped=share_arm.stopped(day),
             task_type=resolved_task_type,
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
@@ -1123,9 +1131,9 @@ def route_task(
             circuit_store=store,
         )
         if why_out:
-            excluded_regular[arm.agent] = why_out
+            excluded_regular[share_arm.agent] = why_out
         else:
-            eligible_regular.append(arm)
+            eligible_regular.append(share_arm)
 
     if excluded_standby:
         deal_meta["excluded_standby"] = excluded_standby
@@ -1208,6 +1216,7 @@ def route_task(
     fallback = _fallback_approved_model(
         cfg,
         requested_task_type=resolved_task_type,
+        requested_tiers=tiers_to_check,
         public_repo=public_repo,
         allow_outside_models=allow_outside_models,
         provider_usable=provider_usable,
