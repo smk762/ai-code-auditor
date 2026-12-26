@@ -42,7 +42,7 @@ def test_the_list_protects_itself() -> None:
 
 def test_every_protected_module_exists() -> None:
     """A renamed module would leave a glob that holds nothing."""
-    named = {g for group in GROUPS for g in group if g.startswith(("auditor/", "config/")) and "*" not in g}
+    named = {g for group in GROUPS for g in group if g.startswith(("auditor/", "config/", "scripts/")) and "*" not in g}
     # optional or made on the host, so not in the repo
     missing = {g for g in named if not (ROOT / g).is_file()} - {"config/prompts.yaml"}
     assert not missing

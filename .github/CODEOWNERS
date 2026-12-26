@@ -55,4 +55,7 @@ harm_labels.jsonl @smk762
 /auditor/eval_seeded.py @smk762
 /auditor/guard_seeded.py @smk762
 /auditor/class_packs.py @smk762
+/scripts/model_eval.py @smk762
+/auditor/finding_class.py @smk762
+/auditor/binomial.py @smk762
 /config/finding_classes.yaml @smk762

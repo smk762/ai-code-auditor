@@ -55,11 +55,12 @@ JUDGES: tuple[str, ...] = (
     "auditor/harness_changes.py", "auditor/harness_metrics.py",
     # which model gets the work, and what eval-bot proposes from that
     "auditor/rankings.py", "auditor/lifecycle_cost.py", "auditor/eval_bot.py",
-    # whether a prompt replaces the one in use
-    "auditor/prompt_gate.py", "auditor/prompt_retention.py",
+    # whether a prompt replaces the one in use, and the script that runs both and holds the judge's prompt
+    "auditor/prompt_gate.py", "auditor/prompt_retention.py", "scripts/model_eval.py",
     # the trust gates, the seeded evals they read, whether a guard is proven, and the classes findings are counted by
     "auditor/trust_eval.py", "auditor/gate_reports.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
-    "auditor/class_packs.py", "config/finding_classes.yaml",
+    "auditor/class_packs.py", "auditor/finding_class.py", "config/finding_classes.yaml",
+    "auditor/binomial.py",  # the intervals the gates and rankings are read with
 )
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.
