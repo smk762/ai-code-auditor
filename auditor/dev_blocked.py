@@ -188,7 +188,12 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
+        # The verdict is already based on the age of the first failed run.  An
+        # events response may omit the label event (for example when the forge
+        # has pruned it), so an unknown label age must not turn an overdue PR
+        # back into an indefinite wait.  When the event is present, however,
+        # honour its newer timestamp: the label may have been added later.
+        if since is not None and now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
     return what, why
 
