@@ -350,7 +350,7 @@ def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_p
 def test_numbered_does_not_split_on_form_feed_or_unicode_line_separators(we) -> None:
     src = "a = '\x0c'\nb = '\u2028'\nc = 3\n"
     out = we.numbered(src)
-    assert out.splitlines()[0] == "    1| a = '\x0c'" or "    3| c = 3" in out
+    assert out.split("\n")[0] == "    1| a = '\x0c'"
     assert "    3| c = 3" in out
     assert "    4|" not in out
 
