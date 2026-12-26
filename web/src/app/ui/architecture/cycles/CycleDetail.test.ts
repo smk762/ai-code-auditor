@@ -7,6 +7,10 @@ const api = vi.hoisted(() => ({
   send: vi.fn(),
   reload: vi.fn(async () => {}),
   said: null as unknown,
+  data: {
+    id: "cyc-1", repo: "demo", members: ["a", "b"], edges: [], cuts: [], reported: true,
+    was: null, decision: null, proposal: null as unknown, note_min: 8, pack: null,
+  },
 }));
 
 vi.mock("react", async () => {
@@ -21,10 +25,7 @@ vi.mock("react", async () => {
 
 vi.mock("@/lib/api", () => ({
   useApi: () => ({
-    data: {
-      id: "cyc-1", repo: "demo", members: ["a", "b"], edges: [], cuts: [], reported: true,
-      was: null, decision: null, proposal: null, note_min: 8, pack: null,
-    },
+    data: api.data,
     error: "",
     loading: false,
     reload: api.reload,
@@ -129,4 +130,36 @@ it("reports an approval with no pack as approved, and links a pack only when one
   const dismissed = await decide("dismissed", { pack_id: null, status: null });
   expect(textOf(dismissed)).toBe("Dismissed cyc-1");
   expect(hrefOf(dismissed)).toBeNull();
+});
+
+/** Every value given to a `note` control in the tree, rendering through any component function met on the way. */
+function notes(node: unknown): string[] {
+  const out: string[] = [];
+  const walk = (n: unknown): void => {
+    if (n == null || typeof n !== "object") return;
+    if (Array.isArray(n)) { for (const kid of n) walk(kid); return; }
+    const el = n as { type?: unknown; props?: Record<string, unknown> };
+    const props = el.props;
+    if (!props) return;
+    if (props.name === "note" && "defaultValue" in props) out.push(String(props.defaultValue ?? ""));
+    if (typeof el.type === "function") {
+      try { walk((el.type as (p: unknown) => unknown)(props)); } catch { /* a component we can't call: its children aren't reached */ }
+    }
+    walk(props.children);
+  };
+  walk(node);
+  return out;
+}
+
+it("fills the note box only from a fresh offered proposal, never an out-of-date one", () => {
+  const p = {
+    author: "agent", verdict: "fix", confidence: "high", at: "2026-01-01T00:00:00Z",
+    note: "move the real dependency", why: "", edges_key: "k", remove: [], add: [], repo: "demo",
+    stale: true, offered: true,  // written for other imports than the cycle has now
+  };
+  api.data.proposal = p;
+  expect(notes(CycleDetail({ id: "cyc-1" }))).toEqual([""]);
+
+  api.data.proposal = { ...p, stale: false };
+  expect(notes(CycleDetail({ id: "cyc-1" }))).toEqual(["move the real dependency"]);
 });

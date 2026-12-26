@@ -15,8 +15,9 @@ from unittest.mock import patch
 
 import pytest
 
-from auditor import static_tools, watchdog
+from auditor import static_tools, validate_circuit, watchdog
 from auditor.merge_poll import fetch_branch_tip, poll_dev_tips
+from auditor.merge_state import StateUnreadable
 from auditor.spend_ledger import SpendLedger
 
 DAY = 86400.0
@@ -212,6 +213,17 @@ def test_a_scanner_that_flags_the_canary_passes(monkeypatch) -> None:
     assert c.status == "ok" and "shell=True" in seen[0] and "eval(" in seen[0]
 
 
+def test_the_canary_failure_remediation_does_not_ask_for_shell_true(monkeypatch) -> None:
+    """pack-ai-code-auditor-716fb70c0f: the canary checks that the scanners flag shell=True, so its failure
+    must not tell operators to reproduce with shell=True."""
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda repo, targets: [])
+    [c] = [c for c in watchdog.check_canary(which=lambda t: "/x" if t == "semgrep" else None)
+           if c.name == "canary:semgrep"]
+    assert c.status == "fail"
+    assert "shell=True" not in c.next_step and "shell=True" not in c.step
+    assert "semgrep" in c.next_step and "rule config" in c.next_step
+
+
 # ── the container ──────────────────────────────────────────────────────────
 
 def test_the_container_checks_are_named_for_it_and_an_old_image_says_rebuild() -> None:
@@ -277,6 +289,99 @@ def test_an_unreachable_container_or_an_only_run_never_clears_other_failures(tmp
     res = watchdog.alert([watchdog.Check("audit-api: reachable", "fail", "exit 1"),
                           watchdog.Check("model:scan (x)", "ok", "ok")], tmp_path, notify=sent.append, now=T0 + 60)
     assert res["recovered"] == [] and res["sent"] == ["audit-api: reachable"]
+
+
+def _broken(path: Path) -> Path:
+    path.write_text("not what it should be", encoding="utf-8")
+    return path
+
+
+def _merges(at: float, **kw: object) -> list[watchdog.Check]:
+    return watchdog.check_merges(report={"at": datetime.fromtimestamp(at, timezone.utc).isoformat(), **kw}, now=T0)
+
+
+def _circuits(out: Path, text: str) -> list[watchdog.Check]:
+    out.mkdir(exist_ok=True)
+    (out / validate_circuit.STATE_NAME).write_text(text, encoding="utf-8")
+    return watchdog.check_circuits(output_dir=out)
+
+
+# held failure → the check that couldn't look, and the one that looked and found it gone
+UNREAD = {
+    "lanes: no ledger": ("lanes:audit", lambda d: watchdog.check_lanes(ledger_path=d / "none.db", now=T0),
+                         lambda d: watchdog.check_lanes(ledger_path=_ledger(d, []), now=T0)),
+    "lanes: unreadable ledger": ("lanes:audit", lambda d: watchdog.check_lanes(ledger_path=_broken(d / "bad.db"), now=T0),
+                                 lambda d: watchdog.check_lanes(ledger_path=_ledger(d, []), now=T0)),
+    "spend: no ledger": ("spend:xai:stopped", lambda d: watchdog.check_spend(ledger_path=d / "none.db", now=T0),
+                         lambda d: watchdog.check_spend(ledger_path=_ledger(d, []), now=T0)),
+    "spend: unreadable ledger": ("spend:xai:stopped",
+                                 lambda d: watchdog.check_spend(ledger_path=_broken(d / "bad.db"), now=T0),
+                                 lambda d: watchdog.check_spend(ledger_path=_ledger(d, []), now=T0)),
+    "merges: stale": ("merges:identity_unlogged", lambda d: _merges(T0 - 3 * DAY), lambda d: _merges(T0)),
+    "merges: no report": ("merges:identity_unlogged", lambda d: watchdog.check_merges(report={}, now=T0),
+                          lambda d: _merges(T0)),
+    "merges: a repo not read": ("merges:identity_unlogged", lambda d: _merges(T0, errors=["demo"]), lambda d: _merges(T0)),
+    "retries: no state": ("retries:exhausted", lambda d: watchdog.check_retries(state_path=d / "none.json", now=T0),
+                          lambda d: watchdog.check_retries(state_path=_state(d), now=T0)),
+    "poll: no state": ("poll", lambda d: watchdog.check_poll(state_path=d / "none.json", now=T0),
+                       lambda d: watchdog.check_poll(state_path=_state(d), now=T0)),
+    "canary: uninstalled": ("canary:semgrep", lambda d: watchdog.check_canary(which=lambda tool: None),
+                            lambda d: [watchdog.Check("canary:semgrep", "ok", "flagged the canary")]),
+    "circuits: unreadable": ("circuits:demo", lambda d: _circuits(d, "{"), lambda d: _circuits(d, "{}")),
+}
+
+
+def _state(d: Path) -> Path:
+    path = d / "poll.json"
+    path.write_text(json.dumps({"repos": {"demo": {"sha": "a" * 40}}, "pending": {}}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("case", UNREAD)
+def test_a_check_that_could_not_look_clears_nothing_and_a_real_recovery_still_clears(tmp_path: Path, case: str) -> None:
+    held, blind, looked = UNREAD[case]
+    sent: list[dict] = []
+    failing = watchdog.Check(held, "fail", "as before")
+    watchdog.alert([failing], tmp_path, notify=sent.append, now=T0)
+    assert watchdog.alert(blind(tmp_path), tmp_path, notify=sent.append, now=T0 + 60)["recovered"] == []
+    # it was never forgotten either: the same failure seen again is no new alert
+    assert watchdog.alert([failing], tmp_path, notify=sent.append, now=T0 + 120)["sent"] == []
+    watchdog.alert(blind(tmp_path), tmp_path, notify=sent.append, now=T0 + 180)
+    assert held in watchdog.alert(looked(tmp_path), tmp_path, notify=sent.append, now=T0 + 240)["recovered"]
+
+
+@pytest.mark.parametrize(("key", "held", "fine"), [
+    ("services", "services:db", "services:db"), ("jobs", "jobs:ai-audit-rest", "jobs"),
+    ("suspensions", "suspension:overdue:s1", "suspension")])
+def test_a_crashed_check_clears_nothing(tmp_path: Path, monkeypatch, key: str, held: str, fine: str) -> None:
+    def run(now: float, runner) -> dict[str, list[str]]:
+        monkeypatch.setitem(watchdog.RUNNERS, key, runner)
+        return watchdog.alert(watchdog.run_checks([key]), tmp_path, notify=lambda s: None, now=now)
+
+    def crash() -> list[watchdog.Check]:
+        raise RuntimeError("boom")
+
+    assert run(T0, lambda: [watchdog.Check(held, "fail", "down")])["sent"] == [held]
+    assert run(T0 + 60, crash) == {"sent": [key], "recovered": [], "notices": []}
+    assert run(T0 + 120, lambda: [watchdog.Check(fine, "ok", "up")])["recovered"] == sorted([held, key])
+
+
+@pytest.mark.parametrize("check", [watchdog.check_retries, watchdog.check_poll])
+def test_a_poll_state_that_cannot_be_read_is_not_all_clear(tmp_path: Path, check) -> None:
+    with pytest.raises(StateUnreadable):  # run_checks reports it as a failure that clears nothing
+        check(state_path=_broken(tmp_path / "poll.json"), now=T0)
+
+
+def test_a_check_that_crashed_in_the_container_clears_nothing(tmp_path: Path) -> None:
+    def alert(now: float, **row: object) -> dict[str, list[str]]:
+        out = json.dumps({"checks": [row]})
+        checks = watchdog.check_container("audit-api", runner=lambda c: subprocess.CompletedProcess(c, 0, out, ""))
+        return watchdog.alert(checks, tmp_path, notify=lambda s: None, now=now)
+
+    held = "audit-api: canary:semgrep"
+    assert alert(T0, name="canary:semgrep", status="fail")["sent"] == [held]
+    assert alert(T0 + 60, name="canary", status="fail", detail="the check crashed", unread=True)["recovered"] == []
+    assert held in alert(T0 + 120, name="canary:semgrep", status="ok")["recovered"]
 
 
 def test_a_webhook_that_fails_leaves_the_alert_to_be_sent_next_run(tmp_path: Path) -> None:
@@ -550,6 +655,13 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
         "    model: gpt-4o\n"
         "  anthropic:\n"
         "    model: claude-3-5-sonnet\n"
+        "    endpoint: https://localhost.example-proxy.com/v1\n"
+        "  relay:\n"
+        "    model: relay-model\n"
+        "    endpoint: https://api.example.com/127.0.0.1-relay\n"
+        "  local:\n"
+        "    model: local-model\n"
+        "    endpoint: http://127.0.0.1:11434/v1\n"
     )
     monkeypatch.setattr("auditor.profile.REPO_ROOT", tmp_path)
     # config_path looks relative to REPO_ROOT or config subdirectory
@@ -567,6 +679,8 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
     anthropic_entries = [(w, m, u) for w, m, u in configured if "anthropic" in w]
     assert len(anthropic_entries) == 1
     assert anthropic_entries[0] == ("generator.yaml providers.anthropic", "claude-3-5-sonnet", False)
+    assert ("generator.yaml providers.relay", "relay-model", False) in configured
+    assert not any("providers.local" in where for where, _model, _in_use in configured)
 
 
 def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) -> None:

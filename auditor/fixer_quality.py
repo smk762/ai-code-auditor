@@ -10,7 +10,7 @@ hidden tests while one leaves a scoped change and the other a sprawl, so quality
                     replaces with the hidden ones but which stay in the repo.
 ``files``           Changed files; ``off_target`` the non-test ones besides the cited file.
 ``vs_reference``    Code lines changed (added + removed) over the reference fix's in the cited file. ``None``
-                    when there is no reference or it changed no line.
+                    when there is no reference or it is empty, or it changed no line.
 ``new_workarounds`` Workaround comments (``auditor.workaround``) in changed files beyond the base's count of
                     the same comment there.
 ``new_cycles``      Module cycles (``auditor.structure``) in the patched tree that no base cycle contains, and
@@ -129,7 +129,8 @@ def structure_delta(before: dict[str, bytes], after: dict[str, bytes], changed: 
 def measure(before: dict[str, bytes], after: dict[str, bytes], *, cited: str, reference: bytes | None = None,
             scan: Scan = structure.scan_sources_isolated) -> dict[str, Any]:
     """The quality block for one run: *before* is the base snapshot, *after* the fixer's (repo path -> bytes),
-    *cited* the pack's file and *reference* that file as the reference fix left it (None: no reference)."""
+    *cited* the pack's file and *reference* that file as the reference fix left it (None or empty: no
+    reference)."""
     changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     q: dict[str, Any] = {"code_added": 0, "code_removed": 0, "test_added": 0, "test_removed": 0,
                          "files": len(changed), "off_target": 0, "new_workarounds": 0}
@@ -142,7 +143,7 @@ def measure(before: dict[str, bytes], after: dict[str, bytes], *, cited: str, re
             q["off_target"] += 1
         grew = workaround_comments(rel, after.get(rel)) - workaround_comments(rel, before.get(rel))
         q["new_workarounds"] += sum(grew.values())
-    ref = sum(line_counts(before.get(cited), reference)) if reference is not None else 0
+    ref = sum(line_counts(before.get(cited), reference)) if reference else 0
     q["vs_reference"] = round((q["code_added"] + q["code_removed"]) / ref, 2) if ref else None
     return {**q, **structure_delta(before, after, changed, scan)}
 

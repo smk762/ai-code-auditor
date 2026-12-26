@@ -50,6 +50,14 @@ prompts as a supported capability; where it offers no way to pick one, paste the
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
+### `agent_rankings(by, task_type, severity, min_sample)`
+
+**Read-only.** Lifecycle economic and accuracy rankings by task_type x severity (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context).
+
+### `chancellor_digest(include_deferred, limit)`
+
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only; never spends paid LLM tokens.
+
 ### `cleanup_status()`
 
 **Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
@@ -64,15 +72,19 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `packs_bundle(repo, token_budget, q, limit_specialists)`
 
-**Read-only.** Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and claim it with pack_set_status before you start.
+**Read-only.** Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs, capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief if it isn't in the briefs, and claim it with pack_set_status before you start.
 
 ### `packs_list(repo, status, kind, q, limit)`
 
-**Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start.
+**Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. Each pack is a short row; pack_brief has the rest. packs_bundle is the better start.
 
 ### `packs_next(repo, severity, skip)`
 
 **Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
+
+### `pr_audit(repo, pr)`
+
+**Read-only.** The pre-merge audit of a PR you opened: its state, its findings on the lines the PR adds, and in `prompt` what to do with them. Advice: it doesn't hold up the merge. Answer each finding with pr_audit_answer.
 
 ### `pr_summary(packs, evidence, waiver, agent)`
 
@@ -106,6 +118,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
 
+### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
+
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. Person-authenticated write.
+
 ### `cleanup_run(bot)`
 
 **Changes state (needs the token).** Ask for one bot's next pass (within 5 minutes; issues_audit_bot's is daily) to skip its wait: between two sessions on a PR, two asks for its merge, or for enough merged PRs. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold.
@@ -122,9 +138,13 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
 
+### `pr_audit_answer(repo, pr, answers)`
+
+**Changes state (needs the token).** Answer your PR's pre-merge audit findings: each {id, answer: "fixed" or "dismissed", reason}. A dismissal needs its reason. A later answer replaces an earlier one. Information only: merge trust does not read it.
+
 ### `pr_opened(repo, pr)`
 
-**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust. When the answer's pr_audit has a `next`, the server is auditing the lines your PR adds: follow it (pr_audit).
 
 ### `tag_repo(repo, level)`
 

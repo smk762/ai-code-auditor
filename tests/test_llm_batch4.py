@@ -117,3 +117,13 @@ def test_the_checked_in_fallbacks_are_all_allowed() -> None:
 
     raw = yaml.safe_load((Path(cl.__file__).parent.parent / "config" / "generator.yaml").read_text())
     assert raw["fallbacks"] and cl.fallbacks_allowed(raw["fallbacks"]) == raw["fallbacks"]
+
+
+def test_a_single_fallback_written_without_a_list_is_one_model(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-2ae88828c1: a str was iterated, one "model" per character
+    gen = tmp_path / "generator.yaml"
+    gen.write_text("fallbacks: anthropic/claude-sonnet-5-6\n", encoding="utf-8")
+    assert cl.load_conductor_models(gen).fallbacks == ["anthropic/claude-sonnet-5-6"]
+    gen.write_text("fallbacks:\n  model: ollama/local\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="fallbacks must be a list of model ids, not dict"):
+        cl.load_conductor_models(gen)

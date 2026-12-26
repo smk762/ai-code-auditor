@@ -10,12 +10,12 @@ A profile is a directory outside git, ``~/.config/ai-code-auditor/profiles/<name
                           optional: absent means no rules, report-only (no PRs), no roles. Never the suite's
   limits.yaml             optional: laid over config/limits.yaml key by key, never the shared bill's keys
                           (auditor/limits.py)
-  any other config/*.yaml optional override of a shared file (generator.yaml, prompts.yaml, guard_seeds.yaml, ...)
+  any other config/*.yaml optional override of a shared file (generator.yaml, guard_seeds.yaml, ...)
 
 It is selected by ``AI_AUDIT_PROFILE_DIR`` or ``ai-audit --profile <name|dir>``, which sets that variable before
 anything reads the environment. ``env_loader.load_env_file`` applies it in every process (CLI, timers, API,
 scripts) before the DB engine binds: every state location's variable is overwritten so the run's reports,
-packs, caches, decisions, graph and findings DB live under the profile's state dir, and every outbound target
+packs, caches, decisions and findings DB live under the profile's state dir, and every outbound target
 of the suite (status webhooks, the public API base, RAG) is blanked unless the profile names its own.
 Without a profile nothing here changes anything: ``config_path`` returns ``config/<name>`` as before.
 
@@ -50,7 +50,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Files that describe a repo set. In a profile they come from the profile's directory only: a missing optional
 # one means none, never the suite's (whose rules name suite repos, and whose autonomy lets PRs open).
 REPO_SET_FILES = frozenset({"ecosystem.yaml", "repo_mirrors.yaml", "architecture_rules.yaml", "autonomy.yaml",
-                            "ecosystem.md", "standing_agents.yaml"})
+                            "ecosystem.md", "standing_agents.yaml", "agents.yaml"})
 REQUIRED_FILES = ("profile.yaml", "ecosystem.yaml", "repo_mirrors.yaml")
 PROFILE_KEYS = frozenset({"budget_usd", "state_dir", "database_url_env", "api_base_url", "rag", "status_webhooks"})
 SUITE_RAG_COLLECTIONS = frozenset({"audit_docs", "project_docs"})
@@ -60,7 +60,6 @@ _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 # Variables that name where the suite keeps state, and where a profile keeps it instead (under its state dir).
 _STATE_FILES = {
     "AI_AUDIT_OUTPUT_DIR": "reports",
-    "AI_AUDIT_GRAPH_DB_PATH": "graph/ecosystem_graph.db",
     "AI_AUDIT_EMBEDDING_INDEX_PATH": "index/code_embeddings.faiss",
     "AI_AUDIT_ARCH_MEMORY_PATH": "memory/architecture_memory.md",
     "AI_AUDIT_ARCH_RULES_PATH": "rules/architecture_rules.json",
@@ -328,7 +327,7 @@ def apply_from_env() -> Profile | None:
         os.environ.pop(k, None)
     os.environ.update(p.env())
     os.environ[PROFILE_ENV] = str(p.dir)
-    for sub in ("reports", "graph", "index", "memory", "rules", "eval"):
+    for sub in ("reports", "index", "memory", "rules", "eval"):
         (p.state_dir / sub).mkdir(parents=True, exist_ok=True)
     _APPLIED = p
     return p
@@ -429,11 +428,11 @@ def busy_windows(root: Path = REPO_ROOT) -> list[Busy]:
     or weekly timer in ``contrib/systemd/user`` (its start plus ``TIMER_RUN_MIN``) and the GPU lease windows
     (``config/gpu_lease.yaml`` ``windows``, mirroring argus-iris's policy). Hourly timers are minutes long and left out."""
     out: list[Busy] = []
-    rest = _yaml(root / "config" / "rest_windows.yaml") if (root / "config" / "rest_windows.yaml").exists() else {}
+    rest = _yaml(root / "config" / "rest_windows.yaml") or {} if (root / "config" / "rest_windows.yaml").exists() else {}
     for w in rest.get("windows") or []:
         s, e = _hhmm(w["start"]), _hhmm(w["end"])
         out.append(Busy(f"rest window {w.get('name', '')}".strip(), s, e if e > s else e + 1440))
-    gpu = _yaml(root / "config" / "gpu_lease.yaml") if (root / "config" / "gpu_lease.yaml").exists() else {}
+    gpu = _yaml(root / "config" / "gpu_lease.yaml") or {} if (root / "config" / "gpu_lease.yaml").exists() else {}
     for w in gpu.get("windows") or []:
         s = _hhmm(w["start"])
         out.append(Busy(f"GPU lease window {w.get('name', '')}".strip(), s, s + _minutes(w.get("duration", "1h")),

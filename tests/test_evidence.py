@@ -5,17 +5,22 @@ import difflib
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auditor import evidence, validator
-from auditor.audit_api import (
-    app,  # imported here: it loads .env, which the conftest then overrides
-)
 from auditor.evidence import ReproResult, classify_changes, decide
+from tests.toy_env import toy_python
+
+
+def _client() -> TestClient:
+    """The API, imported by the first test that calls it: this module is a conftest plugin, so an import above would
+    cost every pytest run, and every ``-n`` worker, the whole API (over a second)."""
+    from auditor.audit_api import app
+
+    return TestClient(app)
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -33,7 +38,7 @@ def _git(cwd: Path, *args: str) -> None:
 @pytest.fixture
 def host_python(monkeypatch):
     """Use this interpreter (it has pytest) instead of building per-project venvs."""
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 BUG = {"kind": "nightly", "narrative": {"finding_type": "bug"}}
@@ -814,7 +819,7 @@ def pr_diff(repo: Path, patch: str) -> str:
 
 
 def _post(**body):
-    resp = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", **body})
+    resp = _client().post("/audit/validate_patch", json={"repo": "mono", **body})
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -1209,7 +1214,7 @@ def test_endpoint_refuses_a_base_ref_off_dev(mono) -> None:
     _git(repo, "commit", "-qm", "side")
     side = _head(repo)
     _git(repo, "checkout", "-q", "-")
-    client = TestClient(app)
+    client = _client()
     for ref, why in ((side, "not an ancestor"), ("--output=/tmp/x", "invalid git ref"), ("nope", "not a commit")):
         resp = client.post("/audit/validate_patch", json={"repo": "mono", "patch": FIX, "base_ref": ref})
         assert resp.status_code == 400 and why in resp.json()["detail"], (ref, resp.text)
@@ -1363,7 +1368,7 @@ def test_pack_ids_are_capped(monkeypatch) -> None:
 
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
 
-    resp = TestClient(app).post("/audit/validate_patch", json={
+    resp = _client().post("/audit/validate_patch", json={
         "repo": "mono", "patch": "", "pack_ids": [f"p{i}" for i in range(MAX_PACKS_PER_VALIDATION + 1)]})
     assert resp.status_code == 422
 
@@ -1461,7 +1466,7 @@ def test_pack_tests_names_a_packs_evidence_and_refuses_strangers(mono) -> None:
     body = _post(patch=FIX + NEW_TEST, pack_ids=[mono["pack"], other],
                  pack_tests={other: ["svc/tests/test_calc.py::test_add"]})
     assert [p["status"] for p in body["packs"]] == ["resolved", "resolved"]
-    resp = TestClient(app).post("/audit/validate_patch", json={
+    resp = _client().post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_ids": [mono["pack"]], "pack_tests": {"pack-typo": ["t.py"]}})
     assert resp.status_code == 422 and "pack-typo" in resp.text
 
@@ -1471,7 +1476,7 @@ def test_a_bare_test_list_names_the_one_pack_and_is_refused_for_several(mono) ->
     named = _post(patch=FIX + NEW_TEST, pack_id=other, pack_tests=["svc/tests/test_calc.py"])
     assert named["pack"]["status"] == "resolved" and named["pack"]["evidence"] == "repro"
     for ids in ({"pack_ids": [mono["pack"], other]}, {}):
-        resp = TestClient(app).post("/audit/validate_patch", json={
+        resp = _client().post("/audit/validate_patch", json={
             "repo": "mono", "patch": FIX, "pack_tests": ["svc/tests/test_calc.py"], **ids})
         assert resp.status_code == 422, resp.text
 
@@ -1669,6 +1674,156 @@ def test_a_keyword_dev_already_accepts_is_still_a_real_failure(tmp_path: Path) -
     assert evidence.new_api_failures(msgs, patched, dev) == {}
 
 
+_OTHER_INITS = "class Other:\n    def __init__(self, retry_budget, **kw):\n        pass\n\nretry_budget = 1\n"
+
+
+@pytest.mark.parametrize(("dev", "patched", "owner"), [
+    ("class C:\n    def __init__(self):\n        pass\n",
+     "class C:\n    def __init__(self, retry_budget=0):\n        pass\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    a: int = 0\n",
+     "@dataclass\nclass C:\n    a: int = 0\n    retry_budget: int = 0\n", "C.__init__"),
+    ("class C(NamedTuple):\n    a: int = 0\n",
+     "class C(NamedTuple):\n    a: int = 0\n    retry_budget: int = 0\n", "C.__new__"),
+    ("@dataclass\nclass Base:\n    a: int = 0\n\n@dataclass\nclass C(Base):\n    pass\n",
+     "@dataclass\nclass Base:\n    retry_budget: int = 0\n\n@dataclass\nclass C(Base):\n    pass\n", "C.__init__"),
+    ("class C:\n    def run(self):\n        pass\n\nclass D:\n    def run(self, **kw):\n        pass\n",
+     "class C:\n    def run(self, retry_budget=0):\n        pass\n\nclass D:\n    def run(self, **kw):\n        pass\n",
+     "C.run"),
+    ("def make():\n    class C:\n        def __init__(self):\n            pass\n    return C\n",
+     "def make():\n    class C:\n        def __init__(self, retry_budget=0):\n            pass\n    return C\n",
+     "make.<locals>.C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget: ClassVar[int] = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget: int = field(init=False, default=0)\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@dataclass\nclass C:\n    retry_budget = 0\n",
+     "@dataclass\nclass C:\n    retry_budget: int = 0\n", "C.__init__"),
+    ("@attr.s\nclass C:\n    a = attr.ib()\n",
+     "@attr.s\nclass C:\n    a = attr.ib()\n    retry_budget = attr.ib(default=0)\n", "C.__init__"),
+    ("class Base(NamedTuple):\n    a: int = 0\n\nclass C(Base):\n    pass\n",
+     "class Base(NamedTuple):\n    a: int = 0\n\nclass C(Base):\n    retry_budget: int = 0\n", "C.__new__"),
+], ids=["init", "dataclass", "namedtuple", "inherited-field", "method", "local-class", "classvar", "init-false",
+        "plain-attribute", "attrs", "namedtuple-subclass"])
+def test_a_keyword_is_judged_on_the_class_the_message_names(tmp_path: Path, dev: str, patched: str, owner: str) -> None:
+    """Another class's ``__init__`` (or ``run``) taking the name or ``**kw`` says nothing about C's: a test that
+    fails on dev only for the argument the patch adds to C is no repro."""
+    patched_root, dev_root = _owner_trees(tmp_path, dev, patched, other=_OTHER_INITS)
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_same_named_class_elsewhere_does_not_answer_for_the_one_changed(tmp_path: Path) -> None:
+    dev = "class C:\n    def __init__(self):\n        pass\n"
+    patched_root, dev_root = _owner_trees(tmp_path, dev, dev.replace("(self)", "(self, retry_budget=0)"),
+                                          other="class C:\n    def __init__(self, **kw):\n        pass\n")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_a_base_is_the_one_in_the_class_own_file(tmp_path: Path) -> None:
+    dev = "@dataclass\nclass Base:\n    a: int = 0\n\n@dataclass\nclass C(Base):\n    b: int = 0\n"
+    patched_root, dev_root = _owner_trees(tmp_path, dev, dev + "    retry_budget: int = 0\n",
+                                          other="@dataclass\nclass Base:\n    retry_budget: int = 0\n")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+@pytest.mark.parametrize("other", ["retry_budget = 1\n", "def f(**kw):\n    return kw\n\nretry_budget = 1\n"])
+def test_a_keyword_added_to_a_function_the_patch_moves_is_new_api(tmp_path: Path, other: str) -> None:
+    patched_root, dev_root = _owner_trees(tmp_path, "def f():\n    pass\n", "from pkg.new import f\n", other=other)
+    (patched_root / "pkg" / "new.py").write_text("def f(retry_budget=0):\n    pass\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: f() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "retry_budget"}
+
+
+def test_one_keyword_that_fails_many_tests_is_looked_up_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import ast
+
+    patched_root, dev_root = _owner_trees(tmp_path, "def f():\n    pass\n", "def f(frob=0):\n    pass\n")
+    parsed: list[str] = []
+    real = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda src, *a, **kw: parsed.append(src) or real(src, *a, **kw))
+    msgs = {f"t::{i}": "TypeError: f() got an unexpected keyword argument 'frob'" for i in range(20)}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == dict.fromkeys(msgs, "frob")
+    assert len(parsed) == 4  # two files on each side
+
+
+def test_a_keywords_owner_in_an_unparsable_file_does_not_decide(tmp_path: Path) -> None:
+    deep = "def f(x):\n    pass\nx = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError
+    patched_root, dev_root = _owner_trees(tmp_path, deep, deep.replace("f(x)", "f(x, frob=0)"))
+    msgs = {"t::kw": "TypeError: f() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "frob"}  # by the vocabulary
+
+
+def test_a_wrong_keyword_devs_own_code_passes_is_still_a_real_failure(tmp_path: Path) -> None:
+    """The bug is the call, and the fix corrects it: C never takes the name on either side."""
+    cls = "class C:\n    def __init__(self, budget=0):\n        pass\n\ndef build():\n    return C({}=1)\n"
+    patched_root, dev_root = _owner_trees(tmp_path, cls.format("retry_budget"), cls.format("budget"), other="")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'retry_budget'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
+
+
+@pytest.mark.parametrize(("source", "call", "owner"), [
+    ("class C:\n    def __init__(self{}):\n        pass\n", "C(frob=1)", "C.__init__"),
+    ("@dataclass\nclass C:\n    a: int = 0{}\n", "mod.C(frob=1)", "C.__init__"),
+    ("def f(a=0{}):\n    pass\n", "f(frob=1)", "f"),
+], ids=["init", "dataclass", "function"])
+def test_a_keyword_devs_own_code_already_passes_is_a_real_failure(tmp_path: Path, source: str, call: str,
+                                                                  owner: str) -> None:
+    """dev's own call crashes, and the fix makes the owner take the keyword: a fixed bug, not a new API."""
+    added = "\n    frob: int = 0" if "dataclass" in source else ", frob=0"
+    patched_root, dev_root = _owner_trees(tmp_path, source.format(""), source.format(added),
+                                          other=f"from pkg import mod\nfrom pkg.mod import *\n\ndef use():\n    {call}\n")
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {}
+
+
+@pytest.mark.parametrize(("source", "caller", "owner"), [
+    ("class C:\n    def get(self{}):\n        pass\n", "import requests\nrequests.get(timeout=1)\n", "C.get"),
+    ("def run(a=0{}):\n    pass\n", "from subprocess import run\nrun(timeout=1)\n", "run"),
+    ("def run(a=0{}):\n    pass\n", "import subprocess\nsubprocess.run(timeout=1)\n", "run"),
+    ("class C:\n    def __init__(self{}):\n        pass\n", "from lib import C\nC(timeout=1)\n", "C.__init__"),
+    ("class C:\n    def __init__(self{}):\n        pass\n", "import lib\nlib.C(timeout=1)\n", "C.__init__"),
+], ids=["method", "imported", "function-of-a-module", "imported-class", "class-of-a-module"])
+def test_a_call_of_something_elses_same_name_does_not_make_a_keyword_old(tmp_path: Path, source: str, caller: str,
+                                                                         owner: str) -> None:
+    patched_root, dev_root = _owner_trees(tmp_path, source.format(""), source.format(", timeout=None"), other=caller)
+    msgs = {"t::kw": f"TypeError: {owner}() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "timeout"}
+
+
+def test_a_call_to_another_local_class_of_the_same_name_does_not_make_a_keyword_old(tmp_path: Path) -> None:
+    """``from pkg.other import C; C(frob=1)`` is not a call to ``pkg.mod.C``: adding ``frob`` to the latter is new API."""
+    patched_root, dev_root = _owner_trees(tmp_path, "class C:\n    def __init__(self):\n        pass\n",
+                                          "class C:\n    def __init__(self, frob=0):\n        pass\n",
+                                          other="class C:\n    def __init__(self):\n        pass\n")
+    (dev_root / "pkg" / "use.py").write_text("from pkg.other import C\nC(frob=1)\n", encoding="utf-8")
+    (patched_root / "pkg" / "use.py").write_text("from pkg.other import C\nC(frob=1)\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: C.__init__() got an unexpected keyword argument 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "frob"}
+
+
+def test_a_nested_third_party_name_does_not_make_an_import_local(tmp_path: Path) -> None:
+    """``vendor/subprocess/`` is not the top-level ``subprocess`` module, so ``from subprocess import run`` stays outside."""
+    patched_root, dev_root = _owner_trees(tmp_path, "def run(a=0):\n    pass\n",
+                                          "def run(a=0, timeout=None):\n    pass\n",
+                                          other="from subprocess import run\nrun(timeout=1)\n")
+    for root in (dev_root, patched_root):
+        nested = root / "vendor" / "subprocess"
+        nested.mkdir(parents=True)
+        (nested / "x.py").write_text("x = 1\n", encoding="utf-8")
+    msgs = {"t::kw": "TypeError: run() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::kw": "timeout"}
+
+
+def test_a_name_neither_sides_owner_has_is_looked_up_in_the_whole_code(tmp_path: Path) -> None:
+    """The patch adds it where the source doesn't show the owner taking it: new all the same when dev never says it."""
+    patched_root, dev_root = _owner_trees(tmp_path, "class C:\n    pass\n",
+                                          "class C:\n    pass\n\ndef frob(c):\n    return 1\n\nsetattr(C, frob.__name__, frob)\n")
+    msgs = {"t::a": "AttributeError: 'C' object has no attribute 'frob'"}
+    assert evidence.new_api_failures(msgs, patched_root, dev_root) == {"t::a": "frob"}
+
+
 def test_an_attribute_is_judged_on_the_class_the_message_names(tmp_path: Path) -> None:
     patched, dev = _owner_trees(tmp_path, "class Client:\n    def get(self):\n        return 1\n",
                           "class Client:\n    def get(self):\n        return 1\n\n    def parse(self):\n        return 2\n",
@@ -1722,10 +1877,10 @@ def test_owner_has_follows_local_bases() -> None:
                      "class Sub(Base):\n    pass\n\n"
                      "class Plain:\n    y = 2\n\n"
                      "class Ext(SomeLibraryModel):\n    pass\n"))]
-    assert evidence._owner_has(src, "attr", "Sub", "x") is True        # set by the base: not missing on Sub
-    assert evidence._owner_has(src, "attr", "Plain", "x") is False      # whole MRO inspected, nowhere defined
-    assert evidence._owner_has(src, "attr", "Ext", "x") is None         # the base isn't here: can't decide
-    assert evidence._owner_has(src, "attr", "Nowhere", "x") is None
+    assert evidence._owner_has(src, "Sub", "x") is True        # set by the base: not missing on Sub
+    assert evidence._owner_has(src, "Plain", "x") is False      # whole MRO inspected, nowhere defined
+    assert evidence._owner_has(src, "Ext", "x") is None         # the base isn't here: can't decide
+    assert evidence._owner_has(src, "Nowhere", "x") is None
 
 
 def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
@@ -1735,7 +1890,7 @@ def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
                      "    @classmethod\n    def make(cls):\n        cls.u = 4\n"))]
 
     def has(n: str) -> bool | None:
-        return evidence._owner_has(src, "attr", "C", n)
+        return evidence._owner_has(src, "C", n)
 
     assert has("x") is False        # a method's local variable is not an attribute
     assert has("helper") is False   # nor a def nested in a method
@@ -1750,10 +1905,9 @@ def test_owner_has_skips_comprehension_targets_and_unparsable_files() -> None:
     deep = "x = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError ("parser stack overflowed")
     src = [("deep.py", "class C:\n    pass\n" + deep), ("m.py", "class C:\n    xs = [i for i in range(3)]\n"),
            ("g.py", "class G:\n    def __getattribute__(self, n):\n        return 1\n")]
-    assert evidence._owner_has(src, "attr", "C", "i") is False
-    assert evidence._owner_has(src, "attr", "C", "xs") is True
-    assert evidence._owner_has(src, "attr", "G", "anything") is True
-    assert evidence._owner_has([("deep.py", "def f(a):\n    pass\n" + deep)], "kw", "f", "a") is None
+    assert evidence._owner_has(src, "C", "i") is False
+    assert evidence._owner_has(src, "C", "xs") is True
+    assert evidence._owner_has(src, "G", "anything") is True
 
 
 CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
@@ -1772,3 +1926,123 @@ CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
 def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
+
+
+def test_untouched_code_citation_blocks_docs_plus_repro_resolution() -> None:
+    repro = evidence.ReproResult(
+        tool="pytest",
+        patched={"svc/tests/test_calc.py::test_doc": "passed"},
+        base={"svc/tests/test_calc.py::test_doc": "failed"},
+    )
+    # A source module named like a test (with an absolute scan path) and a repo checked out under a /tests/ directory
+    # are both code citations even when the patch leaves the cited file untouched.
+    named_pack = {**BUG, "location": {"file_path": f"/m/r/{NAMED}"}}
+    sources = frozenset({NAMED})
+    d_docs = decide(named_pack, tool="pytest", changed=["README.md"], repro=None, sources=sources)
+    assert d_docs.status == "unverified" and "cites test_env.py, code" in d_docs.reason
+
+    d_repro = decide(named_pack, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro,
+                     sources=sources)
+    assert d_repro.status == "unverified" and "cites test_env.py, code" in d_repro.reason
+
+    under_tests = {
+        **BUG,
+        "repo": {"path": "/tmp/tests/myrepo"},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_root = decide(under_tests, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_root.status == "unverified" and "cites calc.py, code" in d_root.reason
+
+    anchored_by_name = {
+        **BUG,
+        "repo": {"name": "myrepo", "path": ""},
+        "location": {"file_path": "/tmp/tests/myrepo/svc/app/calc.py"},
+    }
+    d_name = decide(anchored_by_name, tool="pytest", changed=["README.md", "svc/tests/test_calc.py"], repro=repro)
+    assert d_name.status == "unverified" and "cites calc.py, code" in d_name.reason
+
+    # A relative or nested test citation is never rewritten or satisfied by suffix-matching a shallower file.
+    rel_test_pack = {
+        **CONTRACT,
+        "repo": {"name": "myrepo", "path": "/m/myrepo"},
+        "location": {"file_path": "tests/test_env.py"},
+    }
+    d_rel_test = decide(
+        rel_test_pack,
+        tool="pytest",
+        changed=["test_env.py", "helper.py", "tests/test_other.py"],
+        repro=None,
+        tests={"passed": 3, "failed": 0},
+        sources=frozenset({"test_env.py"}),
+    )
+    assert d_rel_test.status == "unverified" and "which the patch doesn't change" in d_rel_test.reason
+
+    nested_unanchored_test = {
+        **CONTRACT,
+        "repo": {"name": "foo", "path": ""},
+        "location": {"file_path": "/mirrors/foo/foo/tests/unit/helper.py"},
+    }
+    d_nested = decide(
+        nested_unanchored_test,
+        tool="pytest",
+        changed=["helper.py", "unit/helper.py", "tests/test_other.py"],
+        repro=None,
+        tests={"passed": 3, "failed": 0},
+    )
+    assert d_nested.status == "unverified" and "which the patch doesn't change" in d_nested.reason
+
+
+def test_untouched_source_named_like_a_test_through_validate_patch(mono, named_source) -> None:
+    only_test = _judge(
+        mono,
+        _diff("svc/tests/test_only_check.py", "", "def test_ok():\n    assert True\n"),
+        pack_tests=["svc/tests/test_only_check.py"],
+    )
+    assert only_test["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in only_test["pack"]["reason"]
+
+    doc_test = (
+        "from pathlib import Path\n\n\n"
+        "def test_doc():\n"
+        "    assert Path(__file__).resolve().parents[1].joinpath('NOTES.md').is_file()\n"
+    )
+    docs_and_repro = _judge(
+        mono,
+        _diff("svc/NOTES.md", "", "doc\n") + _diff("svc/tests/test_doc.py", "", doc_test),
+        pack_tests=["svc/tests/test_doc.py"],
+    )
+    assert docs_and_repro["pack"]["status"] == "unverified"
+    assert "cites test_env.py, code" in docs_and_repro["pack"]["reason"]
+
+    caller_fix = "from app import test_env\n\n\ndef go(n):\n    return test_env.ready(n + 1)\n"
+    caller_test = "from app.run import go\n\n\ndef test_go():\n    assert go(1)\n"
+    cross_file = _judge(
+        mono,
+        _diff("svc/app/run.py", IMPORTER, caller_fix) + _diff("svc/tests/test_go.py", "", caller_test),
+        pack_tests=["svc/tests/test_go.py"],
+    )
+    assert cross_file["pack"]["status"] == "resolved" and cross_file["pack"]["evidence"] == "repro", cross_file["pack"]
+
+    # An unanchored absolute citation to svc/app/test_env.py is not shadowed by a shallower test_env.py in the patch.
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f_unanchored = Finding(
+        id="llm:unanchored:1",
+        type="bug",
+        severity="HIGH",
+        repo="mono",
+        file_path="/work/mono/mono/svc/app/test_env.py",
+        line=1,
+        title="unanchored ready bug",
+        description="d",
+        evidence="e",
+        recommendation="r",
+        source="llm",
+    )
+    [unanchored_pack] = emit_packs_from_findings([f_unanchored], output_dir=mono["out"], kind="nightly", run_id="run-u")
+    shallow = _post(
+        patch=_diff("test_env.py", "", "def test_root():\n    assert True\n"),
+        pack_id=unanchored_pack.work_item_id,
+    )
+    assert shallow["pack"]["status"] == "unverified" and "cites test_env.py, code" in shallow["pack"]["reason"]

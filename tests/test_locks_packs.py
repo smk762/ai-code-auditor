@@ -202,3 +202,14 @@ def test_lock_lost_before_release_fails_clean_body(fake):
         with locks.pipeline_lock("nightly", ttl_s=3600):
             fake.store["ai_audit_lock:nightly"] = b"other-run-token"
     assert fake.store["ai_audit_lock:nightly"] == b"other-run-token"
+
+
+def test_release_never_raises_whatever_redis_fails_with(monkeypatch):
+    """``release_lock`` promises never to raise: a caller frees a killed run's lock in its ``finally`` and must
+    still reach the DB finalization after it, so a failure the RedisError catch doesn't name stays inside."""
+    class Broken:
+        def eval(self, *a, **k):
+            raise TimeoutError("socket read timed out")  # not a redis.RedisError
+
+    monkeypatch.setattr(locks.redis, "from_url", lambda *a, **k: Broken())
+    assert locks.release_lock("ecosystem-audit", "run-1") is None

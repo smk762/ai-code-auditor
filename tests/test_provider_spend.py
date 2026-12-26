@@ -1,13 +1,12 @@
 """Spend, tokens and calls per provider and model, this budget month and last (#501): the usage page's card,
 ``spend_by_provider`` in /audit/usage.json and ``ai-audit budget``."""
-from __future__ import annotations
-
 import sys
 from datetime import date, datetime
 
 import pytest
 
 from auditor import provider_spend
+from auditor.providers import provider_of
 from auditor.spend_ledger import SpendLedger, get_ledger
 from auditor.usage_dashboard import usage_data
 
@@ -92,4 +91,10 @@ def test_a_prefixed_outside_model_the_bare_name_hides_keeps_its_provider() -> No
     led.record("audit", "anthropic/claude-haiku-5-5", 10, 1)
     models = {m for m, *_ in led.totals_by_model(0)}
     assert models == {"xai/some-new-model", "grok-4.3", "claude-haiku-5-5"}
+    # Each record costs something (e.g. cost > 0), so xai spend should reflect both records.
+    # Specifically, xai spend must include the cost of xai/some-new-model as well as xai/grok-4.3.
+    rows = led.rows_since(0)
+    xai_rows = [r for r in rows if provider_of(r[2]) == "xai"]
+    expected_xai = sum(r[7] for r in xai_rows)
+    assert led.spent_by_provider()["xai"] == pytest.approx(expected_xai)
     assert led.spent_by_provider()["xai"] > 0

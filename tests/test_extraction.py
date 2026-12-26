@@ -389,7 +389,7 @@ def test_a_candidate_the_proposer_cut_short_is_never_dropped_as_test_only(tmp_pa
     # the eleventh copy is the one a service runs, and the proposer lists ten
     cut = cluster("_minor", [*tests, ("argus-cortex", "src/argus_cortex/schema.py")])
     whole = cluster("_major", tests)
-    out = ex.group_candidates(propose_extraction_candidates([cut, whole], None, [], {}), tmp_path)
+    out = ex.group_candidates(propose_extraction_candidates([cut, whole], [], {}), tmp_path)
     assert [ex.units_of(c)[0]["symbol"] for c in out] == ["_minor"]
     assert all(ex.only_tests({**c, "units_total": 0}) for c in out)  # going by the listed copies alone, a test helper
     dropped = json.loads((tmp_path / ex.DROPPED_FILE).read_text())["test_only"]
@@ -408,14 +408,14 @@ def test_merged_units_total_counts_shared_files_once(tmp_path: Path) -> None:
                             "signature_compatibility_score": 0.9, "similarity_score": 1.0}}
 
     proposed = propose_extraction_candidates(
-        [cluster("Coverage", list(WIRE)), cluster("_check_bbox", list(WIRE))], None, [], {})
+        [cluster("Coverage", list(WIRE)), cluster("_check_bbox", list(WIRE))], [], {})
     [merged] = ex.group_candidates(proposed, tmp_path)
     assert len(merged["source_units"]) == 2
     assert merged["units_total"] == 2
 
     test_files = [("argus-cortex", "tests/test_schema_compat.py"), ("argus-iris", "tests/test_schema_compat.py")]
     test_cands = propose_extraction_candidates(
-        [cluster("_minor", test_files), cluster("_helper", test_files)], None, [], {})
+        [cluster("_minor", test_files), cluster("_helper", test_files)], [], {})
     decisions = {"ext-g": {"status": "approved",
                            "all_units": [u for c in test_cands for u in ex.units_of(c)]}}
     [merged_tests] = ex.group_candidates(test_cands, tmp_path, decisions)
@@ -425,7 +425,7 @@ def test_merged_units_total_counts_shared_files_once(tmp_path: Path) -> None:
     ten_tests = [(f"argus-r{i}", "tests/test_schema_compat.py") for i in range(10)]
     cut_files = [*ten_tests, ("argus-cortex", "src/argus_cortex/schema.py")]
     cut_cands = propose_extraction_candidates(
-        [cluster("_cut_a", cut_files), cluster("_cut_b", cut_files)], None, [], {})
+        [cluster("_cut_a", cut_files), cluster("_cut_b", cut_files)], [], {})
     [merged_cut] = ex.group_candidates(cut_cands, tmp_path)
     assert len(merged_cut["source_units"]) == 10
     assert merged_cut["units_total"] == 11

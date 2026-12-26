@@ -38,7 +38,7 @@ from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import agent_tokens, clear_packs, trailers, untrusted
+from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
 from auditor.pack_feedback import Category as FeedbackCategory
 
@@ -144,7 +144,9 @@ def _explain(resp: httpx.Response) -> str:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
     if code == 409:  # a held pack's 409 already says where to look next
-        return detail if "packs_bundle" in detail else f"{detail}. Pick another pack from packs_bundle."
+        # Only a 409 whose own text names packs_bundle gets that advice: any other conflict (a wiki refresh already
+        # running, a refusal with no next step in it) must not send the agent to a tool the answer never offered.
+        return detail if "packs_bundle" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
     return f"{code}: {detail}"
 
 
@@ -187,20 +189,50 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
 @_tool("read")
 async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str = "",
                        limit_specialists: int = 5) -> dict[str, Any]:
-    """Start here: the repo's world model and its top-ranked open specialist packs, with briefs capped at
-    about token_budget tokens (briefs_markdown). q boosts packs matching a keyword. Pick one specialist and
-    claim it with pack_set_status before you start."""
-    return (await _call(ctx, "GET", "/audit/packs/bundle", params={
+    """Start here: briefs_markdown, read first, holds the repo's world model and its top-ranked open specialist packs,
+    capped at about token_budget tokens. specialists lists those packs by bundle_rank, in_brief false for one that
+    didn't fit; titles has each one's path and title by that number. world_model is ids: pack_brief on one gives its
+    whole text, which the briefs may cut. q boosts packs matching a keyword. Pick one specialist, read its pack_brief
+    if it isn't in the briefs, and claim it with pack_set_status before you start."""
+    got = (await _call(ctx, "GET", "/audit/packs/bundle", params={
         "repo": repo, "token_budget": token_budget, "q": q, "limit_specialists": limit_specialists})).json()
+    # the route sends every pack whole, 70 kB and more ahead of the briefs: a client that saves a long answer to a file
+    # had its agent read those from the top and never reach the briefs
+    packs = got.pop("specialists")
+    # paths and titles are the scanned repos' text: they go in one untrusted block, as in triage_list
+    titles = "\n".join(f"{p['bundle_rank']}. {' '.join(str(p['location'].get('file_path') or '').split())} | "
+                       f"{' '.join(str(p['narrative'].get('title') or '').split())}" for p in packs)
+    return {
+        "briefs_markdown": got.pop("briefs_markdown"),
+        **got,
+        "world_model": [w["work_item_id"] for w in got["world_model"]],
+        "specialists": [{"work_item_id": p["work_item_id"], "kind": p["kind"],
+                         "severity": p["priority"].get("severity", "MEDIUM"),
+                         **{k: p[k] for k in ("status", "bundle_rank", "in_brief")}} for p in packs],
+        "titles": untrusted.block(titles) if titles else "",
+        "hints": ["Read briefs_markdown first; pack_brief(pack_id) gives any pack's whole brief.",
+                  "The briefs may cut the world model short: before checking scope against its constraints, call "
+                  "pack_brief on the world_model ids.",
+                  *got["hints"][1:]],  # the first is the HTTP API's way to say ours
+    }
+
+
+# what a packs_list row keeps of an INDEX.json entry
+PACK_ROW = ("id", "repo", "title", "severity", "kind", "status", "file_path", "line", "finding_class",
+            "status_updated_at")
 
 
 @_tool("read")
 async def packs_list(ctx: Context, repo: str = "", status: str = "", kind: str = "", q: str = "",
                      limit: int = 20) -> dict[str, Any]:
     """List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved,
-    wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start."""
-    return (await _call(ctx, "GET", "/audit/packs", params={
+    wontfix, obsolete), kind or a substring of id/title/path. Each pack is a short row; pack_brief has the rest.
+    packs_bundle is the better start."""
+    got = (await _call(ctx, "GET", "/audit/packs", params={
         "repo": repo, "status": status, "kind": kind, "q": q, "limit": limit})).json()
+    # the route's layers names every pack there is, whatever the filter: too long for an agent to read
+    got.pop("layers", None)
+    return {**got, "packs": [{k: p.get(k) for k in PACK_ROW} for p in got["packs"]]}
 
 
 @_tool("read")
@@ -390,8 +422,25 @@ async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Register the PR you just opened, with your own agent token. The server takes the agent from the token,
     never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and
     appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the
-    first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust."""
+    first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+    When the answer's pr_audit has a `next`, the server is auditing the lines your PR adds: follow it (pr_audit)."""
     return (await _call(ctx, "POST", "/audit/prs/opened", body={"repo": repo, "pr": pr})).json()
+
+
+@_tool("read")
+async def pr_audit(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """The pre-merge audit of a PR you opened: its state, its findings on the lines the PR adds, and in `prompt` what
+    to do with them. Advice: it doesn't hold up the merge. Answer each finding with pr_audit_answer."""
+    got = (await _call(ctx, "GET", "/audit/prs/audit/handoff", params={"repo": repo, "pr": pr})).json()
+    # a finding's words and path are the scanned repo's text: an agent reads them only in prompt's untrusted blocks
+    return {**got, "findings": [{k: f[k] for k in ("id", "severity", "answer")} for f in got["findings"]]}
+
+
+@_tool("write")
+async def pr_audit_answer(ctx: Context, repo: str, pr: int, answers: list[dict[str, str]]) -> dict[str, Any]:
+    """Answer your PR's pre-merge audit findings: each {id, answer: "fixed" or "dismissed", reason}. A dismissal needs
+    its reason. A later answer replaces an earlier one. Information only: merge trust does not read it."""
+    return (await _call(ctx, "POST", "/audit/prs/audit/answers", body={"repo": repo, "pr": pr, "answers": answers})).json()
 
 
 @_tool("read")
@@ -498,6 +547,9 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or
     v* tag any other way. A refusal is the answer: don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
+
+
+governance_surfaces.register_mcp_tools(_tool, _call)
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────

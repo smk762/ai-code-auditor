@@ -330,8 +330,6 @@ def _find_python_runner(repo_path: Path) -> list[str] | None:
 def _is_writable(path: Path) -> bool:
     """Whether a file can be created in *path*. The probe has a unique name (``O_EXCL``), so
     concurrent checks don't remove each other's probes and an existing file is never touched."""
-    import tempfile
-
     try:
         fd, name = tempfile.mkstemp(dir=path, prefix=".ai_audit_write_probe.")
     except OSError:
@@ -647,6 +645,10 @@ def _install_lines(root: Path) -> list[str]:
             for text in _workflow_texts(root)]
 
 
+# pip's short options that take a value (-c, -e, -b, -t, -d, -i, -f, -C): in a group, the rest of the token is that value
+_PIP_SHORT_VALUE_CHARS = frozenset("cebtdifC")
+
+
 def _pip_requirement_args(toks: list[str]) -> list[str]:
     """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
     out: list[str] = []
@@ -655,8 +657,15 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
             out += toks[i + 1:i + 2]
         elif t.startswith("--requirement="):
             out.append(t.split("=", 1)[1])
-        elif t.startswith("-r") and not t.startswith("--"):
-            out.append(t[2:].lstrip("="))
+        elif t.startswith("-") and not t.startswith("--"):
+            # optparse groups short flags (``-qr f``, ``-Ur f``, ``-qrf``): ``r`` may sit anywhere in the group,
+            # and the first option that takes a value ends it (``-cr`` names constraint file "r")
+            for j in range(1, len(t)):
+                if t[j] in _PIP_SHORT_VALUE_CHARS:
+                    break
+                if t[j] == "r":
+                    out += [t[j + 1:].lstrip("=")] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    break
     return [f for f in out if f]
 
 
@@ -1120,9 +1129,15 @@ def _fits(spec_text: str, minor: str) -> bool:
         spec = SpecifierSet(spec_text)
     except InvalidSpecifier:
         return True
-    named = {s.version for s in spec if "*" not in s.version}
-    probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
-    return any(spec.contains(v) for v in probes)
+    # A contiguous range is met by a version just inside each of its own bounds, as well as by small patches
+    # (which is what an open bound like ``>=3.12`` leaves room for). Reading the patches out of the bounds
+    # themselves keeps a range above patch 99 (``>=3.12.150,<3.12.200``) from probing nothing that fits.
+    patches = set(range(100))
+    for bound in {s.version for s in spec if "*" not in s.version}:
+        if m := re.fullmatch(rf"{re.escape(minor)}\.(\d+)", bound):
+            patch = int(m.group(1))
+            patches |= {patch - 1, patch, patch + 1}
+    return any(spec.contains(f"{minor}.{p}") for p in patches if p >= 0)
 
 
 # PyTorch's own index of CPU-only builds. PyPI's Linux torch wheel brings the CUDA libraries with it (about 5 GB
@@ -1400,7 +1415,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     built_from = [interp, *sorted(lines), *([f"torch-cpu {TORCH_CPU_INDEX}"] if cpu_pins else [])]
     key = hashlib.sha256("\n".join(built_from).encode()).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
-    venv = cache_dir / f"{root.name or 'repo'}-{key}"
+    venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
@@ -1503,7 +1518,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # Marking the CPU-keyed directory ready would hand a CUDA torch to every later caller of that key.
                 validate_cache._building(cpu_venv).unlink(missing_ok=True)
                 key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
-                venv = cache_dir / f"{root.name or 'repo'}-{key}"
+                venv = cache_dir / f"{validate_cache.ENV_PREFIX}-{key}"
                 python = venv / "bin" / "python"
                 # cpu_pins is non-empty on this path, so this lock is not the one already held.
                 with open(cache_dir / f".{venv.name}.lock", "w") as plain_lock:
@@ -1564,20 +1579,33 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
 _CI_PARALLEL_RE = re.compile(r"\bpytest\b[^\n#]*\s(?:-n[ =]?|--numprocesses[ =])(?:auto|logical|[1-9]\d*)\b")
 
 
+# The repo validate_patch_tree is testing, by its name in our config: whether its suite may be split goes by that.
+VALIDATED_REPO: ContextVar[str] = ContextVar("validated_repo", default="")
+
+
 def parallel_args(root: Path, python: Path) -> list[str]:
     """The pytest options that split *root*'s suite across ``validate.test_workers`` workers, or none.
 
-    Only a repo whose own CI runs pytest with ``-n`` is split, since nothing else says its tests can share a machine
-    (one that leans on another test's leftovers would fail here and pass there), and only in a test env that holds
-    pytest-xdist. The count is ours, not CI's ``auto``: several validations share this host."""
-    from auditor import limits
-
-    workers = limits.count("validate.test_workers")
-    if workers < 2 or not any(_CI_PARALLEL_RE.search(text) for text in _install_lines(root)):
+    Only a repo named in ``validate.split_repos`` is split, which says what a split costs in verdicts. Its own CI must
+    run pytest with ``-n`` too, since nothing else says its tests can share a machine (one that leans on another test's
+    leftovers would fail here and pass there), and its test env must hold pytest-xdist. The count is ours, not CI's
+    ``auto``: several validations share this host. A failure of a split run is judged by runs in one process
+    (:func:`_against_base`)."""
+    workers = validate_result_cache.split_workers(VALIDATED_REPO.get())
+    if not workers or not any(_CI_PARALLEL_RE.search(text) for text in _install_lines(root)):
         return []
     if not any((python.parent.parent / "lib").glob("python*/site-packages/xdist/__init__.py")):
         return []
     return ["-n", str(workers)]
+
+
+# What a run of a split suite's tests in one process is given instead (_run_project_tests). It never stops early
+# (``-x`` in the repo's own options): a test it didn't reach would read as one that passed.
+_IN_ONE_PROCESS = ["-n", "0", "--continue-on-collection-errors", "--maxfail=0"]
+
+# pytest-xdist's workers collected different tests (an id made from a set's order, a time or a random value): it
+# reports a worker as the failed test and runs none.
+_WORKERS_DISAGREE_RE = re.compile(r"^ERROR gw\d+ - Different tests", re.M)
 
 
 def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResult:
@@ -1598,18 +1626,16 @@ def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResul
 
 
 def _run_project_tests(root: Path, python: Path, timeout_s: int,
-                       only: list[str] | None = None) -> tuple[str, ValidationResult]:
+                       only: list[str] | None = None, *, serial: bool = False) -> tuple[str, ValidationResult]:
     """Run *root*'s tests. Returns ``(outcome, result)``: ``ran``, ``no_tests``, ``env_gap`` or ``no_network``.
 
     ``env_gap``: collection failed on a missing module, so the env, not the patch, is the
     problem (a dependency the project doesn't declare, such as torch from a base image).
     ``no_network``: the tests didn't run, because they couldn't be cut off from the network
     (:mod:`auditor.netns`); ``skipped_reason`` says why. Never a pass or a failure.
-    *only* limits the run to those test ids (a rerun of suspected flakes)."""
-    import os
-
-    from auditor import netns
-
+    *only* limits the run to those test ids (a rerun of suspected flakes), and such a run is never split across
+    workers; *serial* keeps a whole run in one process too. A split run whose workers collected different tests ran
+    none of them, so the suite is run again in one process, unless a module is missing too: that is an ``env_gap``."""
     net = netns.plan_for(root)
     if net.skip:
         return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
@@ -1623,12 +1649,25 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
                                            errors=[validate_cache.ENV_GONE],
                                            raw_output=f"ImportError: cannot run tests: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
-    try:
-        proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
-                                  # a rerun of suspects stays serial: it tells a flake from a failure
-                                  *(["--", *only] if only else parallel_args(root, python))]),
+    # a rerun of suspects stays serial: it tells a flake from a failure. ``-n 0`` says so over a ``-n`` in the repo's
+    # own pytest options (addopts), and only a suite we split is known to take the option. A test file that can't be
+    # loaded stops none of the others in a split run, so it mustn't here: a run that stopped there clears no test.
+    split = parallel_args(root, python)
+    in_one = _IN_ONE_PROCESS if split else []
+    if only or serial:
+        split = []
+
+    def suite(args: list[str], limit_s: float) -> subprocess.CompletedProcess:
+        return proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
+                                  *args]),
                         cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", timeout=timeout_s)
+                        errors="replace", timeout=limit_s)
+
+    try:
+        proc = suite([*in_one, "--", *only] if only else split or in_one, timeout_s)
+        if (split and _WORKERS_DISAGREE_RE.search(proc.stdout)  # both within the one run's limit
+                and not _ENV_GAP_RE.search(proc.stdout + proc.stderr)):
+            proc = suite(in_one, max(1.0, timeout_s - (time.monotonic() - t0)))
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
                                        errors=[f"tests timed out after {timeout_s}s"], raw_output="")
@@ -1963,8 +2002,12 @@ def validate_patch_tree(
                 return lint
             duration += lint.duration_ms
         py_skips: list[str] = []
-        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
-                                       lint_only=lint_only, base_runs=base_runs, changed=changed)
+        named = VALIDATED_REPO.set(repo.name)
+        try:
+            py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
+                                           lint_only=lint_only, base_runs=base_runs, changed=changed)
+        finally:
+            VALIDATED_REPO.reset(named)
         ran += py_ran
         if py_skips:
             skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
@@ -2011,7 +2054,7 @@ def validate_patch_tree(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
             raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
-            base_failures=base_failures,
+            base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
         )
     parts = []
     if py_labels := [lbl for lbl, r in ran if r.tool == "pytest"]:
@@ -2088,6 +2131,9 @@ def _test_python_projects(
             stubbed = stub_version_files(root)
             if stubbed:
                 notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
+            if refused := _refused_first(root, tree, base_tree, python, timeout_s, label):
+                ran.append((label, refused))
+                continue
             outcome, res = _run_project_tests(root, python, timeout_s)
             if outcome == "no_network":
                 skips.append(f"{label}: {res.skipped_reason}")
@@ -2106,6 +2152,41 @@ def _test_python_projects(
             if outcome != "no_network" and (net_note := netns.plan_for(root).note):
                 notes.append(f"{label}: {net_note}")
     return ran
+
+
+def first_tests(root: Path) -> list[str]:
+    """The test files of the validated repo that ``validate.first_tests`` names and *root* has."""
+    from auditor import limits
+
+    named = (entry.partition(":") for entry in limits.words("validate.first_tests"))
+    return [path for repo, _, path in named if repo == VALIDATED_REPO.get() and tree_file(root, path)]
+
+
+_FIRST_TESTS_S = 60  # the most one run of them may take: they are there to be quick
+
+
+def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None] | None", python: Path,
+                   timeout_s: int, label: str) -> ValidationResult | None:
+    """The failed result of the :func:`first_tests` when the patch breaks one, else None: run the whole suite.
+
+    It only ever refuses. The patch must be named as what broke the test (:func:`_against_base`: the base passes it,
+    and it fails again on a second run), so a guard already red on the base, a flake, a timeout or a run that can't be
+    compared goes on to the whole suite. A refusal is marked ``stopped_first``: it says nothing of the suite's length."""
+    first = first_tests(root)
+    if not first or base_tree is None:
+        return None
+    limit = min(timeout_s, _FIRST_TESTS_S)
+    outcome, res = _run_project_tests(root, python, limit, only=first)
+    if outcome != "ran" or res.passed:
+        return None
+    judged = _against_base(root, tree, base_tree, python, limit, res, label, [], only=first, finished=True)
+    if judged.passed or not judged.raw_output.startswith(_NEW_FAILURES):
+        return None
+    judged.stopped_first = True
+    # among the errors: a failed result carries no notes, and without this a refusal reads as the whole list of failures
+    judged.errors = [f"{label}: stopped at {', '.join(first)}, which this patch breaks; the rest of the suite was not "
+                     "run, so there may be more failures", *judged.errors]
+    return judged
 
 
 def _test_loose(
@@ -2242,12 +2323,23 @@ def _env_gap_line(res: ValidationResult) -> str:
     return next((ln for ln in res.raw_output.splitlines() if m and m.group(1) in ln), "").strip()[:200]
 
 
+def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
+    """The files under *root* that hold the tests *ids*."""
+    return [f for f in sorted({i.partition("::")[0] for i in ids}) if tree_file(root, f)]
+
+
+_NEW_FAILURES = "new failures from this patch: "
+
+
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
-    kept: BaseRuns | None = None,
+    kept: BaseRuns | None = None, finished: bool = False,
 ) -> ValidationResult:
     """Re-judge a failing run by what the patch broke: failures also present without it don't count.
+
+    *finished*: the patch is named only when the base run and the rerun both finished. Otherwise a run cut short, which
+    lists no failure, reads as a base that passes, or as a rerun that cleared nothing.
 
     A test that fails only with the patch is run once more on the patched tree, and one that then
     passes is a flake, not the patch's (#97). Tests that *error* on both trees are reported apart
@@ -2256,7 +2348,29 @@ def _against_base(
     With *kept* holding a complete base run of this commit, project, test selection and env, the whole
     suite isn't run on the base again: the patch's failures that run listed are run on the base tree alone,
     and only those failing there again are set aside (:mod:`auditor.validate_base_cache`). Every other
-    failure counts as the patch's, as when the base suite runs. A complete base run is kept for the next."""
+    failure counts as the patch's, as when the base suite runs. A complete base run is kept for the next.
+
+    Where either tree's suite is split across workers (:func:`parallel_args`), a test that leans on another one's
+    leftovers, or on having the machine to itself, can fail for the split alone, so runs in one process decide:
+
+    - a failure on both trees is set aside only if the base tree fails it in one process too: its test file, and then
+      the whole suite, for a test that leans on another file always fails in its own. Else a test the split broke
+      there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once.
+      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch;
+    - a failure only the patch has is run again with its whole test file, for the test it may lean on;
+    - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
+      run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
+      what passes there isn't the patch's;
+    - a test whose id changes from run to run (a random parameter) isn't cleared by a run where it fails under another.
+
+    With no kept base run, the files of the patch's failures run first on the base tree, in one process. Where they all
+    pass there, no failure could be set aside, so the whole base suite isn't run to learn the same.
+
+    A new test that leans on another file still counts against its patch: the base tree can't say that it leans, and
+    the repo's own split run fails it too.
+
+    All these runs together get the time of two (*timeout_s* each): with the patched run that is the three a client
+    waits for (:func:`validate_client.request_timeout_s`). A run on the patched tree cut short clears nothing."""
     patched = _failed_ids(res.raw_output)
     if not patched or _reported_failures(res.raw_output) > len(_failure_lines(res.raw_output)):
         # the stored output is a tail: when pytest counts more failures than it shows lines for, the
@@ -2277,49 +2391,140 @@ def _against_base(
     base_only = [t for t in only if (base_root / t).is_file()] if only else None
     if only and not base_only:  # every test file is new in the patch: nothing to compare with
         return res
-    key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root)) if kept else ""
+    base_split = [] if only else parallel_args(base_root, python)
+    split = bool(base_split) or not only and bool(parallel_args(root, python))
+    until = time.monotonic() + 2 * timeout_s
+
+    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+        # a suite in one process has at most the two runs, each with its whole limit
+        limit = max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
+        return _run_project_tests(where, python, limit, **how)
+
+    def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
+        """What a whole base run failed and errored, kept under *key* when the run is complete."""
+        failed = _failed_ids(ran.raw_output)
+        errored = failed & set(_ERRORED_ID_RE.findall(ran.raw_output))
+        if kept is not None and key and _complete_run(ran) and not tripwire.tripped():
+            kept.put(key, failed=failed - errored, errored=errored, duration_ms=ran.duration_ms)
+        return {"failed": sorted(failed - errored), "errored": sorted(errored)}
+
+    cut_short = False  # the base tree's failures could not be run again in one process in the time there is
+
+    def timed_out(ran: ValidationResult) -> bool:
+        return any("timed out" in e for e in ran.errors)
+
+    def passed_there(ids: set[str], failed: set[str]) -> set[str]:
+        """Those of *ids* a complete run cleared: it neither failed them nor, after a split run, failed the same test
+        under an id no other run has."""
+        renamed = {i.partition("[")[0] for i in failed - patched - already} if split else set()
+        return {i for i in ids - failed if i.partition("[")[0] not in renamed}
+
+    # A file the env lacks a module for is an env gap when run alone, and one more failure in a split run.
+    settled = ("ran", "env_gap") if split else ("ran",)
+
+    def alone(where: Path, ids: list[str] | set[str]) -> list[str]:
+        """What to run in one process to judge *ids*: their whole files after a split run, else just them."""
+        files = _test_files(where, ids) if split else []
+        return files if len(files) == len({i.partition("::")[0] for i in ids}) else sorted(ids)
+
+    def passes_alone() -> ValidationResult | None:
+        """The base tree's run of the files the patch fails, when it finished and failed none of the same tests."""
+        there = {i for i in patched if tree_file(base_root, i.partition("::")[0])}
+        if not there:  # every failing file is new in the patch
+            return ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
+        outcome, ran = run(base_root, only=alone(base_root, there))
+        return ran if outcome == "ran" and _complete_run(ran) and not _failed_ids(ran.raw_output) & patched else None
+
+    key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root),
+                   split=base_split) if kept else ""
     prior = kept.get(key) if kept and key else None
     if prior is not None:
         suspects = sorted(patched & {*prior["failed"], *prior["errored"]})
         base_res = ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
         if suspects:  # confirmed on the base tree now: a kept flake or a since-fixed test excuses nothing
-            outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=suspects)
-            if outcome != "ran":
+            outcome, base_res = run(base_root, only=alone(base_root, suspects))
+            if outcome not in settled:
                 return res
-        already = _failed_ids(base_res.raw_output) & set(suspects)
+        cut_short = split and timed_out(base_res)
+        already = set(suspects) if cut_short else _failed_ids(base_res.raw_output) & set(suspects)
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
-                     f"{len(already)} failed there again")
+                     + ("which didn't finish in time" if cut_short else f"{len(already)} failed there again"))
+    elif split and (alone_res := passes_alone()) is not None:
+        base_res, already = alone_res, set()
+        notes.append(f"{label}: the base tree passes the test files this patch fails, so its whole suite was not run")
     else:
-        outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
-        if outcome != "ran":
+        outcome, base_res = run(base_root, only=base_only)
+        if outcome != "ran" or finished and not _complete_run(base_res):
             return res
         already = _failed_ids(base_res.raw_output)
-        if kept is not None and key and _complete_run(base_res) and not tripwire.tripped():
-            errored_on_base = set(_ERRORED_ID_RE.findall(base_res.raw_output)) & already
-            kept.put(key, failed=already - errored_on_base, errored=errored_on_base, duration_ms=base_res.duration_ms)
+        keep(key, base_res)
+        if split and (shared := patched & already):
+            spent = base_res.duration_ms
+            outcome, base_res = run(base_root, only=alone(base_root, shared))
+            if outcome not in settled:
+                return res
+            base_res.duration_ms += spent
+            cut_short = timed_out(base_res)
+            already = shared if cut_short else _failed_ids(base_res.raw_output) & shared
+            if cut_short:
+                notes.append(f"{label}: {len(shared)} failure(s) on both trees didn't finish in one process on the base "
+                             "tree, so its split run decides them")
     duration = res.duration_ms + base_res.duration_ms
+    if split and patched & already and not cut_short:  # a suite holding those files wouldn't finish either
+        whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
+                             split=_IN_ONE_PROCESS) if kept else ""
+        whole = kept.get(whole_key) if kept and whole_key else None
+        if whole is None:
+            outcome, base_whole = run(base_root, serial=True)
+            duration += base_whole.duration_ms
+            if outcome not in settled:
+                return res
+            whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
+        if whole is not None:
+            already &= {*whole["failed"], *whole["errored"]}
+        else:
+            notes.append(f"{label}: the base suite didn't finish in one process, so {len(patched & already)} "
+                         "failure(s) on both trees were confirmed by their own test files alone")
     new = sorted(patched - already)
     flaky: list[str] = []
     if new:
-        r_outcome, rerun = _run_project_tests(root, python, timeout_s, only=new)
+        r_outcome, rerun = run(root, only=alone(root, new))
         duration += rerun.duration_ms
+        if finished and not (r_outcome == "ran" and _complete_run(rerun)):
+            return res
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
         elif (r_outcome == "ran" and (still := _failed_ids(rerun.raw_output))
               and _reported_failures(rerun.raw_output) <= len(_failure_lines(rerun.raw_output))):
             # only a complete list splits them: from a cut-off tail, a test missing from it may still
             # have failed, so every new failure stands
-            flaky, new = sorted(set(new) - still), sorted(set(new) & still)
+            cleared = passed_there(set(new), still)
+            flaky, new = sorted(cleared), sorted(set(new) - cleared)
+    if new and split and (files := _test_files(base_root, new)):
+        how: dict[str, Any]
+        outcome, base_alone = run(base_root, only=files)
+        duration += base_alone.duration_ms
+        leaning = _failed_ids(base_alone.raw_output) & set(new) if outcome == "ran" else set()
+        # by themselves first (another test in the file spoils them, on the base tree too), then the whole suite
+        for how in ({"only": sorted(leaning)}, {"serial": True}):
+            if not leaning:
+                break
+            outcome, again = run(root, **how)
+            duration += again.duration_ms
+            if outcome == "ran" and _complete_run(again):
+                cleared = passed_there(leaning, _failed_ids(again.raw_output))
+                leaning -= cleared
+                flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
-        res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = (f"{_NEW_FAILURES}{', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
         return res
     both = patched & already
     errored = sorted(both & set(_ERRORED_ID_RE.findall(res.raw_output)) & set(_ERRORED_ID_RE.findall(base_res.raw_output)))
     failed = sorted(both - set(errored))
     if flaky:
-        notes.append(f"{label}: {len(flaky)} test(s) failed only with the patch but passed on a rerun (flaky), "
-                     f"not counted: {_abbreviated(flaky)}")
+        notes.append(f"{label}: {len(flaky)} test(s) failed only with the patch but passed on a rerun"
+                     f"{' in one process' if split else ''} (flaky), not counted: {_abbreviated(flaky)}")
     if errored:
         notes.append(f"{label}: {len(errored)} test(s) error on the base branch too (likely the test env, "
                      f"not the repo), not counted: {_abbreviated(errored)}")

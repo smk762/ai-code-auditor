@@ -1,6 +1,6 @@
 """Eviction for validate_patch's cached test environments (Python venvs, npm node_modules).
 
-Each entry is ``<cache_dir>/<name>-<hash>/`` with a ``.ready`` marker once built, a lock file
+Each entry is ``<cache_dir>/repo-<hash>/`` (:data:`ENV_PREFIX`) with a ``.ready`` marker once built, a lock file
 ``<cache_dir>/.<entry>.lock`` held while it is built or used (never deleted, see :func:`_remove`),
 and sometimes ``.<entry>.txt``. ``.<entry>.building`` is there while a Python env is built, and stays when
 that build doesn't finish: the env is then not ready whatever it holds (:func:`is_ready`).
@@ -35,6 +35,9 @@ from argus_cortex.fs import PathRefused, safe_join
 logger = logging.getLogger(__name__)
 
 MIN_IDLE_S = 3600
+# Every entry's name starts with this, whatever directory asked for it: its hash holds all that tells two envs apart, and
+# a readiness check (``tree/``) and a validation (``repo/``) of one commit then share one env.
+ENV_PREFIX = "repo"
 STAMP = ".last-eviction"
 
 
@@ -131,6 +134,20 @@ def mark_ready(entry: Path, text: str) -> None:
     _building(entry).unlink(missing_ok=True)
 
 
+def _noted_ready(ready: Path) -> tuple[int, int] | None:
+    """What a stamp of the marker *ready* lands on: the identity of the file at that path (its inode number and
+    its size), or None when nothing is there. Not followed: nothing below follows a link in an env.
+
+    Eviction renames ``.ready`` out of the entry before it ``rmtree``s it, and a rename keeps the inode and the
+    size. So a stamp that finds a different one, or none, stamped a marker that is no longer the entry's, or
+    stamped into a gap before there was one: the marker eviction was taking is gone, so it has the entry."""
+    try:
+        st = os.lstat(ready)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size)
+
+
 def is_ready(entry: Path) -> bool:
     """Whether *entry*'s last build finished: its ``.ready`` is a file of its own and no build is on record."""
     try:
@@ -164,20 +181,38 @@ def touch(entry: Path) -> bool:
     entry that eviction has taken: its ``.ready`` is gone but its lock file, never deleted, is there. A run
     must not start a test process from it then, since ``rmtree`` may be emptying it (#291).
 
+    A stamp that succeeds is no proof by itself: eviction takes the marker out of the entry (it renames it,
+    so no naming it can refuse a stamp), and a stamp that lands after that leaves an env whose ``rmtree`` may
+    already be running while this says it is used. So the marker stamped is the one :func:`is_ready` calls
+    ready, checked before the stamp and again after it, and a stamp of a marker eviction took is refused as
+    above: the run's tests don't run on a half-deleted env (#291).
+
     A stamp that fails otherwise is logged: eviction reads the old mtime, so an env in use looks idle."""
+    ready = entry / ".ready"
     try:
-        os.utime(entry / ".ready", follow_symlinks=False)
+        before = _noted_ready(ready)
+    except OSError:
+        before = None
+    try:
+        os.utime(ready, follow_symlinks=False)
     except FileNotFoundError:
-        # No .ready: an env eviction is removing (it unlinks .ready first), or no cache entry at all.
-        try:
-            locked = safe_join(entry.parent, f".{entry.name}.lock", label="cache lock").exists()
-        except PathRefused:
-            locked = False
-        if locked:
-            logger.warning("cached test env %s was evicted mid-run; its tests are not run", entry.name)
-            return False
+        pass  # No .ready: an env eviction is removing (it takes .ready first), or no cache entry at all.
     except OSError as exc:
         logger.warning("could not stamp the last use of %s, so eviction may read it as idle: %s", entry, exc)
+    try:
+        after = _noted_ready(ready)
+    except OSError:
+        after = None
+    if before == after and before is not None:
+        return True
+    # The marker went while this stamped it: eviction has the entry now, whether or not the file was there.
+    try:
+        locked = safe_join(entry.parent, f".{entry.name}.lock", label="cache lock").exists()
+    except PathRefused:
+        locked = False
+    if locked:
+        logger.warning("cached test env %s was evicted mid-run; its tests are not run", entry.name)
+        return False
     return True
 
 
@@ -381,7 +416,7 @@ def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
     now = time.time() if now is None else now
     cache_dir = Path(cache_dir)
     stamp = cache_dir / STAMP
-    out = {"removed": [], "freed_bytes": 0, "kept_bytes": 0}
+    out = {"removed": [], "freed_bytes": 0, "kept_bytes": 0, "downloads_freed_bytes": 0}
     if not cache_dir.is_dir():
         return out
     if not force:

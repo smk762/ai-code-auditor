@@ -183,12 +183,9 @@ def test_dry_run_and_reads_of_packs_need_no_jwt(monkeypatch, tmp_path) -> None:
 def test_approve_extraction_of_an_unknown_candidate_exits_cleanly(monkeypatch, tmp_path) -> None:
     """pack-ai-code-auditor-90f60e2b65: an unknown id raised ValueError (a traceback) where every other
     not-found path in main() exits with a message."""
-    from auditor import extraction
-
     _main(monkeypatch, ["approve-extraction", "--candidate-id", "no-such-id"], auth_mode=False)
     monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
         auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
-    monkeypatch.setattr(extraction, "decide", lambda *a, **k: None)
     with pytest.raises(SystemExit, match="Candidate id not found: no-such-id"):
         cli.main()
 

@@ -158,6 +158,18 @@ def test_ask_rejects_bad_input_and_handles_refusal(built, claude) -> None:
     assert res["error"].startswith("The model declined") and res["answer_md"] == ""
 
 
+def test_ask_refusal_rounds_cost_like_the_answer(built, claude, monkeypatch) -> None:
+    """pack-ai-code-auditor-cc9f9e931d: the refusal path carries the same rounded cost as the answer."""
+    from wiki.ask import ask
+
+    out, _ = built
+    monkeypatch.setattr("wiki.ask._anthropic", lambda model, effort, ctx, q, client=None: (
+        "", "refusal", 0.123456789))
+    res = ask(out, "svc", "q", client=FakeClaude(""))
+    assert res["error"].startswith("The model declined")
+    assert res["cost_usd"] == round(0.123456789, 5)
+
+
 def test_ask_endpoint(client: TestClient, built, claude, monkeypatch) -> None:
     out, _ = built
     monkeypatch.setattr("wiki.ask._anthropic", lambda model, effort, ctx, q, client=None: (

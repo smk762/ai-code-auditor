@@ -12,19 +12,11 @@ import pipelines.ecosystem_audit as eco
 def test_an_interrupted_run_is_recorded_as_cancelled(tmp_path, monkeypatch, interrupt) -> None:
     recorded: list = []
 
-    class Graph:
-        def __init__(self, path):
-            pass
-
-        def close(self):
-            pass
-
     cfg = SimpleNamespace(log_level="INFO", log_file_path="", output_dir=str(tmp_path), repos=[],
-                          graph_db_path=str(tmp_path / "g.db"), auth_mode=False, auth_code_env="")
+                          auth_mode=False, auth_code_env="")
     monkeypatch.setattr(eco, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(eco, "setup_logging", lambda **kw: None)
     monkeypatch.setattr(eco, "load_architecture_rules", dict)
-    monkeypatch.setattr(eco, "GraphBuilder", Graph)
     monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
     monkeypatch.setattr(eco, "get_settings", lambda: SimpleNamespace())
 

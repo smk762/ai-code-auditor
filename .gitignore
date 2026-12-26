@@ -23,7 +23,6 @@ htmlcov/
 reports/*
 !reports/.gitkeep
 !reports/examples/
-graph/*.db
 index/*
 !index/.gitkeep
 audit.db

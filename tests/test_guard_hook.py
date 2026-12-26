@@ -105,11 +105,93 @@ def test_a_crash_in_check_is_an_error_row_and_never_raises(repo: Path, tmp_path:
 
 def test_hits_exit_two_with_the_message_on_stderr(repo: Path, tmp_path: Path, monkeypatch, capsys) -> None:
     real = gh.check
-    monkeypatch.setattr(gh, "check", lambda fp, cwd: real(fp, cwd, out=tmp_path / "out", suite=_suite_at(9), rules=[]))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr(gh, "check", lambda fp, cwd, **kw: real(fp, cwd, suite=_suite_at(9), rules=[], **kw))
     payload = json.dumps({"tool_input": {"file_path": str(repo / "m.py")}, "cwd": str(repo)})
     assert gh.main(io.StringIO(payload)) == 2
     err = capsys.readouterr().err
     assert "m.py:9 [suite:missing-timeout]" in err and "noqa" in err
+
+
+def _rows(out: Path) -> list[str]:
+    f = out / gh.HISTORY_NAME
+    return [json.loads(x)["status"] for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_a_file_edited_while_it_is_checked_is_checked_again_as_it_now_is(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    """The hook runs beside the agent's next edits: lines found in one text must not be matched to another's diff."""
+    out, m = tmp_path / "out", repo / "m.py"
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+    runs = []
+
+    def suite(_repo, root, rel, _out):
+        text = (root / rel).read_text()
+        runs.append(text)
+        if len(runs) == 1:
+            m.write_text("# a line the agent adds meanwhile\n" + text)
+        at = text.splitlines().index('    return requests.post("http://y")') + 1
+        return [gh.Hit("suite:missing-timeout", at, "An HTTP call without a timeout", "requests.x()")]
+
+    monkeypatch.setattr(gh, "suite_hits", suite)
+    hits, _ = gh.check_settled(str(m), str(repo))
+    assert len(runs) == 2 and [h.line for h in hits] == [10]
+    assert _rows(out) == ["ok"]  # the check of the text that is gone leaves no row to compare with
+
+
+def test_a_file_that_never_holds_still_shows_nothing_and_counts_as_no_check(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    out, m = tmp_path / "out", repo / "m.py"
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+
+    def suite(*_a):
+        m.write_text(m.read_text() + "x = 1\n")
+        return [gh.Hit("suite:missing-timeout", 9, "m", "t")]
+
+    monkeypatch.setattr(gh, "suite_hits", suite)
+    assert gh.check_settled(str(m), str(repo))[0] == []
+    assert _rows(out) == ["superseded"] and gh.write_time_metric(out)["n"] == 0
+    monkeypatch.setattr(gh, "suite_hits", _suite_at(9))
+    assert [h.line for h in gh.check_settled(str(m), str(repo))[0]] == [9]  # and the next check still runs
+
+
+def test_a_text_already_checked_is_not_checked_twice_but_a_failed_check_is_tried_again(repo: Path, tmp_path: Path,
+                                                                                      monkeypatch) -> None:
+    out, m = tmp_path / "out", repo / "m.py"
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+    monkeypatch.setattr(gh, "suite_hits", _none)
+    gh.check_settled(str(m), str(repo))
+    monkeypatch.setattr(gh, "suite_hits", _suite_at(9))
+    assert len(gh.check_settled(str(m), str(repo))[0]) == 1
+    assert gh.check_settled(str(m), str(repo)) == ([], {})  # three quick edits, one check: the queued ones stop here
+    assert _rows(out) == ["unavailable", "ok"]
+    m.write_text(NEW + "y = 2\n")
+    assert len(gh.check_settled(str(m), str(repo))[0]) == 1
+
+
+def test_checks_of_one_file_take_turns(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+    now, most = [0], [0]
+
+    def suite(*_a):
+        now[0] += 1
+        most[0] = max(most[0], now[0])
+        time.sleep(0.05)
+        now[0] -= 1
+        return None  # unavailable: nothing is remembered, so every thread runs its own check
+
+    monkeypatch.setattr(gh, "suite_hits", suite)
+    threads = [threading.Thread(target=gh.check_settled, args=(str(repo / "m.py"), str(repo))) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert most[0] == 1 and _rows(tmp_path / "out") == ["unavailable"] * 4
 
 
 def test_the_hook_writes_nothing_into_the_repo_being_edited(repo: Path, tmp_path: Path, monkeypatch) -> None:
@@ -283,6 +365,8 @@ def test_install_merges_the_hook_and_keeps_the_users_settings(tmp_path: Path) ->
     assert post[0] == mine and len(post) == 2
     assert post[1]["matcher"] == pa.HOOK_MATCHER
     assert post[1]["hooks"][0]["command"] == "/venv/bin/python -I -m auditor.guard_hook"
+    assert post[1]["hooks"][0]["asyncRewake"] is True  # in the background, and exit 2 still reaches the agent
+    assert "async" not in post[1]["hooks"][0]
     assert "/.claude/settings.local.json" in (root / ".git" / "info" / "exclude").read_text()
     again = pa.install_into_repo("target", root, python="/venv/bin/python")
     assert f"{pa.CLAUDE_SETTINGS_RELPATH}: unchanged" in again.actions

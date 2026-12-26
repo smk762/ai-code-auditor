@@ -5,7 +5,11 @@ name: Web app
 on:
   push:
     branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+  # Only a PR that touches the app: 86% of merges don't. A push to dev always runs, so dev's tip never hides a broken
+  # build. If this ever becomes a required check, move the filter to a job-level `if:`: a run that a path filter
+  # skipped reports nothing and would hold the PR forever.
   pull_request:
+    paths: ["web/**", ".github/workflows/web.yml"]
 
 # One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
 # never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
@@ -53,8 +57,40 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The browser tests of the built app, split over three runners: they take longer than all of the job above.
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # every shard reports its own failures
+      matrix:
+        shard: [1, 2, 3]  # --shard below holds the count
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium-headless-shell
+
       - name: Browser tests
-        run: npx playwright install --with-deps chromium-headless-shell && npm run e2e
+        run: npm run e2e -- --shard=${{ matrix.shard }}/3
 
   image:
     runs-on: ubuntu-latest

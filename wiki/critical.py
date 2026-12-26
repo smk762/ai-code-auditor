@@ -46,6 +46,8 @@ PAGE_SURFACE: dict[str, tuple[str, ...]] = {
 _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "rb", "dockerfile"}
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
+# a Dockerfile's "#" is a comment only at the start of a line: after an instruction it is one of its arguments
+_DOCKER_COMMENT = re.compile(r"^\s*#.*$")
 # JSDoc lines (" * text") are inside the "/** ... */" block, so the open block blanks them; a line that only
 # starts with "*" outside one is code: "    * rate" continues a product, "*p = 1" is a dereference
 # languages whose indentation is structure: a statement moved into or out of a block changes what it does
@@ -67,8 +69,9 @@ def _lang(path: str) -> str:
 
 
 def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
-    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string or after ``//`` is not a
-    comment, and neither is one that isn't at the start of the line or after whitespace (``dist/*`` is a glob)."""
+    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string (a backtick template
+    literal included) or after ``//`` is not a comment, and neither is one that isn't at the start of the line or
+    after whitespace (``dist/*`` is a glob)."""
     if in_block:
         end = line.find("*/")
         if end == -1:
@@ -88,7 +91,7 @@ def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
                 quote = ""
             i += 1
             continue
-        if c in "\"'":
+        if c in "\"'`":
             quote, i = c, i + 1
             out.append(c)
             continue
@@ -109,6 +112,8 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
     """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it)."""
     if lang in _SLASH_LANGS:
         line, in_block = _slash_code(line, in_block)
+    elif lang == "dockerfile":
+        line = _DOCKER_COMMENT.sub("", line)
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block
@@ -243,12 +248,7 @@ def classify_file(path: str, old_text: str, new_text: str | None, ranges: list[l
 
 
 def describe(path: str, verdicts: list[RangeVerdict]) -> str:
-    """One line for the per-page record: what happened to the cited lines of *path*."""
-    bad = [v for v in verdicts if v.critical]
-    if bad:
-        v = bad[0]
-        return (f"cited file removed or renamed: {path}" if v.kind == "gone"
-                else f"cited code changed in substance: {path} L{v.old[0]}-L{v.old[1]}")
+    """One line for the per-page record: what happened to the cited lines of *path*, none of them gone or changed."""
     moved = [v for v in verdicts if v.kind == "moved"]
     kinds = sorted({v.kind for v in verdicts} - {"unchanged", "moved"})
     bits = [f"moved {len(moved)} range(s)"] if moved else []

@@ -175,7 +175,8 @@ def listening_ports(ip: str) -> list[int]:
         own = socket.inet_aton(ip)
     except OSError:
         return []
-    here = {"0" * 8, "0" * 32, own[::-1].hex().upper()}  # the kernel prints them little-endian
+    # the kernel prints them little-endian, and a listener on the IPv4-mapped form (::ffff:a.b.c.d) only in tcp6
+    here = {"0" * 8, "0" * 32, own[::-1].hex().upper(), "0000000000000000FFFF0000" + own[::-1].hex().upper()}
     ports: set[int] = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -209,7 +210,7 @@ def _printed(proc: subprocess.CompletedProcess, key: str, kind: type) -> Any:
     for line in reversed((proc.stdout or "").splitlines()):
         try:
             got = json.loads(line)[key]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # deep nesting: CPython's decoder, not a ValueError
             continue
         if isinstance(got, kind):
             return got
@@ -382,7 +383,7 @@ def checks(report: dict[str, Any]) -> list[dict[str, Any]]:
         why = str(report.get("why") or "no result")
         return [{"name": "box", "status": "fail", "detail": f"the agent box's isolation could not be probed: {why}",
                  "next_step": "Run ai-audit agent-box check (it sets the network, images and proxy up), then "
-                              "ai-audit agent-box probe", "alert_key": f"unprobed:{why}",
+                              "ai-audit agent-box probe", "alert_key": f"unprobed:{why}", "unread": True,
                  "affects": ["pack-loop"]}]
     return [{"name": f"box:{p}", "status": "fail",
              "detail": (f"the agent box's isolation probe failed: {PROPERTIES[p][1]}" if outcome == "fail" else

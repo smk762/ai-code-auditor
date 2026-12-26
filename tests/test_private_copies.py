@@ -10,6 +10,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path.home() / ".config" / "ai-code-auditor"
 MIN_LINE = 24       # shorter lines (braces, common words) say nothing about where a file came from
@@ -114,6 +116,10 @@ def test_a_copy_is_counted_by_distinct_lines_in_any_encoding(tmp_path: Path) -> 
         assert len(_copied_lines(_text(tmp_path / enc), private)) == SHARED_TO_FAIL, enc
 
 
+def _scannable(f: Path) -> bool:
+    return f.is_file() and f.stat().st_size <= 5_000_000
+
+
 def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
     public = _public_by_gate()
     files = _tracked()
@@ -122,7 +128,7 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
                if ln not in public and not _names_a_tracked_file(ln, paths)}
     copies = {}
     for f in files:
-        if not f.is_file() or f.stat().st_size > 5_000_000:
+        if not _scannable(f):
             continue
         try:
             text = _text(f)
@@ -133,7 +139,7 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
             copies[str(f.relative_to(ROOT))] = sorted({private[ln] for ln in matched})
     for f, terms in _short_lists().items():  # the deny-list: a few short terms, a copy holds them all
         for t in _tracked():
-            if t.is_file() and t.stat().st_size < 5_000_000:
+            if _scannable(t):
                 try:
                     have = {ln.strip() for ln in _text(t).splitlines()}
                 except OSError:
@@ -141,6 +147,35 @@ def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
                 if terms <= have:
                     copies.setdefault(str(t.relative_to(ROOT)), []).append(f)
     assert not copies, f"tracked files quoting ~/.config/ai-code-auditor (move them out of git): {copies}"
+
+
+def test_file_size_boundary_consistency(tmp_path: Path, monkeypatch) -> None:
+    """A file of exactly 5,000,000 bytes is read by both checks in
+    ``test_no_tracked_file_copies_the_deny_list_or_the_gold_set`` (``_scannable`` compares with ``<=``), and the file
+    one byte past it is skipped. The checks only report what they scanned, so the names in their assertion are the
+    witness: the boundary file is named, the file over the bound is not."""
+    terms = [f"a distinctive private line number {i}" for i in range(SHARED_TO_FAIL)]
+    body = "\n".join(terms) + "\n"
+    boundary, over = tmp_path / "boundary.txt", tmp_path / "over.txt"
+    boundary.write_text(body + "x" * (5_000_000 - len(body)))
+    over.write_text(body + "x" * (5_000_001 - len(body)))
+    assert (boundary.stat().st_size, over.stat().st_size) == (5_000_000, 5_000_001)
+
+    assert _scannable(boundary) and not _scannable(over)  # exactly at the bound is in, one byte over is out
+
+    # The two checks run over this file alone: git-tracked files, a deny-list and a gold set that exist only here.
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "_tracked", lambda: [boundary, over])
+    monkeypatch.setitem(globals(), "_public_by_gate", lambda tape_path=DEMO_TAPE: set())
+    monkeypatch.setitem(globals(), "PRIVATE", tmp_path / "no-such-private-dir")
+    for name, patch in (("_private_lines", {term: "gold.jsonl" for term in terms}),
+                        ("_short_lists", {"deny.txt": set(terms)})):
+        monkeypatch.setitem(globals(), "_private_lines", dict)
+        monkeypatch.setitem(globals(), "_short_lists", dict)
+        monkeypatch.setitem(globals(), name, lambda patch=patch: patch)
+        with pytest.raises(AssertionError) as err:
+            test_no_tracked_file_copies_the_deny_list_or_the_gold_set()
+        assert "boundary.txt" in str(err.value) and "over.txt" not in str(err.value), str(err.value)
 
 
 def test_a_tape_the_gate_refuses_exempts_nothing(tmp_path: Path, monkeypatch) -> None:

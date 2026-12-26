@@ -77,6 +77,13 @@ def test_night_takes_outcomes_from_mission_files(nights: Path) -> None:
     assert d["history"][1]["spend"]["calls"] == 0  # its window ends where the next session starts
 
 
+def test_top_findings_name_the_reported_finding_when_the_record_has_none(nights: Path) -> None:
+    # the newest record stores "top": [] although its mission reported a HIGH finding: the API must not say "none"
+    s = ui_night.night_data(nights)["session"]
+    assert s["findings_reported"] == 1
+    assert [(t["repo"], t["severity"], t["title"]) for t in s["top_findings"]] == [("argus-ci", "HIGH", "race in poller")]
+
+
 def test_night_groups_identical_failures(nights: Path) -> None:
     s = ui_night.night_data(nights, "rest-20261112T163016-f89040")["session"]
     assert s["mission_counts"]["FAILED"] == 2
@@ -118,6 +125,24 @@ def test_an_escalated_mission_is_a_problem_once(nights: Path) -> None:
     latest.write_text(json.dumps(rec))
     found = [p for p in ui_night.night_data(nights)["session"]["problems"] if "needs a person" in p["text"]]
     assert [p["kind"] for p in found] == ["decision"]
+
+
+def test_a_decision_is_shown_whole_and_a_cut_reason_says_so(nights: Path) -> None:
+    """What a person is asked to do can be at the end of a long decision: the page must not drop it."""
+    ask = "Source access is needed. " + "context " * 120 + "Rotate the key."
+    latest = nights / "mithrandir" / "LATEST.json"
+    rec = json.loads(latest.read_text())
+    rec["decisions_needed"] = [{"id": "argus-ci-security-009", "repo": "argus-ci", "summary": ask}]
+    rec["scanner_errors"] = ["argus-ci: " + "y" * 500]
+    latest.write_text(json.dumps(rec))
+    run = nights / "conductor" / "rest-20261113T163007-ab44e6"
+    _mission(run, "argus-ci-security-002", "security", "FAILED", reason="x" * 500)
+    _mission(run, "argus-ci-security-003", "security", "FAILED", reason="z" * 300)
+    texts = [p["text"] for p in ui_night.night_data(nights)["session"]["problems"]]
+    assert ask in texts
+    assert "failed: " + "x" * 299 + "…" in texts
+    assert "failed: " + "z" * 300 in texts  # exactly at the limit: nothing dropped, no mark
+    assert "scanner failed: argus-ci: " + "y" * 389 + "…" in texts
 
 
 def test_night_unknown_and_empty(nights: Path, tmp_path_factory) -> None:

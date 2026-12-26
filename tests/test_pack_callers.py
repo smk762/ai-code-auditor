@@ -100,6 +100,28 @@ def test_enclosing_symbol_ts(repo: Path) -> None:
     assert callers.enclosing_symbol(repo, "web/price.ts", 5) == ""
 
 
+def test_enclosing_symbol_ts_skips_parenthesized_values_and_handles_function_type_annotations(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-c644d9a960: parenthesized arithmetic/await expressions must not be mistaken for
+    function definitions, while function type annotations containing ``=>`` must still match."""
+    src = (
+        "export function computeTotal(price: number, tax: number, qty: number) {\n"
+        "  const total = (price + tax) * qty;\n"
+        "  let parsed = (qty + 1).toString();\n"
+        "  return `${total}:${parsed}`;\n"
+        "}\n\n"
+        "export const handleReq: (req: Request) => Promise<Response> = async (req) => {\n"
+        "  const ok = (req.url !== '');\n"
+        "  return new Response(String(ok));\n"
+        "};\n"
+    )
+    (tmp_path / "app.ts").write_text(src, encoding="utf-8")
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 2) == "computeTotal"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 3) == "computeTotal"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 7) == "handleReq"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 8) == "handleReq"
+    assert callers.enclosing_symbol(tmp_path, "app.ts", 9) == "handleReq"
+
+
 def test_references_skip_definition_comments_imports_and_vendored(repo: Path) -> None:
     refs = callers.find_references(repo, "resolve_target")
     assert refs["callers"] == ['app.py:10: return resolve_target(" a ")']
@@ -121,9 +143,28 @@ def test_generic_or_unsafe_names_are_skipped(repo: Path, name: str) -> None:
 
 
 def test_too_many_hits_lists_nothing(tmp_path: Path) -> None:
-    body = "".join(f"popular_fn({i})\n" for i in range(callers.MAX_RAW_HITS + 5))
-    root = _git_repo(tmp_path, {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body})
-    assert callers.find_references(root, "popular_fn") == {}
+    # Control case: fewer than MAX_RAW_HITS call sites returns non-empty mapping
+    body_few = "popular_fn(1)\n"
+    root_few = _git_repo(tmp_path / "few", {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body_few})
+    res_few = callers.find_references(root_few, "popular_fn")
+    assert res_few != {}
+    assert len(res_few.get("callers", [])) > 0
+
+    # Over-limit case: more than MAX_RAW_HITS call sites returns {}
+    body_many = "".join(f"popular_fn({i})\n" for i in range(callers.MAX_RAW_HITS + 5))
+    root_many = _git_repo(tmp_path / "many", {"m.py": "def popular_fn(x):\n    return x\n", "use.py": body_many})
+    assert callers.find_references(root_many, "popular_fn") == {}
+
+
+def test_a_path_holding_a_colon_is_not_split_at_the_wrong_field(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3ecd27e90f: ``git grep`` output was split on the first ':', so for a tracked path
+    with one in it (``pkg/a:b.py``) the path was truncated and the line number came from the path's tail: the
+    ``isdigit()`` check then dropped the hit silently and a real caller vanished from the brief. ``-z`` keeps
+    the path, the number and the line in fields of their own."""
+    root = _git_repo(tmp_path, {"lib.py": PY_LIB,
+                                "pkg/a:b.py": "from lib import resolve_target\n\n\nprint(resolve_target('x'))\n"})
+    refs = callers.find_references(root, "resolve_target")
+    assert refs["callers"] == ["pkg/a:b.py:4: print(resolve_target('x'))"], refs
 
 
 def test_a_tree_without_git_is_searched_on_disk(tmp_path: Path) -> None:

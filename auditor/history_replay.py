@@ -497,7 +497,7 @@ def recurrence(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list
     for p in real:
         if _run_of(p) not in run_ids or str(p.get("kind") or "") != EMIT_KIND:
             continue
-        gc_reopens += any((note := str(h.get("note") or "")).startswith(_GC_REOPEN) and note != _NOT_GC_REOPEN
+        gc_reopens += sum((note := str(h.get("note") or "")).startswith(_GC_REOPEN) and note != _NOT_GC_REOPEN
                           for h in p.get("status_history") or [] if isinstance(h, dict))
         q = rep_by_id.get(str(p["work_item_id"]))
         if q is None:

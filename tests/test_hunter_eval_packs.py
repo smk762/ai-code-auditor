@@ -1,6 +1,7 @@
 """Hunter-eval pack fixes. A finding path is model output and must not reach read_file unconfined."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ SRC = Path(__file__).resolve().parents[1]
 
 
 class _OpenReader:
-    """A reader that does not confine: whatever path it is given, it returns that path's contents."""
+    """An open reader that doesn't confine."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -36,7 +37,6 @@ class _OpenReader:
     "a\x00b",
 ])
 def test_cited_code_does_not_read_a_finding_path_outside_the_repo(bad: str) -> None:
-    # pack-ai-code-auditor-549b421f60: path comes from a finding and was passed straight to read_file.
     sys.path.insert(0, str(SRC / "scripts"))
     import hunter_eval as he
 
@@ -49,7 +49,6 @@ def test_cited_code_does_not_read_a_finding_path_outside_the_repo(bad: str) -> N
 
 
 def test_run_spent_does_not_count_other_runs_sharing_an_id_prefix(tmp_path: Path) -> None:
-    """pack-ai-code-auditor-1e43195c78: run_spent must delimit the run id so r1 never includes r10 or r1a."""
     from auditor.spend_ledger import SpendLedger
 
     sys.path.insert(0, str(SRC / "scripts"))
@@ -72,3 +71,49 @@ def test_scanner_hits_raises_when_expected_sarif_files_are_missing(tmp_path: Pat
     (tmp_path / "demo").mkdir()
     with pytest.raises(FileNotFoundError, match="semgrep"):
         he.scanner_hits("demo", tmp_path)
+
+
+def test_judge_and_summarize_writes_judgements_in_task_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import time
+
+    import hunter_eval as he
+
+    from conductor.missions import WorkerTask
+
+    tasks = [
+        WorkerTask(id="t3", mission="bughunt", title="t3", repo="r", repo_path="p", prompt="x"),
+        WorkerTask(id="t1", mission="bughunt", title="t1", repo="r", repo_path="p", prompt="x"),
+        WorkerTask(id="t2", mission="bughunt", title="t2", repo="r", repo_path="p", prompt="x"),
+    ]
+    rows = [
+        {"task_id": "t3", "arm": "single", "findings": []},
+        {"task_id": "t1", "arm": "single", "findings": []},
+        {"task_id": "t2", "arm": "single", "findings": []},
+    ]
+
+    monkeypatch.setattr(he, "run_spent", lambda db, since, run_id: 0.0)
+    def fake_judge_task(client, task, bt, seed):
+        if task.id == "t3":
+            time.sleep(0.05)
+        elif task.id == "t1":
+            time.sleep(0.01)
+        return {"judgement": "ok", "labels": {}}
+    monkeypatch.setattr(he, "judge_task", fake_judge_task)
+
+    class DummyStats:
+        @staticmethod
+        def summarize(r, j):
+            return {"runs": 1}
+
+    monkeypatch.setattr(he, "stats", DummyStats)
+
+    out = tmp_path / "out"
+    out.mkdir()
+    db = tmp_path / "spend.db"
+
+    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=10.0, concurrency=3), None, tasks, rows, out, db, "r1", 0.0)
+
+    lines = (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines()
+    task_ids = [json.loads(line)["task_id"] for line in lines]
+    assert task_ids == ["t3", "t1", "t2"]

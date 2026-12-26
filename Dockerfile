@@ -61,7 +61,57 @@ RUN gdalinfo --version && pdal --version >/dev/null && projinfo EPSG:4326 >/dev/
 
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE /app/
+# The installs come before the code, so a code-only change rebuilds none of them and the images of successive deploys
+# share their layers. Only what they read is copied first: a change to one of these three files reinstalls it all.
+COPY pyproject.toml uv.lock /app/
+COPY scripts/install_locked.sh /app/scripts/install_locked.sh
+# ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
+# uv: builds a test env on the interpreter a project's requires-python asks for when the image's
+# doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
+RUN scripts/install_locked.sh --deps-only image
+
+# semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
+# skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
+# catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
+# Bytecode compiled here: uv compiles none unless told to, and the runtime uid can't write it, so every start of
+# semgrep compiled its modules again.
+# Pinned by hash, like the micromamba and PROJ downloads above: the build resolves and fetches these wheels from
+# PyPI, so semgrep and every transitive dependency its release pulls in are held to the sha256 recorded in
+# docker/semgrep-requirements.txt (test_image_tools checks the install reads only a hashed set; bump the
+# SEMGREP_VERSION here and the file together).
+ARG SEMGREP_VERSION=1.188.0
+COPY docker/semgrep-requirements.txt /tmp/semgrep-requirements.txt
+RUN uv venv --no-cache /opt/semgrep \
+    && uv pip install --no-cache --compile-bytecode --require-hashes --python /opt/semgrep/bin/python \
+        -r /tmp/semgrep-requirements.txt \
+    && chmod -R a+rX /opt/semgrep
+# semgrep writes ~/.semgrep (its log, settings) before doing anything, and the container's HOME is / (unwritable
+# for its uid): it crashed with a traceback, exit 1, which argus-ci's check.py read as "no hits". The wrapper gives
+# it a writable home when HOME isn't one, and keeps it off the network (no metrics, no version check).
+COPY docker/semgrep.sh /usr/local/bin/semgrep
+RUN chmod 755 /usr/local/bin/semgrep && su nobody -s /bin/sh -c 'HOME=/ semgrep --version'
+
+# The structure scan parses with this one: a file using syntax newer than the parser is unreadable to it
+# (auditor/structure.py). Never below TEST_PYTHONS' newest. It runs no packages, and no patch's tests.
+# Pinned like the micromamba download above: `uv python install` fetched a release by name alone, so whatever the
+# download source served at build time became the image. The tarball is fetched by exact release URL, checked against
+# SCAN_PYTHON_SHA256 before anything is unpacked (test_structure_python fails without that check), and only then
+# extracted: release, version and hash move together.
+ARG SCAN_PYTHON_VERSION=3.14
+ARG SCAN_PYTHON_PATCH=4
+ARG SCAN_PYTHON_RELEASE=20260414
+ARG SCAN_PYTHON_SHA256=fe9a9c32d13870af632cbac3dfc7528ae53597e94472aa4c7d6a42e8166136cd
+RUN wget -q --tries=3 -O /tmp/scan-python.tar.gz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/${SCAN_PYTHON_RELEASE}/cpython-${SCAN_PYTHON_VERSION}.${SCAN_PYTHON_PATCH}+${SCAN_PYTHON_RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+    && echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/scan-python \
+    && tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-components=1 \
+    && rm /tmp/scan-python.tar.gz \
+    && ln -s /opt/scan-python/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
+    && chmod -R a+rX /opt/scan-python && scan-python --version
+ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
+
+COPY README.md LICENSE /app/
 COPY auditor /app/auditor
 COPY conductor /app/conductor
 COPY ecosystem /app/ecosystem
@@ -82,38 +132,13 @@ COPY cli.py /app/cli.py
 # argus-iris tenant manifest, the default ARGUS_GPU_TENANT_MANIFEST (auditor/gpu_lease.py)
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 
-# ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
-# uv: builds a test env on the interpreter a project's requires-python asks for when the image's
-# doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
 # Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
 # `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
 # in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
 # none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
-COPY uv.lock /app/uv.lock
-RUN scripts/install_locked.sh --editable image \
+RUN python -m pip install --no-cache-dir --no-deps -e . \
     && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
         assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
-
-# semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
-# skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
-# catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
-ARG SEMGREP_VERSION=1.188.0
-RUN uv venv --no-cache /opt/semgrep \
-    && uv pip install --no-cache --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \
-    && chmod -R a+rX /opt/semgrep
-# semgrep writes ~/.semgrep (its log, settings) before doing anything, and the container's HOME is / (unwritable
-# for its uid): it crashed with a traceback, exit 1, which argus-ci's check.py read as "no hits". The wrapper gives
-# it a writable home when HOME isn't one, and keeps it off the network (no metrics, no version check).
-COPY docker/semgrep.sh /usr/local/bin/semgrep
-RUN chmod 755 /usr/local/bin/semgrep && su nobody -s /bin/sh -c 'HOME=/ semgrep --version'
-
-# The structure scan parses with this one: a file using syntax newer than the parser is unreadable to it
-# (auditor/structure.py). Never below TEST_PYTHONS' newest. It runs no packages, and no patch's tests.
-ARG SCAN_PYTHON_VERSION=3.14
-RUN uv python install --no-cache --no-bin --install-dir /opt/scan-python ${SCAN_PYTHON_VERSION} \
-    && ln -s /opt/scan-python/cpython-${SCAN_PYTHON_VERSION}-*/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
-    && chmod -R a+rX /opt/scan-python && scan-python --version
-ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
 
 # Not root by default. Compose runs it as the host's uid (HOST_UID, default 1000) so its bind mounts stay the
 # host user's; a bare `docker run` gets the same uid rather than root.

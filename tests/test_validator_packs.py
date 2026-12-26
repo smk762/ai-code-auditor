@@ -12,6 +12,7 @@ import pytest
 from auditor import netns, validator
 from auditor.contracts import ValidationResult
 from auditor.validator import suggest_test_commands
+from tests.toy_env import toy_python
 
 
 def _py_repo(tmp_path: Path) -> Path:
@@ -137,7 +138,7 @@ def test_deleted_py_file_still_tests_its_project(tmp_path: Path, monkeypatch) ->
     _write(tmp_path, {"a/pyproject.toml": "[project]\nname='a'\n", "a/tests/test_a.py": "",
                       "b/pyproject.toml": "[project]\nname='b'\n", "b/tests/test_b.py": "", "b/x.py": "X = 1\n"})
     tested: list[Path] = []
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
 
     def fake_tests(root, python, timeout_s, only=None):
         tested.append(root)
@@ -340,7 +341,7 @@ def test_patch_selected_requirements_do_not_persist_into_shared_venv_cache(
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
         (cache_dir / "marker").write_text("built", encoding="utf-8")
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -381,7 +382,7 @@ def test_patch_selected_deps_via_include_workflow_or_repro_never_use_shared_cach
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
         (cache_dir / "marker").write_text("built", encoding="utf-8")
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -578,7 +579,7 @@ def test_empty_changed_list_still_compares_extra_deps(
 
     def fake_ensure(root: Path, cache_dir: Path, extra=None):
         seen_caches.append(cache_dir.resolve())
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
 
@@ -678,16 +679,60 @@ def test_stub_version_files_refuses_absolute_and_backslash_targets(tmp_path: Pat
 def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-6daae373e8: env-gap diagnosis must not join or probe changed paths outside tree."""
     tree = tmp_path / "tree"
+    escaped_existing = tmp_path / "outside.py"
+    escaped_existing.write_text("SECRET = 1\n", encoding="utf-8")
+    escaped_missing = tmp_path / "missing_dep.py"
     _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
-    monkeypatch.setattr(
-        validator,
-        "_run_project_tests",
-        lambda *a, **k: (
-            "env_gap",
-            ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
-                             tests={"missing_modules": ["outside"]}),
-        ),
-    )
-    res = validator.validate_patch_tree(_Repo(), tree, ["ok.py", "../outside.py"], cache_dir=tmp_path / "cache")
-    assert any("the env lacks outside" in reason for reason in res.lint_only_why), res.lint_only_why
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
+    missing: list[str] = ["outside", "missing_dep"]
+    seen_calls: list[tuple[tuple, dict]] = []
+
+    def stub(*a, **k):
+        seen_calls.append((a, k))
+        return "env_gap", ValidationResult(
+            passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
+            tests={"missing_modules": list(missing)},
+        )
+
+    monkeypatch.setattr(validator, "_run_project_tests", stub)
+    forbidden = {escaped_existing.resolve(strict=False), escaped_missing.resolve(strict=False)}
+    probed: list[Path] = []
+    real_is_file = Path.is_file
+    real_exists = Path.exists
+
+    def checked_is_file(self: Path) -> bool:
+        resolved = self.resolve(strict=False)
+        if resolved in forbidden:
+            probed.append(resolved)
+        return real_is_file(self)
+
+    def checked_exists(self: Path) -> bool:
+        resolved = self.resolve(strict=False)
+        if resolved in forbidden:
+            probed.append(resolved)
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "is_file", checked_is_file)
+    monkeypatch.setattr(Path, "exists", checked_exists)
+    changed = ["ok.py", "../outside.py", "../missing_dep.py"]
+    res = validator.validate_patch_tree(_Repo(), tree, changed, cache_dir=tmp_path / "cache")
+    # nothing outside the tree was probed or read
+    assert probed == []
+    # the test run got no path from outside the tree
+    assert seen_calls
+    sent = " ".join(str(v) for args, kwargs in seen_calls for v in (*args, *kwargs.values()))
+    assert str(escaped_existing.resolve(strict=False)) not in sent
+    assert str(escaped_missing.resolve(strict=False)) not in sent
+    assert "../outside.py" not in sent and "../missing_dep.py" not in sent
+    # the diagnosis comes from the module name the run reported, never from the escaping paths:
+    # both `outside` and `missing_dep` are files outside the tree, so a name the env lacks is not repo code.
+    lacks = [reason for reason in res.lint_only_why if "the env lacks" in reason]
+    assert len(lacks) == 1, res.lint_only_why
+    assert "outside" in lacks[0] and "missing_dep" in lacks[0], res.lint_only_why
+    assert not any("repo code" in reason for reason in res.lint_only_why), res.lint_only_why
+    # and the reason is absent when the run reports no missing module: the escaping paths alone never make one
+    missing.clear()
+    empty = validator.validate_patch_tree(_Repo(), tree, changed, cache_dir=tmp_path / "cache2")
+    assert not any("the env lacks" in reason for reason in empty.lint_only_why), empty.lint_only_why
+    assert any("failed at import" in reason for reason in empty.lint_only_why), empty.lint_only_why
+    assert probed == []

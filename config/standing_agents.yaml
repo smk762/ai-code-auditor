@@ -10,7 +10,9 @@
 #   key_result      done_when: what a good run leaves; checked_by: what shows it other than the agent's word
 #   engagement      when to message the user, and when to stay quiet (a quiet run is still recorded)
 #   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
-#                   a row that stop it; spend_cap_usd: model spend over the whole term (0: none)
+#                   a row that stop it; spend_cap_usd: model spend over the whole term, in USD, 0 or more. 0 is a cap
+#                   of zero, not an absent cap: the job may make no call to a paid model, and any spend recorded
+#                   against it stops it (auditor/standing_agents.py). Give a number for a job that may spend.
 #
 # `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
 # cause, move it to a time after the last run, and rebuild the API.
@@ -183,3 +185,36 @@ agents:
       until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 25
+  memory-audit:
+    started: 2026-12-27
+    responsibility: The agent memory notes of this project say what is true now, so no session starts from a finished
+      priority or a settled question.
+    operations:
+      look_at: |
+        The notes are private and this repo is public: nothing from them goes into a PR, an issue or a commit here.
+        The folder is ~/.claude/projects/-home-smk-ai-code-auditor/memory, a git repository of its own.
+        1. Commit what sessions wrote since the last run, as it is, so every edit below can be undone.
+        2. Run `cd ~/ai-code-auditor && .venv/bin/ai-audit memory-audit`. Each hit is a note to read, not one that is
+           wrong: read the note and the issue, PR or file it names, and drop the hits where the note still holds.
+        3. Read MEMORY.md for notes that contradict each other, such as two current priorities.
+        4. From the last week's notes, merged PRs and corrections by the user, look for context worth adding. Propose
+           one only with the mistake it would have prevented and where that happened; none is a fine answer. What a
+           check, CLAUDE.md or git history already holds is not added.
+        5. Propose at most 10 changes, most harmful first, each EDIT, DELETE or ADD with its evidence, as multiple-choice
+           questions (AskUserQuestion, 4 at a time) with the recommended answer first.
+        6. Make the picked ones, note and index line together, run step 2's command again, commit with TZ=UTC, and push
+           if the repository has a remote. Say so if the push fails.
+      ask_first: Every edit, deletion or addition to a note; adding or changing the repository's remote.
+    cadence:
+      every_hours: 168
+      when: weekly, Sunday at 10:00 Australia/Perth
+      grace_hours: 48
+    key_result:
+      done_when: Every hit is fixed, or was read and still holds; the last run says whether the notes changed enough to
+        keep the job.
+      checked_by: "`ai-audit memory-audit`, run again after the edits, and the folder's git log."
+    engagement: Message the user with the questions, or when a push fails. With nothing to propose, one line saying so.
+    term:
+      until: 2027-01-31
+      stop_after_failures: 3
+      spend_cap_usd: 0

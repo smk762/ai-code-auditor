@@ -85,7 +85,7 @@ class SessionState:
     tasks_done: list[WorkerResult] = field(default_factory=list)
     draft_prs: list[DraftPr] = field(default_factory=list)
     draft_pr_by_pack: dict[str, str] = field(default_factory=dict)
-    # (repo, finding title) -> real draft PR url, so a top finding links only its own PR.
+    # (repo, finding id) -> real draft PR url, so a top finding links only its own PR.
     draft_pr_by_finding: dict[tuple[str, str], str] = field(default_factory=dict)
     decisions: list[DecisionNeeded] = field(default_factory=list)
     scanner_counts: dict[str, int] = field(default_factory=dict)
@@ -98,7 +98,6 @@ class SessionState:
     confirmed: int = 0
     dismissed: int = 0
     ended_reason: str = "completed"
-    cost_usd_est: float = 0.0
     # PRs trust-gated autonomy held back at `report` (#61): {repo, title, scope, reason}
     autonomy_held: list[dict[str, str]] = field(default_factory=list)
     # Findings from a PARTIAL result: still packs, but no PR, since the worker said it couldn't finish
@@ -187,7 +186,6 @@ def run_rest_session(
         if len(pending_tasks) >= rest.max_tasks_per_session:
             state.repos_deferred = [r.name for r in ordered[idx:]]
             break
-        state.repos.append(repo.name)
         # The kill switch (#273): no missions in a repo a suspension covers whole for this agent.
         if sus := suspension.covering(repo.name, "", me, output_dir=out):
             logger.warning("%s: suspended (%s), no missions: %s", repo.name, sus["id"], sus["reason"])
@@ -233,9 +231,10 @@ def run_rest_session(
         )
         if pending_tasks and len(pending_tasks) + len(tasks) > rest.max_tasks_per_session:
             # Not this repo by halves: it waits whole for the next session, first in line.
-            state.repos.pop()
             state.repos_deferred = [r.name for r in ordered[idx:]]
             break
+        # Only a repo this session really scanned counts as reached (pack-ai-code-auditor-5f73224f64).
+        state.repos.append(repo.name)
         pending_tasks.extend(tasks)
         planned[repo.name] = heads.get(repo.name, "")
 
@@ -356,8 +355,9 @@ def run_rest_session(
                 state.draft_prs.append(draft)
                 if draft.url and not dry_run:  # dry-run URLs are placeholders
                     state.draft_pr_by_pack[pack_id] = draft.url
-                    finding_title = str(top.get("title") or top.get("symbol") or "finding")[:160]
-                    state.draft_pr_by_finding[(task.repo, finding_title)] = draft.url
+                    # Keep the URL tied to this stable finding/pack, not its potentially duplicated title.
+                    top["pack_id"] = pack_id
+                    state.draft_pr_by_finding[(task.repo, pack_id)] = draft.url
             elif pr_res.error:
                 state.decisions.append(
                     DecisionNeeded(
@@ -386,7 +386,7 @@ def run_rest_session(
     )
     # Attach a PR url only to the finding that PR was opened for (never a dry-run placeholder).
     for tf in findings.top:
-        url = state.draft_pr_by_finding.get((tf.repo, tf.title))
+        url = state.draft_pr_by_finding.get((tf.repo, tf.finding_id or ""))
         if url:
             tf.pr_url = url
 
@@ -415,7 +415,6 @@ def run_rest_session(
             "scanner_errors": list(state.scanner_errors),
             "repos_deferred": list(state.repos_deferred),
         },
-        cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
         scanner_errors=list(state.scanner_errors),
         previous_scanner_errors=previous_night_errors(out, run_id, rest.timezone),

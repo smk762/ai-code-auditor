@@ -7,6 +7,7 @@ answers, every "needs" list is ``autonomy.promotion_needs``, the rule ``_place``
 """
 from __future__ import annotations
 
+import ast
 import json
 import random
 import time
@@ -215,6 +216,20 @@ def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Pa
     assert not got["unlocks"]["may_open_pr"]
 
 
+def test_a_null_agent_suspension_is_consistent_in_badge_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A null suspension agent is the global suspension default in both checks."""
+    c = cfg()
+    _refresh(tmp_path, _units([]), c)
+    row = {"action": "suspend", "id": "sus-null", "at": NOW.isoformat(timespec="seconds"),
+           "agent": None, "reason": "agent was null", "by": "a person"}
+    monkeypatch.setattr(suspension, "active", lambda output_dir=None: [row])
+
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+
+    assert got["badges"]["suspended"][0]["id"] == "sus-null"
+    assert got["history"]
+
+
 def test_an_automatic_suspension_says_it_lifts_itself_when_its_gate_passes(tmp_path: Path) -> None:
     c = cfg()
     _refresh(tmp_path, _units([_pr(1)]), c)
@@ -300,6 +315,24 @@ def test_an_old_state_without_the_new_fields_still_renders(tmp_path: Path) -> No
     got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
     assert got["run"]["maturing"]["count"] == 1 and got["run"]["maturing"]["listed"] is False
     assert got["last_harm"]["kind"] == "revert"
+
+
+def test_a_stored_zero_threshold_is_the_threshold_and_to_go_counts_from_it(tmp_path: Path) -> None:
+    """``n`` and ``to_go`` are the same numbers: a stored ``n`` of 0 is a value, not a missing key."""
+    c = cfg()
+    unit = au.compute(_units([]), c, NOW)[f"{CC}/LOW"]
+    unit["run"], unit["n"] = 0, 0
+    unit.pop("to_go")
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert got["run"]["n"] == 0 and got["run"]["to_go"] == 0, "to_go comes from the stored n and run"
+    assert got["next"]["progress"]["n"] == 0
+    # a unit from before n was stored at all still takes the tier's earn, and its to_go that same earn
+    for key in ("n", "to_go"):
+        unit.pop(key, None)
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {f"{CC}/LOW": unit}}))
+    old = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+    assert (old["run"]["n"], old["run"]["to_go"]) == (c.earn["LOW"], c.earn["LOW"])
 
 
 def test_a_state_from_before_ranks_is_said_so(tmp_path: Path) -> None:
@@ -463,16 +496,50 @@ def test_the_api_docstring_lists_the_route() -> None:
     assert "GET  /audit/trust/ranks.json " in (audit_api.__doc__ or "")
 
 
+_RANK_NAMES = frozenset({"run", "n", "tol", "upper", "lower", "tolerance", "earn"})
+_ORDERING = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+
+
+def _rank_comparisons(src: str) -> list[str]:
+    """Every ordering comparison in ``src`` that touches a run, N, the tolerance or a bound.
+
+    Read the AST, not the text: an ``ast.Compare`` is one node whatever the spacing or line breaks, so ``run>=n``,
+    ``run >=n``, ``cfg.earn[tier]<= x`` and a bound on the left (``tol>=x``) are all the same node."""
+    found = []
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Compare) and any(isinstance(op, _ORDERING) for op in node.ops):
+            names = {x.id for side in (node.left, *node.comparators) for x in ast.walk(side)
+                     if isinstance(x, ast.Name)}
+            if names & _RANK_NAMES:
+                found.append(ast.unparse(node))
+    return found
+
+
 def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
     """The rank, its reason and the next rank's needs come from autonomy: the module never compares a run with N or
     a bound with the tolerance itself."""
     src = Path(trust_status.__file__).read_text(encoding="utf-8")
     assert "autonomy.decide(" in src and "autonomy.promotion_needs(" in src
-    for bad in ("cfg.earn[tier] <=", "run >= n", "< tol", "upper <", "lower >"):
-        assert bad not in src
+    assert _rank_comparisons(src) == []
     # and nothing that ranks reads this module (cost is beside a rank, never in it)
     for mod in ("autonomy", "merge_trust", "trust_metrics", "server_merge", "merge_grants"):
         assert "trust_status" not in _imports(Path(trust_status.__file__).with_name(f"{mod}.py")), mod
+
+
+@pytest.mark.parametrize("body", ["return run >= n", "return run>=n", "return run >=n", "return (run\n            >= n)",
+                                  "return cfg.earn[tier] <= run", "if upper<tol:\n        return 1",
+                                  "if lower>tol:\n        return 1", "if tol>=0.05:\n        return 1",
+                                  "return [x for x in (1, 2) if run>x][0]"])
+def test_the_rank_guard_reads_the_ast_and_sees_a_comparison_however_it_is_written(body: str) -> None:
+    """pack-ai-code-auditor-40c2be273e: the guard was a plain substring list, so ``run>=n`` or a bound on the left
+    walked through it. A comparison is an ``ast.Compare`` whatever the spacing, so the guard reads the AST."""
+    assert _rank_comparisons(f"def f(cfg, tier, run, n, tol, upper, lower):\n    {body}\n") != []
+
+
+@pytest.mark.parametrize("body", ["return run / n if n else 1.0", "n = int(u.get('n') or cfg.earn[tier])",
+                                  "return 'an upper bound below the tolerance'", "tol = 0.05", "return cost > 0"])
+def test_the_rank_guard_does_not_flag_arithmetic_or_words(body: str) -> None:
+    assert _rank_comparisons(f"def f(cfg, tier, run, n, tol, upper, lower, cost):\n    {body}\n") == []
 
 
 @pytest.mark.parametrize("line", ["from auditor import trust_status", "from auditor.trust_status import status",

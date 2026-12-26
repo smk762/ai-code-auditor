@@ -39,6 +39,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
 | `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
 | `ai-audit harm-council` | Harm council: models suggest a harm label for each fix-forward candidate; a person still decides, and the agreement is counted (run --dry-run prices it) |
+| `ai-audit pr-audit` | The pre-merge audit trial (#617): both arms so far, or audit one open PR's added lines now (run --dry-run prices it, free) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
 | `ai-audit awaiting-evidence` | The nightly evidence sweeper: re-validate open PRs labelled needs-evidence, clear the labels of a proven one, label one it can't prove sweeper-unblock-failed |
 | `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
@@ -109,6 +110,7 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit agent-user` | The OS user interactive agents run as (auditor/agent_user.py): check, run as that user, tries what it must not be able to do to the owner's account (no LLM) |
 | `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM) |
 | `ai-audit timers` | The host's ai-audit timers and jobs: state, recent runs from the journal and a line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly) |
+| `ai-audit memory-audit` | Agent memory notes that events have overtaken: closed issues, passed dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing) |
 | `ai-audit standing-agent` | Recurring agent jobs (config/standing_agents.yaml): list where each stands, print one run's prompt, or record a run, quiet ones too (no LLM) |
 | `ai-audit readiness` | Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM) |
 | `ai-audit replay` | History replay (#63): re-emit the stored repo-audit runs' findings into a scratch dir with the real lifecycle applied, and compare pack identity, recurrence links and which fixes stuck with what happened (no LLM, no network; never writes the packs or the DB) |
@@ -118,6 +120,12 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit eval` | Reliability evals (#63) |
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
 | `ai-audit eval classes` | Score finding classifiers on the private gold set (#53) |
+| `ai-audit rankings` | Unified task_type x severity economic and accuracy rankings over pack lifecycle telemetry |
+| `ai-audit eval-bot` | Strict-Weismann advisory routing evaluator; writes only to eval_proposals.json (--dry-run prices it) |
+| `ai-audit chancellor` | Leverage-prioritized human decision digest and 'Decide later' deferrals (--dry-run prices it) |
+| `ai-audit chancellor digest` | Show the Chancellor human decision digest (default action) |
+| `ai-audit chancellor defer` | Snooze a Chancellor card ('Decide later') for a preset duration |
+| `ai-audit chancellor undefer` | Clear an active deferral so a Chancellor card resurfaces |
 | `ai-audit pr-summary` | Commit trailers and the PR-body table for packs a change fixes (#73) |
 | `ai-audit pr-body` | Render a v1 structured PR body with at-a-glance status card (#1458) |
 | `ai-audit issue-body` | Render a v1 structured GitHub issue body (#1458) |

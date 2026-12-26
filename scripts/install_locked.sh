@@ -3,10 +3,15 @@
 # then the project itself with no dependency resolution of its own. CI and the image both install this way, so a
 # new release upstream can't change what runs unless a PR moves the lock (Dependabot proposes those, a week old).
 #
-#   scripts/install_locked.sh [--editable] [extra ...]     e.g. --editable dev   (CI)   or   image   (Dockerfile)
+#   scripts/install_locked.sh [--editable | --deps-only] [extra ...]     e.g. --editable dev   (CI)
+#
+# --deps-only image (Dockerfile): the dependencies without the project, before the code is copied, so that a code
+# change doesn't reinstall them. The Dockerfile installs the project itself afterwards.
 #
 # The uv pin matches the Dockerfile's. After changing dependencies in pyproject.toml, run `uv lock`.
 set -eu
+deps_only=""
+if [ "${1:-}" = "--deps-only" ]; then deps_only=1; shift; fi
 editable=""
 if [ "${1:-}" = "--editable" ]; then editable="-e"; shift; fi
 extras=""
@@ -16,5 +21,9 @@ trap 'rm -f "$req"' EXIT
 python -m pip install --no-cache-dir "uv==0.11.9"
 # shellcheck disable=SC2086  # one word per --extra
 uv export --frozen --no-emit-project --no-header --format requirements-txt $extras -o "$req"
-python -m pip install --no-cache-dir --require-hashes -r "$req"
-python -m pip install --no-cache-dir --no-deps $editable .
+# uv installs the same hashed set several times faster than pip. --compile-bytecode: pip compiles on install, uv
+# doesn't unless told, and the image runs as a user who can't write the .pyc files later.
+py="$(command -v python)"
+uv pip install --python "$py" --no-cache --compile-bytecode --require-hashes -r "$req"
+[ -z "$deps_only" ] || exit 0
+uv pip install --python "$py" --no-cache --compile-bytecode --no-deps $editable .

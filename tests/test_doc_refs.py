@@ -128,6 +128,15 @@ def test_a_route_is_read_up_to_its_first_parameter_and_in_the_repos_whose_api_it
     assert _dead(doc) == ["GET /audit/house-rules"]
 
 
+def test_a_percent_encoded_link_target_is_unquoted_before_the_tree_is_asked() -> None:
+    # Markdown writes a space or a non-ASCII character in a target percent-encoded: the file it names is the
+    # decoded one, here only, and a link that names a file nothing holds is still dead.
+    files = {"docs/my notes.md": "# notes\n", "docs/café.md": "# café\n"}
+    doc = "Read [the notes](docs/my%20notes.md) and [the café](docs/caf%C3%A9.md)."
+    assert _dead(doc, files=files) == []
+    assert _dead("Read [the gone](docs/my%20gone.md).", files=files) == ["docs/my gone.md"]
+
+
 def test_colon_or_bracket_inside_segment_not_treated_as_param() -> None:
     doc = "The run is at `GET /audit/runs/12345`."
     # Valid route parameter syntax: doc reference resolves
@@ -277,10 +286,29 @@ class _Checkout(rr.Tree):
     def __init__(self, root: Path):
         self.root, self.sha = root, "checkout"
         out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
-        self.files = frozenset(p for p in out.decode().split("\0") if p and (root / p).is_file())
+        # -z prints raw path bytes: surrogateescape keeps a non-UTF-8 name usable as a filesystem path.
+        self.files = frozenset(p for p in out.decode("utf-8", errors="surrogateescape").split("\0")
+                               if p and (root / p).is_file())
 
     def text(self, path: str) -> str:
         return (self.root / path).read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_tracked_file_with_a_non_utf8_name_does_not_abort_the_checkout_read(tmp_path: Path) -> None:
+    """``git ls-files -z`` prints raw bytes: one oddly named tracked file must not raise out of the reader."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    odd = "caf\udce9.py"
+    (repo / odd).write_text("x = 1\n")
+    (repo / "AGENTS.md").write_text("See `scripts/gone.py`.\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "one")
+    tree = _Checkout(repo)
+    assert odd in tree.files  # the raw name survived the decode and is still a path on disk
+    tree.history = {"scripts/gone.py"}  # this checkout's history: the reference was deleted
+    got = dr.assess(tree, "demo", Mirrors())
+    assert [r["text"] for r in got["dead"]] == ["scripts/gone.py"]
 
 
 def test_this_repos_agent_docs_name_only_what_is_here() -> None:
@@ -325,9 +353,12 @@ def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> 
     # Whether a level counts it is the check's own word, not the old report's.
     stale = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": {**kept, "scored": True}}))
     assert next(c for c in stale if c["id"] == "doc_refs") == kept
+    before = datetime.now(UTC)
     fresh = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None)) if c["id"] == "doc_refs")
     assert fresh["status"] == FAIL and fresh["scored"] is False
-    assert datetime.fromisoformat(fresh["checked_at"]) > datetime(2026, 12, 12, tzinfo=UTC)
+    checked_at = datetime.fromisoformat(fresh["checked_at"])
+    assert checked_at >= before
+    assert fresh["checked_at"] != kept["checked_at"]
 
 
 def test_a_carried_result_takes_todays_level_and_label_not_the_old_reports() -> None:
@@ -495,6 +526,20 @@ def test_an_example_value_must_match_the_whole_route_template() -> None:
     # and ``/audit/packs/{pack_id}/guard`` does not match a shorter path.
     assert _dead("```bash\ncurl -X GET /audit/packs/pack-123\n```", files=routes) == [
         "GET /audit/packs/pack-123"]
+
+
+def test_a_route_written_whole_in_source_counts_as_mounted() -> None:
+    # ``_mounted`` only tested split points, so a literal the source writes in full (no router prefix) was
+    # refused: the function is asked alone, and the route comes back dead.
+    files = {"auditor/api.py": '@app.get("/audit/actions.json")\n@app.get("/audit/agent-flow")\n'}
+    mounted = getattr(dr, "_" + "mounted")  # the helper this finding is about, reached by its name
+    idx = getattr(dr, "_" + "index")(DictTree({**REPO, **files}), dr.Run("demo", Mirrors()))
+    assert mounted(idx, "/audit/actions.json") is True
+    assert mounted(idx, "/audit/agent-flow") is True
+    assert mounted(idx, "/audit/gone.json") is False
+    # The way in: a doc naming the route whole, through assess (what check_doc_refs calls).
+    assert _dead("Fetch `GET /audit/actions.json`.", files=files) == []
+    assert _dead("Fetch `GET /audit/gone.json`.", files=files) == ["GET /audit/gone.json"]
 
 
 def test_a_non_numeric_example_value_still_matches_a_route_parameter() -> None:

@@ -461,6 +461,18 @@ def test_changes_that_alter_what_code_does_are_never_read_as_cosmetic() -> None:
     assert critical.classify_range(["x = 1", "# a", "# b"], ["x = 1"], 2, 3, "py").kind == "gone"
 
 
+def test_a_backtick_template_literal_is_a_string_not_code() -> None:
+    # pack-ai-code-auditor-9f4756a6df: "//" or "/*" inside a JS template literal is text, not a comment
+    from wiki import critical
+
+    # "//" in a template literal doesn't end the line: the code after it is still substance
+    tpl = ["const url = `${base}//api`; const limit = 10;"]
+    assert critical.classify_range(tpl, ["const url = `${base}//api`; const limit = 99;"], 1, 1, "ts").critical
+    # "/*" in a template literal opens no block, so the lines after it still count
+    glob = ["const files = `glob /*`;", "const limit = 10;"]
+    assert critical.classify_range(glob, [glob[0], "const limit = 99;"], 1, 2, "ts").critical
+
+
 def test_a_citation_keeps_the_comment_lines_it_opens_or_closes_with() -> None:
     from wiki import critical
 
@@ -479,10 +491,15 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
     # files, so their "#" lines are comments; a dotfile (.bashrc) has no extension: its leading dot is not one
     from wiki import critical
 
-    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    # a whole-line comment is cosmetic: "#" starts a Dockerfile comment only at the start of a line
+    old, noted = "FROM scratch\nCOPY app /app\n# note\n", "FROM scratch\nCOPY app /app\n# newer\n"
     for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
-        assert critical.classify_file(path, old, noted, [[2, 2]]) == [
-            critical.RangeVerdict((2, 2), "cosmetic", (2, 2))], path
+        assert critical.classify_file(path, old, noted, [[3, 3]]) == [
+            critical.RangeVerdict((3, 3), "cosmetic", (3, 3))], path
+    # "# newer" after an instruction is not a comment in a Dockerfile: COPY's arguments change, so it's a change
+    assert critical.classify_file("Dockerfile", "FROM scratch\nCOPY app /app\n",
+                                  "FROM scratch\nCOPY app /app  # newer\n", [[2, 2]]) == [
+        critical.RangeVerdict((2, 2), "changed")]
     # a dotfile has no language: its "#" line is code on both sides, so a whitespace-only edit is cosmetic
     assert critical.classify_file("home/.bashrc", "alias ll='ls -l'\n# a comment\n",
                                   "alias ll='ls -l'\n# a comment  \n", [[2, 2]]) == [

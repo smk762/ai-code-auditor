@@ -38,6 +38,18 @@ def test_an_unquoted_numeric_sha_is_refused_not_resolved(tmp_path: Path, monkeyp
     assert ran == []  # nothing looked up under the mangled id
 
 
+def test_a_falsy_numeric_sha_is_refused_not_dropped(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-3d737b1806: an unquoted 0000000 is YAML int 0, falsy, so the truthiness guard let it
+    # through and the set comprehension dropped the fix commit without an error
+    mod = _load(monkeypatch, tmp_path, "repo: r\npacks:\n  pack-r-1: 0000000\n")
+    ran = []
+    monkeypatch.setattr(mod, "git", lambda mirror, *args: ran.append(args) or "")
+    monkeypatch.setattr(sys, "argv", ["record_demo_tape.py", "--reports", str(tmp_path)])
+    with pytest.raises(SystemExit, match=r"quote .*pack-r-1: 0"):
+        mod.main()
+    assert ran == []
+
+
 def test_a_tape_written_outside_the_repo_is_reported(tmp_path: Path, monkeypatch, capsys) -> None:
     # pack-ai-code-auditor-20b4e776f9: --out outside the repo raised ValueError after the tape was written
     mod = _load(monkeypatch, tmp_path, "repo: r\npacks: {}\n")

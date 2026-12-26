@@ -32,9 +32,9 @@ from auditor.agent_pack import (
 from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import scan_repo
 from conductor.publish import public_base_url
+from ecosystem.arch_contracts import ROLE_KEY
 from ecosystem.architecture_engine import ArchitectureEngine
 from ecosystem.call_graph_analyzer import analyze_call_graph, violations_from_edges
-from ecosystem.graph_builder import GraphBuilder
 from patterns.service_role_violations import detect_competing_providers, detect_ui_in_worker
 
 
@@ -71,12 +71,19 @@ def remove_owned_packs(out: Path, keep: frozenset[str] | set[str] = frozenset())
 FILE_RULES = frozenset({"call_graph_violation", "ui_in_worker", "competing_providers"})
 
 
-def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
-    """Ids of architecture packs from :data:`FILE_RULES` in *repos* (every repo when None)."""
+def skipped_rules(rules: dict) -> set[str]:
+    """The rules only the ecosystem run (pipelines/ecosystem_audit.py) evaluates: ``forbid`` rules need the repos'
+    imports, domain boundaries need the duplicate clusters. No run of this script has evidence on them, and the
+    ecosystem run itself closes the open ones whose issue is gone."""
+    return {str(r.get("name") or "unnamed_rule") for r in rules.get("rules") or [] if r.get(ROLE_KEY)} | {
+        "domain_boundary_violation"}
+
+
+def unjudged_packs(out: Path, repos: set[str] | None, skipped: set[str]) -> set[str]:
+    """Ids of architecture packs this run can't judge: those from a rule in *skipped*, and those from
+    :data:`FILE_RULES` in *repos* (every repo when None)."""
     import yaml
 
-    if repos is not None and not repos:
-        return set()
     ids = set()
     for path in (out / "agent_packs").glob("pack-*.yaml"):
         try:
@@ -87,10 +94,9 @@ def file_rule_packs(out: Path, repos: set[str] | None) -> set[str]:
             continue
         narrative, repo, impact = (v if isinstance(v := data.get(k), dict) else {}
                                    for k in ("narrative", "repo", "impact"))
-        if str(narrative.get("finding_type") or "") not in FILE_RULES:
-            continue
+        rule = str(narrative.get("finding_type") or "")
         touched = {str(repo.get("name") or ""), *map(str, impact.get("impacted_repos") or [])}
-        if repos is None or touched & repos:
+        if rule in skipped or (rule in FILE_RULES and (repos is None or touched & repos)):
             ids.add(str(data.get("work_item_id") or path.stem))
     return ids
 
@@ -137,71 +143,67 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
 
     print("=== 2. Specialist packs (architecture) ===")
     rules = load_architecture_rules()
-    graph = GraphBuilder(cfg.graph_db_path)
-    try:
-        engine = ArchitectureEngine(graph=graph, rules=rules)
-        violations = engine.evaluate()
-        print(f"  graph rule violations: {len(violations)}")
+    engine = ArchitectureEngine(rules=rules)
+    violations = engine.evaluate()
+    print(f"  graph rule violations: {len(violations)}")
 
-        # Repos the file-read checks (call graph, roles) didn't cover this run; None means every repo
-        # (--quick). Their packs from those checks can't be judged gone, so they are kept below.
-        unchecked: set[str] | None = None
-        if not args.quick:
-            repo_files: dict[str, list[Path]] = {}
-            for repo in cfg.repos:
-                if not repo.enabled:
-                    continue
-                try:
-                    files = scan_repo(repo)
-                    if files:
-                        repo_files[repo.name] = files
-                except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is skipped
-                    print(f"  skip scan {repo.name}: {exc}")
-            unchecked = {r.name for r in cfg.repos if r.enabled and r.name not in repo_files}
-
-            if repo_files:
-                observed = analyze_call_graph(
-                    repo_files=repo_files,
-                    call_graph_rules=rules.get("call_graph_rules", {}),
-                )
-                call_v = violations_from_edges(observed)
-                role_v = detect_ui_in_worker(
-                    repo_files=repo_files,
-                    service_roles=rules.get("service_roles", []),
-                ) + detect_competing_providers(
-                    repo_files=repo_files,
-                    service_roles=rules.get("service_roles", []),
-                )
-                violations = violations + call_v + role_v
-                print(f"  call-graph: {len(call_v)}; role: {len(role_v)}")
-
-        repo_paths = {}
-        for r in cfg.repos:
-            try:
-                repo_paths[r.name] = resolve_repo_path(r)
-            except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the emit
-                print(f"  skipping {r.name}: can't resolve its path: {exc}")
+    # Repos the file-read checks (call graph, roles) didn't cover this run; None means every repo
+    # (--quick). Their packs from those checks can't be judged gone, so they are kept below.
+    unchecked: set[str] | None = None
+    if not args.quick:
+        repo_files: dict[str, list[Path]] = {}
+        for repo in cfg.repos:
+            if not repo.enabled:
                 continue
+            try:
+                files = scan_repo(repo)
+                if files:
+                    repo_files[repo.name] = files
+            except Exception as exc:  # noqa: BLE001 — a repo that can't be scanned is skipped
+                print(f"  skip scan {repo.name}: {exc}")
+        unchecked = {r.name for r in cfg.repos if r.enabled and r.name not in repo_files}
 
-        arch = emit_packs_from_violations(
-            violations,
-            output_dir=out,
-            run_id="emit-packs-manual",
-            public_base_url=base,
-            ingest_rag=False,
-            repo_paths=repo_paths,
-            limit=args.limit,
-        )
-        print(f"  architecture packs: {len(arch)}")
-        # --limit caps the packs written, not the issues reported: one past the cap is still live
-        # and its pack (status, history) must survive remove_owned_packs
-        reported_arch = {f.id for f in architecture_findings(violations)}
-        unjudged = file_rule_packs(out, unchecked)
-        if unjudged:
-            print(f"  keeping {len(unjudged)} call-graph/role packs this run didn't check")
-        reported_arch |= unjudged
-    finally:
-        graph.close()
+        if repo_files:
+            observed = analyze_call_graph(
+                repo_files=repo_files,
+                call_graph_rules=rules.get("call_graph_rules", {}),
+            )
+            call_v = violations_from_edges(observed)
+            role_v = detect_ui_in_worker(
+                repo_files=repo_files,
+                service_roles=rules.get("service_roles", []),
+            ) + detect_competing_providers(
+                repo_files=repo_files,
+                service_roles=rules.get("service_roles", []),
+            )
+            violations = violations + call_v + role_v
+            print(f"  call-graph: {len(call_v)}; role: {len(role_v)}")
+
+    repo_paths = {}
+    for r in cfg.repos:
+        try:
+            repo_paths[r.name] = resolve_repo_path(r)
+        except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the emit
+            print(f"  skipping {r.name}: can't resolve its path: {exc}")
+            continue
+
+    arch = emit_packs_from_violations(
+        violations,
+        output_dir=out,
+        run_id="emit-packs-manual",
+        public_base_url=base,
+        ingest_rag=False,
+        repo_paths=repo_paths,
+        limit=args.limit,
+    )
+    print(f"  architecture packs: {len(arch)}")
+    # --limit caps the packs written, not the issues reported: one past the cap is still live
+    # and its pack (status, history) must survive remove_owned_packs
+    reported_arch = {f.id for f in architecture_findings(violations)}
+    unjudged = unjudged_packs(out, unchecked, skipped_rules(rules))
+    if unjudged:
+        print(f"  keeping {len(unjudged)} architecture packs this run didn't check")
+    reported_arch |= unjudged
 
     print("=== 3. Specialist packs (extraction: approved candidates only) ===")
     from auditor.extraction import sync_packs

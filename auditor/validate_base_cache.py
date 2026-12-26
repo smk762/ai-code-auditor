@@ -14,6 +14,8 @@ everything that can change its outcome:
   that resolved a newer dependency is a different env (an interpreter outside a venv has no such identity, and
   nothing is kept for it);
 - how the tests were isolated (``netns.Plan``: network, filesystem, any allowance);
+- for a repo whose suite is split (``validator.parallel_args``), the options that split this run across workers or keep
+  it in one process: a test that leans on another can fail in one and pass in the other;
 - the validator's own code (this module, ``validator.py``, ``netns.py``), so a change to how a run is judged
   starts afresh.
 
@@ -33,7 +35,6 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -49,14 +50,22 @@ MAX_AGE_S = 14 * 86400  # a dev commit older than this has rarely a patch left t
 _SHA_LENGTHS = (40, 64)  # a full SHA-1 or SHA-256 commit id: never a ref or an abbreviation
 
 
-@lru_cache(maxsize=1)
-def validator_version() -> str:
-    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+def hash_validator_sources() -> str:
     here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in ("validator.py", "netns.py", Path(__file__).name):
         h.update(safe_join(here, name, label="validator source").read_bytes())
     return h.hexdigest()[:16]
+
+
+# Hashed once, at import, so it describes the code this process loaded. Read on the first call instead, an edit or
+# pull after start would label this process's runs with code that never ran them, and the label would stick.
+_VALIDATOR_VERSION = hash_validator_sources()
+
+
+def validator_version() -> str:
+    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+    return _VALIDATOR_VERSION
 
 
 def env_identity(python: Path) -> str:
@@ -90,7 +99,8 @@ class BaseRuns:
     def usable(self) -> bool:
         return bool(self.repo) and len(self.sha) in _SHA_LENGTHS and all(c in "0123456789abcdef" for c in self.sha)
 
-    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any) -> str:
+    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any,
+            split: list[str] | None = None) -> str:
         """The key for one project's base run, or "" when the run can't be identified well enough to keep."""
         if not self.usable:
             return ""
@@ -103,6 +113,8 @@ class BaseRuns:
             "isolation": [bool(getattr(plan, "isolate", True)), bool(getattr(plan, "fs", False)),
                           str(getattr(plan, "note", "") or "")],
         }
+        if split:
+            parts["split"] = split
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
     def _path(self, key: str) -> Path:

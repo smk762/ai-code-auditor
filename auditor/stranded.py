@@ -44,7 +44,6 @@ from auditor import check_runs
 
 logger = logging.getLogger(__name__)
 
-HOOK_MODULE = "auditor.stranded"
 REPORT_NAME = "stranded.json"
 NEEDS_HUMAN = "needs-human"
 _GIT_TIMEOUT_S = 10
@@ -316,8 +315,9 @@ def session_inputs(transcript_path: str) -> list[str] | None:
 
 
 def _names(text: str, token: str) -> bool:
-    """*token* in *text* as a whole path or ref, not inside a longer one."""
-    return bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
+    """*token* in *text* as a whole path or ref, not inside a longer one. The substring check only saves time: a
+    stop asks this for every worktree and every tool-call string, and the pattern can't match without the token."""
+    return token in text and bool(re.search(rf"(?<![\w./-]){re.escape(token)}(?![\w-]|\.\w)", text))
 
 
 def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
@@ -325,14 +325,15 @@ def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
     return not re.search(r"(?:^|[;&|]\s*)cd\s|\bgit\s+-C\s", text) and not any(str(o) in text for o in others)
 
 
-def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str] | bool:
-    """Whether this session worked in *wt*. A linked worktree is the session's when its tool calls named its path
-    or its branch. The shared main checkout holds other sessions' edits too, so there it answers with the dirty
-    files the session itself touched (by absolute path, or by relative path in a command run there)."""
+def attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str]:
+    """The paths this session is responsible for in *wt*, always as a list. A linked worktree is the session's
+    when its tool calls named its path or its branch, and the whole worktree is then marked by its own path;
+    nothing otherwise. The shared main checkout holds other sessions' edits too, so there it answers with the
+    dirty files the session itself touched (by absolute path, or by relative path in a command run there)."""
     if wt.path.resolve() != main.resolve():
         named = any(_names(t, str(wt.path)) for t in inputs)
-        return named or bool(wt.branch and wt.branch not in (base, "main", "master")
-                             and any(_names(t, wt.branch) for t in inputs))
+        return [str(wt.path)] if named or bool(wt.branch and wt.branch not in (base, "main", "master")
+                                                and any(_names(t, wt.branch) for t in inputs)) else []
     mine = []
     for rel in _dirty(wt.path, untracked=wt.branch not in (base, "main", "master")):
         absolute = str(wt.path / rel)
@@ -440,7 +441,7 @@ def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str])
 
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
     """The Stop hook's answer: a block with the reason, or None to let the stop through. Only work this session
-    did counts (``_attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
+    did counts (``attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
     # Cursor also runs this hook for a turn the user interrupted or that failed, and would send the agent back to work
     if _follows_a_hold(payload) or payload.get("status") in ("aborted", "error"):
         return None
@@ -459,25 +460,36 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     found: list[Item] = []
     for wt in trees:
         try:
-            mine = _attributed(wt, main, others, inputs, base=base)
-            if isinstance(mine, list) and wt.branch in (base, "main", "master"):
-                try:
-                    n = _ahead(wt.path, base)
-                except (subprocess.SubprocessError, OSError):
-                    n = None  # unknown: do not treat a failed comparison as zero commits ahead
-                if n and _unpushed(wt.path) and any(
-                        "git commit" in t and _runs_in_main(t, main, others) for t in inputs):
-                    found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
-                                      f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
-            if mine is False or mine == []:
+            mine = attributed(wt, main, others, inputs, base=base)
+            if wt.path.resolve() == main.resolve():  # the shared main checkout: only work this session touched
+                on_default = wt.branch in (base, "main", "master")
+                committed_here = any("git commit" in t and _runs_in_main(t, main, others) for t in inputs)
+                named_branch = bool(wt.branch and not on_default and any(_names(t, wt.branch) for t in inputs))
+                if live := _live_files(wt.path, base, mine):
+                    shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
+                    found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
+                                      files=live))
+                if on_default:
+                    try:
+                        n = _ahead(wt.path, base)
+                    except (subprocess.SubprocessError, OSError):
+                        n = None  # unknown: do not treat a failed comparison as zero commits ahead
+                    if n and _unpushed(wt.path) and committed_here:
+                        found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                          f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+                elif committed_here or named_branch:
+                    try:
+                        if n := _unpushed(wt.path):
+                            what = f"branch {wt.branch}" if wt.branch else "a detached HEAD"
+                            found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                              f"{n} commit(s) on {what} were never pushed"))
+                        elif wt.branch and _ahead(wt.path, base) and pr_lookup(wt.path, wt.branch) is None:
+                            found.append(Item("no_pr", main.name, str(wt.path), wt.branch,
+                                              f"pushed, but no PR into {base}"))
+                    except (subprocess.SubprocessError, OSError):
+                        pass
                 continue
-            if isinstance(mine, list):  # the shared main checkout: only this session's files
-                live = _live_files(wt.path, base, mine)
-                if not live:
-                    continue
-                shown = ", ".join(live[:5]) + (f" (+{len(live) - 5} more)" if len(live) > 5 else "")
-                found.append(Item("uncommitted", main.name, str(wt.path), wt.branch, f"{len(live)} file(s): {shown}",
-                                  files=live))
+            if not mine:  # a linked worktree no tool call named: nothing of this session's in it
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):

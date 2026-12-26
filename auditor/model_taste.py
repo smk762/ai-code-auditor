@@ -88,7 +88,11 @@ def cases(repos: Iterable[str], mirror: Callable[[str], Path], *, since: str = "
         for sha, packs in recs:
             if not sha or len(packs) != 1 or named[packs[0]] > 1:
                 continue
-            stat = _git(root, "show", "--numstat", "--format=", sha)
+            try:
+                stat = _git(root, "show", "--numstat", "--format=", sha)
+            except (subprocess.SubprocessError, OSError) as exc:
+                logger.warning("taste: %s %s skipped: %s", repo, sha[:12], exc)
+                continue
             added = sum(int(a) for a, *_ in (ln.split("\t") for ln in stat.splitlines() if ln) if a.isdigit())
             if 0 < added <= max_added:
                 out.append(Case(repo, packs[0], sha, added))

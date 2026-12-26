@@ -85,6 +85,19 @@ class OutsideModelRefused(PermissionError):
 def _local_endpoint(endpoint: str) -> bool:
     """Whether *endpoint* is on this host or a private network: the unspecified bind address, loopback,
     RFC 1918, link-local."""
+    raw = endpoint.strip()
+    if raw:
+        for candidate in (raw, raw.lstrip("[").rstrip("]")):
+            try:
+                ip = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if ip.version == 6 and ip.ipv4_mapped is not None:  # ::ffff:a.b.c.d is a.b.c.d
+                ip = ip.ipv4_mapped
+            if ip.is_unspecified:
+                return True
+            return any(ip in net for net in _LOCAL_NETS)
+
     host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
     if host == "localhost":
         return True
@@ -163,7 +176,7 @@ def refusal(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoi
     if provider_class(provider_or_model, endpoint) != OUTSIDE:
         return None
     flags = _enabled_repos(config)
-    names = [repos] if isinstance(repos, str) else list(repos or ())
+    names = [n for n in ([repos] if isinstance(repos, str) else list(repos or ())) if n]  # "" names no repo
     suite = not names
     if suite:
         names = list(flags)

@@ -848,10 +848,10 @@ def github_ci_status(mirrors_path: str | Path | None = None, *, token: str | Non
         owner, name = slug.split("/", 1)
         try:
             data = call(_ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha})
+            return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
         except Exception as exc:  # noqa: BLE001 — any failure leaves CI unknown, never green; counted for the breaker
             errors.append(f"{type(exc).__name__}: {exc}"[:200])
             return Result(UNKNOWN, f"CI state on dev not read: {errors[-1]}")
-        return rollup_result(((data or {}).get("repository") or {}).get("object"), sha)
 
     errors: list[str] = []
     return status
@@ -1394,7 +1394,7 @@ def _comparison_level(level: Any) -> str:
         return "unknown"
     try:
         n = int(level)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: json.loads accepts Infinity/-Infinity
         return "unknown"
     if isinstance(level, float) and not level.is_integer():
         return "unknown"
@@ -1573,7 +1573,9 @@ def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
         at = at if at.tzinfo else at.replace(tzinfo=UTC)
     except ValueError:
         return MergeSignal(False, "the readiness report has no readable generated_at")
-    age_h = ((now or datetime.now(UTC)) - at).total_seconds() / 3600
+    now = now or datetime.now(UTC)
+    now = now if now.tzinfo else now.replace(tzinfo=UTC)
+    age_h = (now - at).total_seconds() / 3600
     if age_h < -MERGE_SIGNAL_FUTURE_SKEW_H:
         return MergeSignal(False, f"the readiness report is {-age_h:.1f}h ahead of now "
                                    f"(over {MERGE_SIGNAL_FUTURE_SKEW_H:g}h of clock skew)")

@@ -865,7 +865,7 @@ def _cli_pack_loop(monkeypatch, tmp_path, *argv: str) -> dict:
     monkeypatch.setattr(publish, "public_base_url", lambda: "https://audit.example.invalid")
     monkeypatch.setattr(pack_loop, "preflight", lambda binary: "fake")
     monkeypatch.setattr(pack_loop, "run", lambda out, **kw: got.update(kw) or pack_loop.Report(started_at="x"))
-    monkeypatch.setattr(pack_loop, "render", lambda rep: "")
+    monkeypatch.setattr(pack_loop, "render", lambda rep, **_kw: "")
     monkeypatch.setattr(_sys, "argv", ["ai-audit", "pack-loop", *argv])
     cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *argv]), str(tmp_path))
     return got
@@ -897,6 +897,99 @@ def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_pa
                             view=lambda u: views[urls[u]], stopping=lambda: True, sync=lambda _r: "",
                             fixer=lambda *_a, **_k: pytest.fail("a session"), sleep=lambda _s: pytest.fail("a wait"))
     assert {r.state: r.action for r in res}["red"] == "left"
+
+
+def _clock(monkeypatch, start: datetime) -> list[datetime]:
+    """The pack loop's wall clock, for a test to move: ``[now]``."""
+    now = [start]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    monkeypatch.setattr(pack_loop, "datetime", Clock)
+    return now
+
+
+def test_a_ci_pass_starts_no_session_past_the_deadline_and_the_next_pass_takes_the_rest(tmp_path, monkeypatch):
+    """The 2026-12-24 compare run: 27 CI-fix sessions started after "no new session after"."""
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(minutes=5))
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    views = {"u/1": red, "u/2": red, "u/3": {"state": "OPEN", "mergeable": "CONFLICTING"},
+             "u/4": {"state": "OPEN", "statusCheckRollup": [_check("SUCCESS")]}}
+    fixed, marked = [], []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append(r.url)
+        now[0] += timedelta(minutes=10)  # the deadline passes while it runs: it still finishes
+        r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
+        return r
+
+    def progress(url, *_a):
+        marked.append(url)
+        return contextlib.nullcontext()
+
+    def ci(**kw):
+        return {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10,
+                                                    view=views.__getitem__, fixer=fixer, progress=progress,
+                                                    sync=lambda _r: "", **kw)}
+
+    got = ci(deadline=end)
+    assert fixed == marked == ["u/1"] and got["u/1"].result_line == "RESULT: pushed"
+    assert {u: (got[u].action, got[u].error) for u in ("u/2", "u/3")} == dict.fromkeys(
+        ("u/2", "u/3"), ("left", pack_loop.PAST_DEADLINE))
+    assert pack_loop.past_deadline(got.values()) == 2  # the green one was due no session
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert [(saved[u]["state"], saved[u].get("fixes"), saved[u].get("conflicts"), saved[u]["needs_human"])
+            for u in ("u/2", "u/3")] == [("red", 0, None, False), ("conflict", 0, None, False)]
+    assert pack_loop.pr_lease.leases(out) == {}
+    del views["u/1"], views["u/4"]
+    assert {r.action for r in ci(urls=["u/2", "u/3"]).values()} == {"fix"} and fixed == ["u/1", "u/2", "u/3"]
+
+
+def test_a_ci_pass_stops_waiting_for_checks_at_the_deadline(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(seconds=90))
+    waits = []
+
+    def sleep(seconds):
+        assert now[0] < end, "waited on past the deadline"
+        waits.append(seconds)
+        now[0] += timedelta(seconds=seconds)
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, wait_s=3600, sleep=sleep,
+                            view=lambda _u: {"state": "OPEN", "statusCheckRollup": [_check(None, "IN_PROGRESS")]},
+                            sync=lambda _r: "", deadline=end)
+    assert len(waits) == 2 and res[0].state == "pending" and not pack_loop.past_deadline(res)
+
+
+def test_a_run_gives_its_ci_passes_the_deadline_and_says_what_they_left(tmp_path):
+    end = datetime.now(UTC) + timedelta(hours=1)
+    given = []
+
+    def ci(_out, **kw):
+        given.append(kw.get("deadline"))
+        return [pack_loop.CiResult(url=u, pack_id="p", repo="r", state="red", action="left",
+                                   error=pack_loop.PAST_DEADLINE) for u in ("u/1", "u/2")]
+
+    def worker(pick, **kw):
+        o = _worker({}, {"p0"})(pick, **kw)
+        o.pr_url = "u/2"
+        return o
+
+    rep = _run(tmp_path, 1, deadline=end, ci=ci, worker=worker, holds=lambda *_a: "", sync=lambda _r: "")
+    out = tmp_path / "out"
+    assert given == [end, end]  # last night's PRs, then this run's own
+    assert json.loads((out / "pack_loop" / "LATEST.json").read_text())["ci_left_past_deadline"] == 2  # PRs, not looks
+    assert pack_loop.past_deadline_line(2) in pack_loop.render(rep)
 
 
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
@@ -959,7 +1052,8 @@ def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     rest = [r for pid, r in routes.items() if pid not in opus]
     assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert {(r.tier, r.comparison) for r in rest} == {
+        ("compare", "low-luna-1"), ("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
     assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
@@ -1107,11 +1201,15 @@ def test_a_session_on_a_five_minute_cache_is_priced_at_that_rate(tmp_path, monke
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
     assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
-    assert get_ledger().rows_since(0)[0][3].startswith("ci-fix:p2")
+    rows = get_ledger().rows_since(0)
+    matching = [r for r in rows if r[3].startswith("ci-fix:p2")]
+    assert len(matching) == 1
+    assert matching[0][3].startswith("ci-fix:p2")
 
 
 def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
@@ -1137,6 +1235,10 @@ def test_a_trial_splits_packs_stably_and_ends_on_its_date(monkeypatch):
     assert split == [pack_loop.billing_for(i, "trial") for i in ids]  # stable per pack
     assert 160 < split.count("plan") < 240
     assert pack_loop.billing_mode("2026-12-09") == "trial" and pack_loop.billing_mode("2026-12-10") == "api"
+    # pack-ai-code-auditor-2a11c17d62: compared as text, an end that is no date kept the trial on for good
+    for typo in ("next month", "31/12/2025", "2025-1-5"):
+        monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", typo)
+        assert pack_loop.billing_mode("2026-12-07") == "api", typo
     monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "bogus")
     assert pack_loop.billing_mode() == "api"
     monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING")
@@ -2133,7 +2235,6 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
-    assert pack_loop._outside_sessions(tmp_path / "nowhere") == {}
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):

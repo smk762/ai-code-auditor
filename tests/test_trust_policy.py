@@ -59,6 +59,20 @@ def test_every_rank_is_shown_with_what_it_permits_and_its_old_level(policy: dict
     assert marks == {"default": cfg.default, "floor": cfg.floor, "ceiling": cfg.ceiling}
 
 
+def test_the_earned_rank_sentence_shows_the_tier_earn_values(tmp_path: Path, monkeypatch) -> None:
+    """A rank above the default is reached by a harm run of the tier's earn; the page said the literal
+    placeholder "earn[tier]" instead of the configured numbers."""
+    cfg = tmp_path / "autonomy.yaml"
+    cfg.write_text("default: report\nfloor: report\nceiling: merge\nearn: {LOW: 5, MEDIUM: 6, HIGH: 7}\n")
+    monkeypatch.setattr(autonomy, "ALLOWED_ROOTS", (tmp_path,))
+    monkeypatch.setenv("AI_AUDIT_AUTONOMY_CONFIG", str(cfg))
+    ranks = {r["rank"]: r for r in trust_policy.build(tmp_path)["unlocks"]["ranks"]}
+    assert "earn[tier]" not in " ".join(r["reached"] for r in ranks.values())
+    reached = ranks[autonomy.RANKS[-1]]["reached"]
+    for tier, n in autonomy.load_config().earn.items():
+        assert f"{tier} {n}" in reached, tier
+
+
 def test_every_tier_is_shown_with_its_severities_n_and_bound(policy: dict) -> None:
     from auditor import binomial, risk
 
@@ -133,6 +147,8 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert [s["scope"] for s in t["scopes"]] == list(agent_tokens.SCOPES)
     assert set(agent_tokens.SCOPE_PERMITS) == set(agent_tokens.SCOPES)
     assert all(s["permits"] for s in t["scopes"])
+    for s in t["scopes"]:
+        assert s["permits"] == agent_tokens.SCOPE_PERMITS[s["scope"]]
     assert {(r["method"], r["route"]) for r in t["work_routes"]} == set(agent_tokens.WORK_ROUTES)
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
@@ -203,12 +219,13 @@ def test_the_tier_data_is_what_route_does() -> None:
     trial = comparisons.by_name("low-haiku-vs-sonnet-1")
     assert [a.model for a in trial.arms if a.stop] == ["claude-sonnet-5-5"]  # the 5.5 arm, stopped before 5.6
     for sev in pack_loop.LOW_SEVERITIES:
-        # repo r never opted in to outside models: every LOW pick past Opus 5.6's 20% falls to the trial, and from its
-        # stopped Sonnet arm on to the tier's model
+        # repo r never opted in to outside models: past Opus 5.6's 20%, low-luna-1 deals its Haiku share; its held
+        # Luna picks and the rest fall to the trial, and from its stopped Sonnet arm on to the tier's model
         dealt = [pack_loop.route(pick(f"pack-r-{i}", sev)) for i in range(40)]
         assert {r.model for r in dealt if r.comparison == "low-opus-5-6-1"} == {"claude-opus-5-6"}
         routes = [r for r in dealt if r.comparison != "low-opus-5-6-1"]
-        assert {r.model for r in routes} == {pack_loop.HAIKU} and len({r.comparison for r in routes}) == 2
+        assert {r.model for r in routes} == {pack_loop.HAIKU}
+        assert {r.comparison for r in routes} == {"low-luna-1", "low-haiku-vs-sonnet-1", ""}
     assert pack_loop.TIER_MODEL["MEDIUM"] == pack_loop.SONNET
 
 

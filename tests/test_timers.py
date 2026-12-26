@@ -40,6 +40,17 @@ def test_runs_read_success_skip_failure_and_running_from_the_journal() -> None:
     assert rs[0]["ended_at"] == "" and "duration_s" not in rs[0]
 
 
+def test_a_failed_run_whose_message_mentions_skipped_stays_failed() -> None:
+    # a log line echoed into the job-done MESSAGE must not turn a real failure into "skipped"
+    journal = "\n".join([
+        _j(timers.MSG_STARTING, 0, "Starting x..."),
+        _j(timers.MSG_UNIT_FAILED, 30, "x: Failed with result 'exit-code'.", UNIT_RESULT="exit-code"),
+        _j(timers.MSG_JOB_DONE, 30, "Failed: step 3 skipped the cache, then crashed.", JOB_RESULT="failed"),
+    ])
+    rs = timers.runs("ai-audit-x", lambda _cmd: journal)
+    assert [r["result"] for r in rs] == ["failed"]
+
+
 def _units(tmp_path: Path) -> Path:
     d = tmp_path / "units"
     d.mkdir()

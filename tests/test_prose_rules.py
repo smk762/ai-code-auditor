@@ -4,6 +4,7 @@ only read; no model is called without --llm, and a dry run calls nothing; the mo
 check, is paid for in its own lane and never pays twice; and nothing that resolves, closes or gates reads it."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -268,6 +269,19 @@ def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path)
         pr.run(tmp_path / "out", mirrors_path=cfg, repos=["typo"])
 
 
+def test_a_selected_out_repo_with_no_last_result_is_unknown_not_dropped(tmp_path: Path) -> None:
+    """`--repo demo` on a fresh output dir: `gone` has no last result, so it is unknown with a reason, not gone
+    from the report. Dropped, the summary's repo count and `unknown` list looked complete while a configured
+    repo was missing."""
+    _, cfg = _mirror(tmp_path, {"CLAUDE.md": "Never push to main.\n"})  # "demo" and "gone" in the mirrors config
+    rep = pr.run(tmp_path / "out", mirrors_path=cfg, repos=["demo"])
+    assert set(rep["repos"]) == {"demo", "gone"}
+    gone = rep["repos"]["gone"]
+    assert gone["status"] == pr.UNKNOWN and gone["reason"] == "not scanned in this run"
+    assert gone["rules"] == [] and gone["docs"] == []
+    assert rep["summary"]["repos"] == 2 and rep["summary"]["unknown"] == ["gone"]
+
+
 # ── the model pass: off by default, priced dry, paid in its own lane ─────────
 
 class _Ledger:
@@ -430,10 +444,65 @@ _PROSE_RULES_READ_RE = re.compile(
     r"auditor\.prose_rules|\.prose_rules\b|import prose_rules|prose_rules\.json")
 
 
+def _scanned_trees(api: Path) -> list[Path]:
+    """The trees a prose-rules guard over *api* reads: *api*'s package and the two trees beside the repo root.
+
+    *api* is ``<repo>/auditor/audit_api.py``, so ``<repo>/conductor`` and ``<repo>/pipelines`` are the two
+    trees the guard names. The repo root itself is not one: it holds this file, which spells the pattern out.
+    """
+    root, repo = api.parent, api.parent.parent
+    return [root, repo / "conductor", repo / "pipelines"]
+
+
+def _guard_sources(api: Path) -> list[tuple[Path, Path]]:
+    """``(tree, file)`` for each ``*.py`` in every tree :func:`_scanned_trees` names, asserting each was scanned.
+
+    A scanned tree that is absent, or that holds no ``*.py``, fails: skipping it would shrink the guard
+    silently, and a rename or a moved path would disable it for that tree without any signal.
+    """
+    trees = _scanned_trees(api)
+    for tree in trees:
+        assert tree.is_dir(), f"{tree} is missing: the prose-rules guard no longer scans it"
+    sources = [(tree, f) for tree in trees for f in tree.rglob("*.py")]
+    for tree in trees:
+        assert any(t == tree for t, _ in sources), f"{tree} holds no .py file: the prose-rules guard passes vacuously"
+    return sources
+
+
+def test_a_moved_or_emptied_scanned_tree_fails_the_prose_rules_guard(tmp_path: Path) -> None:
+    """The guard's scan counts what it read per tree, so a path change fails it instead of passing vacuously."""
+    def tree(repo: Path, dirs: tuple[str, ...], files: tuple[str, ...]) -> Path:
+        for d in dirs:
+            (repo / d).mkdir(parents=True, exist_ok=True)
+        for rel in files:
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x = 1\n", encoding="utf-8")
+        return repo / "auditor" / "audit_api.py"
+
+    whole = ("auditor/audit_api.py", "auditor/prose_rules.py", "conductor/draft_pr.py", "pipelines/pack.py")
+    api = tree(tmp_path / "a", ("auditor", "conductor", "pipelines"), whole)
+    assert _scanned_trees(api) == [tmp_path / "a" / "auditor", tmp_path / "a" / "conductor", tmp_path / "a" / "pipelines"]
+    assert sorted(f for _, f in _guard_sources(api)) == sorted(tmp_path / "a" / r for r in whole)
+    assert [t.name for t, _ in _guard_sources(api)] == ["auditor", "auditor", "conductor", "pipelines"]
+
+    # ``conductor`` left with no .py file: its rglob yields nothing, which now fails instead of being skipped.
+    api = tree(tmp_path / "b", ("auditor", "conductor", "pipelines"),
+               ("auditor/audit_api.py", "auditor/prose_rules.py", "pipelines/pack.py"))
+    with pytest.raises(AssertionError, match="conductor.*holds no .py file"):
+        _guard_sources(api)
+
+    # ``pipelines`` moved to ``flows``, so the scanned path is gone.
+    api = tree(tmp_path / "c", ("auditor", "conductor"), ("auditor/audit_api.py", "auditor/prose_rules.py",
+                                                           "conductor/draft_pr.py", "flows/pack.py"))
+    with pytest.raises(AssertionError, match="pipelines.*is missing"):
+        _guard_sources(api)
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(pr.__file__).resolve().parent
     allowed = {root / "prose_rules.py", root / "audit_api.py"}
-    for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
+    for f in [f for _, f in _guard_sources(root / "audit_api.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
@@ -460,13 +529,24 @@ def test_a_relative_import_of_prose_rules_counts_as_reading_it() -> None:
     assert not _PROSE_RULES_READ_RE.search("lane = 'prose_rules'")
 
 
-def _prose_rules_readers(src: str) -> list[str]:
-    """The route of each function in *src* that mentions ``auditor.prose_rules`` ("" for one with no route)."""
-    import ast
+def _uses_auditor_prose_rules(fn: ast.AST) -> bool:
+    """True when *fn* refers to the module ``auditor.prose_rules`` itself, not a longer name or a string."""
+    for node in ast.walk(fn):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "auditor.prose_rules":
+            return True
+        if isinstance(node, ast.Import) and any(a.name == "auditor.prose_rules" for a in node.names):
+            return True
+        if (isinstance(node, ast.Attribute) and node.attr == "prose_rules"
+                and isinstance(node.value, ast.Name) and node.value.id == "auditor"):
+            return True
+    return False
 
+
+def _prose_rules_readers(src: str) -> list[str]:
+    """The route of each function in *src* that uses ``auditor.prose_rules`` ("" for one with no route)."""
     out = []
     for fn in ast.walk(ast.parse(src)):
-        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and "auditor.prose_rules" in ast.unparse(fn):
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and _uses_auditor_prose_rules(fn):
             routes = [d.args[0].value for d in fn.decorator_list if isinstance(d, ast.Call) and d.args
                       and isinstance(d.args[0], ast.Constant)]
             out.append(routes[0] if routes else "")
@@ -477,6 +557,20 @@ def test_a_reader_just_below_the_route_is_still_caught() -> None:
     src = ('@app.get("/audit/prose-rules.json")\ndef a():\n    from auditor.prose_rules import load_report\n\n'
            'def b():\n    from auditor.prose_rules import load_report\n')
     assert _prose_rules_readers(src) == ["/audit/prose-rules.json", ""]
+
+
+def test_a_longer_name_or_a_string_is_not_taken_for_a_reader() -> None:
+    src = ('@app.get("/audit/legacy.json")\n'
+           'def a():\n'
+           '    from auditor.prose_rules_legacy import load_report\n\n'
+           'def b():\n'
+           '    x = "auditor.prose_rules"\n')
+    assert _prose_rules_readers(src) == []
+    # The exact module still counts, however it is reached.
+    for body in ("    from auditor.prose_rules import load_report\n",
+                 "    import auditor.prose_rules\n",
+                 "    return auditor.prose_rules.load_report()\n"):
+        assert _prose_rules_readers(f"def c():\n{body}") == [""], body
 
 
 def test_the_api_serves_the_report(client, tmp_path: Path) -> None:
@@ -635,3 +729,18 @@ def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() 
     assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
     assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
     assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
+
+
+def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> None:
+    # pack-ai-code-auditor-ea2a1caf59: hits was built over idx.files, a frozenset, so hits[0] — and with it the
+    # check a rule was credited with — followed set iteration order when several files ended in the same path.
+    files: dict[str, str] = {"CLAUDE.md": ""}
+    rows = []
+    for i in range(8):
+        rows.append(f"| A schema {i} drifts | `ci{i}.yaml` |")
+        for d in ("alpha", "beta", "gamma"):
+            files[f"engine/{d}/ci{i}.yaml"] = "name: CI\njobs:\n  b:\n    steps:\n      - run: echo ok\n"
+    files["CLAUDE.md"] = "| Must never happen | Enforced by |\n|---|---|\n" + "\n".join(rows) + "\n"
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    for i in range(8):
+        assert [c["where"] for c in r[f"A schema {i} drifts"]["checks"]] == [f"engine/alpha/ci{i}.yaml"], r

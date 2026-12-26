@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -402,6 +404,72 @@ def test_a_stored_result_with_a_field_this_version_lacks_is_still_read(tmp_path:
     assert runner._stored("c1").text == "[]"
 
 
+def _sampling_mod(monkeypatch, tmp_path: Path, units: list, *, n_repos: int = 1):
+    """model_eval with its scan faked: `units` are the only code units in the ecosystem."""
+    from types import SimpleNamespace
+
+    mod = _load(monkeypatch)
+    repos = [SimpleNamespace(name=f"r{i}", enabled=True) for i in range(n_repos)]
+    monkeypatch.setattr(mod, "load_ecosystem_config", lambda: SimpleNamespace(repos=repos))
+    monkeypatch.setattr(mod, "resolve_scan_root", lambda repo: tmp_path)
+    monkeypatch.setattr(mod, "scan_repo", lambda repo: ["app.py"])
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda name, root: f"briefing:{name}")
+    monkeypatch.setattr(mod, "extract_code_units", lambda name, f: [u for u in units if u.repo == name])
+    return mod
+
+
+def _unit(uid: str, repo: str, *, risky: bool) -> "object":
+    from auditor.contracts import CodeUnit
+
+    word = "auth" if risky else "widget"
+    body = f"def {uid}():\n    # {word} handling\n" + "    x = compute()\n" * 30
+    return CodeUnit(id=uid, repo=repo, file_path="app.py", symbol=uid, kind="function", language="python",
+                    start_line=1, end_line=32, raw_text=body)
+
+
+def test_a_short_bucket_is_topped_up_so_the_sample_holds_all_n_units(tmp_path: Path, monkeypatch, capsys) -> None:
+    """min(len(other), n - n_risky) alone returned fewer than n units when a bucket was thin, with no warning."""
+    units = [_unit(f"risky{i}", "r0", risky=True) for i in range(5)] + [_unit("other0", "r0", risky=False)]
+    mod = _sampling_mod(monkeypatch, tmp_path, units)
+
+    got = mod.sample_units(4, seed=1, risky_share=0.5)
+    assert len(got) == 4  # 2 risky + 2 from the other bucket's short pool
+    assert len({u.id for u, _, _ in got}) == 4
+    assert {root for _, root, _ in got} == {str(tmp_path)}
+    assert all(briefing == "briefing:r0" for _, _, briefing in got)
+    assert capsys.readouterr().err == ""  # nothing to warn about: the pool is big enough
+
+    got = mod.sample_units(4, seed=1, risky_share=0.5)
+    assert len(got) == 4
+    # the other bucket is the thin one this time: rng.sample(other, -1) would have raised ValueError
+    units2 = [_unit("risky0", "r0", risky=True)] + [_unit(f"other{i}", "r0", risky=False) for i in range(5)]
+    mod2 = _sampling_mod(monkeypatch, tmp_path, units2)
+    assert len(mod2.sample_units(4, seed=1, risky_share=0.5)) == 4
+
+
+def test_a_pool_too_small_for_n_says_so_instead_of_coming_back_short(tmp_path: Path, monkeypatch, capsys) -> None:
+    units = [_unit("risky0", "r0", risky=True), _unit("other0", "r0", risky=False)]
+    mod = _sampling_mod(monkeypatch, tmp_path, units)
+
+    got = mod.sample_units(5, seed=1, risky_share=0.5)
+    assert len(got) == 2
+    err = capsys.readouterr().err
+    assert "sampled 2 of 5 units" in err and "2 eligible units" in err
+
+
+def test_risky_share_outside_zero_to_one_is_refused(tmp_path: Path, monkeypatch, capsys) -> None:
+    mod = _sampling_mod(monkeypatch, tmp_path, [_unit("risky0", "r0", risky=True)])
+    for bad in (-0.1, 1.5):
+        with pytest.raises(ValueError, match="risky_share"):
+            mod.sample_units(2, seed=1, risky_share=bad)
+
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "1", "--risky-share", "1.5", "--dry-run"])
+    assert mod.main() == 2
+    assert "must be between 0 and 1" in capsys.readouterr().err
+    assert not (tmp_path / "reports" / "model_eval").exists()  # refused before any run dir
+
+
 def test_judge_prompt_fences_and_escapes_untrusted_code_and_findings(monkeypatch) -> None:
     from auditor import untrusted
 
@@ -438,3 +506,34 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
         assert sr.has_file(bad_path) is False
     assert sr.has_file("ok.py") is True
 
+
+
+def test_retention_audit_trail_keeps_identifiers_when_the_payload_repeats_them(tmp_path: Path, monkeypatch) -> None:
+    """A review or match payload carrying run, arm, unit or pack must not replace those fields in
+    raw_retention.jsonl / matches_retention.jsonl: the retention join reads them."""
+    import json
+
+    from auditor import prompt_retention
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    inc, cand = me.Arm("v2", "m", "low", "v2"), me.Arm("v3", "m", "low", "v3")
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    known = prompt_retention.Known(pack="p1", repo="r", severity="MEDIUM", title="t", description="d",
+                                   rel_path="u1.py", line=2, symbol="f", base_sha="abc")
+    spoof = {"run": 9, "arm": "spoofed-arm", "unit": "spoofed-unit", "pack": "spoofed-pack"}
+
+    def fake_call_many(client, phase, jobs, concurrency=6):
+        if phase.endswith("-review"):
+            return {j.key: {"text": "[]", "stop_reason": "end_turn", "cost": 0.001, **spoof} for j in jobs}
+        return {j.key: {"text": json.dumps({"missed_issues": [], "findings": []}), "cost": 0.001, **spoof}
+                for j in jobs}
+
+    monkeypatch.setattr(me, "call_many", fake_call_many)
+    me.run_retention(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [(known, unit)],
+                     {("v2", "u1"): "p", ("v3", "u1"): "p"}, {"u1": "ctx"}, tmp_path, 1)
+    raw = [json.loads(line) for line in (tmp_path / "raw_retention.jsonl").read_text().splitlines()]
+    assert {(r["run"], r["arm"], r["unit"], r["pack"]) for r in raw} == {(1, "v2", "u1", "p1"), (1, "v3", "u1", "p1")}
+    matches = [json.loads(line) for line in (tmp_path / "matches_retention.jsonl").read_text().splitlines()]
+    assert [(r["run"], r["unit"], r["pack"]) for r in matches] == [(1, "u1", "p1")]

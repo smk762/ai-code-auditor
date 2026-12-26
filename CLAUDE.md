@@ -10,7 +10,7 @@ fix → `validate_patch`) is in [AGENTS.md](AGENTS.md).
 python -m venv .venv && source .venv/bin/activate
 pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; semgrep: `uv tool install semgrep==` the Dockerfile's `SEMGREP_VERSION`
 alembic upgrade head             # audit DB (Postgres or SQLite)
-python -m pytest tests/ -q -n auto
+python -m pytest tests/test_<area>.py -q     # the tests you touched; CI runs the whole suite (`-n auto`) on the PR
 docker compose up -d --build audit-api        # API on :8765
 docker compose up -d --build audit-web        # web app on :8766, the API behind it
 cd web && npm ci && npm run build && npm run e2e   # the web app, against fixtures; also lint, typecheck, test
@@ -34,7 +34,7 @@ local `.env`.
   why, the metric that judges it, and whether that metric should get `better` or `hold`.
 - Never tune a seed (`config/guard_seeds.yaml`, the seeded evals) until a guard or the evidence bar passes. A miss is
   a finding about the guard.
-- The scan prompt is `AUDIT_INSTRUCTIONS_V2` in `auditor/llm_client.py`, not `repo_review` in `config/prompts.yaml`.
+- The scan prompt is `AUDIT_INSTRUCTIONS_V2` in `auditor/llm_client.py`.
   A candidate prompt is promoted only through the prompt gate (`scripts/model_eval.py --compare`, `--dry-run` first),
   and switching the default stays a person's commit.
 - A new public export or suite-only target (publishing, RAG, webhooks, labels) must call `profile.refuse` at its

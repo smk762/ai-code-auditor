@@ -4,7 +4,9 @@ install path on it, without the network."""
 from __future__ import annotations
 
 import copy
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -87,7 +89,7 @@ def test_an_extra_without_its_ruff_pin_is_caught(monkeypatch, extra: str) -> Non
 
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
-# the Dockerfile's pin (test_image_tools; its own dependencies aren't locked, a known gap).
+# the Dockerfile's pin, which now installs a hashed set of its own (docker/semgrep-requirements.txt, test_image_tools).
 _UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
 
 
@@ -107,14 +109,77 @@ def test_ci_and_the_image_install_only_from_the_lock() -> None:
     """A bare `pip install -e .[dev]` resolves afresh: whatever was released last night runs."""
     bad = _unlocked_installs(_ci_install_files(ROOT), ROOT)
     assert not bad, "install through scripts/install_locked.sh:\n" + "\n".join(bad)
-    assert "scripts/install_locked.sh --editable image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    runs = [i for i in _final_stage((ROOT / "Dockerfile").read_text(encoding="utf-8")) if i.startswith("RUN ")]
+    locked = [i for i in runs if "install_locked.sh" in i]
+    project = [i for i in runs if re.search(r"pip install.* \.( |$)", i)]
+    assert locked == ["RUN scripts/install_locked.sh --deps-only image"]
+    assert len(project) == 1 and "--no-deps -e . " in project[0], project
+    assert runs.index(locked[0]) < runs.index(project[0])
+
+
+def _final_stage(dockerfile: str) -> list[str]:
+    """The last stage's instructions, each on one line: comments dropped, continuations joined."""
+    text = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
+    lines = [" ".join(i.split()) for i in re.sub(r"\\\n", " ", text).splitlines() if i.strip()]
+    return lines[max(n for n, i in enumerate(lines) if i.startswith("FROM ")) + 1:]
+
+
+# What the installs read, and the semgrep wrapper their smoke test runs. Anything else copied above them makes its
+# own changes reinstall every dependency.
+_COPIED_BEFORE_INSTALLS = {"pyproject.toml", "uv.lock", "scripts/install_locked.sh", "docker/semgrep.sh",
+                           "docker/semgrep-requirements.txt"}  # semgrep's hashed pin (pack-ai-code-auditor-80164a2881)
+_INSTALLS = ("scripts/install_locked.sh --deps-only", "semgrep-requirements.txt", "/opt/scan-python")
+
+
+def _copied_before_installs(dockerfile: str) -> set[str]:
+    """Paths of this repo the final stage copies above its last install step."""
+    stage = _final_stage(dockerfile)
+    steps = [[n for n, i in enumerate(stage) if i.startswith("RUN ") and step in i] for step in _INSTALLS]
+    assert all(len(s) == 1 for s in steps), dict(zip(_INSTALLS, steps, strict=True))
+    copies = [i.split()[1:-1] for i in stage[:max(s[0] for s in steps)] if i.startswith(("COPY ", "ADD "))]
+    return {src for args in copies if not any(a.startswith("--from=") for a in args)
+            for src in args if not src.startswith("--")}
+
+
+def test_a_code_change_does_not_reinstall_the_images_dependencies() -> None:
+    """The code was copied first, so every deploy reinstalled the dependencies, semgrep and scan-python, and kept its
+    own copy of them on disk."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert _copied_before_installs(text) == _COPIED_BEFORE_INSTALLS
+    for step in ("RUN scripts/install_locked.sh", "RUN uv venv", "RUN wget"):
+        moved = text.replace(step, f"COPY auditor /app/auditor\n{step}")
+        assert _copied_before_installs(moved) == _COPIED_BEFORE_INSTALLS | {"auditor"}, step
+
+
+def test_the_images_semgrep_is_installed_with_its_bytecode() -> None:
+    """uv compiles none by default and the runtime uid can't write it: every semgrep start compiled its modules again."""
+    stage = _final_stage((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ")
+                 if "uv pip install" in c and "semgrep-requirements" in c]
+    assert "uv pip install " in install and "--compile-bytecode" in install.split(), install
+
+
+@pytest.mark.parametrize(("flag", "installs_project"), [("--deps-only", False), ("--editable", True)])
+def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: str, installs_project: bool) -> None:
+    """Both modes install the locked set by hash; the image's dependency step has no code to install yet."""
+    log = tmp_path / "log"
+    for tool in ("python", "uv"):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), flag, "image"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert [c for c in calls if c.startswith("uv export --frozen ") and " --extra image " in c], calls
+    assert len([c for c in calls if "pip install" in c and "--require-hashes -r " in c]) == 1, calls
+    assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
 
 
 def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     """A workflow added as ``.yaml`` is still a workflow: an unlocked install there must not pass unseen."""
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents=True)
-    (tmp_path / "Dockerfile").write_text("RUN scripts/install_locked.sh --editable image\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("RUN scripts/install_locked.sh --deps-only image\n", encoding="utf-8")
     (wf / "ok.yml").write_text("run: scripts/install_locked.sh\n", encoding="utf-8")
     (wf / "loose.yaml").write_text("run: pip install -e .[dev]\n", encoding="utf-8")
     (wf / "notes.txt").write_text("pip install -e .[dev]\n", encoding="utf-8")
@@ -123,10 +188,22 @@ def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     assert not any("ok.yml" in line or line.startswith("Dockerfile:") or "notes.txt" in line for line in bad), bad
 
 
+_UV_PIN = re.compile(r'''uv==([^\s\\\\;,#"']+)''')
+
+
+def _uv_pins(text: str) -> list[str]:
+    return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
+
+
 def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
+    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
     assert script and len(set(script + image)) == 1, (script, image)
+
+
+def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:
+    assert _uv_pins("pip install uv==0.4.1rc1") != _uv_pins("pip install uv==0.4.1")
+    assert _uv_pins("see uv==0.4.1.") == ["0.4.1"]
 
 
 def test_ci_runs_the_suite_in_parallel_workers() -> None:
@@ -142,7 +219,8 @@ def test_the_image_imports_auditor_from_app_whatever_the_cwd() -> None:
     """A copy in site-packages has no config/ beside it: limits read there fall back to the code defaults, so the
     `ai-audit` console script (`docker exec audit-api ai-audit ...`) ran on other limits than the API. The image
     installs editable, and its build imports from / and fails unless limits and cli resolve to /app."""
-    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    [run] = [b for b in re.split(r"\n(?=[A-Z]+ )", text) if "install_locked.sh" in b and b.startswith("RUN")]
-    assert "--editable image" in run
+    stage = _final_stage((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    [at] = [n for n, i in enumerate(stage) if i.startswith("RUN ") and "--no-deps -e . " in i]
+    run = stage[at]
     assert "cd / &&" in run and "m.SHARED.is_file()" in run and "'/app/cli.py'" in run
+    assert not [i for i in stage[at:] if i.startswith(("COPY ", "ADD "))], "checked before all the code was there"

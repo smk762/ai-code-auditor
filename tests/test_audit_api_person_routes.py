@@ -3,6 +3,7 @@ rotating agent tokens, a timeout circuit clear, a credit reading and an extracti
 token, admin scope included, and still take a person's credential (the shared token the UI pages send)."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,17 @@ def _person_gated(route: APIRoute) -> bool:
 def test_every_person_route_is_gated_and_every_gated_route_is_listed() -> None:
     gated = {(m, r.path) for r in audit_api.app.routes if isinstance(r, APIRoute) and _person_gated(r)
              for m in r.methods}
+    assert audit_api.PERSON_ROUTES
+    assert gated
     assert gated == set(audit_api.PERSON_ROUTES)
+
+
+def test_the_gating_guard_fails_when_both_sets_are_empty(monkeypatch) -> None:
+    # Nothing gated and nothing listed: the equality alone would pass, so the guard must refuse it.
+    monkeypatch.setattr(audit_api, "PERSON_ROUTES", frozenset())
+    monkeypatch.setattr(sys.modules[__name__], "_person_gated", lambda route: False)
+    with pytest.raises(AssertionError):
+        test_every_person_route_is_gated_and_every_gated_route_is_listed()
 
 
 @pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))

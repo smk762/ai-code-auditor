@@ -94,8 +94,9 @@ def price_table(n_tasks: int, n_min: int, fixers: list[str], costs: list[float],
         hi = {f: top * scale(f.split(":")[0]) for f in fixers}
         for r in stats.price(n, fixers=per, high=hi, arms=len(args.arms.split(",")), repeats=args.repeats,
                              run_cap=args.run_usd):
+            high = "n/a" if r["high_usd"] is None else f"{r['high_usd']:.2f}"
             lines.append(f"{label:<14}{r['fixer']:<28}{r['tasks']:>6}{r['runs']:>6}{r['usd_per_run']:>8.3f}"
-                         f"{r['expected_usd']:>10.2f}{r['high_usd']:>9.2f}{r['cap_bound_usd']:>9.2f}")
+                         f"{r['expected_usd']:>10.2f}{high:>9}{r['cap_bound_usd']:>9.2f}")
     lines.append("Judging and admission call no model. Proxy caps: --total-usd (lifetime, this lane) and --run-usd.")
     return "\n".join(lines)
 
@@ -235,6 +236,8 @@ class ClaudeCodeFixer:
             try:
                 final = json.loads(r.stdout.strip().splitlines()[-1])
             except (json.JSONDecodeError, IndexError):
+                final = {}
+            if not isinstance(final, dict):  # a bare number, string or list is not a result object
                 final = {}
         except subprocess.TimeoutExpired:
             subprocess.run(["docker", "kill", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)

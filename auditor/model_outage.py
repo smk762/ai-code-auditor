@@ -40,7 +40,7 @@ _CREDIT_SPENT = re.compile(
     r"|(?:doesn't|does not|don't|do not) have any (?:remaining )?credits|out of credits|insufficient credits"
     r"|credits (?:are|have been) (?:depleted|exhausted|used up)")
 # What a 400 or 403 says when the account, not the request, is why the provider won't serve us. Not read for a 429, whose
-# rate limits point at billing too, nor for a pack-loop session.
+# rate limits point at billing too, nor for whether a pack-loop session ends its provider's night (session_end).
 _ACCOUNT_SHUT = re.compile(
     r"(?i)\benable billing (?:on|for) (?:your |this |the )?(?:project|account)\b|\brequires billing to be enabled\b"
     r"|\bbilling (?:is |has been |has )?(?:not (?:been )?enabled|disabled)\b"
@@ -200,6 +200,13 @@ def session_end(status: int, words: str) -> str:
     if status == 404:
         return UNKNOWN_MODEL
     return UNAVAILABLE if status >= 500 else ""
+
+
+def account_refused(status: int, words: str) -> bool:
+    """Whether the HTTP *status* and *words* that ended a session say the provider won't serve the account at all: its
+    key refused, its credit spent (:func:`session_end`), or the account shut or at its own usage limit. This says that
+    nobody tried the pack (``pack_loop.refused_outright``); it ends no night and moves no work."""
+    return session_end(status, words) in AT_ONCE or status in (400, 403) and bool(_ACCOUNT_SHUT.search(words[:2000]))
 
 
 def session_error(exc: BaseException) -> str:

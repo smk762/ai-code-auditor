@@ -36,9 +36,9 @@ SYNC_CALLERS: dict[str, str] = {
     "scripts/model_eval.py::call": "model_eval's --sync / AI_AUDIT_EVAL_SYNC mode; call_many batches by default",
     "scripts/model_eval.py::_main": PROMPT_ONLY,
     "scripts/judge_eval.py::_main": PROMPT_ONLY,
-    "scripts/model_eval_round2.py::main.client_for": PROMPT_ONLY,
     "scripts/overflow_eval.py::public_prompts.take": PROMPT_ONLY,
     "auditor/finder_paired.py::price": PROMPT_ONLY,
+    "auditor/pr_audit.py::_price": PROMPT_ONLY,
     # probes
     "auditor/merge_hook.py::model_unhealthy": "health check: count_tokens, free",
     "auditor/watchdog.py::_scan_probe": "health check: count_tokens, free",
@@ -60,11 +60,8 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/prose_rules.py::llm_pass": BY_HAND + " (prose-rules --llm, one call per repo, cached)",
     "scripts/repo_readiness.py::llm_review": BY_HAND + " (--llm)",
     "scripts/wiki_eval.py::call": BY_HAND,
-    "scripts/model_eval_round2.py::main.run_v2": BY_HAND + " (a closed round-2 experiment; use model_eval.call_many "
-                                                           "if it is run again)",
-    "scripts/model_eval_round2.py::main.run_verify": BY_HAND + " (as run_v2)",
-    "scripts/model_eval_round2.py::main.run_judge": BY_HAND + " (as run_v2)",
-    "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; as run_v2)",
+    "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; use "
+                                                            "model_eval.call_many if it is run again)",
     "scripts/overflow_eval.py::step_judge._judge": BY_HAND + " (as _baseline)",
     "scripts/overflow_eval.py::run_outside.one_model": BY_HAND + " (outside models, sync HTTP)",
     # the wrappers themselves: their callers are listed
@@ -107,25 +104,46 @@ def call_sites(root: Path | None = None) -> dict[str, set[str]]:
             continue
         rel = path.relative_to(base).as_posix()
 
-        def walk(node: ast.AST, fn: str, rel: str = rel) -> None:
-            for child in ast.iter_child_nodes(node):
-                name = fn
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    name = f"{fn}.{child.name}" if fn else child.name
-                if isinstance(child, ast.Call) and (what := _sender(child.func)):
-                    found.setdefault(f"{rel}::{fn or '<module>'}", set()).add(what)
-                walk(child, name)
-
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError) as exc:
             found[f"{rel}::<unparsed>"] = {type(exc).__name__}
             continue
+        bound = _model_eval_names(tree)
+
+        def walk(node: ast.AST, fn: str, rel: str = rel, bound: set[str] = bound) -> None:
+            for child in ast.iter_child_nodes(node):
+                name = fn
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name = f"{fn}.{child.name}" if fn else child.name
+                if isinstance(child, ast.Call) and (what := _sender(child.func, bound)):
+                    found.setdefault(f"{rel}::{fn or '<module>'}", set()).add(what)
+                walk(child, name)
+
         walk(tree, "")
     return found
 
 
-def _sender(f: ast.expr) -> str | None:
+def _model_eval_names(tree: ast.AST) -> set[str]:
+    """The names ``scripts/model_eval.py`` is bound to in this file, so a call on any of them is its ``call``.
+
+    ``import model_eval as me`` binds ``me``, ``import model_eval`` binds ``model_eval``, and
+    ``from scripts import model_eval as m`` binds ``m``.
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ("model_eval", "scripts.model_eval"):
+                    names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in ("model_eval", "scripts.model_eval"):
+            for alias in node.names:
+                if alias.name == "model_eval":
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _sender(f: ast.expr, model_eval_names: set[str] = frozenset()) -> str | None:
     if isinstance(f, ast.Attribute) and f.attr in ("create", "stream") and isinstance(f.value, ast.Attribute) \
             and f.value.attr == "messages":
         return f"messages.{f.attr}"  # messages.batches.create is the batch path, not this
@@ -133,8 +151,10 @@ def _sender(f: ast.expr) -> str | None:
         return f.id
     if isinstance(f, ast.Attribute) and f.attr in SENDERS:
         return f.attr
+    # the eval scripts' sync call: model_eval.call, whichever name this file imports the module under
+    # (the literal names stay in the set for a receiver the import table cannot see)
     if isinstance(f, ast.Attribute) and f.attr == "call" and isinstance(f.value, ast.Name) \
-            and f.value.id in ("me", "model_eval"):  # the eval scripts' sync call, however the module is bound
+            and f.value.id in model_eval_names | {"me", "model_eval"}:
         return "model_eval.call"
     return None
 
@@ -181,6 +201,35 @@ def test_call_sites_skips_a_missing_cli_py(monkeypatch, tmp_path: Path) -> None:
     (scripts / "sender.py").write_text("def run():\n    completion('x')\n", encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     assert call_sites() == {"scripts/sender.py::run": {"completion"}}
+
+
+def test_a_call_through_an_aliased_model_eval_import_is_found(tmp_path: Path) -> None:
+    """``import model_eval as me`` (overflow_eval) and ``from scripts import model_eval as m`` bind other
+    names; the sync call must be classified whatever name the module arrives under, not only ``me``."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "aliased.py").write_text(
+        "import model_eval as ev\n"
+        "from scripts import model_eval as m\n\n"
+        "def run(client):\n"
+        "    ev.call(client, 'arm', 'prompt', 1000)\n"
+        "    m.call(client, 'arm', 'prompt', 1000)\n",
+        encoding="utf-8")
+    (tmp_path / "cli.py").write_text("", encoding="utf-8")
+    assert call_sites(tmp_path) == {"scripts/aliased.py::run": {"model_eval.call"}}
+
+
+def test_a_renamed_import_is_not_a_sync_call(tmp_path: Path) -> None:
+    """Only ``model_eval`` is resolved; ``x.call`` for an unrelated module stays unseen, as before."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "other.py").write_text(
+        "import other_eval as ev\nimport model_eval\n\n"
+        "def run(client):\n"
+        "    ev.call(client, 'arm')\n",
+        encoding="utf-8")
+    (tmp_path / "cli.py").write_text("", encoding="utf-8")
+    assert call_sites(tmp_path) == {}
 
 
 def test_one_unparseable_file_does_not_abort_the_scan(tmp_path: Path) -> None:

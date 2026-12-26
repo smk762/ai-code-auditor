@@ -100,6 +100,7 @@ def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    monkeypatch.setattr(dev_blocked, "gh_api", lambda *_a: [])  # nothing is red on dev, unless a test says so
     (tmp_path / "pack_loop").mkdir()
     (tmp_path / "pack_loop" / "prs.json").write_text(json.dumps({URL: {
         "pack_id": "p-1", "repo": "demo", "checkout": "/x/demo", "branch": "fix/x", "model": "claude-haiku-5-5",
@@ -111,7 +112,7 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     did: list[str] = []
 
     def unlabel(url: str) -> None:
-        assert "person" in did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        assert "person" in did or dev_moved.problem(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
     got = dev_blocked.release(out, unblock.selection(
@@ -269,7 +270,8 @@ def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monk
     """2026-12-22: #1709's session couldn't fix a flaky test that failed on dev as well, and a person got the PR."""
     parked: list[str] = []
     gave: list[str] = []
-    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: on_dev)
+    answers = iter([[], on_dev])  # dev broke while the session ran: before it, the PR would have been parked unpaid
+    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: next(answers))
     monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why, **_k: parked.append(why) or labelled)
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
 

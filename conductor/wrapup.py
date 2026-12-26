@@ -10,7 +10,7 @@ from typing import Any
 
 from auditor import secret_screen
 from conductor.briefing import build_briefing
-from conductor.publish import latest_urls, public_base_url, publish_status
+from conductor.publish import latest_urls, publish_status
 from conductor.scanner_failures import describe, repeated_scanners
 from conductor.schemas import (
     _SEV_RANK,
@@ -126,7 +126,6 @@ def wrap_up(
         "webhook": webhook_result,
         "webhooks": extra_webhooks,
         "rag": rag_result,
-        "public_base_url": public_base_url(),
     }
 
 
@@ -186,6 +185,7 @@ def top_findings_from_worker_results(results: list[dict[str, Any]], limit: int =
                     # worker prose, sent in the night status, briefing and webhook: screened before it is cut (#759)
                     title=secret_screen.redact(str(f.get("title") or f.get("symbol") or "finding"),
                                                where="night top finding")[:160],
+                    finding_id=str(f.get("pack_id") or f.get("id") or "") or None,
                     pr_url=f.get("pr_url"),
                 )
             )

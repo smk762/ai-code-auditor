@@ -235,7 +235,7 @@ class Modules:
 def _own_package(a: str, b: str) -> bool:
     """*b* is the ``__init__.py`` of a package *a* is inside."""
     p = PurePosixPath(b)
-    return p.name == "__init__.py" and p.parent in PurePosixPath(a).parents
+    return p.name == "__init__.py" and p.parent != PurePosixPath(".") and p.parent in PurePosixPath(a).parents
 
 
 # ── the scan ─────────────────────────────────────────────────────────────────
@@ -355,7 +355,7 @@ def scan_sources(sources: dict[str, str]) -> dict[str, Any]:
             if target is None:
                 continue
             loaded = {target, mods.targets(ref, path)[0] or target}  # the package named may re-export the target
-            for init in {f"{d.as_posix()}/__init__.py" for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
+            for init in {PurePosixPath(d / "__init__.py").as_posix() for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
                 if init != target:
                     add_edge(path, init, f"via {target}", ref, implicit=True)
             if not name and ref.bound:
@@ -416,7 +416,6 @@ def _loop(graph: dict[str, set[str]]) -> list[tuple[str, str]]:
                         node = prev[node]
                     if not best or len(path) < len(best):
                         best = path[::-1]
-                    queue.clear()
                     break
                 if nxt not in seen:
                     seen.add(nxt)
@@ -545,9 +544,14 @@ def judge(pack: dict[str, Any], base: dict[str, Any], patched: dict[str, Any]) -
 
 def _read_regular(p: Path) -> bytes | None:
     """*p*'s bytes, checked on the open file itself: a path swapped for a symlink, FIFO or a larger file after
-    the ``lstat`` is refused (``O_NOFOLLOW`` raises, ``O_NONBLOCK`` keeps a FIFO from blocking). None if it isn't
-    a regular file within ``MAX_FILE_BYTES``."""
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    the ``lstat`` is refused (``O_NOFOLLOW`` makes the open fail on a symlink, ``O_NONBLOCK`` keeps a FIFO from
+    blocking). None if it isn't a regular file within ``MAX_FILE_BYTES``, and None too when the open itself fails
+    (a symlink's ``ELOOP``, a path gone or unreadable since the ``lstat``): the caller gets a skip, never an
+    exception, so one such path can't abort a scan."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:  # ELOOP for a symlink, ENOENT/EACCES for a path that changed under us: not a readable file
+        return None
     with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:

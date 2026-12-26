@@ -59,10 +59,11 @@ test.describe("Overview", () => {
     await expect(page.getByRole("tooltip").filter({ hasText: "other work waits on it" })).toBeVisible();
   });
 
+  // the newest run reported 60, 6 of them wontfix: the trends page, this chart and a repo's page all leave those out
   test("findings and open packs each show how they moved, with the numbers behind View data", async ({ page }) => {
     await page.goto("/");
     const findings = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Findings by severity" }) });
-    await expect(findings.getByRole("img", { name: /^Findings per run, over the last 10 runs: 106 at the first/ })).toBeVisible();
+    await expect(findings.getByRole("img", { name: /^Findings per run, over the last 10 runs: 106 at the first, 54 at the newest/ })).toBeVisible();
     await findings.getByRole("button", { name: "View data" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading", { name: "Findings per run" })).toBeVisible();
@@ -203,7 +204,7 @@ test.describe("Repos", () => {
 
   test("a repo's page shows how its findings and open packs moved, and how long a pull request has sat", async ({ page }) => {
     await page.goto("/ui/repos/forge");
-    await expect(page.getByRole("img", { name: /^Findings in forge per run by severity, over the last 10 runs: 37 at the first/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^Findings in forge per run by severity, over the last 10 runs: 37 at the first, 14 at the newest/ })).toBeVisible();
     await expect(page.getByRole("img", { name: /^Open packs in forge per night, over the last 30 nights/ })).toBeVisible();
     const nights = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Open packs per night" }) });
     await nights.getByRole("button", { name: "View data" }).click();
@@ -446,6 +447,26 @@ test.describe("Agent PRs", () => {
     await expect(opened.getByLabel("Agent instruction")).toHaveValue(/format=text/);
     await opened.getByText("What the agent will read").click();
     await expect(opened.getByLabel("Full instructions")).toHaveValue(/does not change merge trust/);
+  });
+
+  test("the pre-merge audit trial: both groups, a verdict that admits chance, and the line that fetches a PR's findings", async ({ page, api }) => {
+    await page.goto("/ui/prs/agents");
+    const trial = card(page, "Audit before merging");
+    await expect(trial).toContainText("Audited before merging");
+    await expect(trial).toContainText("2.34");
+    await expect(trial).toContainText("between -62% and +31%. That could still be chance.");
+    await expect(trial).toContainText("27 fixed, 11 dismissed, 6 not answered");
+    await trial.getByLabel("Repo").fill("lantern");
+    await trial.getByLabel("PR number").fill("210");
+    await trial.getByRole("button", { name: "Copy the instruction" }).click();
+    await expect(trial.getByLabel("Agent instruction")).toHaveValue(/prs\/audit\/handoff.*format=text/);
+    const early = fixture<{ enabled: boolean; change: number | null; change_low: number | null; change_high: number | null; arms: { per_1000_lines: number | null }[] }>("review/pr-audit.json");
+    Object.assign(early, { enabled: false, change: null, change_low: null, change_high: null });
+    early.arms.forEach((a) => { a.per_1000_lines = null; });
+    api.answer("/audit/prs/audit.json", { json: early });
+    await page.reload();
+    await expect(trial).toContainText("Too few merged PRs in both groups to compare yet.");
+    await expect(trial).toContainText("The trial is off");
   });
 
   test("a tab of Pull requests: the open queue doesn't read them, and a failed read says why", async ({ page, api }) => {

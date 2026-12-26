@@ -727,7 +727,11 @@ def suite_reader(repo: str, mirrors: dict[str, Path], ref: str = "HEAD") -> Any:
     return SuiteReader(repo, home, siblings) if siblings else home
 
 def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, str, str]]:
-    """Return (unit, repo_root, repo_briefing) triples, weighted toward security-relevant code."""
+    """Return (unit, repo_root, repo_briefing) triples, weighted toward security-relevant code. A bucket too
+    thin for its share is made up from the other one, so *n* units come back whenever the pool holds that many;
+    a pool too small for *n* says so on stderr instead of coming back quietly short."""
+    if not 0.0 <= risky_share <= 1.0:
+        raise ValueError(f"risky_share must be between 0 and 1, got {risky_share!r}")
     pool: list[tuple[CodeUnit, str]] = []
     briefings: dict[str, str] = {}
     for repo in load_ecosystem_config().repos:
@@ -750,6 +754,13 @@ def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, 
     other = [p for p in pool if not RISKY.search(p[0].raw_text)]
     n_risky = min(len(risky), round(n * risky_share))
     picked = rng.sample(risky, n_risky) + rng.sample(other, min(len(other), n - n_risky))
+    if len(picked) < n:  # a bucket short of its share is made up from the other one, so n units come back
+        taken = {id(p) for p in picked}
+        spare = [p for p in (*risky, *other) if id(p) not in taken]
+        rng.shuffle(spare)
+        picked += spare[:n - len(picked)]
+    if len(picked) < n:  # the pool itself is too small: say so rather than hand back a quietly smaller sample
+        print(f"sampled {len(picked)} of {n} units: the pool holds only {len(pool)} eligible units", file=sys.stderr)
     rng.shuffle(picked)
     return [(u, root, briefings[u.repo]) for u, root in picked]
 
@@ -944,12 +955,13 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
             redo = prompt_gate.disagreements(rows(), *compare)
     with (out / "raw_retention.jsonl").open("w") as fh:
         for (run, name, uid), r in sorted(reviews.items()):
-            fh.write(json.dumps({"run": run, "arm": name, "unit": uid, "pack": known[uid].pack,
-                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+            # the identifying fields come last: a payload key of the same name must not replace them
+            fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
+                                 "run": run, "arm": name, "unit": uid, "pack": known[uid].pack}) + "\n")
     with (out / "matches_retention.jsonl").open("w") as fh:
         for (run, uid), r in sorted(matches.items()):
-            fh.write(json.dumps({"run": run, "unit": uid, "pack": known[uid].pack,
-                                 **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+            fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
+                                 "run": run, "unit": uid, "pack": known[uid].pack}) + "\n")
     cost = sum(r.get("cost", 0.0) for r in reviews.values()) + sum(r.get("cost", 0.0) for r in matches.values())
     return rows(), cost, len(redo)
 
@@ -1050,6 +1062,9 @@ def _main() -> int:
     global MODE
     MODE = eval_mode(args.sync)
 
+    if not 0.0 <= args.risky_share <= 1.0:
+        print(f"--risky-share {args.risky_share!r}: must be between 0 and 1", file=sys.stderr)
+        return 2
     requested = args.arms.split(",")
     known = {a.name for a in ARMS}
     arms = [a for a in ARMS if a.name in requested]

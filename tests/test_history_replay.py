@@ -311,3 +311,22 @@ def test_evaluate_reads_the_replay_report(tmp_path: Path) -> None:
         {"generated_at": datetime.now(UTC).isoformat(), "identity": {"rate": 0.5, "real": 200}}))
     g = {x["id"]: x for x in trust_eval.evaluate(tmp_path, record=False)["gates"]}["replay.identity"]
     assert g["status"] == "fail" and g["informational"] and g["n"] == 200
+
+
+def test_recurrence_counts_each_gc_reopen_event() -> None:
+    run = hr.ReplayRun("run-1", T0, ["x"], [])
+    real = [{
+        "work_item_id": "pack-x-1", "kind": "nightly",
+        "provenance": {"run_id": "run-1"},
+        "status_history": [
+            {"note": "reported again after pack GC (rule: stale)"},
+            {"note": "reported again after pack GC (rule: stale)"},
+            {"note": "reported again after pack GC closed it (gc)"},
+        ],
+        "governance": {},
+    }]
+    replayed = [{"work_item_id": "pack-x-1", "governance": {}}]
+
+    report = hr.recurrence([run], real, replayed)
+
+    assert report["gc_reopens_real"] == 2

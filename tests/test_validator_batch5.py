@@ -69,7 +69,8 @@ def test_ordinary_requirements_are_kept(tmp_path: Path) -> None:
     ("==3.11.4", "3.11"),
     (">=3.10.2,<3.10.8", "3.10"),
     ("==3.12.150", "3.12"),
-], ids=["exact_pin", "bounded_range", "patch_over_99"])
+    (">3.12.149,<3.12.200", "3.12"),
+], ids=["exact_pin", "bounded_range", "patch_over_99", "open_bounded_range_over_99"])
 def test_a_spec_met_only_by_mid_range_patches_still_fits(tmp_path: Path, spec, want) -> None:  # 19f3507c86
     (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "p"\nversion = "0"\nrequires-python = "{spec}"\n')
     assert validator.test_python(tmp_path, "3.13") == (want, "")

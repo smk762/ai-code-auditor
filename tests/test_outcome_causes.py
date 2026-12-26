@@ -114,11 +114,16 @@ def test_precision_is_insufficient_below_the_minimum_sample() -> None:
 
 def test_precision_per_cause_once_measured() -> None:
     w = {"kind": "waiver", "waiver": "Test-only change: the test was too weak to fail on anything."}
-    packs = [view(f"p{i}", "resolved", w) for i in range(oc.MIN_LABELS)]
+    env_w = {"kind": "waiver", "waiver": "The validator env lacks the dependency needed by the tests."}
+    packs = [view(f"p{i}", "resolved", env_w if i % 10 == 0 else w) for i in range(oc.MIN_LABELS)]
     labels = {f"p{i}": ("fix_is_the_test" if i % 10 else "environment") for i in range(oc.MIN_LABELS)}
     p = oc.report(packs, labels=labels)["precision"]
     assert p["status"] == "measured" and p["n"] == oc.MIN_LABELS
-    assert p["by_cause"] == {"fix_is_the_test": {"n": oc.MIN_LABELS, "precision": 0.9}}
+
+    n_fix = sum(1 for value in labels.values() if value == "fix_is_the_test")
+    n_environment = sum(1 for value in labels.values() if value == "environment")
+    assert p["by_cause"]["fix_is_the_test"] == {"n": n_fix, "precision": 1.0}
+    assert p["by_cause"]["environment"] == {"n": n_environment, "precision": 1.0}
 
 
 def test_labels_live_outside_git_and_a_missing_or_bad_file_is_empty(tmp_path: Path, monkeypatch) -> None:

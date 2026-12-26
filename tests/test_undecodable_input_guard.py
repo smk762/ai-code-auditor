@@ -421,19 +421,38 @@ def test_keyword_args_subprocess_calls_are_flagged(tmp_path: Path) -> None:
         "\n"
         "def run_git(cmd):\n"
         "    subprocess.run(args=cmd, text=True)\n"
-        "    subprocess.Popen(args=[\"git\", \"log\"], text=True)\n"
-        "    subprocess.check_output(args=[\"git\", \"diff\"], text=True)\n"
-        "    subprocess.run(args=[\"git\", \"rev-parse\", \"HEAD\"], text=True)\n"
         "    local = [\"git\", \"status\"]\n"
         "    subprocess.run(args=local, text=True)\n",
         encoding="utf-8",
     )
     assert [(line, code) for line, code, _ in hits(src)] == [
         (4, "UDI003"),
-        (5, "UDI003"),
         (6, "UDI003"),
-        (9, "UDI003"),
     ]
+
+
+def test_literal_keyword_args_subprocess_calls_are_flagged(tmp_path: Path) -> None:
+    src = tmp_path / "literal_kw_subprocess.py"
+    src.write_text(
+        "import subprocess\n"
+        "subprocess.Popen(args=[\"git\", \"log\"], text=True)\n"
+        "subprocess.check_output(args=[\"git\", \"diff\"], text=True)\n",
+        encoding="utf-8",
+    )
+    assert [(line, code) for line, code, _ in hits(src)] == [
+        (2, "UDI003"),
+        (3, "UDI003"),
+    ]
+
+
+def test_rev_parse_literal_keyword_args_are_exempt(tmp_path: Path) -> None:
+    src = tmp_path / "rev_parse.py"
+    src.write_text(
+        "import subprocess\n"
+        "subprocess.run(args=[\"git\", \"rev-parse\", \"HEAD\"], text=True)\n",
+        encoding="utf-8",
+    )
+    assert hits(src) == []
 
 
 def test_the_helper_replaces_instead_of_raising(tmp_path: Path) -> None:

@@ -53,6 +53,7 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     from auditor.locks import lock_key
     from auditor.spend_ledger import SpendLedger
 
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
     before = dict(os.environ)
     assert profile.apply_from_env() is None
     assert dict(os.environ) == before
@@ -67,6 +68,12 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Argus suite" in build_ecosystem_overview()
     assert lock_key("repo-audit") == "ai_audit_lock:repo-audit"
     assert SpendLedger.scope() == "" and profile.name() == ""
+
+
+def test_no_profile_check_ignores_an_ambient_profile_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shell or runner that already exports AI_AUDIT_PROFILE_DIR must not change the no-profile check.
+    monkeypatch.setenv(profile.PROFILE_ENV, str(make_profile(tmp_path)))
+    test_without_a_profile_nothing_changes(monkeypatch)
 
 
 # ── every reader goes through the profile ────────────────────────────────────
@@ -116,7 +123,7 @@ def test_activation_moves_every_state_path_and_blanks_every_outbound_target(
 
     suite = {
         "DATABASE_URL": "postgresql://audit:pw@db.example.invalid:5432/ai_audit",
-        "AI_AUDIT_OUTPUT_DIR": "/srv/suite/reports", "AI_AUDIT_GRAPH_DB_PATH": "/srv/suite/graph.db",
+        "AI_AUDIT_OUTPUT_DIR": "/srv/suite/reports",
         "AI_AUDIT_LLM_CACHE_PATH": "/srv/suite/cache.db", "AI_AUDIT_EVAL_DIR": "/srv/suite/eval",
         "AI_AUDIT_AUTONOMY_CONFIG": "config/autonomy.yaml",
         "AI_AUDIT_PUBLIC_BASE_URL": "http://suite.example.invalid:8765",
@@ -146,7 +153,7 @@ def test_activation_moves_every_state_path_and_blanks_every_outbound_target(
     assert not leaked
     cfg = load_ecosystem_config()
     assert [r.name for r in cfg.repos] == ["acme-app"]
-    for loc in (cfg.output_dir, cfg.graph_db_path, cfg.embedding_index_path, cfg.architecture_memory_path):
+    for loc in (cfg.output_dir, cfg.embedding_index_path, cfg.architecture_memory_path):
         assert Path(loc).is_relative_to(p.state_dir)
 
 
@@ -203,7 +210,7 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
-    suite_dirs = [ROOT / d for d in ("reports", "index", "graph", "rules", "memory", "config")]
+    suite_dirs = [ROOT / d for d in ("reports", "index", "rules", "memory", "config")]
     before = _tree(suite_dirs)
 
     repo_run()
@@ -718,6 +725,13 @@ def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
         {"name": "x", "start": "14:00", "duration": "soon"}]}))
     with pytest.raises(ProfileError, match="duration"):
         profile.busy_windows(tmp_path)
+
+
+def test_empty_yaml_configs_are_treated_as_absent(tmp_path: Path) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/rest_windows.yaml").write_text("")
+    (tmp_path / "config/gpu_lease.yaml").write_text("")
+    assert profile.busy_windows(tmp_path) == []
 
 
 def test_a_uid_with_no_passwd_entry_still_runs_the_check(monkeypatch) -> None:

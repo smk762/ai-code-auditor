@@ -268,6 +268,12 @@ def test_flow_connects_only_the_names_touching_each_arrow() -> None:
     assert not phantom & set(flow)
 
 
+def test_parse_ecosystem_doc_duplicate_repo_raises_value_error() -> None:
+    doc = DOC + "\n| Area | [argus-quarry](https://github.com/o/argus-quarry2) | Duplicate |\n"
+    with pytest.raises(ValueError, match="Duplicate repository entry"):
+        ui_topology.parse_ecosystem_doc(doc)
+
+
 def test_head_of_a_repo_without_commits_is_empty(tmp_path: Path) -> None:
     import subprocess
 
@@ -319,18 +325,25 @@ def test_brand_path_caps_the_svg_download(monkeypatch) -> None:
 def test_facets_never_read_a_tracked_symlink_out_of_the_repo(tmp_path: Path, monkeypatch) -> None:
     # pack-ai-code-auditor-c874b91fbb
     import subprocess
+    body = "from fastapi import FastAPI\napp = FastAPI()\n"
     outside = tmp_path / "outside.py"
-    outside.write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    outside.write_text(body)
     repo = tmp_path / "mirrors" / "svc"
     repo.mkdir(parents=True)
     (repo / "link.py").symlink_to(outside)
+    # Positive control: the same content in a tracked regular file. Without it an empty facets list
+    # (repo not discovered, config patch not applied) would make "API" not in facets pass on its own.
+    (repo / "app.py").write_text(body)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "link.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "link.py", "app.py"], check=True)
 
     class _Cfg:
         repos = [RepoConfig("svc", str(repo))]
         output_dir = str(tmp_path / "reports")
 
+    # ui_topology.topology_data imports the loader from auditor.config at call time (no module-level
+    # binding), so this is the name it looks up; the assert keeps the patch from going stale.
+    assert not hasattr(ui_topology, "load_ecosystem_config")
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
     doc = tmp_path / "ecosystem.md"
     doc.write_text("# Eco\n")
@@ -338,5 +351,6 @@ def test_facets_never_read_a_tracked_symlink_out_of_the_repo(tmp_path: Path, mon
     out = tmp_path / "reports"
     out.mkdir()
     nodes = {n["id"]: n for n in ui_topology.topology_data(out)["nodes"]}
-    facets = {f["facet"] for f in nodes["svc"].get("facets", [])}
-    assert "API" not in facets
+    facets = {f["facet"]: f["evidence"] for f in nodes["svc"]["facets"]}
+    assert facets["API"] == "app.py:2"  # the tracked regular file is read: the scan really ran
+    assert "link.py" not in facets["API"]  # the tracked symlink contributed nothing

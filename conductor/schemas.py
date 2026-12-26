@@ -25,6 +25,7 @@ class TopFinding:
     repo: str
     severity: str
     title: str
+    finding_id: str | None = None
     pr_url: str | None = None
 
     def to_dict(self) -> dict[str, Any]:

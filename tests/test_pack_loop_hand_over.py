@@ -61,7 +61,7 @@ class Night:
 
         def answer(model: str, pack: str) -> dict[str, Any]:
             self.ran.append((pack, model))
-            said = self.says.get(model) or self.says.get(pack_loop.provider_of(model))
+            said = self.says[model] if model in self.says else self.says.get(pack_loop.provider_of(model))
             if isinstance(said, list):  # one answer a session, then finished ones
                 said = said.pop(0) if said else None
             return dict(said or {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"})
@@ -635,6 +635,16 @@ def test_one_model_that_keeps_failing_is_down_alone(night, set_comparisons):
     assert [p for p, m in night.ran if m == flash] == ids
 
 
+def test_a_models_spent_answers_are_finished_ones_not_its_providers(night, set_comparisons):
+    """A model whose scripted answers ran out answers as a finished one, even where its provider has a say of its own."""
+    flash = "gemini/gemini-3.8-flash"
+    set_comparisons(SPLIT.replace('"fix-loop:grok-4.7", model: ' + GROK, f'"fix-loop:gemini-3.8-flash", model: {flash}'))
+    ids = _dealt(flash, 6)
+    night.says = {flash: [{"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}], "gemini": NO_CREDIT}
+    night.run(_packs(ids))
+    assert night.ran == [(p, flash) for p in ids]  # an empty list is spent answers, not its provider's no-credit
+
+
 def test_a_plans_refusal_hands_nothing_over_and_no_plan_pack_goes_to_claude_after_it(night, monkeypatch):
     monkeypatch.setenv(pack_loop.BILLING_VAR, "plan")
     ids = _dealt(OPUS, 4)
@@ -899,7 +909,7 @@ def test_a_stale_claim_the_refused_session_released_is_not_released_again(night)
     entries = _packs(ids)
     entries[0] |= {"status": "claimed", "status_updated_at": "2026-01-01T00:00:00+00:00"}
     night.run(entries, worker=worker)
-    assert sorted(x for x in seen if x[0] == ids[0]) == [(ids[0], "claimed", True), (ids[0], "open", False)]
+    assert [x for x in seen if x[0] == ids[0]] == [(ids[0], "claimed", True), (ids[0], "open", False)]
 
 
 # ── the room a provider that is down opens ───────────────────────────────────

@@ -376,7 +376,7 @@ def test_a_validation_that_outlasts_the_call_is_not_sent_again(out: Path, monkey
     no = {"would_merge": False, "agent": GROK, "reasons": ["no validate_patch run matches yet"]}
     rep = merge_bot.run(out, WHO, ask=Server({1: no}), view=view, now=NOW + timedelta(hours=1))
     assert "no validate_patch run" in rep.left[_url(1, "a")]
-    assert not dev_moved.blocks(out, _url(1, "a"), "h1") and not dev_moved.blocks(out, _url(1, "a"), "h2")
+    assert not dev_moved.problem(out, _url(1, "a"), "h1") and not dev_moved.problem(out, _url(1, "a"), "h2")
 
 
 def test_a_call_that_fails_before_the_server_answers_is_tried_again_a_few_times_then_left(
@@ -397,15 +397,33 @@ def test_a_call_that_fails_before_the_server_answers_is_tried_again_a_few_times_
     assert server.validations == []
 
 
-def test_github_s_diff_is_read_as_bytes_so_crlf_lines_keep_their_carriage_returns(monkeypatch) -> None:
+def _gh_answers(monkeypatch, calls: list[str], diff: bytes = b"+x = 1\r\n") -> None:
     import subprocess
 
     def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
         assert "encoding" not in kw and "text" not in kw
-        body = b'{"merge_base_commit": {"sha": "b0"}}' if cmd[3].endswith("+json") else b"+x = 1\r\n"
+        path = cmd[-1]
+        calls.append(path)
+        bodies = {"repos/acme/a/commits/h2": b'{"sha": "c2"}',
+                  "repos/acme/a/compare/dev...c2": b'{"merge_base_commit": {"sha": "b0"}}',
+                  "repos/acme/a/compare/b0...c2": diff}
+        body = bodies[path]
         return subprocess.CompletedProcess(cmd, 0, body, b"")
     monkeypatch.setattr(merge_bot.subprocess, "run", run)
+
+
+def test_github_s_diff_is_read_as_bytes_so_crlf_lines_keep_their_carriage_returns(monkeypatch) -> None:
+    calls: list[str] = []
+    _gh_answers(monkeypatch, calls)
     assert merge_bot.gh_compare("acme/a", "h2") == ("b0", "+x = 1\r\n")
+
+
+def test_the_diff_is_read_between_the_merge_base_and_head_commit_the_base_came_from(monkeypatch) -> None:
+    calls: list[str] = []
+    _gh_answers(monkeypatch, calls)
+    assert merge_bot.gh_compare("acme/a", "h2") == ("b0", "+x = 1\r\n")
+    # the diff is pinned to the commits the base was read from: a dev or head push between calls can't split them
+    assert calls == ["repos/acme/a/commits/h2", "repos/acme/a/compare/dev...c2", "repos/acme/a/compare/b0...c2"]
 
 
 def test_an_author_token_that_cant_be_had_counts_as_a_failed_try(out: Path, monkeypatch) -> None:

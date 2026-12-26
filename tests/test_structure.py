@@ -209,6 +209,13 @@ LOOP = {"app/__init__.py": "", "app/one/__init__.py": "from app.one.detect impor
         "app/two/metrics.py": "def m():\n    from app.one.leaf import x\n    return x\n"}
 
 
+def test_a_root_init_is_an_implicit_edge_for_a_top_level_module() -> None:
+    src = {"__init__.py": "from x import value\n", "x.py": "from y import value\n", "y.py": "value = 1\n"}
+    [c] = structure.scan_sources(src)["cycles"]
+    assert c["members"] == ["__init__.py", "x.py"]
+    assert any(e["from"] == "x.py" and e["to"] == "__init__.py" and e["implicit"] for e in c["edges"])
+
+
 def test_a_cycle_through_a_package_init_is_found() -> None:
     [c] = structure.scan_sources(LOOP)["cycles"]
     assert c["members"] == ["app/one/__init__.py", "app/one/detect.py", "app/two/metrics.py"]
@@ -357,10 +364,22 @@ def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_pa
     from auditor import structure
 
     monkeypatch.setattr(structure, "MAX_FILE_BYTES", 8)
+    read_bytes = structure._read_regular
     p = tmp_path / "grows.py"
     p.write_bytes(b"x" * 9)
     real = os.fstat
     monkeypatch.setattr(structure.os, "fstat", lambda fd: SimpleNamespace(st_mode=real(fd).st_mode, st_size=4))
-    assert structure._read_regular(p) is None
+    assert read_bytes(p) is None
     p.write_bytes(b"x" * 8)
-    assert structure._read_regular(p) == b"x" * 8
+    assert read_bytes(p) == b"x" * 8
+
+
+def test_a_symlink_at_the_path_is_no_file_rather_than_an_exception(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-65b6b35f93: ``O_NOFOLLOW`` makes the open raise ELOOP on a symlink, before the
+    ``fstat`` check: the documented contract is None for anything that isn't a regular file, so the OSError must
+    not escape the function. (Callers wrap it today, but the None contract is what they rely on.)"""
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'outside'\n")
+    link = tmp_path / "link.py"
+    link.symlink_to(secret)
+    assert structure._read_regular(link) is None

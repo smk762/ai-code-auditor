@@ -72,6 +72,7 @@ const ARMS: Column<Arm>[] = [
   { key: "attempted", label: "Attempted", num: true, term: "attempted" },
   { key: "sessions", label: "Sessions", num: true },
   { key: "forced", label: "Forced, not counted", num: true, info: "Packs a person ran by hand on this arm's model with pack-loop --model: the hash didn't pick them, so they stay out of the comparison.", value: (a) => a.forced_not_counted.packs },
+  { key: "refused", label: "Refused, not counted", num: true, info: "Packs of a fixed sample whose session this arm's provider refused before any work: its key, its credit or its usage limit. They stay left for the arm.", value: (a) => a.refused_not_counted?.packs ?? 0 },
   { key: "handed_over", label: "Handed over, not counted", num: true, info: "This arm's packs another model worked while the arm's was down for the night (credit, key, or its provider failing). They count for no arm.", value: (a) => a.handed_over?.packs ?? 0 },
   { key: "after_outside_failed", label: "After an outside model failed, not in the rate", num: true, info: "Packs an outside model had already failed when this arm got them. Only a Claude arm gets those, and they are harder, so they are in no other figure here.",
     value: (a) => a.after_outside_failed?.packs ?? 0,
@@ -189,7 +190,7 @@ function Comparison({ of: c }: { of: Report }) {
           </div>
           <div>
             <h3>How the attempted packs ended</h3>
-            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key])} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
+            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key] ?? 0)} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
               spec={stackedBars({ horizontal: true, format: int, labels: c.arms.map((a) => a.agent), series: OUTCOMES.map((o) => ({ label: o.label, colour: o.colour, values: c.arms.map((a) => a.outcomes[o.key] ?? 0) })) })} />
           </div>
         </div>

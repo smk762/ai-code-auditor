@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -92,17 +92,43 @@ def test_a_class_pack_shows_its_guards_and_the_findings_it_stands_for(client: Te
 
 def test_a_pack_links_the_newest_finding_it_is_about_and_its_merged_prs(client: TestClient, packs: Path, memdb) -> None:
     with memdb() as s:
-        for id_, run in ((1, "run-1"), (2, "run-2")):
+        # the newest is the older row by id: recency, not insertion order, is what picks it
+        for id_, run, at in ((1, "run-1", NOW + timedelta(days=1)), (2, "run-2", NOW)):
             s.add(FindingRecord(id=id_, run_id=run, repo="forge", file_path="src/high-a.py", line=3, severity="HIGH",
-                                finding_type="bug", title="title high-a", source="llm", created_at=NOW))
+                                finding_type="bug", title="title high-a", source="llm", created_at=at))
     (packs / "trust_prs.json").write_text(json.dumps({"prs": [
         {"repo": "forge", "number": 8, "title": "Close it", "url": "https://example.test/forge/pull/8",
          "merged_at": "2026-01-02T00:00:00Z", "pack_ids": ["high-a", "low"]}, "junk", {"number": 9}]}))
     d = _get(client, "/audit/packs/high-a/detail.json")
-    assert d["finding"] == {"id": 2, "run_id": "run-2"}
+    assert d["finding"] == {"id": 1, "run_id": "run-1"}
     assert [p["number"] for p in d["merged_prs"]] == [8]
     other = _get(client, "/audit/packs/high-b/detail.json")
     assert other["finding"] is None and other["merged_prs"] == []
+
+
+def _similar_match() -> dict:
+    return {"pack_id": "old", "repo": "forge", "file_path": "src/high-a.py", "kind": "nightly",
+            "finding_class": None, "title": "title old", "status": "resolved", "severity": "HIGH",
+            "detected_at": "2026-01-01T00:00:00+00:00", "resolved_at": "2026-01-02T00:00:00+00:00",
+            "same_file": True, "distance": 0.1}
+
+
+def test_the_similar_route_answers_without_the_annotation_when_the_gate_fails(
+        client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    """A gate that can't read the queue (or raises at all) leaves the matches alone: never a 500 page."""
+    from auditor import area_recurrence
+    from auditor import finding_embeddings as fe
+
+    monkeypatch.setattr(fe, "similar", lambda *a, **k: {"available": True, "matches": [_similar_match()]})
+
+    def boom(*a, **k):
+        raise RuntimeError("the pair queue is unreadable")
+
+    monkeypatch.setattr(area_recurrence, "gate", boom)
+    d = _get(client, "/audit/packs/anchor/similar")
+    assert [m["pack_id"] for m in d["matches"]] == ["old"]
+    assert isinstance(d["matches"][0]["area_recurrence"], bool)  # only the note, as if the gate had said no
+    assert d["area_recurrence"]["gate_passes"] is False and d["area_recurrence"]["any"] is False
 
 
 def test_a_packs_page_shows_while_the_database_is_down(client: TestClient, tmp_path: Path, monkeypatch) -> None:

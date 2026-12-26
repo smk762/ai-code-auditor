@@ -120,3 +120,21 @@ def test_the_owner_and_root_are_refused_rather_than_answered(host, uid):
     host.uid = uid
     with pytest.raises(agent_user.NotTheAgentUser):
         _check(host)
+
+
+def test_a_probes_keyerror_is_never_reported_as_a_missing_user(host):
+    """``cli._run_agent_user`` reads a KeyError from ``agent_user.check`` as "no user ... on this host", so only the
+    account lookup may raise one: a probe's own missing key (a config key, a malformed repo record) must surface as
+    its own fault, with its traceback, not as a missing account."""
+    host.gh = KeyError("malformed repo record")  # what a repo probe gets from a record it can't parse
+    try:
+        _check(host)
+    except KeyError:
+        pytest.fail("a probe's KeyError is printed as 'no user ... on this host': the real fault and its traceback go")
+    except RuntimeError as exc:
+        assert isinstance(exc.__cause__, KeyError)  # the fault is kept, and the CLI's handler no longer sees it
+    else:
+        pytest.fail("the probe's fault was swallowed")
+    # the lookup still says so, in the type the CLI's own handler catches
+    with pytest.raises(KeyError):
+        agent_user.check("nobody", [], environ={}, home=host.home, uid=host.uid)

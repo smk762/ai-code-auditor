@@ -108,6 +108,7 @@ def test_the_author_is_the_recorded_one_and_an_unknown_author_is_said(api: TestC
     assert first["recorded"] is True and first["record"]["author"] == "" and "could not be checked" in first["note"]
     # the pack loop's own record of a PR it opened names the author too
     d = tmp_path / "pack_loop"
+    d.mkdir(parents=True, exist_ok=True)
     (d / "prs.json").write_text(json.dumps({URL: {"repo": "lantern", "model": "claude-opus-5-5"}}), encoding="utf-8")
     assert review_records.author_of(tmp_path, "lantern", 7) == OPUS
     # a registration, where there is one, is the author: the token's agent, before the loop's model

@@ -21,6 +21,7 @@ scope, as they are for the suite rules.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -101,6 +102,7 @@ def test_silent_on_the_negative_fixture() -> None:
     assert findings(FIXTURES / "guarded.py") == []
 
 
+@functools.cache  # one scan for the tests that read it
 def _repo_hits() -> dict[str, list[int]]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"
@@ -270,4 +272,24 @@ def test_the_same_origin_is_the_same_scheme_host_and_port(first: str, then: str,
     req = http_credential.request(first, bearer="t0ken")
     new = http_open.SameOriginRedirect().redirect_request(req, None, 302, "Found", {}, then)
     assert new is not None and (new.get_header("Authorization") == "Bearer t0ken") is same
+
+
+@pytest.mark.parametrize("then", ("http:///second", "http://:80/second", "http:///elsewhere", "https://api.github.com/second",
+                                 "https:///second"))
+def test_a_host_less_redirect_gets_no_credential(then: str) -> None:
+    """The way in urllib takes: a request carries ``same_origin_headers`` (what ``http_credential.request`` sets) and
+    a 302 comes back. A URL whose host can't be read is no origin's, so it is never the same origin as anything —
+    not as another host-less URL of the same scheme and port, and not as a named host either."""
+    for first in ("http:///first", "http://:80/first"):
+        req = urllib.request.Request(first)
+        req.add_unredirected_header("Authorization", "Bearer t0ken")
+        setattr(req, "same_origin_headers", {"Authorization": "Bearer t0ken"})
+        new = http_open.SameOriginRedirect().redirect_request(req, None, 302, "Found", {}, then)
+        assert new is not None and new.get_header("Authorization") is None
+
+    same = urllib.request.Request("http://named.test/first")
+    same.add_unredirected_header("Authorization", "Bearer t0ken")
+    setattr(same, "same_origin_headers", {"Authorization": "Bearer t0ken"})
+    kept = http_open.SameOriginRedirect().redirect_request(same, None, 302, "Found", {}, "http://named.test/second")
+    assert kept is not None and kept.get_header("Authorization") == "Bearer t0ken", "a readable origin still is one"
 

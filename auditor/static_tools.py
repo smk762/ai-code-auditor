@@ -36,27 +36,17 @@ from argus_cortex.fs import PathRefused, safe_name
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
+from auditor.scan_failures import record_failure
+from auditor.scan_failures import recording_failures as recording_failures  # callers use it from here
 
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
 
-_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
 _WARNINGS: ContextVar[list[dict[str, str]] | None] = ContextVar("static_tool_warnings", default=None)
 # Files reported per tool run; the rest are counted in one entry, so a tree of unparseable files can't bloat
 # the run record.
 MAX_WARNINGS_PER_RUN = 50
-
-
-@contextmanager
-def recording_failures() -> Iterator[list[str]]:
-    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
-    sink: list[str] = []
-    token = _FAILURES.set(sink)
-    try:
-        yield sink
-    finally:
-        _FAILURES.reset(token)
 
 
 @contextmanager
@@ -86,14 +76,8 @@ def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Findi
     """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
     logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
                    detail)
-    _record(tool, why, detail)
+    record_failure(tool, why, detail)
     return []
-
-
-def _record(tool: str, why: str, detail: str = "") -> None:
-    sink = _FAILURES.get()
-    if sink is not None:
-        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
 
 
 def _line(value: object) -> int:
@@ -346,11 +330,24 @@ def _semgrep_problem(error: object) -> tuple[str, str]:
 SEMGREP_EXCLUDE_FILE = Path(__file__).resolve().parent.parent / "config" / "semgrep_exclude.yaml"
 
 
+def _exclude_entry_name(entry: object, key: str, *, warn: bool = True) -> str:
+    """The name *entry* of ``config/semgrep_exclude.yaml`` gives for *key*: a mapping carries it under *key*
+    (``{"id": ..., "reason": ...}``), a plain string is the name itself. An entry that names neither is dropped,
+    with a warning: dropping it in silence would leave the rule or path it meant to exclude in the scan, so the
+    config mistake would go unseen (more findings, but undetected)."""
+    value = entry.get(key) if isinstance(entry, dict) else entry
+    name = value.strip() if isinstance(value, str) else ""
+    if not name and warn:
+        logger.warning("config/semgrep_exclude.yaml: ignoring an entry that names no %s: %r", key, entry)
+    return name
+
+
 def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     """The semgrep rule ids and path globs the scans leave out: ``(rules, paths)`` from
-    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut. ``AI_AUDIT_SEMGREP_EXCLUDE_RULES``
-    (comma-separated ids, or ``none`` to run every rule) replaces the file's rules, as ``AI_AUDIT_BANDIT_TESTS``
-    replaces bandit's. A missing or unreadable file excludes nothing: more findings, never fewer."""
+    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut (an entry may also be the bare
+    id or glob). ``AI_AUDIT_SEMGREP_EXCLUDE_RULES`` (comma-separated ids, or ``none`` to run every rule) replaces
+    the file's rules, as ``AI_AUDIT_BANDIT_TESTS`` replaces bandit's. A missing or unreadable file excludes
+    nothing: more findings, never fewer."""
     import yaml
 
     source = path or SEMGREP_EXCLUDE_FILE
@@ -360,8 +357,8 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
         logger.warning("can't read %s, so semgrep runs every rule of its config: %s", source, exc)
         data = {}
     data = _dict(data)
-    rules = [str(_dict(r).get("id") or "").strip() for r in data.get("rules") or []]
-    paths = [str(_dict(p).get("glob") or "").strip() for p in data.get("paths") or []]
+    rules = [_exclude_entry_name(r, "id") for r in data.get("rules") or []]
+    paths = [_exclude_entry_name(p, "glob") for p in data.get("paths") or []]
     override = os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",")
     if override:
         rules = [] if override.lower() == "none" else override.split(",")
@@ -384,7 +381,7 @@ def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
         return {}  # semgrep_excludes logs the unreadable file
     scopes: dict[str, tuple[str, ...]] = {}
     for entry in data.get("rule_paths") or []:
-        rule, globs = str(_dict(entry).get("id") or "").strip(), _dict(entry).get("globs")
+        rule, globs = _exclude_entry_name(entry, "id", warn=False), _dict(entry).get("globs")
         kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
         if rule and kept:
             scopes[rule] = kept
@@ -418,7 +415,7 @@ def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
         data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         data = {}
-    why = {str(_dict(r).get("id") or "").strip(): str(_dict(r).get("reason") or "").strip()
+    why = {_exclude_entry_name(r, "id", warn=False): str(_dict(r).get("reason") or "").strip()
            for r in data.get("rules") or []}
     return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
 
@@ -451,14 +448,22 @@ def recorded_rule(source: str, finding_id: str, title: str) -> str:
     if source not in ("semgrep", "bandit"):
         return ""
     if finding_id.startswith(f"{source}:"):
-        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+        if finding_id.count(":") >= 2:
+            return finding_id.split(":", 2)[1]
     return title.strip() if source == "semgrep" else ""
 
 
+# Semgrep's own default takes nearly every core, and the extra jobs mostly wait on each other: argus-assay took 56 CPU
+# seconds that way against 17 on 4 jobs on a busy 24-thread host, with the same findings, errors and files scanned.
+SEMGREP_JOBS = 4
+
+
 def semgrep_command(exe: str, target_args: list[str]) -> list[str]:
-    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*."""
+    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*, in at most
+    :data:`SEMGREP_JOBS` jobs."""
     rules, paths = semgrep_excludes()
-    return [exe, f"--config={semgrep_config()}", "--json",
+    jobs = min(SEMGREP_JOBS, os.cpu_count() or 1)
+    return [exe, f"--config={semgrep_config()}", "--json", f"--jobs={jobs}",
             *(f"--exclude-rule={r}" for r in rules), *(f"--exclude={p}" for p in paths), *target_args]
 
 
@@ -500,8 +505,8 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
         # are kept either way.
         fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
         if fatal:
-            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
-                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
+            record_failure("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                           str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
         _warn_files("semgrep", [_semgrep_problem(e) for e in errors
                                 if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
     scopes = semgrep_rule_paths()

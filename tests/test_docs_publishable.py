@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -138,19 +139,49 @@ def test_doc_has_no_raw_html(doc: Path):
     assert not tags, f"put these in backticks: {tags}"
 
 
-@pytest.mark.parametrize("doc", DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())
-def test_relative_links_resolve(doc: Path):
+def broken_links(doc: Path) -> list[str]:
+    """The relative links in *doc* the handbook's renderer would reject (``test_relative_links_resolve``)."""
     broken = []
     for target in LINK.findall(prose(doc.read_text())):
         if re.match(r"^[a-z][a-z0-9+.-]*:|^//", target, re.IGNORECASE):
             continue
         path, _, anchor = target.partition("#")
-        dest = (doc.parent / path).resolve() if path else doc
+        # Markdown writes a space or a non-ASCII character in a target percent-encoded, so the path and the
+        # anchor are unquoted before the file on disk (and its headings) is asked.
+        dest = (doc.parent / unquote(path)).resolve() if path else doc
         if not dest.exists():
             broken.append(f"{target}: no such file")
-        elif anchor and dest.suffix == ".md" and anchor not in slugs(dest.read_text()):
+        elif (
+            anchor
+            and dest.suffix == ".md"
+            and unquote(anchor) not in slugs(dest.read_text())
+        ):
             broken.append(f"{target}: no heading with id {anchor!r}")
+    return broken
+
+
+@pytest.mark.parametrize("doc", DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_relative_links_resolve(doc: Path):
+    broken = broken_links(doc)
     assert not broken, "\n".join(broken)
+
+
+def test_a_percent_encoded_link_target_is_decoded_before_the_existence_check(
+    tmp_path: Path,
+):
+    """A target naming ``my%20file.md`` or ``caf%C3%A9.md`` is a link to the decoded file on disk, and only that
+    file: one nothing holds is still reported broken."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "my notes.md").write_text("# My notes\n")
+    (tmp_path / "docs" / "café.md").write_text("# Café\n")
+    doc = tmp_path / "README.md"
+    doc.write_text(
+        "Read [the notes](docs/my%20notes.md), [the café](docs/caf%C3%A9.md) "
+        "and [its heading](docs/caf%C3%A9.md#caf%C3%A9).\n"
+    )
+    assert broken_links(doc) == []
+    doc.write_text("Read [the gone](docs/my%20gone.md).\n")
+    assert broken_links(doc) == ["docs/my%20gone.md: no such file"]
 
 
 def test_every_guide_is_linked_from_the_readme():

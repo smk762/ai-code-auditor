@@ -350,6 +350,97 @@ def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_p
 def test_numbered_does_not_split_on_form_feed_or_unicode_line_separators(we) -> None:
     src = "a = '\x0c'\nb = '\u2028'\nc = 3\n"
     out = we.numbered(src)
-    assert out.splitlines()[0] == "    1| a = '\x0c'" or "    3| c = 3" in out
+    assert out.split("\n")[0] == "    1| a = '\x0c'"
     assert "    3| c = 3" in out
     assert "    4|" not in out
+
+
+def test_a_note_prompt_quotes_the_file_as_untrusted_data(we, repo, tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-29a1fe1a73: the file's text followed the instructions with nothing marking it as data
+    from auditor import untrusted
+    from wiki.notes import NOTE_PROMPT
+
+    sent: list[str] = []
+    good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
+
+    def call(*_a, content, **_k):
+        sent.append(content)
+        return _note_reply(good)
+
+    _notes_env(we, repo, tmp_path, monkeypatch, call)
+    we.stage_notes(["svc"], concurrency=1)
+    assert sent
+    for content in sent:
+        before, block = content.split(f"```{untrusted.LABEL}\nFile: ", 1)
+        assert untrusted.NOTE in before and "    1| " not in before
+        assert "    1| " in block and block.endswith("\n```")
+    assert we.NOTE_PROMPT == NOTE_PROMPT  # the eval measures the prompt the wiki runs
+
+
+def test_a_schema_answer_cut_off_at_max_tokens_is_an_error_not_text(we, set_limits) -> None:
+    """Finding: Truncated structured output is returned as if it were complete."""
+    set_limits({"spend": {"lanes": {"wiki_usd": 10}}})
+
+    def stream_client(stop: str, text: str) -> SimpleNamespace:
+        class _Stream:
+            def __init__(self, **kw) -> None: ...
+
+            def __enter__(self) -> _Stream:
+                return self
+
+            def __exit__(self, *a: object) -> bool:
+                return False
+
+            def get_final_message(self) -> SimpleNamespace:
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text=text)], stop_reason=stop,
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5,
+                                          cache_read_input_tokens=0, cache_creation_input_tokens=0))
+
+        return SimpleNamespace(messages=SimpleNamespace(stream=_Stream))
+
+    # a note answer that hit the token ceiling: valid JSON prefix, but the object is cut off mid-way
+    cut = '{"summary": "what the module does", "role": "r", "key_sym'
+    r = we.call(stream_client("max_tokens", cut), "claude-haiku-5-5", "low",
+                content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert "text" not in r, "a schema answer stopped at max_tokens reached the caller as text to parse"
+    assert "max_tokens" in r["error"]
+
+    ok = '{"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []}'
+    full = we.call(stream_client("end_turn", ok), "claude-haiku-5-5", "low",
+                   content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert json.loads(full["text"])["summary"] == "s" and "error" not in full
+
+
+def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monkeypatch) -> None:
+    # Finding: Line count is off by one for files ending in a newline
+    root = Path(repo.path)
+    (root / "app.py").write_text("a\nb\n", encoding="utf-8") # 2 lines, ends with newline
+    notes = tmp_path / "notes"
+    monkeypatch.setattr(we, "NOTES_DIR", notes)
+    monkeypatch.setattr(we, "source_files", lambda repo: [root / "app.py"])
+    good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
+    monkeypatch.setattr(we, "call", lambda *a, **k: _note_reply(good))
+    we.stage_notes(["svc"], concurrency=1)
+    note_files = list((notes / "svc").glob("*.json"))
+    assert len(note_files) == 1
+    data = json.loads(note_files[0].read_text())
+    assert data["lines"] == 2
+
+
+
+
+def test_a_cited_file_the_extractor_cannot_parse_does_not_abort_the_check(we, repo, monkeypatch) -> None:
+    root = Path(repo.path)
+    (root / "bad.py").write_text("def g():\n    return 2\n")
+    real = we.extract_code_units
+
+    def extract(name, f):
+        if f.name == "bad.py":
+            raise ValueError("extractor cannot handle this file")
+        return real(name, f)
+
+    monkeypatch.setattr(we, "extract_code_units", extract)
+    c = we.check_citations("`f` [bad.py:L1] and `f` [app.py:L1]", repo)
+    assert (c["total"], c["valid"]) == (2, 1)
+    assert c["invalid_examples"] == ["[bad.py:L1]"]

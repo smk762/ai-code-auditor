@@ -449,6 +449,12 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
     return packs_dir(output_dir) / f"{safe}.yaml"
 
 
+def _repo_slug(repo: str) -> str:
+    """The repo's name as an id segment: lowercase [a-z0-9] runs joined by '-'. Never empty: a name
+    with no such characters ('---', '日本') falls back to 'repo', so ids never read 'pack--<digest>'."""
+    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32] or "repo"
+
+
 def stable_pack_id(
     *,
     repo: str,
@@ -464,8 +470,7 @@ def stable_pack_id(
     digest = hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         f"{repo}|{file_path}|{title}|{source}|{run_id}".encode(), usedforsecurity=False
     ).hexdigest()[:10]
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-{digest}"
+    return f"pack-{_repo_slug(repo)}-{digest}"
 
 
 def read_code_snippet(
@@ -988,7 +993,7 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
 
 
 def rebuild_index(output_dir: str | Path, *, public_base_url: str = "") -> dict[str, Any]:
-    """Re-read every pack YAML and rewrite INDEX.json (emits and repairs; seconds on thousands of packs)."""
+    """Re-read every pack YAML and rewrite INDEX.json (nightly syncs and repairs; seconds on thousands of packs)."""
     root = packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     with pack_lock(output_dir):
@@ -1740,11 +1745,19 @@ def build_pack_bundle(
     included: list[str] = []
     dropped: list[str] = []
     budget_exhausted = False
-    for position, (rank, entry) in enumerate(ranked, start=1):
-        data = load_pack(output_dir, str(entry.get("id") or ""))
+    position = 0  # bundle_rank over the packs that made it in, so a skipped candidate leaves no gap
+    for rank, entry in ranked:
+        entry_id = str(entry.get("id") or "")
+        data = load_pack(output_dir, entry_id)
         if data is None:
+            # A candidate whose file is torn, unreadable or gone must not vanish from the accounting: it
+            # is reported dropped by its index id and the bundle says truncated, so a consumer can tell
+            # a candidate was lost instead of reading a shorter list as the whole set.
+            truncated = True
+            dropped.append(entry_id)
             continue
-        pack = AgentCodingPack.from_dict(data, fallback_id=str(entry.get("id") or ""))
+        position += 1
+        pack = AgentCodingPack.from_dict(data, fallback_id=entry_id)
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
@@ -2097,7 +2110,7 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
     elif violation.entities:
         repo = violation.entities[0]
         file_path = vp if ("/" in vp or re.search(r"\.\w+$", vp)) and ":" not in vp.split("/")[0] else ""
-        if file_path.startswith(f"{repo}/"):  # "repo/path.py": store the repo-relative path
+        if repo and file_path.startswith(f"{repo}/"):  # "repo/path.py": store the repo-relative path
             file_path = file_path[len(repo) + 1:]
         if not file_path:
             m = re.search(r"([\w./-]+\.[a-zA-Z0-9]+):(\d+)", vp + " " + (violation.evidence or ""))
@@ -2152,8 +2165,7 @@ def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
     """The stable pack id for an architecture issue, the same on every run that reports it."""
     # an id, not a signature; sha256 would change every existing id
     digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode(), usedforsecurity=False).hexdigest()[:10]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-arch-{digest}"
+    return f"pack-{_repo_slug(repo)}-arch-{digest}"
 
 
 def architecture_findings(violations: list[RuleViolation]) -> list[Finding]:
@@ -2226,6 +2238,9 @@ def emit_world_model_packs(
     maps a repo name to the tree its briefing is read from instead of its checkout (the merge
     refresh's export of the merge commit, which the mirror hasn't synced yet); the pack still
     names the checkout.
+
+    Every pack is built before the first is written, so a briefing that raises writes none of them; only
+    the writes and the index patch hold ``pack_lock``.
     """
     from auditor.config import load_ecosystem_config
     from auditor.ecosystem_briefing import (
@@ -2234,7 +2249,6 @@ def emit_world_model_packs(
         build_repo_briefing,
     )
     from auditor.repo_resolver import resolve_repo_path
-    from ecosystem.graph_builder import GraphBuilder
 
     from auditor.profile import active
 
@@ -2282,7 +2296,6 @@ def emit_world_model_packs(
                 "handoff_path": "ecosystem/ecosystem.md",
             },
         )
-        write_pack(eco, output_dir)
         packs.append(eco)
 
     mem_path = Path(cfg.architecture_memory_path)
@@ -2316,74 +2329,71 @@ def emit_world_model_packs(
                 "handoff_path": str(mem_path),
             },
         )
-        write_pack(mem, output_dir)
         packs.append(mem)
 
     if include_repos:
-        graph = GraphBuilder(cfg.graph_db_path)
-        try:
-            roles = _get_repo_roles()
-            for repo in cfg.repos:
-                if not repo.enabled:
-                    continue
-                if repo_filter and repo.name.lower() not in repo_filter:
-                    continue
-                try:
-                    root = resolve_repo_path(repo)
-                except Exception as exc:  # one unresolvable repo must not stop the rest
-                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
-                    continue
-                if not root.exists():
-                    continue
-                code = Path((code_roots or {}).get(repo.name) or root)
-                briefing = build_repo_briefing(repo.name, code, graph=graph, max_chars=4000)
-                role = roles.get(repo.name, {})
-                pack_id = f"pack-world-{repo.name}"
-                tool, cmds = suggest_test_commands(code)
-                pack = AgentCodingPack(
-                    work_item_id=pack_id,
-                    kind="world_model",
-                    priority={"severity": "INFO", "score": 0.9},
-                    repo={"name": repo.name, "path": str(root), "base_branch": repo.branch or "dev"},
-                    location={
-                        "file_path": "ecosystem/ecosystem.md",
-                        "line": 0,
-                        "symbol": "",
-                        "code_snippet": "",
-                        "evidence": role.get("role", ""),
-                    },
-                    narrative={
-                        "title": f"World model: {repo.name}",
-                        "description": briefing,
-                        "recommendation": (
-                            f"Use as compressed context when working in {repo.name}. "
-                            f"Role: {role.get('label', '')} — {role.get('role', '')}"
-                        ),
-                        "acceptance_criteria": [
-                            f"Stay within {repo.name} ownership unless cross-repo pack says otherwise",
-                        ],
-                        "missing_evidence": "",
-                    },
-                    impact={"impacted_repos": [repo.name]},
-                    verification={
-                        "suggested_test_commands": cmds[:2],
-                        "tool": tool,
-                        "max_iterations": 0,
-                    },
-                    repair={"pack_url": f"{base}/audit/packs/{pack_id}" if base else ""},
-                    provenance={
-                        "source": "repo_briefing",
-                        "run_id": run_id,
-                        "detected_at": now,
-                        "handoff_path": str(root),
-                    },
-                )
-                write_pack(pack, output_dir)
-                packs.append(pack)
-        finally:
-            graph.close()
+        roles = _get_repo_roles()
+        for repo in cfg.repos:
+            if not repo.enabled:
+                continue
+            if repo_filter and repo.name.lower() not in repo_filter:
+                continue
+            try:
+                root = resolve_repo_path(repo)
+            except Exception as exc:  # one unresolvable repo must not stop the rest
+                logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
+                continue
+            if not root.exists():
+                continue
+            code = Path((code_roots or {}).get(repo.name) or root)
+            briefing = build_repo_briefing(repo.name, code, max_chars=4000)
+            role = roles.get(repo.name, {})
+            pack_id = f"pack-world-{repo.name}"
+            tool, cmds = suggest_test_commands(code)
+            pack = AgentCodingPack(
+                work_item_id=pack_id,
+                kind="world_model",
+                priority={"severity": "INFO", "score": 0.9},
+                repo={"name": repo.name, "path": str(root), "base_branch": repo.branch or "dev"},
+                location={
+                    "file_path": "ecosystem/ecosystem.md",
+                    "line": 0,
+                    "symbol": "",
+                    "code_snippet": "",
+                    "evidence": role.get("role", ""),
+                },
+                narrative={
+                    "title": f"World model: {repo.name}",
+                    "description": briefing,
+                    "recommendation": (
+                        f"Use as compressed context when working in {repo.name}. "
+                        f"Role: {role.get('label', '')} — {role.get('role', '')}"
+                    ),
+                    "acceptance_criteria": [
+                        f"Stay within {repo.name} ownership unless cross-repo pack says otherwise",
+                    ],
+                    "missing_evidence": "",
+                },
+                impact={"impacted_repos": [repo.name]},
+                verification={
+                    "suggested_test_commands": cmds[:2],
+                    "tool": tool,
+                    "max_iterations": 0,
+                },
+                repair={"pack_url": f"{base}/audit/packs/{pack_id}" if base else ""},
+                provenance={
+                    "source": "repo_briefing",
+                    "run_id": run_id,
+                    "detected_at": now,
+                    "handoff_path": str(root),
+                },
+            )
+            packs.append(pack)
 
-    rebuild_index(output_dir, public_base_url=public_base_url)
+    with pack_lock(output_dir):
+        for pack in packs:
+            write_pack(pack, output_dir)
+        upsert_index_entries(output_dir, packs, public_base_url=public_base_url)
     if ingest_rag and packs:
         ingest_packs_to_rag(packs, output_dir=output_dir)
     return packs

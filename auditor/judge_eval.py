@@ -55,7 +55,13 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def dev_at(mirror: Path, branch: str, when: str) -> str | None:
-    """The last commit on *branch* in *mirror* at or before *when* (ISO time), or None. Read-only."""
+    """The last commit on *branch* in *mirror* at or before *when* (ISO time), or None. Read-only.
+
+    The remote-tracking ref ``refs/remotes/origin/<branch>`` is the mirror's history, and the local
+    ``refs/heads/<branch>`` stands in for it only when that ref does not exist at all. A remote ref that
+    exists but has no commit at or before *when* gives None: its history is not the local branch's, and the
+    caller would otherwise get a commit from a history it did not ask for without any sign of the switch.
+    """
     if not re.fullmatch(r"[\w./-]+", branch) or branch.startswith("-"):
         return None
     try:
@@ -64,6 +70,9 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
         return None
     for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
         try:
+            if subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                              cwd=mirror, capture_output=True, timeout=30, check=False).returncode != 0:
+                continue  # the ref is absent: only then may the next ref stand in for it
             r = subprocess.run(["git", "--no-optional-locks", "rev-list", "-1", f"--before={when}", ref, "--"],
                                cwd=mirror, capture_output=True, timeout=30, check=False, encoding="utf-8",
                                errors="replace")
@@ -72,6 +81,7 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
         sha = r.stdout.strip()
         if r.returncode == 0 and _SHA.fullmatch(sha):
             return sha
+        return None  # the ref exists but has no commit at or before *when*: never the other ref's history
     return None
 
 
@@ -194,11 +204,15 @@ def score(rows: Iterable[dict[str, Any]], labels: dict[str, dict[str, str]] | No
     sets: dict[str, Any] = {}
     for s in (REAL, FALSE):
         verdicts = Counter(str(r.get("verdict") or "") for r in rows if r.get("set") == s)
+        unknown = sum(count for value, count in verdicts.items() if value and value not in VERDICTS)
         n = sum(v for k, v in verdicts.items() if k)
         k = verdicts.get(EXPECTED[s], 0)
+        breakdown = {v: verdicts.get(v, 0) for v in VERDICTS}
+        if unknown:
+            breakdown["unknown"] = unknown
         enough = n >= MIN_PER_SET
         sets[s] = {"n": n, "right": k, "failed": verdicts.get("", 0),
-                   "verdicts": {v: verdicts.get(v, 0) for v in VERDICTS},
+                   "verdicts": breakdown,
                    "rate": round(k / n, 4) if enough else None, "ci95": wilson(k, n) if enough else None,
                    "status": "measured" if enough else "insufficient"}
     out = {"min_per_set": MIN_PER_SET, "known_real": sets[REAL], "known_false": sets[FALSE],

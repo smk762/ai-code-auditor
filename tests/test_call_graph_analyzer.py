@@ -196,6 +196,20 @@ def test_an_open_target_takes_calls_from_any_repo_but_a_library(tmp_path: Path) 
     assert allowed == {"worker-a": True, "core-lib": False}
 
 
+def test_an_open_target_with_exclude_role_excludes_repos(tmp_path: Path) -> None:
+    """Wildcard edge with exclude-role excludes repos matching that role."""
+    rules = {"service_url_env_vars": [{"env_fragment": "COMPOSER", "service": "agent-composer"}],
+             "allowed_calls": [{"from": "*", "to": "agent-composer", "exclude-role": "library"}]}
+    files = {}
+    for repo in ("argus-iris", "argus-cortex"):
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", 'import os, httpx\nU = os.getenv("COMPOSER_URL")\nhttpx.get(U)\n')]
+    roles = [{"name": "argus-iris", "role": "worker"}, {"name": "argus-cortex", "role": "library"}]
+    allowed = {e.from_repo: e.allowed for e in analyze_call_graph(files, rules, service_roles=roles)}
+    assert allowed == {"argus-iris": True, "argus-cortex": False}
+
+
 def test_a_domain_rule_forbids_by_role_and_never_its_owner() -> None:
     from patterns.boundary_violation_detector import detect_boundary_violations
 
@@ -235,6 +249,19 @@ def test_the_owner_is_never_forbidden_even_when_its_rule_lists_it() -> None:
     rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["lib", "w"]}]
     cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w"], "units": []}]
     assert sorted(v.entities[0] for v in detect_boundary_violations(cluster, rule)) == ["w"]
+
+
+def test_repeated_repos_in_cluster_produce_one_boundary_violation() -> None:
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["worker"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["worker", "worker", "lib", "lib"], "units": []}]
+
+    violations = detect_boundary_violations(cluster, rule)
+
+    assert len(violations) == 1
+    assert violations[0].evidence.count("worker") == 1
+    assert "Also present in: lib." in violations[0].evidence
 
 
 def test_a_request_call_reads_the_url_after_the_verb(tmp_path: Path) -> None:

@@ -34,6 +34,9 @@ guard_seeds.yaml @smk762
 /auditor/merge_enforcement.py @smk762
 /config/models.yaml @smk762
 /auditor/model_registry.py @smk762
+agents.yaml @smk762
+routing.yaml @smk762
+/auditor/agents_config.py @smk762
 /auditor/harm_labels.py @smk762
 harm_labels.jsonl @smk762
 /auditor/risk.py @smk762

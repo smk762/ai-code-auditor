@@ -28,6 +28,7 @@ as they are for the suite rule.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
 from pathlib import Path
@@ -172,6 +173,7 @@ def test_silent_on_the_negative_fixture() -> None:
     assert findings(FIXTURES / "guarded.py") == []
 
 
+@functools.cache  # one scan for the tests that read it
 def _repo_hits() -> dict[str, list[str]]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"
@@ -191,6 +193,14 @@ def test_every_allowed_check_is_still_there_and_says_why() -> None:
 
 
 def test_the_rule_runs_in_ci_and_grandfathers_only_what_is_allowed() -> None:
+    # The rule reaches CI: argus-ci's suite-rules workflow scans with its whole catalogue (the rule included) at
+    # the pinned commit, and runs on every PR. Remove or unpin this call and the rule no longer runs at all.
+    wf = (REPO / ".github" / "workflows" / "suite-rules.yml").read_text(encoding="utf-8")
+    calls = re.findall(r"uses:\s*smk762/argus-ci/\.github/workflows/suite-rules\.yml@(\S+)", wf)
+    assert calls and all(re.fullmatch(r"[0-9a-f]{40}", c) for c in calls), (
+        f"a workflow must run argus-ci's suite-rules catalogue, which carries {SUITE_RULE}: {calls}")
+    assert re.search(r"^\s+pull_request:", wf, re.M), (
+        f"the catalogue never runs on a PR, so a new hit of {SUITE_RULE} would not fail CI")
     base = json.loads((REPO / ".suite-rules-baseline.json").read_text(encoding="utf-8"))
     assert SUITE_RULE in base["rules"], f"the suite-rules baseline doesn't record {SUITE_RULE}"
     kept = {e["path"]: int(e.get("count", 1)) for e in base["entries"] if e["rule"] == SUITE_RULE}

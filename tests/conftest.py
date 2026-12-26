@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import atexit
+import logging
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -23,6 +28,14 @@ os.environ["ARGUS_ENV_FILE"] = "off"
 # (thousands of examples per test) when a parser or the pack lifecycle changes.
 from hypothesis import settings as _hyp
 
+from tests import yaml_memo
+
+yaml_memo.install()
+
+# Each pytest process, xdist's workers too, removes its own test DB directory when it ends: 11,500 of them (1.1 GB, in a
+# /tmp held in memory) piled up in six days.
+atexit.register(shutil.rmtree, os.path.dirname(os.environ["DATABASE_URL"].removeprefix("sqlite:///")), ignore_errors=True)
+
 # Fixtures other test modules share, registered once here rather than imported into each module that uses them: an
 # imported fixture is a name the test's parameter then shadows (ruff F401 + F811, a waiver per test). A module that
 # needs one just names it as a parameter. A new shared fixture goes in this list (tests/test_waiver_ratchet.py).
@@ -42,6 +55,33 @@ _hyp.register_profile("ci", derandomize=True, deadline=None, print_blob=True, da
 _hyp.register_profile("dev", deadline=None)
 _hyp.register_profile("deep", deadline=None, max_examples=3000)
 _hyp.load_profile(os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev"))
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config: pytest.Config, log):
+    """``-n`` runs hand a worker that runs out of tests half of what another has left. xdist's default (``load``)
+    fixes each worker's share early, so the tests queued behind one long one held up the end of the run (50 s of 318)."""
+    from xdist.scheduler import WorkStealingScheduling
+
+    return WorkStealingScheduling(config, log) if config.getvalue("dist") == "load" else None
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``TEST_SHARD=K/N`` runs the Kth of N parts of the suite: CI splits it over N runners. By test and not by file,
+    so a slow file is shared out. By a hash of the test's id and not by its position: a PR that adds a test must not
+    move the others to another shard, since ``auditor.dev_blocked`` compares a PR's red checks with dev's by name."""
+    if not (shard := os.environ.get("TEST_SHARD")):
+        return
+    k, n = (int(part) for part in shard.split("/"))
+    if not 0 <= k < n:
+        raise pytest.UsageError(f"TEST_SHARD={shard}: K/N, with K from 0 to N-1")
+    mine: list[pytest.Item] = []
+    others: list[pytest.Item] = []
+    for item in items:
+        (mine if zlib.crc32(item.nodeid.encode()) % n == k else others).append(item)
+    config.hook.pytest_deselected(items=others)
+    items[:] = mine
 
 
 @pytest.fixture(autouse=True)
@@ -137,6 +177,12 @@ def _no_real_mirror_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_real_llm_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests from reading or writing the real review cache under index/."""
     monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_pr_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Registering a PR queues no pre-merge audit (a forge read, a fetch and model calls); its own tests turn it on."""
+    monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
 
 
 @pytest.fixture(autouse=True)
@@ -341,20 +387,45 @@ def _isolate_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _plain_tracebacks_in_the_log() -> None:
+    """The MCP server's library puts a rich handler on the root logger, which syntax-highlights the whole source file
+    of every frame of a logged traceback: about 30 ms each, most of the CPU of a test that makes the code log
+    thousands. The handler and every record stay; it prints the traceback as the logging module formats it.
+
+    The API module builds that server. It may be imported already (a test module's import) or by a later test, so
+    both the handlers there are and the ones still to come are set. Importing it here cost every run over a second."""
+    from rich.logging import RichHandler
+
+    for handler in logging.getLogger().handlers:
+        if getattr(handler, "rich_tracebacks", False):
+            handler.rich_tracebacks = False
+    real = RichHandler.__init__
+
+    def init(self, *args, **kwargs) -> None:
+        real(self, *args, **kwargs)
+        self.rich_tracebacks = False
+
+    RichHandler.__init__ = init
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _hold_ui_answers_to_their_models():
     """Every 200 a ``ui`` route gives in any test is checked against the model it names (auditor/ui_contract.py), so
-    a response that changes shape fails the tests that already read it, not the web app in a browser."""
+    a response that changes shape fails the tests that already read it, not the web app in a browser. The API module
+    is looked up at each request, never imported here: a test that asks it anything has imported it."""
     from starlette.testclient import TestClient
 
     from auditor import ui_contract
-    from auditor.audit_api import app
 
     real = TestClient.request
-    routes = {id(r) for r in ui_contract.ui_routes(app)}
+    routes: set[int] = set()
 
     def request(self, method, url, *args, **kwargs):
         response = real(self, method, url, *args, **kwargs)
-        if self.app is app and response.status_code == 200 and "json" in response.headers.get("content-type", ""):
+        app = getattr(sys.modules.get("auditor.audit_api"), "app", None)
+        if app is not None and not routes:
+            routes.update(id(r) for r in ui_contract.ui_routes(app))
+        if app is not None and self.app is app and response.status_code == 200 and "json" in response.headers.get("content-type", ""):
             route = ui_contract.route_for(app, str(method), response.request.url.path)
             if route is not None and id(route) in routes:
                 problem = ui_contract.mismatch(route, response.json())

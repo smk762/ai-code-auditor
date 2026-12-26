@@ -203,7 +203,8 @@ def refresh(output_dir: str | Path, *, mirrors: Mapping[str, Path] | None = None
                 left["not reached in time"] += 1
                 continue
             try:
-                got = judge(Path(path), pr, [r for p in packs for r in by_pack.get((repo, p), [])])
+                # a run that resolved several of this PR's packs is listed under each: judge it once
+                got = judge(Path(path), pr, list({id(r): r for p in packs for r in by_pack.get((repo, p), [])}.values()))
             except (subprocess.SubprocessError, OSError, ValueError) as exc:  # ValueError: merge_trust.DiffError
                 logger.info("fix records: %s not judged: %s", url, exc)
                 left["not readable yet"] += 1

@@ -1,6 +1,7 @@
 """The judge check (#634): the eval judge scored apart on known-real and known-false findings."""
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib.util
 import json
@@ -20,6 +21,21 @@ ROOT = Path(__file__).resolve().parents[1]
 REASON = "Not a bug: the caller already checks the length before this runs, see line 12."
 
 
+def _imports_judge_eval(path: Path) -> bool:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name == "judge_eval" or alias.name.endswith(".judge_eval") for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "judge_eval" or module.endswith(".judge_eval") or any(
+                alias.name == "judge_eval" for alias in node.names
+            ):
+                return True
+    return False
+
+
 def _rows(real: dict[str, int], false: dict[str, int]) -> list[dict]:
     return ([{"set": "real", "verdict": v} for v, n in real.items() for _ in range(n)]
             + [{"set": "false", "verdict": v} for v, n in false.items() for _ in range(n)])
@@ -37,6 +53,14 @@ def test_unclear_counts_as_wrong_and_a_failed_call_is_left_out() -> None:
     r = res["known_real"]
     assert (r["n"], r["right"], r["failed"], r["rate"]) == (40, 30, 5, 0.75)
     assert r["verdicts"] == {"real": 30, "latent": 0, "false_positive": 0, "unclear": 10}
+
+
+def test_unknown_verdicts_are_reported_in_the_breakdown() -> None:
+    res = judge_eval.score(_rows({"real": 30, "typo": 2}, {"false_positive": 30}))
+    real = res["known_real"]
+    assert real["n"] == 32
+    assert real["verdicts"]["unknown"] == 2
+    assert sum(real["verdicts"].values()) == real["n"]
 
 
 def test_below_the_minimum_a_set_is_insufficient_with_no_interval() -> None:
@@ -112,6 +136,21 @@ def test_known_false_takes_llm_packs_last_called_false_at_dev_when_the_agent_sai
     assert [k.pack for k in got] == ["pack-r-good"]
     assert got[0].base_sha == first and got[0].rel_path == "a.py"  # the code the agent read, not today's
     assert skipped == {"resolved since": 1, "no reason given": 1, "not a scanned source file": 1}
+
+
+def test_dev_at_never_falls_from_origin_to_a_local_head_of_another_history(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-663a6c67a4: an origin ref that exists but has no commit at or before *when* is not
+    swapped for the local branch, whose history differs; the caller is told nothing by a silent switch."""
+    m, _, second = _mirror(tmp_path)
+    _git(m, "checkout", "-q", "--orphan", "later")  # another history: nothing in it predates *when*
+    (m / "a.py").write_text("x = 3\n")
+    _git(m, "add", "-A")
+    _git(m, "commit", "-qm", "much later", when="2027-01-01T00:00:00+00:00")
+    _git(m, "update-ref", "refs/remotes/origin/dev", "HEAD")  # origin/dev exists, but only after *when*
+    _git(m, "checkout", "-q", "dev")
+    assert judge_eval.dev_at(m, "dev", "2026-12-04T00:00:00+00:00") is None
+    _git(m, "update-ref", "-d", "refs/remotes/origin/dev")  # absent at all: the local head may stand in for it
+    assert judge_eval.dev_at(m, "dev", "2026-12-04T00:00:00+00:00") == second
 
 
 def test_dev_at_refuses_an_option_shaped_branch_or_a_bad_time(tmp_path: Path) -> None:
@@ -249,11 +288,21 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
     # Docstring in secret_screen.py names judge_eval as a caller that screens prompts; no other auditor module may reference it.
     allowed = {"secret_screen"}
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         if path.stem in allowed:
             continue
-        src = path.read_text(encoding="utf-8")
-        assert "judge_eval" not in src, f"{path.name} reads the judge check: it is a report, never evidence"
+        assert not _imports_judge_eval(path), f"{path} reads the judge check: it is a report, never evidence"
+
+
+def test_judge_eval_guard_scans_nested_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nested = tmp_path / "auditor" / "packs"
+    nested.mkdir(parents=True)
+    (nested / "text_only.py").write_text('note = "judge_eval"\n', encoding="utf-8")
+    (nested / "bad.py").write_text("import judge_eval\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    with pytest.raises(AssertionError, match="bad.py"):
+        test_nothing_that_resolves_closes_or_measures_packs_reads_it()
 
 
 def test_latent_is_never_a_free_answer_on_either_set() -> None:

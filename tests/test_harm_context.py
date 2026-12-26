@@ -158,3 +158,23 @@ def test_split_files_handles_b_in_path_and_renames() -> None:
     assert len(files) == 1
     assert files[0][0] == "new b/two"
 
+
+
+def test_split_files_ignores_hunk_body_lines_that_look_like_headers() -> None:
+    # A section with no ---/+++ header (e.g. a mode-only or binary change) whose hunk body has an added line
+    # "++ x" (shown as "+++ x") and a removed line "-- x" (shown as "--- x"): the path is still the header's.
+    added = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1 +1,2 @@\n x\n+++ evil.txt"
+    assert harm_context.split_files(added)[0][0] == "src/app.py"
+    removed = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1,2 +1 @@\n x\n--- evil.txt"
+    assert harm_context.split_files(removed)[0][0] == "src/app.py"
+
+
+def test_c_quoted_non_utf8_paths_keep_their_bytes() -> None:
+    # core.quotepath writes a non-UTF-8 name as octal escapes. Two names that differ only in such a byte must not
+    # decode to the same string, or every lookup keyed on the path (shared_files, ordered's "first" set) hits the
+    # wrong file's section.
+    one = 'diff --git "a/caf\\351.py" "b/caf\\351.py"\n--- "a/caf\\351.py"\n+++ "b/caf\\351.py"\n@@ -1 +1 @@\n+x\n'
+    two = 'diff --git "a/caf\\352.py" "b/caf\\352.py"\n--- "a/caf\\352.py"\n+++ "b/caf\\352.py"\n@@ -1 +1 @@\n+x\n'
+    name = harm_context.split_files(one)[0][0]
+    assert name == "caf\udce9.py"
+    assert name != harm_context.split_files(two)[0][0]

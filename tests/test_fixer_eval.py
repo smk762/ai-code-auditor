@@ -11,6 +11,7 @@ import yaml
 
 from auditor import agent_box
 from auditor import fixer_eval as fe
+from tests.toy_env import toy_python
 
 BUGGY = "def add(a, b):\n    return a - b\n\n\ndef neg(a):\n    return a\n"
 FIXED = "def add(a, b):\n    return a + b\n\n\ndef neg(a):\n    return a\n"
@@ -40,7 +41,7 @@ def setup(tmp_path, monkeypatch):
     base = _commit(repo, {"calc.py": BUGGY, "tests/test_calc.py": OLD_TEST, "requirements.txt": ""})
     fix = _commit(repo, {"calc.py": FIXED, "tests/test_calc.py": NEW_TEST})
     _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
-    monkeypatch.setattr("auditor.validator.ensure_test_venv", lambda *a, **k: (Path(sys.executable), ""))
+    monkeypatch.setattr("auditor.validator.ensure_test_venv", lambda *a, **k: (toy_python(), ""))
     task = fe.Task("pack-r-1", "r", base, "calc.py", "LOW", ["tests/test_calc.py::test_add"], fix_sha=fix)
     return repo, task, tmp_path
 
@@ -91,6 +92,12 @@ def test_no_commit_holding_the_tests_is_not_admitted(setup):
     repo, task, tmp = setup
     task.tests = ["tests/test_calc.py::test_gone"]
     assert fe.admit(task, repo, tmp / "w", tmp / "v").verdict == "no commit holds its tests"
+
+
+def test_empty_tests_returns_empty_fix_sha(setup):
+    repo, task, tmp = setup
+    task.tests = []
+    assert fe.find_fix(task, repo) == ""
 
 
 def test_the_reference_is_correct_and_a_noop_is_not(setup):
@@ -278,7 +285,7 @@ def test_warming_builds_the_env_and_runs_no_control(setup, monkeypatch):
     repo, task, tmp = setup
     monkeypatch.setattr(fe, "_hidden", lambda *a, **k: pytest.fail("warming runs no test"))
     t = fe.admit(task, repo, tmp / "w", tmp / "v", warm_only=True)
-    assert t.verdict == "warmed" and t.venv == sys.executable and t.project == ""
+    assert t.verdict == "warmed" and t.venv == str(toy_python()) and t.project == ""
 
 
 def test_a_pack_citing_a_working_checkout_or_a_non_pytest_test(tmp_path):
@@ -491,6 +498,34 @@ def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monke
     assert ["docker", "rm", "-f", name] in docker
 
 
+@pytest.mark.parametrize("line", ["42", '"a string"', "[1, 2]"])
+def test_a_final_stream_json_line_that_is_no_object_is_no_usage(setup, monkeypatch, line):
+    # there is no error report for this one: the container has already run, its diff must still come back
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / "r").mkdir(parents=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp, claude=Path("/bin/true"), minutes=1)
+    (tmp / "r").symlink_to(repo)
+    task.repo = "r"
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp / "state" / "proxy.key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-real")
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):  # docker is recorded, never run; git still reads the fixture repo
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 0, '{"type":"system"}\n' + line, "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tree = tmp / "w" / "fixer" / "repo"
+    fe.export(repo, task.base_sha, tree)
+    res = fr.ClaudeCodeFixer("claude-opus-5-5", "medium", "run-1", args, checker=False).fix(task, "p", tree)
+    assert res.exit_reason == "done" and res.usage["usd"] is None and res.usage["turns"] is None
+
+
 def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     """pack-ai-code-auditor-71b29a23f1: git C-quotes such a path in the header ("a/.../caf\\303\\251.py"), the
     rewrite to the repo path never matched it, and the patch named the scratch directory."""
@@ -525,12 +560,13 @@ def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(s
     the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
     scoped = _candidate(setup, {"calc.py": FIXED})
     sprawl = FIXED + "\n\n# HACK: keep the old path around until the caller is fixed\ndef add_v2(a, b):\n    return a + b\n"
-    wide = _candidate_again(setup, {"calc.py": sprawl, "requirements.txt": "six\n"})
+    wide = _candidate_again(setup, {"calc.py": "from helper import _secret\n\n" + sprawl,
+                              "helper.py": "_secret = 1\n", "requirements.txt": "six\n"})
     assert scoped["correct"] and wide["correct"]
     assert scoped["quality"]["vs_reference"] == 1.0 and scoped["quality"]["off_target"] == 0
     q = wide["quality"]
-    assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
-    assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran
+    assert q["vs_reference"] > 1 and q["off_target"] == 2 and q["new_workarounds"] == 1
+    assert q["new_cycles"] == 0 and q["new_private_imports"] == 1  # the real structure scan ran
 
 
 @pytest.mark.parametrize("link", ["conf", "conf/settings"])

@@ -102,7 +102,7 @@ runs a hook. Expect one prompt for each command:
 
 | Command | When it runs | What it does | What it writes |
 |---|---|---|---|
-| `<venv>/bin/python -I -m auditor.guard_hook` | After an edit | Checks the edited Python file against the proven rules and reports hits on the changed lines | A history line and a cached copy of the rules, in this repo's output folder (`reports/` by default) |
+| `<venv>/bin/python -I -m auditor.guard_hook` | After an edit, in the background | Checks the edited Python file against the proven rules and reports hits on the changed lines | A history line, a small lock file per edited file and a cached copy of the rules, in this repo's output folder (`reports/` by default) |
 | `<venv>/bin/python -I -m auditor.stranded --hook` | When a session stops | Reads the session's transcript and the repo's git state, and looks up the branch's PR with `gh`. If the session left work outside a PR, it asks the agent to deal with it before stopping | A small count of how often it held the session, so it can't hold one forever |
 
 `<venv>` is the environment you ran the installer from, normally this repo's `.venv`. Neither hook calls a model or
@@ -368,8 +368,11 @@ The most used:
   TypeScript is skipped; neither resolves a bug pack.
 - Validation executes the patch. Its tests run isolated, and its dependency installs run with network access, confined
   by Landlock to their own venv and caches (not installed at all where the host can't confine them), so a package's
-  build code can reach the network but not the repo or HOME. Go and Rust tests don't run at all unless isolation is switched off. Run it only on code
-  you would run yourself, or isolate the host.
+  build code can reach the network but not the repo or HOME. `go test` and `cargo test` don't run unless
+  `AI_AUDIT_VALIDATE_NETWORK=allow` or `config/validate_network.yaml` names the project. That switch lifts only the network
+  namespace: Landlock still confines their file access to system directories, the tools they run and the tree under test.
+  Only `AI_AUDIT_VALIDATE_FS=allow` lifts the Landlock confinement too. Run it only on code you would run yourself, or
+  isolate the host.
 - The structure scan is Python only, and the wiki builder reads only Python, JavaScript and TypeScript.
 - Read-only API pages have no authentication. Don't expose the port.
 - The metrics above come from one set of repos, with one person judging. Nobody has reproduced them.

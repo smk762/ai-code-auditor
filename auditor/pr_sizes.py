@@ -109,7 +109,10 @@ Candidate = tuple[str, str, str]  # head sha, head ref, base ref
 def candidates(get: diff_size.Get, repo: str, *, since: datetime) -> dict[int, Candidate]:
     """Every PR of *repo* opened since *since* (and the page that reaches past it), newest first."""
     out: dict[int, Candidate] = {}
-    cut = since.isoformat(timespec="seconds")[:19]
+    # GitHub's created_at values are UTC; make the caller's cutoff comparable even
+    # when it is timezone-aware in another zone (or a naive UTC value).
+    cut = (since.replace(tzinfo=UTC) if since.tzinfo is None else since).astimezone(UTC).isoformat(
+        timespec="seconds")[:19]
     for page in range(1, CANDIDATE_PAGES + 1):
         got = get(f"/repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page={page}") or []
         if not isinstance(got, list):

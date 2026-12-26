@@ -36,7 +36,7 @@ def test_extraction_citations_name_the_configured_output_dir(tmp_path: Path, mon
     out.mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
-    engine = CopilotEngine(search=None, graph=None)
+    engine = CopilotEngine(search=None)
 
     missing = engine.ask("show the top extraction candidate", enable_notes=False)
     assert missing.citations == [str(out / "extraction_candidates.yaml")]

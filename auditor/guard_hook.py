@@ -12,7 +12,12 @@ writes a pack, and nothing on the evidence side reads it. A check that can't run
 ruff, a crash) exits 0 and shows nothing, so a broken hook never blocks editing; that run is logged
 as ``unavailable`` (or ``partial`` when only some rules ran, ``error`` when the check itself crashes)
 and never counts as a fix. A check takes
-about 2-3 s per edit and puts nothing in the agent's context unless it finds a hit.
+2-20 s, nearly all of it semgrep, and puts nothing in the agent's context unless it finds a hit.
+
+It runs in the background (``asyncRewake``), so the agent may edit the file again meanwhile. Checks of one file
+therefore take turns (``check_settled``): each reads the file as it is when its turn comes, one that finds the file
+as the last check left it stops there, and one whose file changed under it checks again, so hits are always
+matched to the lines of the text they were found in.
 
 Each run appends to ``<output_dir>/guard_hook_history.jsonl``: every rule's whole-file hit count,
 and how many of those were shown. ``write_time_metric`` reads it for the informational
@@ -24,10 +29,13 @@ Hook wiring (written by ``scripts/install_agent_pack_awareness.sh`` into each re
 ``.claude/settings.local.json``)::
 
     {"hooks": {"PostToolUse": [{"matcher": "Edit|Write|MultiEdit",
-      "hooks": [{"type": "command", "command": "<venv python> -m auditor.guard_hook", "timeout": 60}]}]}}
+      "hooks": [{"type": "command", "command": "<venv python> -m auditor.guard_hook", "timeout": 60,
+                 "asyncRewake": true}]}]}}
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -48,8 +56,9 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]  # this repo: the hook runs with another repo as its cwd
 HISTORY_NAME = "guard_hook_history.jsonl"
-HOOK_MODULE = "auditor.guard_hook"
 WINDOW_DAYS = 14
+LOCK_DIR = "_guard_hook"  # under the output dir: one small file per edited file, its lock and what it last checked
+SETTLE_TRIES = 3          # a file still changing after this many checks has a later edit's own check coming
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
@@ -245,6 +254,45 @@ def check(file_path: str, cwd: str, *, out: Path | None = None, suite: Runner | 
         return [], row
 
 
+def _digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def check_settled(file_path: str, cwd: str) -> tuple[list[Hit], dict[str, Any]]:
+    """``check`` for a hook that runs beside the agent's next edits: one check of a file at a time, on text that held
+    still while it was checked. No hits and no history row when the last check already covered this very text."""
+    path = Path(file_path if os.path.isabs(file_path) else os.path.join(cwd or ".", file_path))
+    if path.suffix != ".py" or not path.is_file():
+        return [], {}
+    out = output_dir()
+    state = out / LOCK_DIR / hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:32]
+    state.parent.mkdir(parents=True, exist_ok=True)
+    with state.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)  # held until the file is closed
+        fh.seek(0)
+        if (before := _digest(path)) == fh.read().strip():
+            return [], {}
+        hits: list[Hit] = []
+        row: dict[str, Any] = {}
+        for _ in range(SETTLE_TRIES):
+            hits, row = check(file_path, cwd, record=False)
+            after = _digest(path)
+            if after == before:
+                break
+            before = after
+        else:
+            hits, row = [], {**row, "status": "superseded"}
+        _append(out, row, True)
+        if row.get("status") in ("ok", "partial"):
+            fh.seek(0)
+            fh.truncate()
+            fh.write(before)
+        return hits, row
+
+
 def _append(out: Path, row: dict[str, Any], record: bool) -> None:
     if not record or "repo" not in row:
         return
@@ -274,7 +322,7 @@ def main(stdin: Any = None) -> int:
         fp = ti.get("file_path") or ti.get("path") or ""
         if not isinstance(fp, str) or not fp:
             return 0
-        hits, row = check(fp, str(payload.get("cwd") or os.getcwd()))
+        hits, row = check_settled(fp, str(payload.get("cwd") or os.getcwd()))
     except Exception as exc:  # noqa: BLE001 - a hook must never block editing
         logger.info("guard hook failed: %s", exc)
         return 0

@@ -79,7 +79,7 @@ def test_a_label_file_that_cant_be_read_fails_the_gates_closed(tmp_path: Path) -
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/trust/harm-candidates.json " in doc
-    assert "POST /audit/trust/harm-labels" in doc
+    assert "POST /audit/trust/harm-labels " in doc
 
 
 def test_the_labels_are_merge_policy() -> None:
@@ -135,6 +135,13 @@ def test_a_bad_byte_spoils_only_its_own_line(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("by", ["Agent:bot", "AGENT:bot", " agent:bot", "\tagent:bot\n"])
 def test_the_agent_guard_ignores_case_and_whitespace(api: TestClient, tmp_path: Path, by: str) -> None:
+    with pytest.raises(harm_labels.LabelError, match="no agent token"):
+        harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
+    assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
+@pytest.mark.parametrize("by", ["agent-claude", "agent_bot", "agent/x", "Agent claude", "agent.bot", "AGENT"])
+def test_the_agent_guard_covers_every_agent_separator(api: TestClient, tmp_path: Path, by: str) -> None:
     with pytest.raises(harm_labels.LabelError, match="no agent token"):
         harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
     assert not (tmp_path / harm_labels.LOG_NAME).exists()

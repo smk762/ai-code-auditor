@@ -52,8 +52,14 @@ def test_the_returned_unit_is_scrubbed_and_gated_like_the_prompt(tmp_path: Path,
     picked, skipped, pool = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
     assert pool == 1 and list(picked) == ["u1"], skipped
     written = json.dumps(picked)
+    prompt = picked["u1"]["prompt"]
     for leak in ("hidden-repo", "secret-host", "/home/builder"):
         assert leak not in written, f"{leak!r} reached the output"
+        assert leak not in prompt, f"{leak!r} reached the prompt"
+    opted_out = PublicScope(visibility=lambda r: "public", denylist=["secret-host"],
+                            repos=["svc"], opted_in=lambda r: False)
+    gated, gated_skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=opted_out)
+    assert gated == {} and gated_skipped == {"repo not opted in": 1}
     u = picked["u1"]["unit"]
     assert u["file_path"] == "app.py" and u["raw_text_hash"] == "h" and u["start_line"] == 1
     assert "talks to an external service on an internal host" in u["raw_text"]
@@ -62,8 +68,9 @@ def test_the_returned_unit_is_scrubbed_and_gated_like_the_prompt(tmp_path: Path,
 
 def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeypatch) -> None:
     oe = _load(monkeypatch)
-    unit = CodeUnit(id="u1", repo="svc", file_path="app.py", symbol="owner_ops@corp.example", kind="function",
-                    language="python", start_line=1, end_line=2, raw_text="def f():\n    pass\n" * 30)
+    unit = CodeUnit(id="u1", repo="svc", file_path="app.py", symbol="f", kind="function",
+                    language="python", start_line=1, end_line=2,
+                    raw_text="def f():\n    # owner_ops@corp.example\n    pass\n" * 30)
     monkeypatch.setattr(oe, "ECOSYSTEM_DOC", tmp_path / "missing.md")
     monkeypatch.setattr(oe, "load_ecosystem_config",
                         lambda: SimpleNamespace(repos=[SimpleNamespace(name="svc", enabled=True)]))
@@ -72,17 +79,18 @@ def test_a_unit_whose_own_text_fails_the_gate_is_skipped(tmp_path: Path, monkeyp
     monkeypatch.setattr(oe, "build_repo_briefing", lambda name, root: "briefing")
     monkeypatch.setattr(oe, "extract_code_units", lambda name, f: [unit])
 
-    class FakeLLM:  # this prompt leaves the symbol out, so only the unit carries it
+    class FakeLLM:  # this prompt leaves the source comment out, so only the unit carries it
         def __init__(self, **kw):
             pass
 
         def build_prompt(self, u, repo_path):
-            return f"review {u.file_path}\n{u.raw_text}"
+            return f"review {u.file_path}"
 
     monkeypatch.setattr(oe, "LLMClient", FakeLLM)
     scope = PublicScope(visibility=lambda r: "public", denylist=["secret-host"], repos=["svc"], opted_in=lambda r: True)
     picked, skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
-    assert picked == {} and sum(n for why, n in skipped.items() if why.startswith("opsec gate")) >= 1
+    assert picked == {}
+    assert skipped == {"opsec gate: email address": 1}
 
 
 def _judge_dir(tmp_path: Path) -> Path:
@@ -343,3 +351,56 @@ def test_run_outside_empty_models_returns_empty(tmp_path: Path, monkeypatch) -> 
     oe = _load(monkeypatch)
     prompts = {"u1": {"prompt": "review this", "unit": {"id": "u1"}}}
     assert oe.run_outside(tmp_path, prompts, [], 0.0) == {}
+
+
+def test_a_unit_with_no_answered_call_does_not_lower_the_average_latency(monkeypatch) -> None:
+    """pack-ai-code-auditor-29a5b792e1: a missing unit, and one whose call failed before an answer, counted as 0 s."""
+    oe = _load(monkeypatch)
+    results = {("m", "u1"): {"cached": False, "latency_s": 4.0, "attempts": 2, "parse_ok": True},
+               ("m", "u2"): {"error": "RuntimeError: no key", "parse_ok": False, "findings": []},
+               ("m", "u3"): {"cached": True, "latency_s": 0.0, "attempts": 0, "parse_ok": True}}
+    [row] = oe.arm_rows(["m"], ["u1", "u2", "u3", "missing"], results)
+    assert row["latency_s"] == 4.0
+    assert (row["units"], row["errors"], row["retried"]) == (4, 1, 1)
+
+
+def test_a_dry_run_of_the_judge_prices_what_is_left_and_sends_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    oe = _load(monkeypatch)
+
+    def call(client, arm, content, max_tokens, schema=None):
+        if "u1" in content:
+            raise RuntimeError("API down")
+        return {"text": JUDGED if schema else "[]", "input_tokens": 10, "output_tokens": 10, "cost": 0.01}
+
+    def no(*a, **kw):
+        raise AssertionError("a dry run calls nothing")
+
+    def dry_run() -> str:
+        before = {f.name: f.read_bytes() for f in out.iterdir()}
+        monkeypatch.setattr(oe.me, "call", no)
+        monkeypatch.setattr("auditor.llm_client.anthropic_sdk_client", no)
+        monkeypatch.setattr(sys, "argv", ["overflow_eval.py", "--judge", str(out), "--dry-run"])
+        assert oe.main() == 0
+        assert {f.name: f.read_bytes() for f in out.iterdir()} == before
+        return capsys.readouterr().out
+
+    out = _judge_dir(tmp_path)
+    prompts = json.loads((out / "prompts.json").read_text())
+    for p in prompts.values():
+        p["prompt"] += " x" * 35_000  # ~20k input tokens
+    (out / "prompts.json").write_text(json.dumps(prompts))
+    text = dry_run()
+    assert f"2 baseline calls on {oe.BASELINE.model}" in text and f"2 judge calls on {oe.me.JUDGE.model}" in text
+    first = float(text.split("rough cost estimate $")[1].split()[0])
+    # each unit's prompt is read once by each model, and each answer is priced at its expected length
+    (b_in, b_out), (j_in, j_out) = (oe.me.PRICES[m][:2] for m in (oe.BASELINE.model, oe.me.JUDGE.model))
+    floor = 2 * (20_000 * (b_in + j_in) + oe.BASELINE_OUT_TOKENS * b_out + oe.JUDGE_OUT_TOKENS * j_out) / 1e6
+    assert floor <= first <= floor * 1.3
+
+    monkeypatch.setattr("auditor.llm_client.anthropic_sdk_client", lambda **kw: None)
+    monkeypatch.setattr(oe.me, "call", call)  # u2 gets both its results; u1 fails and stays to be paid for
+    oe.step_judge(SimpleNamespace(judge=str(out)))
+    capsys.readouterr()
+    text = dry_run()
+    assert "1 baseline calls" in text and "1 judge calls" in text
+    assert abs(float(text.split("rough cost estimate $")[1].split()[0]) - first / 2) <= 0.01

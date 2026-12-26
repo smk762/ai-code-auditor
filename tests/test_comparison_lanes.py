@@ -1,7 +1,7 @@
 """`ai-audit compare run` in lanes (auditor/comparison_sample.py): one lane per provider, side by side, each one
-session at a time on its own budget; never two sessions in one repo at once; a Claude session's cap reserved in
-the month's ledger lane the fix-loop lanes share; the sampled packs that can never run named, so each arm's n is
-honest. Fake sessions only: nothing here calls a model."""
+session at a time on its own budget; a Claude session's cap reserved in the month's ledger lane the fix-loop lanes
+share; the sampled packs that can never run named, so each arm's n is honest. A router's lanes, one per arm, are in
+test_side_by_side.py. Fake sessions only: nothing here calls a model."""
 from __future__ import annotations
 
 import contextlib
@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from auditor import comparison_sample, comparisons, pack_loop
+from auditor import comparison_report, comparison_sample, comparisons, pack_loop
 from auditor.spend_ledger import BudgetExceeded
+from tests.test_refused_attempts import AT_LIMIT, HTTP, PAID, _row
 
 NOW = datetime(2026, 12, 10, 1, 0, tzinfo=UTC)
 NAME = "low-lanes-1"
@@ -29,7 +30,7 @@ ARMS = f"""    arms:
 OPEN = f"comparisons:\n  - name: {NAME}\n    tier: LOW\n{ARMS}"
 SAMPLED = f"comparisons:\n  - name: {NAME}\n    tier: LOW\n    sample: samples/{NAME}.json\n{ARMS}"
 LOOSE = {"spend.pack_loop_night_usd.anthropic": 10, "spend.pack_loop_night_usd.xai": 5,
-         "spend.pack_loop_night_usd.gemini": 5}
+         "spend.pack_loop_night_usd.gemini": 5, "pack_loop.night_sessions": 3}
 WAIT_S = 20  # the longest a test waits for another thread before it calls the run broken
 
 
@@ -69,23 +70,24 @@ def four_way(tmp_path, monkeypatch, set_comparisons, set_limits, outside_models_
 
 
 class FakeSessions:
-    """``pack_loop.run``'s *worker*: records each session (its lane's thread, its repo, what overlapped it) and
-    returns a decided outcome at *cost*. *gate*, if set, is entered by the first session of each lane."""
+    """``pack_loop.run``'s *worker*: records each session (its lane, what overlapped it) and returns a decided
+    outcome at *cost*. *gate*, if set, is entered by the first session of each lane."""
 
     def __init__(self, cost: float = 0.1, gate: threading.Barrier | None = None):
         self.cost, self.gate = cost, gate
         self.lock = threading.Lock()
         self.done: list[tuple[str, str]] = []  # (agent, pack id)
-        self.in_repo: Counter[str] = Counter()
-        self.most_in_a_repo = 0
+        self.now: Counter[str] = Counter()  # sessions running, per lane
+        self.most_at_once = self.most_in_a_lane = 0
         self.first: set[str] = set()
 
     def __call__(self, pick, *, api, output_dir, binary, budget_usd, stale_days, model=None):
         r = pack_loop.route(pick)
         lane = pack_loop.provider_of(r.model)
         with self.lock:
-            self.in_repo[pick.repo] += 1
-            self.most_in_a_repo = max(self.most_in_a_repo, self.in_repo[pick.repo])
+            self.now[lane] += 1
+            self.most_at_once = max(self.most_at_once, self.now.total())
+            self.most_in_a_lane = max(self.most_in_a_lane, *self.now.values())
             gate = self.gate if lane not in self.first else None
             self.first.add(lane)
         try:
@@ -93,7 +95,7 @@ class FakeSessions:
                 gate.wait(WAIT_S)  # every lane's first session in at once, or BrokenBarrierError
         finally:
             with self.lock:
-                self.in_repo[pick.repo] -= 1
+                self.now[lane] -= 1
                 self.done.append((pack_loop.agent_for(r.model), pick.id))
         now = datetime.now(UTC).isoformat(timespec="seconds")
         return pack_loop.Outcome(pick=pick, started_at=now, ended_at=now, model=r.model, tier=r.tier,
@@ -123,8 +125,7 @@ def test_lanes_are_one_per_provider_and_alternate_a_providers_arms(four_way, tmp
 
 
 def test_every_arm_progresses_in_one_run_with_the_lanes_side_by_side(four_way, tmp_path):
-    """The three lanes' first sessions are in at once (a barrier only all three together can pass), in three
-    different repos; every arm works its packs, each once, and a second run has nothing left."""
+    """The three lanes' first sessions are in at once (a barrier only all three together can pass); every arm works its packs, each once, and a second run has nothing left."""
     doc, _, _ = four_way()
     gate = threading.Barrier(3)
     sessions = FakeSessions(gate=gate)
@@ -133,12 +134,15 @@ def test_every_arm_progresses_in_one_run_with_the_lanes_side_by_side(four_way, t
     by_arm = Counter(agent for agent, _ in sessions.done)
     assert by_arm == {HAIKU: 3, SONNET: 3, GROK: 3, GEMINI: 3}
     assert sorted(pid for _, pid in sessions.done) == sorted(p for ids in doc["arms"].values() for p in ids)
-    assert sessions.most_in_a_repo == 1
+    assert sessions.most_at_once == 3 and sessions.most_in_a_lane == 1
     assert got["lanes"]["anthropic"]["arms"] == {HAIKU: 3, SONNET: 3}
     assert all(lane["stopped"] == "no packs left to try" for lane in got["lanes"].values())
     assert "lane xai: 3 sessions" in comparison_sample.render_plan(got)
     row = json.loads((tmp_path / "pack_loop" / comparison_sample.RUNS_NAME).read_text().splitlines()[-1])
-    assert row["spent"] == {"anthropic": 0.6, "xai": 0.3, "gemini": 0.3} and set(row["lanes"]) == {"anthropic", "xai", "gemini"}
+    # the spend is a sum of per-session floats: six of the fake $0.10 sessions make 0.6000000000000001, not 0.6,
+    # so compare it to the dollars the run should have spent rather than bit for bit
+    assert row["spent"] == pytest.approx({"anthropic": 0.6, "xai": 0.3, "gemini": 0.3})
+    assert set(row["lanes"]) == {"anthropic", "xai", "gemini"}
     # each pack once: the next run finds the sample done and starts nothing
     again = _run(tmp_path, FakeSessions())
     assert again["complete"] and "the sample is done" in again["stopped"]
@@ -187,70 +191,29 @@ def test_the_anthropic_budget_binds_the_claude_lane_alone(four_way, tmp_path):
     assert got["lanes"]["anthropic"]["stopped"].startswith("budget")
 
 
-def test_one_repo_is_worked_by_one_lane_at_a_time(four_way, tmp_path):
-    """Every sampled pack in one repo: the lanes take turns in it (the guard), and every arm still progresses."""
+def test_lanes_share_one_repo_side_by_side(four_way, tmp_path):
+    """Every sampled pack in one repo: the lanes are in it at once, and every arm progresses."""
     four_way(repos=("only",), per_arm=2)
-    sessions = FakeSessions()
+    sessions = FakeSessions(gate=threading.Barrier(3))
     _run(tmp_path, sessions)
-    assert sessions.most_in_a_repo == 1
+    assert sessions.most_at_once == 3 and sessions.most_in_a_lane == 1
     assert Counter(agent for agent, _ in sessions.done) == {HAIKU: 2, SONNET: 2, GROK: 2, GEMINI: 2}
 
 
-def test_the_repo_guard_skips_ahead_to_a_free_repo_and_waits_when_none_is():
-    guard = comparison_sample.RepoGuard(poll_s=0.05)
-
-    def pick(pid, repo):
-        return pack_loop.Pick(id=pid, repo=repo, severity="LOW", score=0, status="open", checkout="")
-
-    a = guard.order("a")([pick("a1", "r"), pick("a2", "s")])
-    b = guard.order("b")([pick("b1", "r"), pick("b2", "s")])
-    assert next(a).id == "a1" and guard.busy == {"r": "a"}
-    assert next(b).id == "b2"  # r is a's: b takes its next pack, in s
-    assert guard.busy == {"r": "a", "s": "b"}
-    got: list[str] = []
-    waiting = threading.Thread(target=lambda: got.append(next(a).id))  # a's a2 is in s, b's
-    waiting.start()
-    with guard._cv:
-        assert guard._cv.wait_for(lambda: guard.waits["a"] == 1, WAIT_S)
-    assert got == [] and guard.busy == {"s": "b"}  # a let r go while it waits
-    assert next(b).id == "b1"  # b lets s go and takes r; a wakes and takes s
-    waiting.join(WAIT_S)
-    assert got == ["a2"] and guard.busy == {"r": "b", "s": "a"}
-    a.close()
-    b.close()
-    assert guard.busy == {}
+def test_no_more_sessions_run_at_once_than_the_night_allows(four_way, tmp_path, set_limits, monkeypatch):
+    """Three lanes have work, two sessions are allowed: what the run has started each time it waits for one to end."""
+    four_way()
+    set_limits({"pack_loop.night_sessions": 2})
+    running: list[int] = []
+    wait = pack_loop.wait
+    monkeypatch.setattr(pack_loop, "wait", lambda fs, **kw: running.append(len(fs)) or wait(fs, **kw))
+    sessions = FakeSessions()
+    _run(tmp_path, sessions)
+    assert max(running) == 2 and len(sessions.done) == 12
 
 
-def test_the_repo_guard_hands_a_repo_to_the_lane_waiting_for_it():
-    """a has two packs in r, b one: once a's first is done, b (waiting for r) gets r before a's second."""
-    guard = comparison_sample.RepoGuard(poll_s=0.05)
-
-    def pick(pid, repo):
-        return pack_loop.Pick(id=pid, repo=repo, severity="LOW", score=0, status="open", checkout="")
-
-    a = guard.order("a")([pick("a1", "r"), pick("a2", "r")])
-    b = guard.order("b")([pick("b1", "r")])
-    assert next(a).id == "a1"
-    got: list[str] = []
-    waiting = threading.Thread(target=lambda: got.append(next(b).id))
-    waiting.start()
-    with guard._cv:
-        assert guard._cv.wait_for(lambda: guard.waits["b"] == 1, WAIT_S)
-    second: list[str] = []
-    again = threading.Thread(target=lambda: second.append(next(a).id))
-    again.start()  # a lets r go and, b waiting for it, waits itself
-    waiting.join(WAIT_S)
-    assert got == ["b1"] and guard.busy == {"r": "b"}
-    b.close()
-    again.join(WAIT_S)
-    assert second == ["a2"] and guard.busy == {"r": "a"}
-    a.close()
-    assert guard.busy == {}
-
-
-def test_a_session_that_raises_lets_its_repo_go_so_the_other_lanes_finish(four_way, tmp_path):
-    """Every pack in one repo, no deadline: the Claude lane's first session raises; the other lanes still get the
-    repo, and the run raises once they are done instead of waiting for ever."""
+def test_a_session_that_raises_ends_its_lane_and_the_other_lanes_finish(four_way, tmp_path):
+    """The Claude lane's first session raises; the other lanes work all their packs, and the run raises once they are done instead of waiting for ever."""
     four_way(repos=("only",), per_arm=2)
     sessions = FakeSessions()
 
@@ -270,7 +233,7 @@ def test_a_session_that_raises_lets_its_repo_go_so_the_other_lanes_finish(four_w
     t = threading.Thread(target=go, daemon=True)
     t.start()
     t.join(WAIT_S)
-    assert not t.is_alive(), "a lane waited for ever on the repo a raised session held"
+    assert not t.is_alive(), "the run waited for ever on a raised session"
     assert raised and "session went away" in str(raised[0])
     assert Counter(agent for agent, _ in sessions.done) == {GROK: 2, GEMINI: 2}
 
@@ -288,6 +251,31 @@ def test_what_the_ci_pass_before_the_lanes_spent_comes_off_the_lanes_budget(four
     assert by_arm[HAIKU] + by_arm[SONNET] == 0 and by_arm[GROK] == 3
     assert got["lanes"]["anthropic"]["stopped"].startswith("budget")
     assert got["spent"]["anthropic"] == 1.0
+
+
+def test_the_ci_passes_get_the_runs_deadline_and_what_they_left_is_recorded(four_way, tmp_path):
+    four_way()
+    end = datetime.now(UTC) + timedelta(hours=1)
+    given = []
+
+    def ci(*_a, **kw):
+        given.append(kw.get("deadline"))
+        return [pack_loop.CiResult(url="https://x/pr/1", pack_id="p", repo="big", state="red", action="left",
+                                   error=pack_loop.PAST_DEADLINE)]
+
+    sessions = FakeSessions()
+
+    def worker(pick, **kw):
+        o = sessions(pick, **kw)
+        o.pr_url = "https://x/pr/2"
+        return o
+
+    got = comparison_sample.run(tmp_path, NAME, now=NOW, budget_usd=10.0, recover_map={}, ci=ci, worker=worker,
+                                holds=lambda *a: "", month_left=lambda: 1000.0, deadline=end)
+    assert given == [end, end]
+    row = json.loads((tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME).read_text().splitlines()[-1])
+    assert row["ci_left_past_deadline"] == got["ci_left_past_deadline"] == 1
+    assert pack_loop.past_deadline_line(1) in comparison_sample.render_plan(got)
 
 
 def test_a_claude_session_holds_its_cap_in_the_ledger_and_one_that_wont_fit_ends_the_lane(four_way, tmp_path):
@@ -388,3 +376,77 @@ def test_lane_logs_from_threads_stay_whole_lines(tmp_path):
         t.join(WAIT_S)
     lines = (Path(tmp_path) / "pack_loop" / "2026-12-10.jsonl").read_text().splitlines()
     assert len(lines) == 100 and all(json.loads(x)["pick"]["id"] == "pack-x" for x in lines)
+
+
+# ── a session the provider refused outright (pack_loop.refused_outright) ─────
+
+class Refusing(FakeSessions):
+    """FakeSessions whose Claude sessions are refused at the workspace's usage limit."""
+    on = True
+
+    def __call__(self, pick, **kw):
+        o = super().__call__(pick, **kw)
+        if self.on and o.model.startswith("claude"):
+            o.cost_usd, o.turns, o.is_error, o.error, o.status_after, o.result_line = 0.0, 1, True, AT_LIMIT, "open", ""
+        return o
+
+
+def test_a_refused_arm_stops_for_the_night_and_works_its_packs_on_a_later_one(four_way, tmp_path):
+    four_way()
+    sessions = Refusing()
+    _run(tmp_path, sessions)
+    refused = [pid for agent, pid in sessions.done if agent.startswith("claude")]
+    # two Claude arms of three packs: the lane ends after three misses in a row, each pack asked once
+    assert len(refused) == len(set(refused)) == pack_loop.MAX_CONSECUTIVE_MISSES == 3
+    pl = comparison_sample.plan(tmp_path, NAME, now=NOW)
+    assert not pl["complete"] and set(refused) <= set(pl["runnable"])
+    assert pl["arms"][HAIKU]["attempted"] == 0 and pl["arms"][HAIKU]["left"] == 3
+    assert (pl["arms"][GEMINI]["attempted"], pl["arms"][GEMINI]["left"]) == (3, 0)  # an arm that was answered
+    priced = {a["agent"]: a["packs"] for a in comparison_report.sample(tmp_path, NAME, 3, now=NOW)["arms"]}
+    assert len(priced[HAIKU]) == 3 and priced[GEMINI] == []
+
+    later = Refusing()
+    later.on = False
+    comparison_sample.run(tmp_path, NAME, now=NOW + timedelta(days=1), recover_map={}, ci=lambda *a, **k: [],
+                          worker=later, holds=lambda *a: "", month_left=lambda: 1000.0, budget_usd=10.0)
+    assert len(later.done) == 6 and {a.split(":")[0] for a, _ in later.done} == {"claude-code"}
+    assert comparison_sample.plan(tmp_path, NAME, now=NOW)["complete"]
+
+
+def test_a_refused_session_is_shown_and_in_no_figure_of_a_samples_arm(four_way, tmp_path):
+    doc, _, _ = four_way()
+    a, b, c = doc["arms"][GEMINI]
+
+    def session(pid: str, **kw) -> dict:
+        return _row(**{"error": HTTP + PAID, "outage": "no_credit", "refused": True, "model": "gemini/gemini-4-neon", **kw,
+                                    "pick": {"id": pid, "repo": "big", "severity": "LOW"}})
+
+    worked = {"is_error": False, "error": "", "outage": "", "refused": False, "cost_usd": 0.1, "status_after": "wontfix"}
+    rows = [session(a), session(b), session(b, **worked, started_at="2026-12-10T00:40:00+00:00"),
+            session(c, cost_usd=0.2, turns=9)]  # refused after nine turns: it counts
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / "2026-12-10.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    rep = comparison_report.build(tmp_path, now=NOW, trust={}, labels={})
+    arm = next(x for x in rep["comparisons"][0]["arms"] if x["agent"] == GEMINI)
+    assert (arm["attempted"], arm["sessions"], arm["cost"]["priced_packs"]) == (2, 2, 2)
+    assert arm["outcomes"]["error"] == arm["outcomes"]["wontfix"] == 1
+    assert arm["refused_not_counted"] == {"packs": 2, "sessions": 2}
+    assert "refused by the provider before any work, not counted: 2 packs" in comparison_report.render(rep)
+
+
+def test_the_cost_reports_pair_leaves_a_samples_refused_session_out(four_way, tmp_path):
+    from auditor import cost_efficiency
+    from tests.test_cost_efficiency import _rec
+
+    pid = four_way()[0]["arms"][HAIKU][0]
+
+    def in_the_pair(**kw) -> int:
+        row = _row(AT_LIMIT, **{"session_id": "s1", **kw, "pick": {"id": pid}})
+        work, _ = cost_efficiency.collect([_rec(session_id="s1", pack_id=pid, model=pack_loop.HAIKU, tier="LOW")],
+                                          loop_runs=[row], index={}, feedback={})
+        (cell, *_) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "LOW"
+                      and c["cheaper"] == pack_loop.HAIKU and NAME in c["design"]]
+        return cell["cheaper_side"]["n"]
+
+    assert in_the_pair() == 0
+    assert in_the_pair(cost_usd=0.2, turns=9) == 1

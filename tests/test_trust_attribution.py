@@ -196,6 +196,26 @@ def test_a_pr_the_mirror_lacks_is_pending_and_nothing_without_a_record_is_verifi
     assert tm.attribute([pr], {}, None, lambda p: {"fingerprint": "x"})[pr["url"]]["attribution"] == "before_record"
 
 
+def test_every_row_says_when_it_merged_and_keeps_the_fingerprints_apart() -> None:
+    """The documented row shape holds whatever the attribution: ``merged`` is the merge time (or None when it can't
+    be read), never absent and never the merged diff's fingerprints, which live under ``fingerprint``."""
+    merged = BEGAN + timedelta(days=1)
+    old, new, pending = _pr(30, BEGAN - timedelta(days=2)), _pr(31, merged), _pr(32, merged)
+    no_time = {**_pr(33, merged), "merged_at": None}
+    got = _attribute([old, new, pending, no_time], _run("fp31", CC, merged - timedelta(hours=1)),
+                     fps={pending["url"]: None})
+    assert [got[p["url"]]["attribution"] for p in (old, new, pending, no_time)] == [
+        "before_record", "verified", "pending", "unverified"]
+    for pr in (old, new, pending, no_time):
+        row = got[pr["url"]]
+        assert "merged" in row and "fingerprint" in row, row  # a consumer reading either gets no KeyError
+        assert row["merged"] is None or isinstance(row["merged"], str), row["merged"]
+    assert got[new["url"]]["merged"].startswith(_iso(merged))
+    assert got[new["url"]]["fingerprint"] == {"fingerprint": "fp31"}
+    assert got[no_time["url"]]["merged"] is None
+    assert got[pending["url"]]["fingerprint"] is None and got[old["url"]]["fingerprint"] is None
+
+
 # ── the merged diff, from the mirror ─────────────────────────────────────────
 
 def _git(repo: Path, *args: str) -> str:

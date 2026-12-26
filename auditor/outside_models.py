@@ -199,9 +199,15 @@ class OutsideClient:
                 logger.exception("spend ledger record failed")
         choices = data.get("choices") or [{}]
         text = str((choices[0].get("message") or {}).get("content") or "")
+        finish = choices[0].get("finish_reason")
         self.sent += 1
         if not text.strip():
             return text  # no answer is not cached: the next run asks again
+        if finish is not None and finish != "stop":
+            # cut off (finish_reason "length" at max_tokens) or stopped by a filter: returned, never cached, so the
+            # next run asks again instead of being served a partial answer
+            logger.warning("outside model %s reply not cached: finish_reason=%r", self.model, finish)
+            return text
         try:
             self._save(k, text)
         except OSError:
@@ -334,7 +340,8 @@ class GeminiBatches:
             if not isinstance(reply, dict):
                 yield SimpleNamespace(custom_id=key, result=SimpleNamespace(type="errored"))
                 continue
-            parts = (((reply.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            answer = (reply.get("candidates") or [{}])[0]
+            parts = ((answer.get("content") or {}).get("parts") or [])
             text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
             u = reply.get("usageMetadata") or {}
             prompt, cached = int(u.get("promptTokenCount") or 0), int(u.get("cachedContentTokenCount") or 0)
@@ -343,7 +350,8 @@ class GeminiBatches:
             usage = {"input_tokens": prompt - cached, "cache_read_input_tokens": cached, "output_tokens": output}
             # no model: the harvest records the one the batch was sent to, which is the one the price table knows
             yield SimpleNamespace(custom_id=key, result=SimpleNamespace(type="succeeded", message=SimpleNamespace(
-                model=None, usage=usage, content=[SimpleNamespace(type="text", text=text)])))
+                model=None, usage=usage, stop_reason=answer.get("finishReason"),
+                content=[SimpleNamespace(type="text", text=text)])))
 
 
 # ── xAI: a call per unit, or two ─────────────────────────────────────────────

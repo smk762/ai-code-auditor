@@ -39,8 +39,15 @@ def test_binom_cdf_does_not_overflow_for_large_n() -> None:
 
 
 def _obs(rate: float, per_week: float = 100.0) -> object:
-    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
-                       reverted=0, rate=rate, lags=[0.0])
+    n_exposed = 1000
+    failures = round(rate * n_exposed)
+    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=n_exposed, failures=failures,
+                       reverted=0, rate=failures / n_exposed, lags=[0.0])
+
+
+def test_observation_rate_matches_its_failure_count() -> None:
+    observation = _obs(0.0029)
+    assert observation.rate == observation.failures / observation.n_exposed
 
 
 def test_a_non_revert_failure_uses_the_conditional_probability(monkeypatch) -> None:
@@ -80,6 +87,21 @@ def test_a_unit_that_always_fails_never_reaches_it() -> None:
 def test_an_unconfirmed_recurrence_never_breaks_the_pack_rule() -> None:
     got = bt.simulate(_obs(0.5), 30, rule="pack", confirm=0.0, trials=10)
     assert got["reached"] == 1.0 and got["demotions_per_12w"] == 0
+
+
+@pytest.mark.parametrize("rule", ["pr", "pack"])
+@pytest.mark.parametrize("n", [0, -1])
+def test_no_evidence_has_no_bound_rather_than_the_maximal_one(n: int, rule: str) -> None:
+    """n = 0 used to return 1.0: _binom_cdf(k, 0, p) is 1 for every p, so the bisection walked lo up to hi and the
+    bound read as "below any threshold" — a unit with no runs at all looked as if it had earned the rank."""
+    with pytest.raises(ValueError, match="at least 1"):
+        bt.bound(n, rule)
+
+
+def test_a_run_of_no_units_is_rejected_rather_than_promoting_on_day_one() -> None:
+    """The same hole at the simulation: run >= 0 holds from day one, so n = 0 reached the rank with no data."""
+    with pytest.raises(ValueError, match="at least 1"):
+        bt.simulate(_obs(0.0), 0, rule="pr", trials=1)
 
 
 def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:

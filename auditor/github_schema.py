@@ -22,8 +22,6 @@ from dataclasses import dataclass, field
 
 from auditor import pr_labels, secret_screen, trailers
 
-PR_SCHEMA_VERSION = 1
-ISSUE_SCHEMA_VERSION = 1
 PR_SCHEMA_MARKER = "<!-- pr-schema:v1 -->"
 ISSUE_SCHEMA_MARKER = "<!-- issue-schema:v1 -->"
 
@@ -31,13 +29,10 @@ ISSUE_SCHEMA_MARKER = "<!-- issue-schema:v1 -->"
 
 PR_KINDS: tuple[str, ...] = ("pack-fix", "class-guard", "feature", "bugfix", "docs", "chore")
 DRAFT_REASONS: tuple[str, ...] = pr_labels.DRAFT_REASONS
-SENSITIVE_LABELS: tuple[str, ...] = tuple(sorted(pr_labels.TOUCHES))
-HUMAN_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.HUMAN_REASONS))
 EVIDENCE_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.EVIDENCE_REASONS))
 
 ISSUE_TYPES: tuple[str, ...] = ("bug", "enhancement", "audit-finding", "class-guard", "ops-incident", "epic")
 ISSUE_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
-ISSUE_AREAS: tuple[str, ...] = ("packs", "evidence", "autonomy", "spend", "security", "ui")
 
 PR_REQUIRED_FIELDS: tuple[str, ...] = ("Status", "Kind", "Waiting on", "Sensitive", "Evidence")
 ISSUE_REQUIRED_FIELDS: tuple[str, ...] = ("Type", "Status")
@@ -179,6 +174,19 @@ def _code_list(items: Sequence[str], *, empty: str = "`none`", where: str = "sch
     return ", ".join(_code_cell(x, 120, where=where) for x in clean)
 
 
+def _fence_indent_columns(line: str) -> int:
+    """Leading-whitespace width in columns: a space is 1, a tab advances to the next multiple of four."""
+    col = 0
+    for ch in line:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - (col % 4)
+        else:
+            break
+    return col
+
+
 def _strip_fenced_blocks(text: str) -> str:
     """Strip CommonMark fenced code blocks (including empty blocks and longer closing fences)."""
     out: list[str] = []
@@ -186,8 +194,9 @@ def _strip_fenced_blocks(text: str) -> str:
     fence_len = 0
     for line in _norm_newlines(text).split("\n"):
         if fence_char:
-            stripped = line.lstrip(" \t")
-            indent = len(line) - len(stripped)
+            stripped = line.lstrip(" ")
+            # A tab expands to column 4, so a tab-indented line is indented >= 4 and never closes a fence.
+            indent = _fence_indent_columns(line)
             body = stripped.rstrip(" \t")
             if indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
                 fence_char = ""

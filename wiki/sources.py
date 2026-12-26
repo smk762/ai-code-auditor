@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from auditor import untrusted
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 
@@ -139,6 +140,7 @@ def structure_block(repo) -> str:
              "Imports are module-level unless marked lazy (imported inside a function). "
              "`exports` is `__all__` (Python) or `export` declarations (JS/TS); "
              "null means the file declares none.\n"]
+    facts: list[str] = []  # paths and names are the repo's own text
     for f in source_files(repo):
         text = read_text(f)
         if text is None or len(text) > MAX_FILE_CHARS:
@@ -146,12 +148,14 @@ def structure_block(repo) -> str:
         s = file_structure(f, text)
         if not (s["imports"] or s["exports"] or s["top_level"]):
             continue
-        lines.append(f"\n### {rel(f, root)}")
+        facts.append(f"\n### {rel(f, root)}")
         if s["imports"]:
-            lines.append("- imports: " + "; ".join(s["imports"]))
+            facts.append("- imports: " + "; ".join(s["imports"]))
         if s.get("lazy_imports"):
-            lines.append("- lazy imports: " + ", ".join(s["lazy_imports"]))
-        lines.append(f"- exports: {s['exports']}")
+            facts.append("- lazy imports: " + ", ".join(s["lazy_imports"]))
+        facts.append(f"- exports: {s['exports']}")
         if s["top_level"]:
-            lines.append("- top-level defs: " + ", ".join(s["top_level"]))
+            facts.append("- top-level defs: " + ", ".join(s["top_level"]))
+    if facts:
+        lines.append(untrusted.block("\n".join(facts)))
     return "\n".join(lines)

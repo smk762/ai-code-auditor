@@ -576,11 +576,23 @@ def came_back_counts(c: Mapping[str, Any], signal: RecurrenceRule) -> bool:
 
 
 def _fix_candidates(pr: Mapping[str, Any]) -> list[str]:
-    """The PR's fix-forwards as harm-candidate ids (``harm_labels.candidate_id``)."""
+    """The PR's fix-forwards as harm-candidate ids (``harm_labels.candidate_id``): each sha once, and never one
+    derived from a missing or empty sha (every such entry would share the one id, and a label on it would speak for
+    all of them)."""
     from auditor.harm_labels import candidate_id
 
+    url = str(pr.get("url") or "")
     fcs = pr.get("fix_commits") or [{"sha": s} for s in pr.get("fixes") or []]
-    return [candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")) for fc in fcs if isinstance(fc, dict)]
+    out: list[str] = []
+    for fc in fcs:
+        sha = str(fc.get("sha") or "") if isinstance(fc, dict) else ""
+        if not sha:
+            logger.info("%s: a fix-forward without a sha names no candidate", url)
+            continue
+        cid = candidate_id(url, sha)
+        if cid not in out:
+            out.append(cid)
+    return out
 
 
 def harm_event(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[dict[str, Any] | None, list[str]]:
@@ -987,6 +999,8 @@ POLICY_PATHS: tuple[str, ...] = (
     "auditor/merge_enforcement.py",
     # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
     "config/models.yaml", "auditor/model_registry.py",
+    # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
+    "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
     # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and

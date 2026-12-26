@@ -210,6 +210,23 @@ def test_github_ci_status_reads_the_rollup_and_without_a_token_or_remote_is_unkn
     assert len(asked) == 1 + 3  # after 3 failures the run stops asking
 
 
+def test_github_ci_status_counts_malformed_rollup_responses_as_failures(monkeypatch) -> None:
+    from auditor import merge_poll
+
+    monkeypatch.setattr(merge_poll, "list_poll_targets", lambda path=None: [("demo", "o/demo")])
+    asked = []
+
+    def malformed(query, variables):
+        asked.append(variables)
+        return {"repository": ["bad"]}  # an unexpected GraphQL shape must not crash readiness
+
+    status = rr.github_ci_status(token="t", graphql=malformed)
+    got = [status("demo", "b" * 40) for _ in range(4)]
+    assert all(result.status == UNKNOWN for result in got)
+    assert "AttributeError" in got[0].detail
+    assert len(asked) == 3  # malformed responses trip the same breaker as call failures
+
+
 def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() -> None:
     def run(cid: str, files: dict) -> rr.Result:
         return _run_one(cid, files, TEST_ENV_READY)
@@ -283,6 +300,19 @@ def test_a_future_dated_readiness_report_is_not_a_merge_signal(tmp_path: Path) -
     # within the skew tolerance a slightly fast clock still counts
     skew = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now + timedelta(minutes=30)).isoformat()), now=now)
     assert skew and skew.dev_sha == "c" * 40
+
+
+def test_a_naive_now_is_read_as_utc_and_never_raises(tmp_path: Path) -> None:
+    """The report's generated_at is coerced to UTC when naive; an injected naive ``now`` must be too,
+    or the subtraction raises TypeError and a merge gate crashes instead of getting a no."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 6, 1, 12)  # naive
+    checks = {"ci_tests": PASS, "ci_green": PASS}
+    fresh = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=now.replace(tzinfo=UTC).isoformat()), now=now)
+    assert fresh and fresh.dev_sha == "c" * 40
+    stale = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now - timedelta(hours=37)).replace(tzinfo=UTC).isoformat()), now=now)
+    assert not stale and "old" in stale.reason
 
 
 # ── the mirror ───────────────────────────────────────────────────────────────
@@ -949,3 +979,12 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS
+
+
+def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
+    """json.loads accepts Infinity/-Infinity, so a malformed stored report can carry an infinite level."""
+    repos = json.loads('{"a": {"level": Infinity}, "b": {"level": -Infinity}, "c": {"level": 2}}')
+    cmp = rr.compare(repos, {})
+    unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
+    assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
+    assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]

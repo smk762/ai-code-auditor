@@ -19,7 +19,6 @@ from auditor.auth import enforce_role  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.runtime import require_auth  # noqa: E402
 from copilot.copilot_engine import CopilotEngine  # noqa: E402
-from ecosystem.graph_builder import GraphBuilder  # noqa: E402
 from pipelines.ecosystem_audit import run as run_ecosystem_audit  # noqa: E402
 from pipelines.nightly_repo_audit import run as run_repo_audit  # noqa: E402
 from qa.benchmark import run_benchmark  # noqa: E402
@@ -285,6 +284,8 @@ def _build_parser() -> argparse.ArgumentParser:
     packs.add_argument("--id", dest="pack_id", default="", help="Fetch one pack by id")
     packs.add_argument("--brief", action="store_true", help="Print markdown brief (with --id)")
     packs.add_argument("--json", action="store_true", help="JSON output")
+    packs.add_argument("--reindex", action="store_true",
+                       help="Before listing, re-read every pack file into INDEX.json (after editing one by hand)")
     packs.add_argument(
         "--status",
         default="",
@@ -471,6 +472,18 @@ def _build_parser() -> argparse.ArgumentParser:
     hco.add_argument("--id", default="", help="run/seats: only this candidate (<PR url>@<sha>)")
     hco.add_argument("--limit", type=int, default=0, help="run/seats: at most this many candidates")
     hco.add_argument("--json", action="store_true", help="Print JSON")
+
+    pa = sub.add_parser(
+        "pr-audit",
+        help="The pre-merge audit trial (#617): both arms so far, or audit one open PR's added lines now "
+             "(run --dry-run prices it, free)",
+    )
+    pa.add_argument("action", choices=["report", "run"],
+                    help="report: introduced findings per 1,000 lines in each arm; run: audit one PR and print what it finds")
+    pa.add_argument("repo", nargs="?", default="", help="run: the scanned repo's name")
+    pa.add_argument("pr", nargs="?", type=int, default=0, help="run: the PR number")
+    pa.add_argument("--dry-run", action="store_true", help="run: price it and call no model")
+    pa.add_argument("--json", action="store_true", help="Print JSON")
 
     rv = sub.add_parser(
         "revalidate",
@@ -910,6 +923,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
                     "(Opus for CRITICAL and security packs; HIGH, MEDIUM and LOW by config/comparisons.yaml, else Opus "
                     "for HIGH and Sonnet for MEDIUM, Haiku for LOW)")
+    pl.add_argument("--assign", action="append", default=[], type=_assignment, metavar="MODEL=PACK",
+                    help="Work this pack on this model (repeatable), and no other pack: several models in one run, "
+                         "pack_loop.night_sessions sessions at once, each provider's night budget shared between its "
+                         "sessions. Not with --model, --ids, --nightly or --ci-only; --budget-usd is needed only when a "
+                         "Claude model is named. E.g. --assign openrouter/z-ai/glm-5.3=pack-a --assign xai/grok-4.7=pack-b")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
     pl.add_argument("--box", action=argparse.BooleanOptionalAction, default=None,
                     help="Run Claude sessions in the agent box (auditor/agent_box.py), or not; default "
@@ -969,6 +987,10 @@ def _build_parser() -> argparse.ArgumentParser:
     tm = sub.add_parser("timers", help="The host's ai-audit timers and jobs: state, recent runs from the journal and a "
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
+
+    ma = sub.add_parser("memory-audit", help="Agent memory notes that events have overtaken: closed issues, passed "
+                        "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
+    ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
 
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
@@ -1059,6 +1081,10 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--settle", action="store_true",
                      help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
                           "re-picked blind on /ui/class-gold?settle=1")
+
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -1360,10 +1386,6 @@ def _refresh_pr_intel_quietly() -> dict:
         return {"error": str(exc)[:300]}
 
 
-def _pct(v: float | None) -> str:
-    return "  n/a" if v is None else f"{v:>5.0%}"
-
-
 def _run_eval_classes(args) -> None:
     from auditor import finding_class as fc
     from auditor import finding_class_review as review
@@ -1446,8 +1468,6 @@ def _run_eval_classes(args) -> None:
     reports = {"rules": fc.evaluate(rows)}
     priced = []
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
-        from auditor import finding_class_llm as llm
-
         system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False), freeze=not args.dry_run)
         out = llm.classify_rows(rows, model, _output_dir_default(), system=system,
                                 mode="sync" if args.sync else "batch", dry_run=args.dry_run)
@@ -1456,8 +1476,6 @@ def _run_eval_classes(args) -> None:
             llm.save_gold_preds(_output_dir_default(), rows, model, out["preds"])
             reports[model] = fc.evaluate(rows, predict=llm.predictor(rows, out["preds"]))
     if priced and all(p["preds"] is not None for p in priced):
-        from auditor import finding_class_llm as llm
-
         cp = llm.consensus_predictor(_output_dir_default())
         if cp:
             reports["consensus"] = fc.evaluate(rows, predict=cp)
@@ -1639,6 +1657,40 @@ def stop_on_interrupt():
         signal.signal(signal.SIGINT, before)
 
 
+def _assignment(value: str) -> tuple[str, str]:
+    """``--assign``'s ``<model>=<pack id>``, as (pack id, model)."""
+    model, sep, pack = value.rpartition("=")
+    if not (sep and model.strip() and pack.strip()):
+        raise argparse.ArgumentTypeError(f"{value!r} isn't <model>=<pack id>")
+    return pack.strip(), model.strip()
+
+
+def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
+    """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
+    works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
+    from auditor.providers import is_free_variant, provider_of
+
+    given = getattr(args, "assign", None) or []
+    if not given:
+        return {}
+    if clash := [f for f, on in (("--model", args.model), ("--ids", args.ids), ("--nightly", args.nightly),
+                                 ("--ci-only", args.ci_only), ("--claude-only", args.claude_only)) if on]:
+        raise SystemExit(f"pack-loop: --assign goes with neither {' nor '.join(clash)}")
+    assign = dict(given)
+    if len(assign) < len(given):
+        twice = sorted(p for p in assign if sum(p == q for q, _ in given) > 1)
+        raise SystemExit(f"pack-loop: --assign names a pack twice: {', '.join(twice)} (one session a pack)")
+    for model in dict.fromkeys(assign.values()):
+        if is_free_variant(model):
+            raise SystemExit(f"pack-loop: {model} is a :free variant whose host may keep prompts "
+                             "(only model-taste runs :free variants, on public repos)")
+        provider = provider_of(model)
+        if provider != "anthropic" and not budgets.get(provider):
+            raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
+                             "(spend.pack_loop_night_usd in config/limits.yaml)")
+    return assign
+
+
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
     from datetime import datetime, timedelta
@@ -1673,15 +1725,21 @@ def _run_pack_loop(args, out: str) -> None:
         hand_over_room = 0
         below_high = 0.0
         provider_budgets = None
-        args.limit = 3 if args.limit is None else args.limit
     if getattr(args, "claude_only", False):
         provider_budgets = {}  # the outside providers' picks wait for the night (pack_loop.run: no budget, no session)
     args.per_pack_usd = 5.0 if args.per_pack_usd is None else args.per_pack_usd
     if args.model and pack_loop.is_free_variant(args.model):
         raise SystemExit(f"pack-loop: {args.model} is a :free variant whose host may keep prompts "
                          "(only model-taste runs :free variants, on public repos)")
+    from auditor import limits as _limits
+
+    assign = _assigned(args, _limits.pack_loop_night_usd())
+    if not args.nightly and args.limit is None:
+        args.limit = len(assign) or 3
     args.budget_usd = args.budget_usd or 0.0
-    if not args.dry_run and args.budget_usd <= 0 and not args.nightly:  # nightly: 0 left tonight runs no Claude session
+    needs_usd = not args.nightly and (not assign or any(pack_loop.provider_of(m) == pack_loop.ANTHROPIC
+                                                        for m in assign.values()))
+    if not args.dry_run and args.budget_usd <= 0 and needs_usd:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
     deadline = None
     if args.until:
@@ -1702,15 +1760,14 @@ def _run_pack_loop(args, out: str) -> None:
             print(f"Claude Code: {pack_loop.preflight(binary)}")
         except RuntimeError as exc:
             raise SystemExit(str(exc)) from exc
-    from auditor import limits as _limits
-
     if args.nightly and not args.dry_run:
         from auditor import night_start
 
         night_start.mark_worked(out)  # past its checks: tonight's start holds the night (auditor/night_start.py)
     # the nightly loop has sessions running beside it: an interrupt lets them finish and ends the run as a success, so
-    # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
-    with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
+    # the unit isn't reported as failed. --assign's run in threads too, where Ctrl-C can't reach them. One at a time by
+    # hand, Ctrl-C reaches the session too, and stops both as before
+    with stop_on_interrupt() if (args.nightly or assign) and not args.dry_run else contextlib.nullcontext() as stopping:
         rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
                             hand_over_room=hand_over_room, below_high_usd=below_high,
                             below_high_session_usd=_limits.number("spend.pack_loop_below_high_session_usd"),
@@ -1720,10 +1777,12 @@ def _run_pack_loop(args, out: str) -> None:
                             stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                             ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
                             ci_only=args.ci_only, model=args.model or None,
-                            parallel=_limits.count("pack_loop.night_sessions") if args.nightly else 1,
-                            per_provider=_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else 1,
+                            assign=assign or None,
+                            parallel=_limits.count("pack_loop.night_sessions") if args.nightly or assign else 1,
+                            per_provider=(_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else
+                                          _limits.count("pack_loop.night_sessions") if assign else 1),
                             stopping=stopping)
-    print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
+    print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep, assign=assign))
     if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
         from auditor.usage_store import refresh_quietly
 
@@ -1843,6 +1902,14 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_memory_audit(args) -> None:
+    from auditor import memory_audit, profile
+    try:
+        print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
+    except ValueError as exc:
+        raise SystemExit(f"memory-audit: {exc}") from exc
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -2281,6 +2348,32 @@ def _run_revalidate(args: argparse.Namespace) -> None:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
 
 
+def _run_pr_audit(args: argparse.Namespace, output_dir: str) -> None:
+    """``ai-audit pr-audit``: the pre-merge audit trial (``auditor/pr_audit.py``). ``run`` is by hand and outside the
+    trial: it prints what it finds and records nothing."""
+    from auditor import pr_audit
+
+    if args.action == "report":
+        got = pr_audit.report(output_dir)
+        print(json.dumps(got, indent=2) if args.json else pr_audit.render(got))
+        return
+    if not args.repo or args.pr < 1:
+        raise SystemExit("ai-audit pr-audit run: name the repo and the PR number")
+    try:
+        got = pr_audit.audit(output_dir, args.repo, args.pr, dry_run=args.dry_run)
+    except RuntimeError as exc:
+        raise SystemExit(f"ai-audit pr-audit run: {exc}") from exc
+    if args.json:
+        print(json.dumps(got, indent=2))
+    elif args.dry_run:
+        print(f"{args.repo}#{args.pr} at {got['head'][:12]}: {got['units']} units, {got['cached']} already reviewed, "
+              f"about ${got['usd']:.3f} (lane {pr_audit.LANE})")
+    else:
+        print(f"{args.repo}#{args.pr} at {got['head'][:12]}: {got['units']} units, {len(got['findings'])} MEDIUM+ findings")
+        for f in got["findings"]:
+            print(f"  {f['severity']:<8} {f['file']}:{f['line']}  {f['title']}")
+
+
 def _run_harm_council(args: argparse.Namespace, output_dir: str) -> None:
     """``ai-audit harm-council``: the council's side of the harm review (``auditor/harm_council.py``). It prints who
     sits, what a run costs and how the answers scored, never an answer for a candidate: the person at the terminal
@@ -2598,12 +2691,12 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     except ValueError as exc:
         sys.exit(f"ai-audit compare run: {exc}")
     if args.dry_run:
+        from auditor import limits
+
         price = comparison_report.sample(out, c.name, max(1, len(c.sample_ids)))
         night = comparison_sample.night_budgets(out, anthropic=None)
         claude = args.budget_usd
         if args.nightly and claude is None:
-            from auditor import limits
-
             claude = limits.usd("spend.compare_night_usd") or 0.0
         if claude is not None:  # as the run itself caps Claude's: by what Anthropic's night budget has left
             left = night.get("anthropic")
@@ -2615,7 +2708,8 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
               if args.json else "\n".join([comparison_sample.render_plan(pl), comparison_report.render_sample(price),
                                            f"night budgets left for this run: {night}",
                                            comparison_sample.render_lanes(
-                                               by_lane, night, deadline=stop.strftime("%H:%M") if stop else "")]))
+                                               by_lane, night, deadline=stop.strftime("%H:%M") if stop else "",
+                                               at_once=limits.count("pack_loop.night_sessions"))]))
         return
     if pl["complete"]:
         print(comparison_sample.render_plan({**pl, "stopped": "the sample is done: nothing to run"}))
@@ -3204,6 +3298,8 @@ def _run_bombadil(args: argparse.Namespace, cfg) -> None:
             print(f"green, findings cleared: {', '.join(result['cleared'])}")
         for row in result["skipped"]:
             print(f"skip  {row['repo']}: {row['reason']}")
+        for row in result["held"]:
+            print(f"held  {row['repo']}: no new pack for {row['title']}, {row['reason']}")
         for row in result["errors"]:
             print(f"error {row['repo']}: {row['error']}")
         if result["packs"]:
@@ -3321,38 +3417,34 @@ def _run_ask(
     if not search.enabled:
         print("note: code search is off: the embedder is local-hash (no meaning). Configure one in "
               "config/embedder.yaml and rebuild the index to search code by meaning.", file=sys.stderr)
-    graph = GraphBuilder(cfg.graph_db_path)
-    try:
-        engine = CopilotEngine(search=search, graph=graph)
-        if deep:
-            deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
-            if as_json:
-                print(json.dumps(deep_result, indent=2))
-            else:
-                print("Research Plan:")
-                print(deep_result["plan"])
-                print("\nUpdates:")
-                for step in deep_result["updates"]:
-                    print(f"- Iteration {step['iteration']}: {step['insight']}")
-                print("\nConclusion:")
-                print(deep_result["conclusion"])
-                if deep_result["citations"]:
-                    print("\nCitations:")
-                    for cite in deep_result["citations"][:10]:
-                        print(f"- {cite}")
-            return
-        response = engine.ask(
-            query,
-            context_profile=context_profile,
-            max_context_tokens=max_context_tokens,
-            enable_compaction=not disable_compaction,
-            enable_notes=not disable_notes,
-            enable_subagents=enable_subagents,
-            external_agent_brief=agent_brief,
-            notes_path=notes_path,
-        )
-    finally:
-        graph.close()
+    engine = CopilotEngine(search=search)
+    if deep:
+        deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
+        if as_json:
+            print(json.dumps(deep_result, indent=2))
+        else:
+            print("Research Plan:")
+            print(deep_result["plan"])
+            print("\nUpdates:")
+            for step in deep_result["updates"]:
+                print(f"- Iteration {step['iteration']}: {step['insight']}")
+            print("\nConclusion:")
+            print(deep_result["conclusion"])
+            if deep_result["citations"]:
+                print("\nCitations:")
+                for cite in deep_result["citations"][:10]:
+                    print(f"- {cite}")
+        return
+    response = engine.ask(
+        query,
+        context_profile=context_profile,
+        max_context_tokens=max_context_tokens,
+        enable_compaction=not disable_compaction,
+        enable_notes=not disable_notes,
+        enable_subagents=enable_subagents,
+        external_agent_brief=agent_brief,
+        notes_path=notes_path,
+    )
 
     if as_json:
         print(json.dumps(asdict(response), indent=2))
@@ -4004,7 +4096,7 @@ def main() -> None:
 
         print(json.dumps(run_weekly(dry_run=bool(args.dry_run), repos=args.repos, days=args.days), indent=2))
     elif args.command == "packs":
-        from auditor.agent_pack import list_packs, load_pack, rebuild_index
+        from auditor.agent_pack import index_path, list_packs, load_pack, rebuild_index
         from conductor.publish import public_base_url
 
         cfg = load_ecosystem_config()
@@ -4183,7 +4275,10 @@ def main() -> None:
             else:
                 print(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
         else:
-            rebuild_index(out, public_base_url=public_base_url())
+            # The index is kept in step by every write; list_packs rebuilds a missing or unreadable one. Re-reading
+            # every pack here cost 30 s a listing at 19,500 packs, so that is --reindex's, for files edited by hand.
+            if args.reindex or not index_path(out).exists():
+                rebuild_index(out, public_base_url=public_base_url())
             entries = list_packs(
                 out,
                 repo=args.repo,
@@ -4380,6 +4475,10 @@ def main() -> None:
         _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
+    elif args.command in {"rankings", "eval-bot", "chancellor"}:
+        from auditor import governance_surfaces
+
+        governance_surfaces.run_cli(args, cfg.output_dir)
     elif args.command == "pr-summary":
         from auditor import trailers
 
@@ -4497,6 +4596,8 @@ def main() -> None:
         _run_trust(as_json=args.json, cached=args.cached, history=args.history, github=args.github)
     elif args.command == "harm-label":
         _run_harm_label(args, cfg.output_dir)
+    elif args.command == "pr-audit":
+        _run_pr_audit(args, cfg.output_dir)
     elif args.command == "harm-council":
         _run_harm_council(args, cfg.output_dir)
     elif args.command == "autonomy" and args.action:
@@ -4656,6 +4757,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "memory-audit":
+        _run_memory_audit(args)
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":

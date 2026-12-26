@@ -1,0 +1,898 @@
+"""Tests for unified ``task_type x severity`` rankings (``auditor/rankings.py``) and
+Strict-Weismann advisory ``eval_bot`` (``auditor/eval_bot.py``) (#2268, Epic #2260).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor import eval_bot, model_registry, rankings
+from auditor.profile import REPO_ROOT
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def _session_row(
+    pack_id: str,
+    *,
+    agent: str,
+    model: str,
+    severity: str = "LOW",
+    kind: str = "security",
+    cost_usd: float = 0.05,
+    resolved: bool = True,
+    started_at: str = "2026-12-24T01:00:00+00:00",
+    pr_url: str = "",
+    status_after: str | None = None,
+    result_line: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "session_id": f"sess-{pack_id}-{model}",
+        "started_at": started_at,
+        "agent": agent,
+        "model": model,
+        "cost_usd": cost_usd,
+        "status_after": status_after if status_after is not None else ("resolved" if resolved else "open"),
+        "result_line": result_line if result_line is not None else ("RESULT: resolved" if resolved else "RESULT: gave_up"),
+        "pr_url": pr_url or f"https://github.com/smk762/demo/pull/{pack_id}",
+        "pick": {
+            "id": pack_id,
+            "severity": severity,
+            "kind": kind,
+            "title": f"finding {pack_id}",
+        },
+    }
+
+
+def _ci_row(
+    pack_id: str,
+    *,
+    pr_url: str = "",
+    cost_usd: float = 0.40,
+    started_at: str = "2026-12-24T02:00:00+00:00",
+    model: str = "claude-sonnet-5-6",
+) -> dict[str, Any]:
+    return {
+        "session_id": f"ci-{pack_id}",
+        "started_at": started_at,
+        "pack_id": pack_id,
+        "url": pr_url or f"https://github.com/smk762/demo/pull/{pack_id}",
+        "model": model,
+        "agent": f"claude-code:{model}",
+        "action": "fix",
+        "cost_usd": cost_usd,
+    }
+
+
+def _write_autonomy(output_dir: Path, units: dict[str, dict[str, Any]]) -> None:
+    (output_dir / "autonomy.json").write_text(json.dumps({"units": units}), encoding="utf-8")
+
+
+def _write_circuit(output_dir: Path, data: dict[str, Any]) -> None:
+    (output_dir / "routing_circuit.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+# ── Rankings: grouping, filtering, confidence & full lifecycle penalties ─────
+
+
+def test_rankings_grouping_modes_and_filters(tmp_path: Path) -> None:
+    rows: list[dict[str, Any]] = []
+    # 30 bug_security LOW sessions for luna (cheap, 90% resolve)
+    for i in range(30):
+        rows.append(
+            _session_row(
+                f"bs-low-luna-{i}",
+                agent="fix-loop:gpt-5.6-luna",
+                model="gpt-5.6-luna",
+                severity="LOW",
+                kind="bughunt",
+                cost_usd=0.02,
+                resolved=i < 27,
+                started_at="2026-12-20T10:00:00+00:00",
+            )
+        )
+    # 30 bug_security LOW sessions for sonnet (expensive, 90% resolve)
+    for i in range(30):
+        rows.append(
+            _session_row(
+                f"bs-low-sonnet-{i}",
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="LOW",
+                kind="bughunt",
+                cost_usd=0.25,
+                resolved=i < 27,
+                started_at="2026-12-21T10:00:00+00:00",
+            )
+        )
+    # 5 module_cycle MEDIUM sessions for opus (small-n)
+    for i in range(5):
+        rows.append(
+            _session_row(
+                f"mc-med-opus-{i}",
+                agent="claude-code:claude-opus-5.6",
+                model="claude-opus-5-6",
+                severity="MEDIUM",
+                kind="module_cycle",
+                cost_usd=0.01,
+                resolved=True,
+                started_at="2026-12-25T10:00:00+00:00",
+            )
+        )
+    # 3 architecture HIGH sessions (outside date filter window)
+    for i in range(3):
+        rows.append(
+            _session_row(
+                f"arch-high-old-{i}",
+                agent="claude-code:claude-opus-5.6",
+                model="claude-opus-5-6",
+                severity="CRITICAL",  # risk.tier_of -> HIGH
+                kind="architecture",
+                cost_usd=0.80,
+                resolved=True,
+                started_at="2026-11-01T10:00:00+00:00",
+            )
+        )
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "pr", "harms": 0},
+            "claude-code:claude-sonnet-5.6/LOW": {
+                "agent": "claude-code:claude-sonnet-5.6",
+                "tier": "LOW",
+                "rank": "merge",
+                "harms": 0,
+            },
+        },
+    )
+
+    # by="task_severity"
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["source"] == "lifecycle_cost"
+    assert rep["by"] == "task_severity"
+    assert rep["generated_at"]
+    by_key = {g["key"]: g for g in rep["groups"]}
+    assert set(by_key) == {"bug_security|LOW", "module_cycle|MEDIUM", "architecture|HIGH"}
+
+    bs_low = by_key["bug_security|LOW"]
+    assert [m["model"] for m in bs_low["ranked_models"]] == ["gpt-5.6-luna", "claude-sonnet-5-6"]
+    assert bs_low["recommended_primary"]["model"] == "gpt-5.6-luna"
+    assert bs_low["recommended_standby"]["model"] == "claude-sonnet-5-6"
+    assert bs_low["ranked_models"][0]["sufficient_sample"] is True
+    assert bs_low["ranked_models"][0]["confidence"] == "high"
+    assert bs_low["ranked_models"][0]["autonomy_rank"] == "pr"
+    assert bs_low["ranked_models"][1]["autonomy_rank"] == "merge"
+    assert 0.70 < bs_low["ranked_models"][0]["resolve_ci_low"] < bs_low["ranked_models"][0]["resolve_rate"]
+    assert bs_low["ranked_models"][0]["resolve_rate"] < bs_low["ranked_models"][0]["resolve_ci_high"] < 1.0
+
+    # Small-n cell is flagged low confidence and does not become an authoritative recommended_primary.
+    mc_med = by_key["module_cycle|MEDIUM"]
+    assert mc_med["ranked_models"][0]["sufficient_sample"] is False
+    assert mc_med["ranked_models"][0]["confidence"] == "low"
+    assert mc_med["recommended_primary"] is None
+    assert mc_med["recommended_standby"]["model"] == "claude-opus-5-6"
+
+    # by="task"
+    by_task = rankings.compute_rankings(tmp_path, by="task")
+    assert {g["key"] for g in by_task["groups"]} == {"bug_security", "module_cycle", "architecture"}
+
+    # by="severity"
+    by_sev = rankings.compute_rankings(tmp_path, by="severity")
+    assert {g["key"] for g in by_sev["groups"]} == {"LOW", "MEDIUM", "HIGH"}
+
+    # Filters: task_type, severity, min_sample, since/until
+    filtered = rankings.compute_rankings(
+        tmp_path,
+        by="task_severity",
+        task_type="bug_security",
+        severity="LOW",
+        min_sample=10,
+        since="2026-12-01",
+        until="2026-12-22",
+    )
+    assert len(filtered["groups"]) == 1
+    assert filtered["groups"][0]["key"] == "bug_security|LOW"
+    assert filtered["summary"]["total_records"] == 60
+
+    with pytest.raises(ValueError, match="by must be one of"):
+        rankings.compute_rankings(tmp_path, by="invalid_mode")
+
+
+def test_cheap_initial_expensive_ci_cleanup_is_penalized_in_lifecycle_ranking(tmp_path: Path) -> None:
+    """A model with cheap initial sessions ($0.02) but heavy CI cleanup ($0.50) loses to a clean fixer ($0.10)."""
+    sessions: list[dict[str, Any]] = []
+    ci_rows: list[dict[str, Any]] = []
+
+    for i in range(30):
+        pid_messy = f"messy-{i}"
+        sessions.append(
+            _session_row(
+                pid_messy,
+                agent="fix-loop:messy-model",
+                model="messy-model",
+                severity="MEDIUM",
+                kind="bug_security",
+                cost_usd=0.02,
+                resolved=True,
+            )
+        )
+        ci_rows.append(_ci_row(pid_messy, cost_usd=0.50))
+
+        pid_clean = f"clean-{i}"
+        sessions.append(
+            _session_row(
+                pid_clean,
+                agent="fix-loop:clean-model",
+                model="clean-model",
+                severity="MEDIUM",
+                kind="bug_security",
+                cost_usd=0.10,
+                resolved=True,
+            )
+        )
+
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-25.jsonl", ci_rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    (group,) = rep["groups"]
+    assert [m["model"] for m in group["ranked_models"]] == ["clean-model", "messy-model"]
+
+    clean, messy = group["ranked_models"]
+    assert clean["usd_per_resolved"] == pytest.approx(0.10)
+    assert clean["cleanup_overhead_ratio"] == pytest.approx(0.0)
+    assert messy["initial_usd"] == pytest.approx(0.60)
+    assert messy["cleanup_usd"] == pytest.approx(15.00)
+    assert messy["total_lifecycle_usd"] == pytest.approx(15.60)
+    assert messy["usd_per_resolved"] == pytest.approx(0.52)
+    assert messy["cleanup_overhead_ratio"] == pytest.approx(15.00 / 15.60, abs=1e-4)
+    assert group["recommended_primary"]["model"] == "clean-model"
+
+
+def test_circuit_tripped_model_sorts_below_healthy_models(tmp_path: Path) -> None:
+    rows: list[dict[str, Any]] = []
+    for i in range(30):
+        # Super cheap model, but tripped in routing_circuit.json
+        rows.append(
+            _session_row(
+                f"trip-{i}",
+                agent="fix-loop:cheap-tripped",
+                model="cheap-tripped",
+                severity="LOW",
+                cost_usd=0.005,
+                resolved=True,
+            )
+        )
+        # Pricier healthy model
+        rows.append(
+            _session_row(
+                f"ok-{i}",
+                agent="claude-code:claude-haiku-5.5",
+                model="claude-haiku-5-5",
+                severity="LOW",
+                cost_usd=0.08,
+                resolved=True,
+            )
+        )
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_circuit(
+        tmp_path,
+        {
+            "tripped": {
+                "cheap-tripped": {
+                    "tripped": True,
+                    "reason": "5 consecutive provider 5xx failures",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    (group,) = rep["groups"]
+    assert [m["model"] for m in group["ranked_models"]] == ["claude-haiku-5-5", "cheap-tripped"]
+    assert group["ranked_models"][0]["circuit_tripped"] is False
+    assert group["ranked_models"][1]["circuit_tripped"] is True
+    assert "5 consecutive" in group["ranked_models"][1]["circuit_reason"]
+    assert group["recommended_primary"]["model"] == "claude-haiku-5-5"
+    assert group["recommended_standby"] is None
+    assert rep["summary"]["tripped_models"] == ["cheap-tripped"]
+
+
+def test_small_n_noise_does_not_outrank_sufficient_sample_winner(tmp_path: Path) -> None:
+    rows: list[dict[str, Any]] = []
+    # 30 proven sessions at $0.12/resolved (90% resolve)
+    for i in range(30):
+        rows.append(
+            _session_row(
+                f"proven-{i}",
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="MEDIUM",
+                cost_usd=0.108,
+                resolved=i < 27,
+            )
+        )
+    # 2 lucky sessions at $0.01/resolved (100% resolve, tiny n)
+    for i in range(2):
+        rows.append(
+            _session_row(
+                f"lucky-{i}",
+                agent="fix-loop:lucky-tiny",
+                model="lucky-tiny",
+                severity="MEDIUM",
+                cost_usd=0.01,
+                resolved=True,
+            )
+        )
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    (group,) = rep["groups"]
+    assert [m["model"] for m in group["ranked_models"]] == ["claude-sonnet-5-6", "lucky-tiny"]
+    assert group["ranked_models"][0]["sufficient_sample"] is True
+    assert group["ranked_models"][1]["sufficient_sample"] is False
+    assert group["ranked_models"][1]["confidence"] == "low"
+    assert group["recommended_primary"]["model"] == "claude-sonnet-5-6"
+
+
+def test_rankings_delegates_to_lifecycle_cost_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When auditor.lifecycle_cost.build_lifecycle_report exists, rankings delegates to it."""
+    fake_mod = types.ModuleType("auditor.lifecycle_cost")
+
+    def build_lifecycle_report(output_dir: Path, since: str = "", until: str = "") -> dict[str, Any]:
+        assert Path(output_dir) == tmp_path
+        return {
+            "lifecycles": [
+                {
+                    "pack_id": f"lc-{i}",
+                    "agent": "fix-loop:gemini-4-neon",
+                    "model": "gemini-4-neon",
+                    "task_type": "cortex_dedupe",
+                    "severity": "HIGH",
+                    "resolved": True,
+                    "success": True,
+                    "initial_usd": 0.15,
+                    "cleanup_usd": 0.05,
+                    "started_at": "2026-12-25T00:00:00+00:00",
+                }
+                for i in range(30)
+            ]
+        }
+
+    setattr(fake_mod, "build_lifecycle_report", build_lifecycle_report)
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", fake_mod)
+    import auditor
+
+    monkeypatch.setattr(auditor, "lifecycle_cost", fake_mod, raising=False)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity", since="2026-12-01", until="2026-12-31")
+    assert rep["source"] == "lifecycle_cost"
+    (group,) = rep["groups"]
+    assert group["key"] == "cortex_dedupe|HIGH"
+    row = group["ranked_models"][0]
+    assert row["n_total"] == 30
+    assert row["usd_per_resolved"] == pytest.approx(0.20)
+    assert row["cleanup_overhead_ratio"] == pytest.approx(0.25)
+
+
+def test_autonomy_and_trust_modules_never_import_rankings_or_eval_bot() -> None:
+    """Spend never moves rank: autonomy and trust modules must never import rankings or eval_bot."""
+    auditor_dir = REPO_ROOT / "auditor"
+    for name in ("autonomy.py", "trust_metrics.py", "trust_policy.py", "trust_status.py"):
+        path = auditor_dir / name
+        if not path.is_file():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.endswith(("rankings", "eval_bot")), f"{name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                names = {a.name for a in node.names}
+                assert not mod.endswith(("rankings", "eval_bot")), f"{name} imports from {mod}"
+                assert not (names & {"rankings", "eval_bot"}), f"{name} imports {names}"
+
+
+# ── Eval Bot: proposals, Weismann barrier & dry-run pricing ──────────────────
+
+
+def test_eval_bot_generates_all_proposal_kinds_and_persists_atomically(tmp_path: Path) -> None:
+    output_dir = tmp_path / "reports"
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(parents=True)
+
+    # Synthetic germline config/routing.yaml (read-only input to eval_bot)
+    routing_yaml = config_dir / "routing.yaml"
+    original_routing_text = (
+        "routes:\n"
+        "  bug_security:\n"
+        "    LOW:\n"
+        "      regular_share:\n"
+        "        - {model: claude-sonnet-5-6, share_pct: 80}\n"
+        "      standby:\n"
+        "        - {model: gpt-5.6-luna, share_pct: 20}\n"
+        "  architecture:\n"
+        "    HIGH:\n"
+        "      regular_share:\n"
+        "        - {model: claude-opus-5-6, share_pct: 100}\n"
+        "      standby: []\n"
+    )
+    routing_yaml.write_text(original_routing_text, encoding="utf-8")
+
+    sessions: list[dict[str, Any]] = []
+    ci_rows: list[dict[str, Any]] = []
+    for i in range(32):
+        # Standby challenger gpt-5.6-luna: cheap ($0.02/resolved), 93.75% resolve, 0 harms
+        sessions.append(
+            _session_row(
+                f"luna-{i}",
+                agent="fix-loop:gpt-5.6-luna",
+                model="gpt-5.6-luna",
+                severity="LOW",
+                kind="bughunt",
+                cost_usd=0.01875,
+                resolved=i < 30,
+            )
+        )
+        # Regular incumbent claude-sonnet-5-6: expensive ($0.40 total = $0.15 initial + $0.25 CI cleanup => 62.5% cleanup!)
+        pid_inc = f"sonnet-{i}"
+        sessions.append(
+            _session_row(
+                pid_inc,
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="LOW",
+                kind="bughunt",
+                cost_usd=0.15,
+                resolved=i < 30,
+            )
+        )
+        ci_rows.append(_ci_row(pid_inc, cost_usd=0.25))
+
+    _write_jsonl(output_dir / "pack_loop" / "2026-12-25.jsonl", sessions)
+    _write_jsonl(output_dir / "pack_loop" / "ci-2026-12-25.jsonl", ci_rows)
+    _write_autonomy(
+        output_dir,
+        {
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "pr", "harms": 0},
+        },
+    )
+    _write_circuit(
+        output_dir,
+        {
+            "circuits": {
+                "grok-4.7": {
+                    "model": "grok-4.7",
+                    "task_type": "bug_security",
+                    "severity": "MEDIUM",
+                    "state": "tripped",
+                    "reason": "repeated timeout failures",
+                    "consecutive_failures": 6,
+                }
+            }
+        },
+    )
+
+    result = eval_bot.run_eval_bot(output_dir, config_dir=config_dir)
+    assert result["weismann_compliant"] is True
+    assert result["dry_run"] is False
+    assert result["cost_estimate"]["estimated_usd"] == 0.0
+
+    # Germline routing.yaml was NEVER modified.
+    assert routing_yaml.read_text(encoding="utf-8") == original_routing_text
+
+    # eval_proposals.json was persisted atomically under output_dir and is readable via load_proposals.
+    proposals_file = output_dir / eval_bot.PROPOSALS_FILENAME
+    assert proposals_file.is_file()
+    loaded = eval_bot.load_proposals(output_dir)
+    assert loaded["proposal_count"] == result["proposal_count"]
+
+    by_kind = {p["kind"]: p for p in result["proposals"]}
+    assert set(by_kind).issubset(set(eval_bot.PROPOSAL_KINDS))
+    assert "promote_to_regular_share" in by_kind
+    assert "rebalance_regular_share" in by_kind
+    assert "investigate_circuit_trip" in by_kind
+    assert "seed_proving_ground" in by_kind
+
+    promote = by_kind["promote_to_regular_share"]
+    assert promote["proposal_id"].startswith("ep-")
+    assert promote["target_file"] == "config/routing.yaml"
+    assert promote["weismann_compliant"] is True
+    assert "gpt-5.6-luna" in promote["proposed_yaml_snippet"]
+    assert promote["evidence"]["challenger"]["n_total"] == 32
+
+    rebalance = by_kind["rebalance_regular_share"]
+    assert rebalance["evidence"]["high_cleanup_overhead"] is True
+    assert rebalance["evidence"]["cost_ratio"] >= 2.0
+    assert "claude-sonnet-5-6" in rebalance["summary"]
+
+    circuit = by_kind["investigate_circuit_trip"]
+    assert circuit["evidence"]["model"] == "grok-4.7"
+    assert "repeated timeout" in circuit["rationale"]
+
+    seed = by_kind["seed_proving_ground"]
+    assert seed["task_type"] == "architecture"
+    assert seed["severity"] == "HIGH"
+    assert seed["evidence"]["active_standby_count"] == 0
+    assert seed["evidence"]["candidate_unit_price_usd"] < seed["evidence"]["regular_min_unit_price_usd"]
+
+    # Deterministic proposal_id across repeated runs.
+    result_again = eval_bot.run_eval_bot(output_dir, config_dir=config_dir, dry_run=True)
+    assert [p["proposal_id"] for p in result_again["proposals"]] == [p["proposal_id"] for p in result["proposals"]]
+
+
+def test_eval_bot_weismann_barrier_refuses_config_and_yaml_paths(tmp_path: Path) -> None:
+    """Strict Weismann Barrier: eval_bot refuses any write into config/ or any YAML file."""
+    output_dir = tmp_path / "reports"
+    output_dir.mkdir()
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+
+    # 1. Refuses repo config/routing.yaml
+    with pytest.raises(eval_bot.WeismannBarrierError):
+        eval_bot.run_eval_bot(output_dir, proposals_path=REPO_ROOT / "config" / "routing.yaml")
+
+    # 2. Refuses custom config_dir even with .json suffix
+    with pytest.raises(eval_bot.WeismannBarrierError):
+        eval_bot.run_eval_bot(output_dir, config_dir=config_dir, proposals_path=config_dir / "eval_proposals.json")
+
+    # 3. Refuses YAML output even inside output_dir
+    with pytest.raises(eval_bot.WeismannBarrierError):
+        eval_bot.run_eval_bot(output_dir, proposals_path=output_dir / "routing.yaml")
+
+    # 4. Refuses a config/ subdirectory inside output_dir
+    with pytest.raises(eval_bot.WeismannBarrierError):
+        eval_bot.run_eval_bot(output_dir, proposals_path=output_dir / "config" / "eval_proposals.json")
+
+    # 5. Refuses path escaping output_dir
+    with pytest.raises(eval_bot.WeismannBarrierError):
+        eval_bot.run_eval_bot(output_dir, proposals_path=tmp_path / "outside.json")
+
+
+def test_eval_bot_dry_run_and_pricing_estimator(tmp_path: Path) -> None:
+    """dry_run=True writes nothing and accurately prices both deterministic ($0) and LLM synthesis modes."""
+    det = eval_bot.estimate_eval_cost(use_llm=False)
+    assert det["mode"] == "deterministic"
+    assert det["estimated_usd"] == 0.0
+
+    # Verify exact USD calculation against model_registry.REGISTRY.prices
+    in_rate, out_rate = model_registry.REGISTRY.prices["claude-sonnet-5-6"]
+    llm = eval_bot.estimate_eval_cost(
+        use_llm=True,
+        model="claude-sonnet-5-6",
+        input_tokens=10_000,
+        output_tokens=2_000,
+    )
+    expected_usd = round((10_000 * in_rate + 2_000 * out_rate) / 1_000_000.0, 6)
+    assert llm["mode"] == "llm_synthesis"
+    assert llm["estimated_usd"] == pytest.approx(expected_usd)
+    assert llm["estimated_usd"] > 0.0
+
+    with pytest.raises(ValueError, match="unknown model"):
+        eval_bot.estimate_eval_cost(use_llm=True, model="nonexistent-model-xyz")
+
+    with pytest.raises(ValueError, match=">= 0"):
+        eval_bot.estimate_eval_cost(use_llm=True, input_tokens=-1)
+
+    # Dry run writes nothing to disk, even with fallback to real repo config/models.yaml + comparisons.yaml.
+    output_dir = tmp_path / "dry_reports"
+    output_dir.mkdir()
+    res = eval_bot.run_eval_bot(output_dir, dry_run=True, use_llm=True, llm_model="claude-sonnet-5-6")
+    assert res["dry_run"] is True
+    assert res["cost_estimate"]["estimated_usd"] > 0.0
+    assert not (output_dir / eval_bot.PROPOSALS_FILENAME).exists()
+    assert eval_bot.load_proposals(output_dir)["proposal_count"] == 0
+
+
+def test_eval_bot_blocks_promotion_on_harm_or_accuracy_loss_and_never_mutates_autonomy(tmp_path: Path) -> None:
+    """Challengers with harm events or significant accuracy drop are not promoted; autonomy.json is read-only."""
+    output_dir = tmp_path / "reports"
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(parents=True)
+    (config_dir / "routing.yaml").write_text(
+        "routes:\n"
+        "  bug_security:\n"
+        "    MEDIUM:\n"
+        "      regular_share:\n"
+        "        - {model: claude-sonnet-5-6, share_pct: 80}\n"
+        "      standby:\n"
+        "        - {model: harmed-challenger, share_pct: 10}\n"
+        "        - {model: sloppy-challenger, share_pct: 10}\n",
+        encoding="utf-8",
+    )
+
+    sessions: list[dict[str, Any]] = []
+    for i in range(30):
+        sessions.append(
+            _session_row(
+                f"inc-{i}",
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="MEDIUM",
+                cost_usd=0.20,
+                resolved=i < 27,  # 90%
+            )
+        )
+        sessions.append(
+            _session_row(
+                f"harm-{i}",
+                agent="fix-loop:harmed-challenger",
+                model="harmed-challenger",
+                severity="MEDIUM",
+                cost_usd=0.02,
+                resolved=i < 28,  # 93%, cheap, but has 1 harm event!
+            )
+        )
+        sessions.append(
+            _session_row(
+                f"sloppy-{i}",
+                agent="fix-loop:sloppy-challenger",
+                model="sloppy-challenger",
+                severity="MEDIUM",
+                cost_usd=0.02,
+                resolved=i < 18,  # 60% vs 90% incumbent => >5pt accuracy drop!
+            )
+        )
+    _write_jsonl(output_dir / "pack_loop" / "2026-12-25.jsonl", sessions)
+    autonomy_path = output_dir / "autonomy.json"
+    autonomy_raw = json.dumps(
+        {
+            "units": {
+                "fix-loop:harmed-challenger/MEDIUM": {
+                    "agent": "fix-loop:harmed-challenger",
+                    "tier": "MEDIUM",
+                    "rank": "report",
+                    "harm_events": 1,
+                }
+            }
+        }
+    )
+    autonomy_path.write_text(autonomy_raw, encoding="utf-8")
+
+    res = eval_bot.run_eval_bot(output_dir, config_dir=config_dir)
+    promotions = [p for p in res["proposals"] if p["kind"] == "promote_to_regular_share"]
+    assert promotions == []
+    # autonomy.json was read-only and never mutated.
+    assert autonomy_path.read_text(encoding="utf-8") == autonomy_raw
+
+
+def test_fallback_ignores_non_session_jsonl_files(tmp_path: Path) -> None:
+    """Only dated YYYY-MM-DD.jsonl and ci-YYYY-MM-DD.jsonl logs are ingested; auxiliary jsonl files are ignored."""
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-25.jsonl",
+        [
+            _session_row(
+                "real-1",
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="MEDIUM",
+                cost_usd=0.20,
+                resolved=True,
+            )
+        ],
+    )
+    # Auxiliary pack_loop jsonl logs must not be ingested as phantom sessions.
+    _write_jsonl(
+        tmp_path / "pack_loop" / "error_signatures.jsonl",
+        [{"model": "phantom-err", "agent": "phantom-err", "cost_usd": 99.0, "status_after": "open"}],
+    )
+    _write_jsonl(
+        tmp_path / "pack_loop" / "pr_states.jsonl",
+        [{"model": "phantom-pr", "agent": "phantom-pr", "cost_usd": 50.0, "status_after": "open"}],
+    )
+    _write_jsonl(
+        tmp_path / "pack_loop" / "review_findings.jsonl",
+        [{"model": "phantom-rev", "agent": "phantom-rev", "cost_usd": 10.0, "status_after": "open"}],
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["summary"]["total_records"] == 1
+    assert [m["model"] for m in rep["groups"][0]["ranked_models"]] == ["claude-sonnet-5-6"]
+
+
+def test_plan_billed_estimates_stay_separate_from_backed_api_usd(tmp_path: Path) -> None:
+    """billing == 'plan' estimates live in plan_usd_estimate/n_plan and never pollute backed usd_per_resolved."""
+    rows: list[dict[str, Any]] = []
+    # 20 API-backed resolved sessions at $0.10 each ($2.00 total -> $0.10/resolved)
+    for i in range(20):
+        rows.append(
+            {
+                **_session_row(
+                    f"api-{i}",
+                    agent="claude-code:claude-sonnet-5.6",
+                    model="claude-sonnet-5-6",
+                    severity="LOW",
+                    cost_usd=0.10,
+                    resolved=True,
+                ),
+                "billing": "api",
+            }
+        )
+    # 10 plan-billed resolved sessions with $0.50 plan estimates each ($5.00 est)
+    for i in range(10):
+        rows.append(
+            {
+                **_session_row(
+                    f"plan-{i}",
+                    agent="claude-code:claude-sonnet-5.6",
+                    model="claude-sonnet-5-6",
+                    severity="LOW",
+                    cost_usd=0.50,
+                    resolved=True,
+                ),
+                "billing": "plan",
+            }
+        )
+    # 5 purely plan-billed sessions for another model
+    for i in range(5):
+        rows.append(
+            {
+                **_session_row(
+                    f"plan-only-{i}",
+                    agent="claude-code:claude-opus-5.6",
+                    model="claude-opus-5-6",
+                    severity="LOW",
+                    cost_usd=1.20,
+                    resolved=True,
+                ),
+                "billing": "plan",
+            }
+        )
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    by_mod = {m["model"]: m for m in rep["groups"][0]["ranked_models"]}
+
+    sonnet = by_mod["claude-sonnet-5-6"]
+    assert sonnet["n_total"] == 30
+    assert sonnet["n_resolved"] == 30
+    assert sonnet["n_plan"] == 10
+    assert sonnet["initial_usd"] == pytest.approx(2.0)
+    assert sonnet["total_lifecycle_usd"] == pytest.approx(2.0)
+    assert sonnet["plan_usd_estimate"] == pytest.approx(5.0)
+    assert sonnet["usd_per_resolved"] == pytest.approx(0.10)  # $2.00 / 20 API-backed resolves
+
+    opus = by_mod["claude-opus-5-6"]
+    assert opus["n_total"] == 5
+    assert opus["n_resolved"] == 5
+    assert opus["n_plan"] == 5
+    assert opus["total_lifecycle_usd"] == pytest.approx(0.0)
+    assert opus["plan_usd_estimate"] == pytest.approx(6.0)
+    assert opus["usd_per_resolved"] is None
+    assert rep["summary"]["total_lifecycle_usd"] == pytest.approx(2.0)
+    assert rep["summary"]["total_plan_usd_estimate"] == pytest.approx(11.0)
+
+
+def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> None:
+    """Real autonomy.json keys use agent/tier and RANKS = ('report', 'pr', 'merge')."""
+    rows = [
+        _session_row("a-low", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.02),
+        _session_row("a-med", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="MEDIUM", cost_usd=0.05),
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "merge", "harms": 0},
+            "fix-loop:gpt-5.6-luna/MEDIUM": {
+                "agent": "fix-loop:gpt-5.6-luna",
+                "tier": "MEDIUM",
+                "rank": "pr",
+                "harms": 0,
+            },
+        },
+    )
+
+    rep_cell = rankings.compute_rankings(tmp_path, by="task_severity")
+    cell_ranks = {g["severity"]: g["ranked_models"][0]["autonomy_rank"] for g in rep_cell["groups"]}
+    assert cell_ranks == {"LOW": "merge", "MEDIUM": "pr"}
+
+    # Pooled across tiers (by="task"): selects the most conservative real rank ("pr" < "merge").
+    rep_task = rankings.compute_rankings(tmp_path, by="task")
+    assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
+
+
+def test_structured_first_classify_task_type_ignores_title_substrings() -> None:
+    """Free-text title words like 'lifecycle' or 'extraction' must not override structured classification."""
+    assert (
+        rankings.classify_task_type(kind="bughunt", title="Session lifecycle leak on timeout") == "bug_security"
+    )
+    assert rankings.classify_task_type(title="Session lifecycle leak on timeout") == "bug_security"
+    assert rankings.classify_task_type(kind="module_cycle", title="anything") == "module_cycle"
+    assert rankings.classify_task_type(finding_class="private_import", title="anything") == "module_cycle"
+    assert rankings.classify_task_type(kind="extraction", title="shared helper") == "cortex_dedupe"
+    assert rankings.classify_task_type(finding_class="cortex_copy", title="helper") == "cortex_dedupe"
+    assert rankings.classify_task_type(kind="architecture", title="boundary") == "architecture"
+
+
+def test_eval_bot_excludes_regular_share_incumbent_from_standby_and_promotion(tmp_path: Path) -> None:
+    """A model listed in both a sample comparison and a >=20% standing share is incumbent-only, never proposed for promotion."""
+    output_dir = tmp_path / "reports"
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(parents=True)
+    (config_dir / "models.yaml").write_text(
+        "pack_loop_tiers:\n  HIGH: claude-opus-5-6\n  MEDIUM: claude-sonnet-5-6\n  LOW: claude-haiku-5-5\n",
+        encoding="utf-8",
+    )
+    (config_dir / "comparisons.yaml").write_text(
+        "comparisons:\n"
+        "  - name: low-openrouter-1\n"
+        "    tier: LOW\n"
+        "    sample: samples/low-openrouter-1.json\n"
+        "    arms:\n"
+        "      - {agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5}\n"
+        "      - {agent: 'fix-loop:gpt-5.6-luna', model: openrouter/openai/gpt-5.6-luna}\n"
+        "  - name: low-luna-1\n"
+        "    tier: LOW\n"
+        "    arms:\n"
+        "      - {agent: 'fix-loop:gpt-5.6-luna', model: openrouter/openai/gpt-5.6-luna, share_pct: 75}\n"
+        "      - {agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5, share_pct: 15}\n",
+        encoding="utf-8",
+    )
+
+    rows: list[dict[str, Any]] = []
+    for i in range(30):
+        rows.append(
+            _session_row(
+                f"luna-{i}",
+                agent="fix-loop:gpt-5.6-luna",
+                model="gpt-5.6-luna",
+                severity="LOW",
+                cost_usd=0.01,
+                resolved=True,
+            )
+        )
+        rows.append(
+            _session_row(
+                f"haiku-{i}",
+                agent="claude-code:claude-haiku-5.5",
+                model="claude-haiku-5-5",
+                severity="LOW",
+                cost_usd=0.04,
+                resolved=True,
+            )
+        )
+    _write_jsonl(output_dir / "pack_loop" / "2026-12-25.jsonl", rows)
+
+    res = eval_bot.run_eval_bot(output_dir, config_dir=config_dir, dry_run=True)
+    promoted_models = [
+        p["evidence"]["challenger"]["model"]
+        for p in res["proposals"]
+        if p["kind"] == "promote_to_regular_share"
+    ]
+    assert "gpt-5.6-luna" not in promoted_models
+
+
+def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
+    """Real cross-module integration: rankings delegates to auditor.lifecycle_cost.join_lifecycle_records without mocks."""
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", [
+        _session_row("lc-api-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.05),
+        {**_session_row("lc-plan-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.50), "billing": "plan"},
+    ])
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-25.jsonl", [
+        {**_ci_row("lc-api-1", cost_usd=0.10), "state": "conflict", "bot": "conflict_resolution_bot"},
+        {**_ci_row("lc-api-1", cost_usd=0.05), "action": "review", "state": "review"},
+    ])
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["source"] == "lifecycle_cost"
+    row = rep["groups"][0]["ranked_models"][0]
+    assert (row["n_total"], row["n_resolved"], row["n_plan"]) == (2, 2, 1)
+    assert (row["initial_usd"], row["cleanup_usd"], row["total_lifecycle_usd"], row["plan_usd_estimate"]) == (
+        pytest.approx(0.05), pytest.approx(0.15), pytest.approx(0.20), pytest.approx(0.50),
+    )
+
+

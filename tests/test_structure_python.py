@@ -66,3 +66,49 @@ def test_the_image_parses_every_python_it_can_test() -> None:
     def key(v: str) -> list[int]:
         return [int(x) for x in v.split(".")]
     assert key(baked) >= max(map(key, TEST_PYTHONS))
+
+
+def _scan_python_step(text: str) -> str:
+    """The Dockerfile's scan-python build step, as one instruction (continuations joined, comments dropped)."""
+    instructions, buf = [], ""
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        buf += line.rstrip().rstrip("\\").strip() + " "
+        if not line.rstrip().endswith("\\"):
+            instructions.append(buf)
+            buf = ""
+    return next((i for i in instructions if i.startswith("RUN ") and "/opt/scan-python" in i), "")
+
+
+def _pinned_tarball(text: str, step: str) -> bool:
+    """True when the step fetches the interpreter, checks that tarball against a recorded sha256, and only then
+    unpacks it: the hash may be written out or come from the ARG (the micromamba shape)."""
+    sha = re.search(r"^ARG SCAN_PYTHON_SHA256=([0-9a-f]{64})$", text, re.M)
+    fetched = re.search(r"wget\b[^\n]*-O (\S+)[^\n]*python-build-standalone", step)  # the final image has no curl
+    if not (sha and fetched and "sha256sum -c -" in step):
+        return False
+    verified = [f'{sha[1]}  {fetched[1]}', f'${{SCAN_PYTHON_SHA256}}  {fetched[1]}']
+    return any(v in step for v in verified) and bool(re.search(r"tar\b[^\n]*" + re.escape(fetched[1]), step))
+
+
+def test_the_scan_python_download_is_pinned_by_sha256() -> None:
+    """pack-ai-code-auditor-80164a2881: `uv python install` fetched the interpreter by version name only, so whatever
+    the download source served at build time became the image, alone among its downloads (micromamba, the PROJ
+    grids are hashed). The interpreter is fetched, checked against the recorded sha256, then unpacked."""
+    text = (ROOT / "Dockerfile").read_text()
+    step = _scan_python_step(text)
+    assert step, text
+    assert "uv python install" not in step
+    assert _pinned_tarball(text, step), step
+
+
+def test_a_scan_python_download_without_its_hash_is_caught() -> None:
+    """The check is what stands between a swapped interpreter and the image: drop the verification, it fails."""
+    text = (ROOT / "Dockerfile").read_text()
+    for loose in (
+        text.replace(" && echo \"${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz\" | sha256sum -c -", ""),
+        re.sub(r"^ARG SCAN_PYTHON_SHA256=.*\n", "", text, flags=re.M),
+        re.sub(r"^ARG SCAN_PYTHON_SHA256=[0-9a-f]{64}$", "ARG SCAN_PYTHON_SHA256=", text, flags=re.M),
+    ):
+        assert not _pinned_tarball(loose, _scan_python_step(loose))

@@ -67,11 +67,42 @@ def _python(text: str) -> list[str]:
     return list(got)
 
 
+_JS_REGEX_KW = frozenset({
+    "await", "case", "delete", "else", "in", "instanceof", "new", "of", "return", "throw", "typeof", "void", "yield",
+})
+_JS_REGEX_AFTER = frozenset("([{,;=:?!&|^~*%<>")
+
+
+def _regex_end(text: str, i: int, end: int) -> int:
+    """Index after the JS regex literal starting at ``text[i] == '/'``, or -1 when none closes on the line."""
+    j, in_class = i + 1, False
+    while j < end:
+        rc = text[j]
+        if rc in "\n\r":
+            return -1
+        if rc == "\\":
+            j += 2
+            continue
+        if in_class:
+            if rc == "]":
+                in_class = False
+        elif rc == "[":
+            in_class = True
+        elif rc == "/":
+            j += 1
+            while j < end and (text[j].isalnum() or text[j] in "_$"):
+                j += 1
+            return j
+        j += 1
+    return -1
+
+
 def _past(text: str, at: int) -> int:
     """Where the bracket or template string that opens at *at* has closed, or -1 when it doesn't within reach."""
     closes, i = {"(": ")", "[": "]", "{": "}"}, at
     stack: list[str] = []
     end = min(len(text), at + _JS_SCAN)
+    prev_char, prev_word, inc_dec = "", "", False
     while i < end:
         c = text[i]
         if stack and stack[-1] in "'\"`":
@@ -79,8 +110,9 @@ def _past(text: str, at: int) -> int:
                 i += 1
             elif c == stack[-1]:
                 stack.pop()
+                prev_char, prev_word, inc_dec = c, "", False
             elif c == "\n" and stack[-1] != "`":
-                stack.pop()  # no string runs past its line: it was an apostrophe in a regex
+                stack.pop()
         elif c in "'\"`":
             stack.append(c)
         elif text.startswith("//", i):
@@ -91,10 +123,24 @@ def _past(text: str, at: int) -> int:
             i = text.find("*/", i) + 1
             if i <= 0:
                 return -1
-        elif c in closes:
-            stack.append(closes[c])
-        elif stack and c == stack[-1]:
-            stack.pop()
+        elif c == "/" and (prev_char in _JS_REGEX_AFTER or (prev_char in "+-" and not inc_dec)
+                           or prev_word in _JS_REGEX_KW) and (rx := _regex_end(text, i, end)) > i:
+            prev_char, prev_word, inc_dec = "/", "", False
+            i = rx
+            continue
+        else:
+            if c in closes:
+                stack.append(closes[c])
+            elif stack and c == stack[-1]:
+                stack.pop()
+            if not c.isspace():
+                if c.isalnum() or c in "_$":
+                    prev_word = (prev_word + c) if (prev_char.isalnum() or prev_char in "_$") else c
+                    inc_dec = False
+                else:
+                    inc_dec = c in "+-" and prev_char == c
+                    prev_word = ""
+                prev_char = c
         i += 1
         if not stack:
             return i

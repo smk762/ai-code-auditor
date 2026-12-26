@@ -163,7 +163,7 @@ def test_non_utf8_state_file_falls_back_to_empty(tmp_path: Path):
 
     state = tmp_path / "state.json"
     state.write_bytes(b'{"repos": {"\xff\xfe": 1}}')
-    assert load_state(state) == {"repos": {}, "updated_at": ""}
+    assert load_state(state) == {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}
 
 
 def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, monkeypatch):
@@ -174,7 +174,7 @@ def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, m
 
     state = tmp_path / "state.json"
     state.write_text('{"repos": {"argus-cortex": {"sha": "abc"}}')  # truncated JSON
-    assert load_state(state) == {"repos": {}, "updated_at": ""}       # pages still render
+    assert load_state(state) == {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}       # pages still render
     with pytest.raises(StateUnreadable):
         load_state(state, strict=True)
     monkeypatch.setenv("AI_AUDIT_MERGE_POLL_ENABLED", "0")
@@ -257,3 +257,38 @@ def test_fetch_branch_tip_refuses_oversized_response():
     with patch.object(merge_poll.http_open, "urlopen", side_effect=lambda req, timeout=None: io.BytesIO(oversized)):
         with pytest.raises(TooLarge):
             merge_poll.fetch_branch_tip("o/r", "dev")
+
+
+def test_a_404_body_is_closed_and_read_capped():
+    """pack-ai-code-auditor-17539bca39: an HTTPError is an open response — the 404 path (a normal probe here) must
+    close it and must not read an unbounded error body."""
+    import io
+    import urllib.error
+
+    from auditor import merge_poll
+
+    opened: list = []
+
+    class _Error(urllib.error.HTTPError):
+        # an HTTPError's read/close are its fp's, bound on the instance — wrap them, don't inherit them
+        def read(self, n=-1):
+            self.read_caps.append(n)
+            return self.fp.read(n)
+
+        def close(self):
+            self.closed_here.append(True)
+            return self.fp.close()
+
+    def not_found(req, timeout=None):
+        err = _Error(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"message":"Not Found"}'))
+        err.read_caps, err.closed_here = [], []
+        opened.append(err)
+        raise err
+
+    with patch.object(merge_poll.http_open, "urlopen", side_effect=not_found):
+        with pytest.raises(RuntimeError) as exc:
+            merge_poll.fetch_branch_tip("o/r", "dev", token="t")
+    assert "404" in str(exc.value) and "o/r" in str(exc.value)
+    assert len(opened) == 3  # dev, main, master
+    assert all(err.closed_here for err in opened)
+    assert all(err.read_caps == [merge_poll.MAX_GITHUB_REF_BYTES] for err in opened)

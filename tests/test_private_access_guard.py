@@ -178,6 +178,8 @@ def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level == 0 and ours(node.module):
+            if sym := _private_prefix(node.module, packages):
+                found.append(("import", sym))
             for a in node.names:
                 if _private(a.name):
                     found.append(("import", f"{node.module}.{a.name}"))
@@ -186,6 +188,8 @@ def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
         elif isinstance(node, ast.Import):
             for a in node.names:
                 if ours(a.name):
+                    if sym := _private_prefix(a.name, packages):
+                        found.append(("import", sym))
                     if a.asname:
                         names[a.asname] = a.name
                     else:
@@ -302,6 +306,17 @@ def test_patch_multiple_with_a_private_string_target_keeps_private_keywords() ->
         ("patch", "auditor._limits"),
         ("patch", "auditor._limits._ttl"),
     ]
+
+
+def test_private_module_imports() -> None:
+    source_from = 'from auditor._internal import helper\n'
+    assert accesses(source_from, first_party()) == [("import", "auditor._internal")]
+
+    source_import = 'import auditor._internal\n'
+    assert accesses(source_import, first_party()) == [("import", "auditor._internal")]
+
+    source_import_as = 'import auditor._internal as m\n'
+    assert accesses(source_import_as, first_party()) == [("import", "auditor._internal")]
 
 
 def test_the_flagged_fixture_is_caught_in_every_form() -> None:

@@ -4,6 +4,8 @@ runs and is not reported in the files its globs name."""
 from __future__ import annotations
 
 import json
+import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -81,7 +83,7 @@ def test_the_command_carries_every_excluded_rule_and_path(monkeypatch: pytest.Mo
         "paths": [{"glob": "suite-rules/fixtures", "reason": "deliberate lint fixtures"}]}), encoding="utf-8")
     monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
     assert static_tools.semgrep_command("semgrep", ["/repo"]) == [
-        "semgrep", "--config=p/default", "--json", "--exclude-rule=a.b.c", "--exclude=suite-rules/fixtures", "/repo"]
+        "semgrep", "--config=p/default", "--json", f"--jobs={min(4, os.cpu_count() or 1)}", "--exclude-rule=a.b.c", "--exclude=suite-rules/fixtures", "/repo"]
 
 
 def test_the_scan_runs_the_command_with_the_excludes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,6 +230,41 @@ def test_the_env_override_replaces_the_rules(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "none")
     assert static_tools.semgrep_excludes()[0] == []
     assert not any(a.startswith("--exclude-rule") for a in static_tools.semgrep_command("semgrep", ["/x"]))
+
+
+def test_a_bare_string_entry_is_the_rule_or_glob_it_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A file written as ``rules: [python.lang.security.foo]`` names the rule in the entry itself. Reading only
+    ``entry["id"]`` dropped it, so the rule kept running and the config mistake stayed invisible."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    custom = tmp_path / "exclude.yaml"
+    custom.write_text(yaml.safe_dump({"rules": ["a.b.c", "  d.e.f  "], "paths": ["suite-rules/fixtures"],
+                                      "rule_paths": [{"id": "a.b.c", "globs": ["*.test.*"], "reason": "scoped"}]}),
+                      encoding="utf-8")
+    monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
+    assert static_tools.semgrep_excludes() == (["a.b.c", "d.e.f"], ["suite-rules/fixtures"])
+    cmd = static_tools.semgrep_command("semgrep", ["/repo"])
+    assert "--exclude-rule=a.b.c" in cmd and "--exclude-rule=d.e.f" in cmd and "--exclude=suite-rules/fixtures" in cmd
+    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES",
+                                                     "d.e.f": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "x.y.z")
+    assert static_tools.semgrep_excludes() == (["x.y.z"], ["suite-rules/fixtures"])
+
+
+def test_an_entry_that_names_no_id_or_glob_is_dropped_with_a_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                    caplog: pytest.LogCaptureFixture) -> None:
+    """Whatever it is—a mapping without the key, a null, a list, a number—an entry that names no id or glob is
+    left out; the warning is the only sign, or the exclusion would look applied while the rule kept running."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    custom = tmp_path / "exclude.yaml"
+    custom.write_text(yaml.safe_dump({"rules": [{"reason": "no id at all"}, {"id": None, "reason": "a null id"},
+                                                ["a.b.c"], 7],
+                                      "paths": [{"reason": "no glob at all"}, None]}), encoding="utf-8")
+    monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
+    with caplog.at_level(logging.WARNING, logger="auditor.static_tools"):
+        assert static_tools.semgrep_excludes() == ([], [])
+    assert caplog.text.count("names no id") == 4
+    assert caplog.text.count("names no glob") == 2
+    assert "a.b.c" in caplog.text, "the entry is named in the warning, so the mistake can be found"
 
 
 def test_a_missing_exclude_file_excludes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

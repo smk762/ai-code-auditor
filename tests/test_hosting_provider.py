@@ -211,3 +211,16 @@ def test_a_bare_bedrock_id_is_bedrocks_spend_and_capped_at_nothing() -> None:
     led.check("conductor", "anthropic/claude-opus-5-5")
     with pytest.raises(BudgetExceeded):
         led.check("conductor", model)
+
+
+def test_free_tier_normalises_the_provider_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor.providers import free_tier
+
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini, OpenAI ")
+    assert free_tier("gemini")
+    assert free_tier(" Gemini ")
+    assert free_tier("OPENAI")
+    assert free_tier("  openai\t")
+    assert not free_tier("xai")
+    assert not free_tier("   ")
+    assert not free_tier("")

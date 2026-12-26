@@ -18,7 +18,7 @@ def _cluster(symbol: str, repos: list[str], cluster_id: str = "") -> dict:
 
 
 def _ids(clusters: list[dict]) -> dict[str, str]:
-    return {c["title"]: c["id"] for c in propose_extraction_candidates(clusters, None, [], {})}
+    return {c["title"]: c["id"] for c in propose_extraction_candidates(clusters, [], {})}
 
 
 def test_an_added_skipped_or_reordered_cluster_never_moves_another_clusters_id() -> None:
