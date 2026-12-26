@@ -61,5 +61,6 @@ def read_report(output_dir: str | Path, *, detail: bool = False) -> dict[str, An
         full = json.loads((out / DETAIL_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return rep
-    same = isinstance(full, dict) and isinstance(full.get("checks"), list) and full.get("ran_at") == rep.get("ran_at")
+    same = (isinstance(full, dict) and isinstance(full.get("checks"), list) and rep.get("ran_at") is not None
+            and full.get("ran_at") == rep.get("ran_at"))
     return full if same else rep  # another run's detail is not this report's
