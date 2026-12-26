@@ -75,7 +75,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260109-000001",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "point",
     "source": "nightly",
     "after": {
@@ -148,7 +148,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260109-000002",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "date",
     "source": "nightly",
     "after": {
@@ -213,7 +213,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260109-000003",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
