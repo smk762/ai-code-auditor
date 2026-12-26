@@ -196,6 +196,16 @@ def test_revoke_one_by_sha_all_of_an_agent_or_all_on_a_machine(api: TestClient) 
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"sha_prefix": "abc"}).status_code == 422
 
 
+@pytest.mark.parametrize("grace", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_grace_is_refused_before_the_store_is_touched(grace: float) -> None:
+    old = agent_tokens.add(OPUS, "work", label="box-1")
+    before = agent_tokens.listing()
+    with pytest.raises(ValueError):
+        agent_tokens.rotate(agent_tokens.digest(old)[:12], grace_hours=grace)
+    assert agent_tokens.listing() == before
+    agent_tokens.resolve(old)  # the old token is still live: nothing was revoked
+
+
 def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until_the_grace_ends(
         api: TestClient, set_limits) -> None:
     set_limits({"tokens.rotate_grace_hours": 6})
