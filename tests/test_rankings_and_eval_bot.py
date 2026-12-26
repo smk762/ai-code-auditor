@@ -146,8 +146,13 @@ def test_rankings_grouping_modes_and_filters(tmp_path: Path) -> None:
     _write_autonomy(
         tmp_path,
         {
-            "fix-loop:gpt-5.6-luna|LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "green", "harms": 0},
-            "claude-code:claude-sonnet-5.6|LOW": {"agent": "claude-code:claude-sonnet-5.6", "tier": "LOW", "rank": "auto", "harms": 0},
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "pr", "harms": 0},
+            "claude-code:claude-sonnet-5.6/LOW": {
+                "agent": "claude-code:claude-sonnet-5.6",
+                "tier": "LOW",
+                "rank": "merge",
+                "harms": 0,
+            },
         },
     )
 
@@ -165,7 +170,8 @@ def test_rankings_grouping_modes_and_filters(tmp_path: Path) -> None:
     assert bs_low["recommended_standby"]["model"] == "claude-sonnet-5-6"
     assert bs_low["ranked_models"][0]["sufficient_sample"] is True
     assert bs_low["ranked_models"][0]["confidence"] == "high"
-    assert bs_low["ranked_models"][0]["autonomy_rank"] == "green"
+    assert bs_low["ranked_models"][0]["autonomy_rank"] == "pr"
+    assert bs_low["ranked_models"][1]["autonomy_rank"] == "merge"
     assert 0.70 < bs_low["ranked_models"][0]["resolve_ci_low"] < bs_low["ranked_models"][0]["resolve_rate"]
     assert bs_low["ranked_models"][0]["resolve_rate"] < bs_low["ranked_models"][0]["resolve_ci_high"] < 1.0
 
@@ -366,7 +372,7 @@ def test_rankings_delegates_to_lifecycle_cost_when_available(
             ]
         }
 
-    fake_mod.build_lifecycle_report = build_lifecycle_report  # type: ignore[attr-defined]
+    setattr(fake_mod, "build_lifecycle_report", build_lifecycle_report)
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", fake_mod)
     import auditor
 
@@ -462,7 +468,7 @@ def test_eval_bot_generates_all_proposal_kinds_and_persists_atomically(tmp_path:
     _write_autonomy(
         output_dir,
         {
-            "fix-loop:gpt-5.6-luna|LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "green", "harms": 0},
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "pr", "harms": 0},
         },
     )
     _write_circuit(
@@ -646,10 +652,10 @@ def test_eval_bot_blocks_promotion_on_harm_or_accuracy_loss_and_never_mutates_au
     autonomy_raw = json.dumps(
         {
             "units": {
-                "fix-loop:harmed-challenger|MEDIUM": {
+                "fix-loop:harmed-challenger/MEDIUM": {
                     "agent": "fix-loop:harmed-challenger",
                     "tier": "MEDIUM",
-                    "rank": "draft",
+                    "rank": "report",
                     "harm_events": 1,
                 }
             }
@@ -662,4 +668,212 @@ def test_eval_bot_blocks_promotion_on_harm_or_accuracy_loss_and_never_mutates_au
     assert promotions == []
     # autonomy.json was read-only and never mutated.
     assert autonomy_path.read_text(encoding="utf-8") == autonomy_raw
+
+
+def test_fallback_ignores_non_session_jsonl_files(tmp_path: Path) -> None:
+    """Only dated YYYY-MM-DD.jsonl and ci-YYYY-MM-DD.jsonl logs are ingested; auxiliary jsonl files are ignored."""
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-25.jsonl",
+        [
+            _session_row(
+                "real-1",
+                agent="claude-code:claude-sonnet-5.6",
+                model="claude-sonnet-5-6",
+                severity="MEDIUM",
+                cost_usd=0.20,
+                resolved=True,
+            )
+        ],
+    )
+    # Auxiliary pack_loop jsonl logs must not be ingested as phantom sessions.
+    _write_jsonl(
+        tmp_path / "pack_loop" / "error_signatures.jsonl",
+        [{"model": "phantom-err", "agent": "phantom-err", "cost_usd": 99.0, "status_after": "open"}],
+    )
+    _write_jsonl(
+        tmp_path / "pack_loop" / "pr_states.jsonl",
+        [{"model": "phantom-pr", "agent": "phantom-pr", "cost_usd": 50.0, "status_after": "open"}],
+    )
+    _write_jsonl(
+        tmp_path / "pack_loop" / "review_findings.jsonl",
+        [{"model": "phantom-rev", "agent": "phantom-rev", "cost_usd": 10.0, "status_after": "open"}],
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["summary"]["total_records"] == 1
+    assert [m["model"] for m in rep["groups"][0]["ranked_models"]] == ["claude-sonnet-5-6"]
+
+
+def test_plan_billed_estimates_stay_separate_from_backed_api_usd(tmp_path: Path) -> None:
+    """billing == 'plan' estimates live in plan_usd_estimate/n_plan and never pollute backed usd_per_resolved."""
+    rows: list[dict[str, Any]] = []
+    # 20 API-backed resolved sessions at $0.10 each ($2.00 total -> $0.10/resolved)
+    for i in range(20):
+        rows.append(
+            {
+                **_session_row(
+                    f"api-{i}",
+                    agent="claude-code:claude-sonnet-5.6",
+                    model="claude-sonnet-5-6",
+                    severity="LOW",
+                    cost_usd=0.10,
+                    resolved=True,
+                ),
+                "billing": "api",
+            }
+        )
+    # 10 plan-billed resolved sessions with $0.50 plan estimates each ($5.00 est)
+    for i in range(10):
+        rows.append(
+            {
+                **_session_row(
+                    f"plan-{i}",
+                    agent="claude-code:claude-sonnet-5.6",
+                    model="claude-sonnet-5-6",
+                    severity="LOW",
+                    cost_usd=0.50,
+                    resolved=True,
+                ),
+                "billing": "plan",
+            }
+        )
+    # 5 purely plan-billed sessions for another model
+    for i in range(5):
+        rows.append(
+            {
+                **_session_row(
+                    f"plan-only-{i}",
+                    agent="claude-code:claude-opus-5.6",
+                    model="claude-opus-5-6",
+                    severity="LOW",
+                    cost_usd=1.20,
+                    resolved=True,
+                ),
+                "billing": "plan",
+            }
+        )
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    by_mod = {m["model"]: m for m in rep["groups"][0]["ranked_models"]}
+
+    sonnet = by_mod["claude-sonnet-5-6"]
+    assert sonnet["n_total"] == 30
+    assert sonnet["n_resolved"] == 30
+    assert sonnet["n_plan"] == 10
+    assert sonnet["initial_usd"] == pytest.approx(2.0)
+    assert sonnet["total_lifecycle_usd"] == pytest.approx(2.0)
+    assert sonnet["plan_usd_estimate"] == pytest.approx(5.0)
+    assert sonnet["usd_per_resolved"] == pytest.approx(0.10)  # $2.00 / 20 API-backed resolves
+
+    opus = by_mod["claude-opus-5-6"]
+    assert opus["n_total"] == 5
+    assert opus["n_resolved"] == 5
+    assert opus["n_plan"] == 5
+    assert opus["total_lifecycle_usd"] == pytest.approx(0.0)
+    assert opus["plan_usd_estimate"] == pytest.approx(6.0)
+    assert opus["usd_per_resolved"] is None
+    assert rep["summary"]["total_lifecycle_usd"] == pytest.approx(2.0)
+    assert rep["summary"]["total_plan_usd_estimate"] == pytest.approx(11.0)
+
+
+def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> None:
+    """Real autonomy.json keys use agent/tier and RANKS = ('report', 'pr', 'merge')."""
+    rows = [
+        _session_row("a-low", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.02),
+        _session_row("a-med", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="MEDIUM", cost_usd=0.05),
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "fix-loop:gpt-5.6-luna/LOW": {"agent": "fix-loop:gpt-5.6-luna", "tier": "LOW", "rank": "merge", "harms": 0},
+            "fix-loop:gpt-5.6-luna/MEDIUM": {
+                "agent": "fix-loop:gpt-5.6-luna",
+                "tier": "MEDIUM",
+                "rank": "pr",
+                "harms": 0,
+            },
+        },
+    )
+
+    rep_cell = rankings.compute_rankings(tmp_path, by="task_severity")
+    cell_ranks = {g["severity"]: g["ranked_models"][0]["autonomy_rank"] for g in rep_cell["groups"]}
+    assert cell_ranks == {"LOW": "merge", "MEDIUM": "pr"}
+
+    # Pooled across tiers (by="task"): selects the most conservative real rank ("pr" < "merge").
+    rep_task = rankings.compute_rankings(tmp_path, by="task")
+    assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
+
+
+def test_structured_first_classify_task_type_ignores_title_substrings() -> None:
+    """Free-text title words like 'lifecycle' or 'extraction' must not override structured classification."""
+    assert (
+        rankings.classify_task_type(kind="bughunt", title="Session lifecycle leak on timeout") == "bug_security"
+    )
+    assert rankings.classify_task_type(title="Session lifecycle leak on timeout") == "bug_security"
+    assert rankings.classify_task_type(kind="module_cycle", title="anything") == "module_cycle"
+    assert rankings.classify_task_type(finding_class="private_import", title="anything") == "module_cycle"
+    assert rankings.classify_task_type(kind="extraction", title="shared helper") == "cortex_dedupe"
+    assert rankings.classify_task_type(finding_class="cortex_copy", title="helper") == "cortex_dedupe"
+    assert rankings.classify_task_type(kind="architecture", title="boundary") == "architecture"
+
+
+def test_eval_bot_excludes_regular_share_incumbent_from_standby_and_promotion(tmp_path: Path) -> None:
+    """A model listed in both a sample comparison and a >=20% standing share is incumbent-only, never proposed for promotion."""
+    output_dir = tmp_path / "reports"
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir(parents=True)
+    (config_dir / "models.yaml").write_text(
+        "pack_loop_tiers:\n  HIGH: claude-opus-5-6\n  MEDIUM: claude-sonnet-5-6\n  LOW: claude-haiku-5-5\n",
+        encoding="utf-8",
+    )
+    (config_dir / "comparisons.yaml").write_text(
+        "comparisons:\n"
+        "  - name: low-openrouter-1\n"
+        "    tier: LOW\n"
+        "    sample: samples/low-openrouter-1.json\n"
+        "    arms:\n"
+        "      - {agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5}\n"
+        "      - {agent: 'fix-loop:gpt-5.6-luna', model: openrouter/openai/gpt-5.6-luna}\n"
+        "  - name: low-luna-1\n"
+        "    tier: LOW\n"
+        "    arms:\n"
+        "      - {agent: 'fix-loop:gpt-5.6-luna', model: openrouter/openai/gpt-5.6-luna, share_pct: 75}\n"
+        "      - {agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5, share_pct: 15}\n",
+        encoding="utf-8",
+    )
+
+    rows: list[dict[str, Any]] = []
+    for i in range(30):
+        rows.append(
+            _session_row(
+                f"luna-{i}",
+                agent="fix-loop:gpt-5.6-luna",
+                model="gpt-5.6-luna",
+                severity="LOW",
+                cost_usd=0.01,
+                resolved=True,
+            )
+        )
+        rows.append(
+            _session_row(
+                f"haiku-{i}",
+                agent="claude-code:claude-haiku-5.5",
+                model="claude-haiku-5-5",
+                severity="LOW",
+                cost_usd=0.04,
+                resolved=True,
+            )
+        )
+    _write_jsonl(output_dir / "pack_loop" / "2026-12-25.jsonl", rows)
+
+    res = eval_bot.run_eval_bot(output_dir, config_dir=config_dir, dry_run=True)
+    promoted_models = [
+        p["evidence"]["challenger"]["model"]
+        for p in res["proposals"]
+        if p["kind"] == "promote_to_regular_share"
+    ]
+    assert "gpt-5.6-luna" not in promoted_models
+
 

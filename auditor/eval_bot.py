@@ -237,6 +237,8 @@ def _load_routing_state(config_dir: Path) -> dict[tuple[str, str], dict[str, lis
                 if not is_sample and isinstance(share, (int, float)) and float(share) >= 20.0:
                     if mod not in tier_regular.setdefault(tier, []):
                         tier_regular[tier].append(mod)
+                    if mod in tier_standby.get(tier, []):
+                        tier_standby[tier].remove(mod)
                 elif mod not in tier_regular.get(tier, []) and mod not in tier_standby.setdefault(tier, []):
                     tier_standby[tier].append(mod)
 
@@ -419,8 +421,8 @@ def _build_proposals(
         challenger_rows = [
             r
             for r in ranked
-            if _canonical_model_id(r["model"]) in standby_set
-            or (regular_set and _canonical_model_id(r["model"]) not in regular_set)
+            if _canonical_model_id(r["model"]) not in regular_set
+            and (_canonical_model_id(r["model"]) in standby_set or bool(regular_set))
         ]
 
         # 2. promote_to_regular_share

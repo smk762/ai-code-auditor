@@ -15,12 +15,14 @@ pack index metadata so rankings run standalone against ``dev``.
 """
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
 import logging
 import math
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,15 +44,22 @@ ACCURACY_FLOOR = 0.50
 CI_ONE_SIDED_CONF = 0.975
 
 _RESULT_RE = re.compile(r"RESULT:\s*([a-z_]+)")
+_SESSION_LOG_RE = re.compile(r"\d{4}-\d\d-\d\d\.jsonl")
+_CI_LOG_RE = re.compile(r"ci-\d{4}-\d\d-\d\d\.jsonl")
 _STOOD_VERDICT = frozenset({"wontfix", "obsolete"})
 _STOOD_RESOLVED = frozenset({"resolved", "obsolete"})
 _AUTONOMY_RANK_ORDER: dict[str, int] = {
-    "draft": 0,
-    "review": 1,
-    "green": 2,
-    "auto": 3,
-    "full": 4,
+    "report": 0,
+    "pr": 1,
+    "merge": 2,
 }
+
+_CYCLE_STRUCTURED = frozenset({"module_cycle", "private_import", "structure"})
+_DEDUPE_KINDS = frozenset({"extraction", "cortex_dedupe", "dedupe"})
+_DEDUPE_CLASSES = frozenset({"cortex_dedupe", "cortex_copy", "shared_helper", "duplicate_logic", "extraction"})
+_ARCH_KINDS = frozenset({"architecture", "arch"})
+_ARCH_CLASSES = frozenset({"architecture", "layer_violation", "boundary_violation"})
+_BUG_SEC_KINDS = frozenset({"bug", "security", "bughunt", "bug_security", "nightly", "diff_audit", "finding", "class_guard"})
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,8 @@ class LifecycleRecord:
     cleanup_usd: float
     started_at: str = ""
     pr_url: str = ""
+    plan_usd_estimate: float = 0.0
+    has_plan_billing: bool = False
 
     @property
     def total_lifecycle_usd(self) -> float:
@@ -83,22 +94,32 @@ def classify_task_type(
     title: str = "",
     pack_id: str = "",
 ) -> str:
-    """Classify a pack or telemetry row into one of :data:`TASK_TYPES`."""
+    """Classify a pack or telemetry row into one of :data:`TASK_TYPES` (structured fields first)."""
     explicit = str(task_type or "").strip().lower()
     if explicit in TASK_TYPES:
         return explicit
 
-    blob = " ".join(
-        str(part or "").strip().lower()
-        for part in (explicit, kind, finding_class, rule, title, pack_id)
-        if part
-    )
-    if any(tok in blob for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
+    k = str(kind or "").strip().lower()
+    fc = str(finding_class or "").strip().lower()
+
+    if k in _CYCLE_STRUCTURED or fc in _CYCLE_STRUCTURED:
         return "module_cycle"
-    if any(tok in blob for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
+    if k in _DEDUPE_KINDS or fc in _DEDUPE_CLASSES:
         return "cortex_dedupe"
-    if any(tok in blob for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
+    if k in _ARCH_KINDS or fc in _ARCH_CLASSES:
         return "architecture"
+    if k in _BUG_SEC_KINDS or fc in risk.SECURITY_CLASSES or fc in {"bug", "security"}:
+        return "bug_security"
+
+    # Fall back only to explicit structured identifiers in rule/pack_id (never bare substrings in free-text title).
+    id_blob = " ".join(part.strip().lower() for part in (str(rule or ""), str(pack_id or "")) if part)
+    if "module_cycle" in id_blob or "private_import" in id_blob or "import_cycle" in id_blob:
+        return "module_cycle"
+    if "cortex_dedupe" in id_blob or "cortex-dedupe" in id_blob or "pack-extract" in id_blob:
+        return "cortex_dedupe"
+    if "pack-arch" in id_blob or "layer_violation" in id_blob:
+        return "architecture"
+    _ = title  # kept in signature for caller compatibility; free-text titles never override structured classification
     return "bug_security"
 
 
@@ -238,6 +259,14 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         if total_val > initial_usd + cleanup_usd + 1e-6:
             cleanup_usd = round(total_val - initial_usd, 6)
 
+    billing = str(item.get("billing") or "api").strip().lower()
+    plan_usd_estimate = _safe_float(item.get("plan_usd_estimate", item.get("plan_estimated_usd", 0.0)))
+    has_plan_billing = bool(item.get("has_plan_billing")) or billing == "plan" or plan_usd_estimate > 0.0
+    if billing == "plan":
+        plan_usd_estimate = round(plan_usd_estimate + initial_usd + cleanup_usd, 6)
+        initial_usd = 0.0
+        cleanup_usd = 0.0
+
     status = str(item.get("status_after") or item.get("status") or idx.get("status") or "").strip().lower()
     if "resolved" in item:
         resolved = bool(item["resolved"])
@@ -261,6 +290,8 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         cleanup_usd=round(cleanup_usd, 6),
         started_at=str(item.get("started_at") or item.get("at") or ""),
         pr_url=str(item.get("pr_url") or ""),
+        plan_usd_estimate=round(plan_usd_estimate, 6),
+        has_plan_billing=has_plan_billing,
     )
 
 
@@ -306,7 +337,7 @@ def _load_via_lifecycle_cost(
 ) -> list[LifecycleRecord] | None:
     """Delegate to ``auditor.lifecycle_cost.build_lifecycle_report`` when available."""
     try:
-        from auditor import lifecycle_cost  # type: ignore[attr-defined]
+        lifecycle_cost = importlib.import_module("auditor.lifecycle_cost")
     except ImportError:
         return None
     builder = getattr(lifecycle_cost, "build_lifecycle_report", None)
@@ -314,6 +345,7 @@ def _load_via_lifecycle_cost(
         return None
 
     kwargs: dict[str, Any] = {}
+    params: Mapping[str, inspect.Parameter] = {}
     try:
         params = inspect.signature(builder).parameters
     except (TypeError, ValueError):
@@ -358,12 +390,11 @@ def _load_fallback_lifecycles(
     ci_rows: list[dict[str, Any]] = []
     for path in sorted(loop_dir.glob("*.jsonl")):
         name = path.name
-        if name.startswith("skips-"):
-            continue
-        rows = _read_jsonl(path)
-        if name.startswith("ci-"):
+        if _CI_LOG_RE.fullmatch(name):
+            rows = _read_jsonl(path)
             ci_rows.extend(r for r in rows if not _is_untried(r))
-        else:
+        elif _SESSION_LOG_RE.fullmatch(name):
+            rows = _read_jsonl(path)
             initial_rows.extend(r for r in rows if not r.get("preflight") and not _is_untried(r))
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
@@ -379,7 +410,8 @@ def _load_fallback_lifecycles(
         started_at = str(row.get("started_at") or row.get("at") or "")
         if started_at and not _within_window(started_at, since=since, until=until):
             continue
-        pick = row.get("pick") if isinstance(row.get("pick"), dict) else {}
+        raw_pick = row.get("pick")
+        pick: dict[str, Any] = raw_pick if isinstance(raw_pick, dict) else {}
         pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
         model = str(row.get("model") or "").strip()
         agent = str(row.get("agent") or "").strip() or model
@@ -392,6 +424,7 @@ def _load_fallback_lifecycles(
         lc_key = (key_pack, agent, model)
         idx = index.get(pack_id) or {}
         cost = _safe_float(row.get("cost_usd"))
+        is_plan = str(row.get("billing") or "api").strip().lower() == "plan"
         status_after = str(row.get("status_after") or "").strip().lower()
         word = _result_word(row)
         pr_url = str(row.get("pr_url") or "").strip()
@@ -432,8 +465,10 @@ def _load_fallback_lifecycles(
                 "model": model,
                 "task_type": task_type,
                 "severity": classify_severity(raw_sev),
-                "initial_usd": cost,
+                "initial_usd": 0.0 if is_plan else cost,
                 "cleanup_usd": 0.0,
+                "plan_usd_estimate": cost if is_plan else 0.0,
+                "has_plan_billing": is_plan,
                 "resolved": row_resolved,
                 "success": row_success,
                 "started_at": started_at,
@@ -441,8 +476,12 @@ def _load_fallback_lifecycles(
             }
         else:
             entry = lifecycles[lc_key]
-            # Subsequent attempts on the same pack count as follow-up/cleanup spend.
-            entry["cleanup_usd"] += cost
+            # Subsequent attempts on the same pack count as follow-up/cleanup spend (plan estimates kept separate).
+            if is_plan:
+                entry["plan_usd_estimate"] += cost
+                entry["has_plan_billing"] = True
+            else:
+                entry["cleanup_usd"] += cost
             entry["resolved"] = entry["resolved"] or row_resolved
             entry["success"] = entry["success"] or row_success
             if pr_url and not entry["pr_url"]:
@@ -465,7 +504,12 @@ def _load_fallback_lifecycles(
         if owner is None and pack_id:
             owner = by_pack_latest.get(pack_id)
         if owner is not None:
-            lifecycles[owner]["cleanup_usd"] += _safe_float(row.get("cost_usd"))
+            ci_cost = _safe_float(row.get("cost_usd"))
+            if str(row.get("billing") or "api").strip().lower() == "plan":
+                lifecycles[owner]["plan_usd_estimate"] += ci_cost
+                lifecycles[owner]["has_plan_billing"] = True
+            else:
+                lifecycles[owner]["cleanup_usd"] += ci_cost
 
     out = [
         LifecycleRecord(
@@ -480,6 +524,8 @@ def _load_fallback_lifecycles(
             cleanup_usd=round(e["cleanup_usd"], 6),
             started_at=e["started_at"],
             pr_url=e["pr_url"],
+            plan_usd_estimate=round(e["plan_usd_estimate"], 6),
+            has_plan_billing=bool(e["has_plan_billing"]),
         )
         for e in lifecycles.values()
     ]
@@ -534,9 +580,10 @@ def _lookup_autonomy(
         for ident in candidates:
             if not ident:
                 continue
-            direct = units.get(f"{ident}|{severity}")
-            if isinstance(direct, dict):
-                return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
+            for sep in ("/", "|"):
+                direct = units.get(f"{ident}{sep}{severity}")
+                if isinstance(direct, dict):
+                    return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
         for unit in units.values():
             if str(unit.get("agent") or "") in candidates and str(unit.get("tier") or "").upper() == severity:
                 return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
@@ -546,7 +593,10 @@ def _lookup_autonomy(
         unit
         for key, unit in units.items()
         if str(unit.get("agent") or "") in candidates
-        or any(ident and (key == ident or key.startswith(f"{ident}|")) for ident in candidates)
+        or any(
+            ident and (key == ident or key.startswith(f"{ident}/") or key.startswith(f"{ident}|"))
+            for ident in candidates
+        )
     ]
     if not matched:
         return "unknown", 0
@@ -805,11 +855,16 @@ def compute_rankings(
             resolve_ci_low = round(ci_low, 4)
             resolve_ci_high = round(ci_high, 4)
 
-            initial_usd = round(sum(r.initial_usd for r in recs), 4)
-            cleanup_usd = round(sum(r.cleanup_usd for r in recs), 4)
-            total_lifecycle_usd = round(sum(r.total_lifecycle_usd for r in recs), 4)
-            usd_per_resolved = round(total_lifecycle_usd / n_resolved, 4) if n_resolved > 0 else None
-            usd_per_success = round(total_lifecycle_usd / n_success, 4) if n_success > 0 else None
+            backed_recs = [r for r in recs if not r.has_plan_billing]
+            n_plan = len(recs) - len(backed_recs)
+            plan_usd_estimate = round(sum(r.plan_usd_estimate for r in recs), 4)
+            initial_usd = round(sum(r.initial_usd for r in backed_recs), 4)
+            cleanup_usd = round(sum(r.cleanup_usd for r in backed_recs), 4)
+            total_lifecycle_usd = round(sum(r.total_lifecycle_usd for r in backed_recs), 4)
+            backed_resolved = sum(1 for r in backed_recs if r.resolved)
+            backed_success = sum(1 for r in backed_recs if r.success)
+            usd_per_resolved = round(total_lifecycle_usd / backed_resolved, 4) if backed_resolved > 0 else None
+            usd_per_success = round(total_lifecycle_usd / backed_success, 4) if backed_success > 0 else None
             cleanup_overhead_ratio = (
                 round(cleanup_usd / total_lifecycle_usd, 4) if total_lifecycle_usd > 0.0 else 0.0
             )
@@ -852,6 +907,8 @@ def compute_rankings(
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
+                    "plan_usd_estimate": plan_usd_estimate,
+                    "n_plan": n_plan,
                     "usd_per_resolved": usd_per_resolved,
                     "usd_per_success": usd_per_success,
                     "cleanup_overhead_ratio": cleanup_overhead_ratio,
@@ -929,8 +986,9 @@ def compute_rankings(
         "summary": {
             "total_groups": len(groups),
             "total_records": len(filtered),
-            "total_lifecycle_usd": round(sum(r.total_lifecycle_usd for r in filtered), 4),
-            "total_cleanup_usd": round(sum(r.cleanup_usd for r in filtered), 4),
+            "total_lifecycle_usd": round(sum(r.total_lifecycle_usd for r in filtered if not r.has_plan_billing), 4),
+            "total_cleanup_usd": round(sum(r.cleanup_usd for r in filtered if not r.has_plan_billing), 4),
+            "total_plan_usd_estimate": round(sum(r.plan_usd_estimate for r in filtered), 4),
             "confident_cells": confident_cells,
             "tripped_models": sorted(tripped_models),
         },
