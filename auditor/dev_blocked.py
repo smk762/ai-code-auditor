@@ -276,13 +276,24 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
     read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
     raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
+    # Resolve the forge client at call time.  In particular, the pack loop and
+    # tests replace ``gh_api`` after this function has been imported; keeping a
+    # single resolved client also prevents the verdict from falling back to a
+    # different client between its checks.
+    query_api = api or gh_api
     for item in items:
         url, head = item["url"], item["head"]
         m = _PR.match(url)
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            what, why = ask(m.group(1), int(m.group(2)), head, query_api, now)
+            # Keep the label while the forge still says the PR's failing checks
+            # fail on dev.  This final live check protects the parked state from
+            # a stale/inconsistent verdict (and from releasing on a transient
+            # read of the wrong check source).
+            if what in ("merge", "clear") and red_on_dev(url, head, api=query_api):
+                what, why = "wait", "the failing checks still fail on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
