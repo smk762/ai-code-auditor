@@ -1172,6 +1172,7 @@ def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
 def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeypatch):
     from auditor.spend_ledger import cost_usd, get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     out = {"total_cost_usd": 0.9, "modelUsage": {"claude-sonnet-5-5": {
         "inputTokens": 1_000, "outputTokens": 2_000, "cacheCreationInputTokens": 30_000,
         "cacheReadInputTokens": 400_000}}}
