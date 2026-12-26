@@ -246,6 +246,16 @@ def test_an_unreadable_mirror_is_unknown_with_a_reason(tmp_path: Path) -> None:
     assert r["summary"]["unknown"] == ["demo", "gone"] and r["summary"]["by_status"][pr.NO_CHECK] == 0
 
 
+def test_every_unknown_result_has_dev_sha_like_the_assess_level_one(tmp_path: Path) -> None:
+    # consumers read results[name]["dev_sha"]: a tree-level UNKNOWN (no origin/dev, no mirror) must carry it too
+    repo, cfg = _mirror(tmp_path, {"CLAUDE.md": "Never push to main.\n"})
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    r = pr.run(tmp_path / "out", mirrors_path=cfg)["repos"]
+    assert r["demo"]["status"] == pr.UNKNOWN and "origin/dev" in r["demo"]["reason"]
+    assert "dev_sha" in r["demo"] and r["demo"]["dev_sha"] is None
+    assert "dev_sha" in r["gone"] and r["gone"]["dev_sha"] is None
+
+
 def test_run_reads_origin_dev_and_never_writes_the_mirror(tmp_path: Path) -> None:
     repo, cfg = _mirror(tmp_path, {"CLAUDE.md": CLAUDE, **TESTS})
     (repo / "CLAUDE.md").write_text("Never read the working tree.\n")  # not what is read
