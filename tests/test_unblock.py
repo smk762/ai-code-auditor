@@ -425,6 +425,8 @@ def test_a_fix_claim_goes_to_the_author_alone_a_review_to_anyone_and_only_once(p
         assert not err and json.loads(text)["item"]["lease"]["agent"] == GROK
         err, text = _call(c, "unblock_claim", token=opus, repo="demo", pr=3)
         assert err and "holds it" in text  # one reviewer at a time, the author too
+        # pack-ai-code-auditor-1868e52950: this 409 never mentions packs_bundle, so it must not be sent there
+        assert "packs_bundle" not in text and "retry" in text.lower()
 
 
 def test_the_shared_token_can_read_the_list_but_never_claim(prs: Path, monkeypatch) -> None:
