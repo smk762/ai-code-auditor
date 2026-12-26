@@ -1,0 +1,751 @@
+"""Strict-Weismann introspective advisor (``eval_bot``) for routing proposals (#2268, Epic #2260).
+
+Evaluates unified ``task_type x severity`` lifecycle rankings (:mod:`auditor.rankings`), current
+routing germline configuration (``config/routing.yaml`` when present, else ``config/models.yaml``
++ ``config/comparisons.yaml``), and circuit breaker state (``<output_dir>/routing_circuit.json``)
+to emit concrete, evidence-backed advisory proposals into ``<output_dir>/eval_proposals.json``.
+
+**Strict Weismann Barrier.** This somatic advisor NEVER writes to ``config/`` or any YAML germline
+file. Every proposal includes a human-reviewable ``proposed_yaml_snippet`` targeting
+``config/routing.yaml``, persisted strictly under ``<output_dir>/eval_proposals.json`` via
+:func:`auditor.fsutil.atomic_write_text` for Chancellor Feed 5 consumption.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from auditor import model_registry, rankings
+from auditor.contracts import utc_now_iso
+from auditor.fsutil import atomic_write_text
+from auditor.profile import REPO_ROOT
+from auditor.yamlio import safe_load
+
+logger = logging.getLogger(__name__)
+
+PROPOSALS_FILENAME = "eval_proposals.json"
+TARGET_ROUTING_FILE = "config/routing.yaml"
+PROPOSAL_KINDS: tuple[str, ...] = (
+    "promote_to_regular_share",
+    "rebalance_regular_share",
+    "investigate_circuit_trip",
+    "seed_proving_ground",
+)
+
+# Evidence thresholds for deterministic proposals.
+MIN_PROMOTE_N = rankings.MIN_CONFIDENT_N
+ACCURACY_DROP_TOLERANCE = 0.05
+REBALANCE_COST_MULTIPLIER = 2.0
+CLEANUP_OVERHEAD_THRESHOLD = 0.40
+DEFAULT_LLM_MODEL = "claude-sonnet-5-6"
+DEFAULT_LLM_INPUT_TOKENS = 8_000
+DEFAULT_LLM_OUTPUT_TOKENS = 1_500
+
+
+class WeismannBarrierError(PermissionError):
+    """Raised when eval_bot is asked to write outside ``<output_dir>`` or inside ``config/``."""
+
+
+@dataclass(frozen=True)
+class EvalProposal:
+    """One evidence-backed advisory routing proposal (never auto-applied)."""
+
+    proposal_id: str
+    created_at: str
+    kind: str
+    task_type: str
+    severity: str
+    target_file: str
+    summary: str
+    rationale: str
+    evidence: dict[str, Any]
+    proposed_yaml_snippet: str
+    weismann_compliant: bool = True
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _assert_weismann_output_path(
+    output_path: Path,
+    *,
+    output_dir: Path,
+    config_dir: Path | None = None,
+) -> Path:
+    """Enforce the Strict Weismann Barrier: eval_bot may ONLY write JSON inside ``output_dir``."""
+    resolved_out = output_path.resolve()
+    resolved_dir = output_dir.resolve()
+    repo_config = (REPO_ROOT / "config").resolve()
+
+    if _is_within(resolved_out, repo_config):
+        raise WeismannBarrierError(
+            f"Weismann barrier violation: eval_bot cannot write inside germline config directory ({resolved_out})"
+        )
+    if config_dir is not None and _is_within(resolved_out, config_dir.resolve()):
+        raise WeismannBarrierError(
+            f"Weismann barrier violation: eval_bot cannot write inside config_dir ({resolved_out})"
+        )
+    if resolved_out.suffix.lower() in (".yaml", ".yml"):
+        raise WeismannBarrierError(
+            f"Weismann barrier violation: eval_bot cannot write YAML germline files ({resolved_out})"
+        )
+    if not _is_within(resolved_out, resolved_dir):
+        raise WeismannBarrierError(
+            f"Weismann barrier violation: output path {resolved_out} must stay inside output_dir {resolved_dir}"
+        )
+    if "config" in resolved_out.relative_to(resolved_dir).parts:
+        raise WeismannBarrierError(
+            f"Weismann barrier violation: eval_bot refuses config path ({resolved_out})"
+        )
+    return resolved_out
+
+
+def _proposal_id(kind: str, task_type: str, severity: str, *subjects: str) -> str:
+    payload = "|".join([kind, task_type, severity, *(s.strip() for s in subjects if s)])
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+    return f"ep-{digest}"
+
+
+def _canonical_model_id(raw: str) -> str:
+    """Normalize provider-prefixed model strings (e.g. ``openrouter/openai/gpt-5.6-luna`` -> ``gpt-5.6-luna``)."""
+    text = str(raw or "").strip()
+    if "/" in text:
+        return text.rsplit("/", 1)[-1]
+    return text
+
+
+def _extract_model_list(raw: Any) -> list[str]:
+    models: list[str] = []
+    if isinstance(raw, str) and raw.strip():
+        models.append(_canonical_model_id(raw))
+    elif isinstance(raw, dict):
+        if isinstance(raw.get("model"), str) and raw["model"].strip():
+            models.append(_canonical_model_id(raw["model"]))
+        else:
+            for k, v in raw.items():
+                if isinstance(k, str) and k.strip() and v is not False:
+                    models.append(_canonical_model_id(k))
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                models.append(_canonical_model_id(item))
+            elif isinstance(item, dict) and not item.get("stop"):
+                m = item.get("model") or item.get("name")
+                if isinstance(m, str) and m.strip():
+                    models.append(_canonical_model_id(m))
+    return list(dict.fromkeys(models))
+
+
+def _load_yaml_file(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        logger.warning("eval_bot: skip unreadable YAML %s: %s", path, exc)
+        return None
+
+
+def _load_routing_state(config_dir: Path) -> dict[tuple[str, str], dict[str, list[str]]]:
+    """Read current routing assignments per ``(task_type, severity)`` cell (read-only).
+
+    Prefers ``config/routing.yaml`` when present; otherwise synthesizes the active cell routing
+    from ``config/models.yaml`` (``pack_loop_tiers``) and ``config/comparisons.yaml``.
+    """
+    cells: dict[tuple[str, str], dict[str, list[str]]] = {}
+
+    routing_yaml = _load_yaml_file(config_dir / "routing.yaml")
+    if isinstance(routing_yaml, dict):
+        # Support structured containers (`routes`, `cells`, `tasks`) or top-level task_type mappings.
+        container = (
+            routing_yaml.get("routes")
+            or routing_yaml.get("cells")
+            or routing_yaml.get("tasks")
+            or routing_yaml
+        )
+        if isinstance(container, dict):
+            for key, val in container.items():
+                if not isinstance(val, dict):
+                    continue
+                if "|" in str(key):
+                    t_part, _, s_part = str(key).partition("|")
+                    t_norm = rankings.classify_task_type(task_type=t_part)
+                    s_norm = rankings.classify_severity(s_part)
+                    cells[(t_norm, s_norm)] = {
+                        "regular_share": _extract_model_list(val.get("regular_share") or val.get("primary")),
+                        "standby": _extract_model_list(
+                            val.get("standby") or val.get("trial") or val.get("proving_ground")
+                        ),
+                    }
+                elif str(key).strip().lower() in rankings.TASK_TYPES:
+                    t_norm = str(key).strip().lower()
+                    for sev_key, sev_val in val.items():
+                        if not isinstance(sev_val, dict):
+                            continue
+                        s_norm = rankings.classify_severity(sev_key)
+                        reg = _extract_model_list(sev_val.get("regular_share") or sev_val.get("primary"))
+                        standby = _extract_model_list(sev_val.get("standby")) + _extract_model_list(
+                            sev_val.get("trial")
+                        ) + _extract_model_list(sev_val.get("proving_ground"))
+                        cells[(t_norm, s_norm)] = {
+                            "regular_share": list(dict.fromkeys(reg)),
+                            "standby": list(dict.fromkeys(standby)),
+                        }
+        if cells:
+            return cells
+
+    # Fallback: derive tier baselines from config/models.yaml + active arms from config/comparisons.yaml.
+    models_cfg = _load_yaml_file(config_dir / "models.yaml")
+    tier_defaults: dict[str, str] = {}
+    if isinstance(models_cfg, dict) and isinstance(models_cfg.get("pack_loop_tiers"), dict):
+        for tier, mod in models_cfg["pack_loop_tiers"].items():
+            if isinstance(mod, str) and mod.strip():
+                tier_defaults[rankings.classify_severity(tier)] = _canonical_model_id(mod)
+    else:
+        tier_defaults = {
+            rankings.classify_severity(t): _canonical_model_id(m)
+            for t, m in model_registry.REGISTRY.pack_loop_tiers.items()
+        }
+
+    comp_cfg = _load_yaml_file(config_dir / "comparisons.yaml")
+    tier_regular: dict[str, list[str]] = {t: [m] for t, m in tier_defaults.items()}
+    tier_standby: dict[str, list[str]] = {t: [] for t in rankings.SEVERITY_TIERS}
+    if isinstance(comp_cfg, dict) and isinstance(comp_cfg.get("comparisons"), list):
+        for comp in comp_cfg["comparisons"]:
+            if not isinstance(comp, dict):
+                continue
+            tier = rankings.classify_severity(comp.get("tier") or "")
+            is_sample = bool(comp.get("sample"))
+            for arm in comp.get("arms") or []:
+                if not isinstance(arm, dict) or arm.get("stop"):
+                    continue
+                mod = _canonical_model_id(str(arm.get("model") or ""))
+                if not mod:
+                    continue
+                share = arm.get("share_pct")
+                if not is_sample and isinstance(share, (int, float)) and float(share) >= 20.0:
+                    if mod not in tier_regular.setdefault(tier, []):
+                        tier_regular[tier].append(mod)
+                elif mod not in tier_regular.get(tier, []) and mod not in tier_standby.setdefault(tier, []):
+                    tier_standby[tier].append(mod)
+
+    for task_type in rankings.TASK_TYPES:
+        for severity in rankings.SEVERITY_TIERS:
+            cells[(task_type, severity)] = {
+                "regular_share": list(tier_regular.get(severity, [])),
+                "standby": list(tier_standby.get(severity, [])),
+            }
+    return cells
+
+
+def _model_unit_price(model: str) -> float | None:
+    """Blended list price (1M input + 1M output USD) from :mod:`auditor.model_registry`, or None."""
+    rates = model_registry.REGISTRY.prices.get(_canonical_model_id(model))
+    if not rates:
+        return None
+    return round(rates[0] + rates[1], 6)
+
+
+def _listed_candidate_models() -> list[tuple[str, float]]:
+    """Listed models from ``model_registry.REGISTRY`` sorted cheapest first."""
+    candidates: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for _name, agent, _line in model_registry.REGISTRY.listed_models:
+        _tool, _, model_part = agent.partition(":")
+        # Normalize claude dotted versions (e.g. claude-haiku-5.5 -> claude-haiku-5-5) against registry prices.
+        mod = model_part if model_part in model_registry.REGISTRY.prices else model_part.replace(".", "-")
+        if mod in seen or mod not in model_registry.REGISTRY.prices:
+            continue
+        seen.add(mod)
+        price = _model_unit_price(mod)
+        if price is not None:
+            candidates.append((mod, price))
+    candidates.sort(key=lambda pair: (pair[1], pair[0]))
+    return candidates
+
+
+def _yaml_snippet(doc: dict[str, Any]) -> str:
+    return yaml.safe_dump(doc, sort_keys=False).strip()
+
+
+def estimate_eval_cost(
+    *,
+    use_llm: bool = False,
+    model: str = DEFAULT_LLM_MODEL,
+    input_tokens: int = DEFAULT_LLM_INPUT_TOKENS,
+    output_tokens: int = DEFAULT_LLM_OUTPUT_TOKENS,
+) -> dict[str, Any]:
+    """Estimate USD spend for an eval_bot run.
+
+    Deterministic mode (``use_llm=False``, the default) spends ``$0.00``. When ``use_llm=True``
+    is requested for optional narrative synthesis, token cost is computed from
+    ``auditor.model_registry.REGISTRY.prices``.
+    """
+    if input_tokens < 0 or output_tokens < 0:
+        raise ValueError("input_tokens and output_tokens must be >= 0")
+    if not use_llm:
+        return {
+            "mode": "deterministic",
+            "use_llm": False,
+            "model": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "input_rate_per_1m": 0.0,
+            "output_rate_per_1m": 0.0,
+            "estimated_usd": 0.0,
+        }
+
+    canon = _canonical_model_id(model)
+    rates = model_registry.REGISTRY.prices.get(canon)
+    if rates is None:
+        raise ValueError(f"unknown model for eval_bot cost estimate: {model!r}")
+    in_rate, out_rate = rates
+    usd = (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0
+    return {
+        "mode": "llm_synthesis",
+        "use_llm": True,
+        "model": canon,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "input_rate_per_1m": in_rate,
+        "output_rate_per_1m": out_rate,
+        "estimated_usd": round(usd, 6),
+    }
+
+
+def _build_proposals(
+    rank_report: dict[str, Any],
+    routing_cells: dict[tuple[str, str], dict[str, list[str]]],
+    tripped_circuits: list[dict[str, Any]],
+    *,
+    created_at: str,
+    min_confident_n: int = MIN_PROMOTE_N,
+) -> list[EvalProposal]:
+    proposals: list[EvalProposal] = []
+    seen_ids: set[str] = set()
+
+    def _add(prop: EvalProposal) -> None:
+        if prop.proposal_id not in seen_ids:
+            seen_ids.add(prop.proposal_id)
+            proposals.append(prop)
+
+    tripped_model_names = {
+        _canonical_model_id(c["model"] or c["agent"] or c["key"]) for c in tripped_circuits if c
+    }
+    group_by_cell: dict[tuple[str, str], dict[str, Any]] = {}
+    for group in rank_report.get("groups") or []:
+        t = group.get("task_type")
+        s = group.get("severity")
+        if t and s:
+            group_by_cell[(str(t), str(s))] = group
+
+    # 1. Circuit trip investigations (from routing_circuit.json + rankings context).
+    for trip in tripped_circuits:
+        mod = _canonical_model_id(trip["model"] or trip["agent"] or trip["key"])
+        t_type = trip["task_type"] or "all"
+        sev = trip["severity"] or "ALL"
+        matched_stats: dict[str, Any] = {}
+        if t_type != "all" and sev != "ALL" and (t_type, sev) in group_by_cell:
+            for row in group_by_cell[(t_type, sev)]["ranked_models"]:
+                if _canonical_model_id(row["model"]) == mod or row["agent"] == trip["agent"]:
+                    matched_stats = {
+                        "n_total": row["n_total"],
+                        "resolve_rate": row["resolve_rate"],
+                        "usd_per_resolved": row["usd_per_resolved"],
+                        "cleanup_overhead_ratio": row["cleanup_overhead_ratio"],
+                    }
+                    break
+        snippet = _yaml_snippet(
+            {
+                "routes": {
+                    t_type: {
+                        sev: {
+                            "quarantine": [
+                                {
+                                    "model": mod,
+                                    "action": "review_before_reset",
+                                    "reason": trip["reason"],
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        )
+        _add(
+            EvalProposal(
+                proposal_id=_proposal_id("investigate_circuit_trip", t_type, sev, mod),
+                created_at=created_at,
+                kind="investigate_circuit_trip",
+                task_type=t_type,
+                severity=sev,
+                target_file=TARGET_ROUTING_FILE,
+                summary=f"Investigate circuit-tripped model {mod} ({t_type}/{sev}) before reset or removal",
+                rationale=(
+                    f"routing_circuit.json marks {mod} as tripped ({trip['reason']}). "
+                    "A human reviewer should verify the root cause before resetting the circuit or removing it from routing."
+                ),
+                evidence={
+                    "model": mod,
+                    "agent": trip["agent"] or None,
+                    "circuit_reason": trip["reason"],
+                    "tripped_at": trip["tripped_at"] or None,
+                    "consecutive_failures": trip["consecutive_failures"],
+                    **matched_stats,
+                },
+                proposed_yaml_snippet=snippet,
+            )
+        )
+
+    # 2 & 3. Promote standby/trial challengers & rebalance expensive / high-cleanup incumbents.
+    for (t_type, sev), group in sorted(group_by_cell.items()):
+        ranked = group.get("ranked_models") or []
+        cell_cfg = routing_cells.get((t_type, sev)) or {"regular_share": [], "standby": []}
+        regular_set = {_canonical_model_id(m) for m in cell_cfg.get("regular_share") or []}
+        standby_set = {_canonical_model_id(m) for m in cell_cfg.get("standby") or []}
+
+        regular_rows = [r for r in ranked if _canonical_model_id(r["model"]) in regular_set]
+        challenger_rows = [
+            r
+            for r in ranked
+            if _canonical_model_id(r["model"]) in standby_set
+            or (regular_set and _canonical_model_id(r["model"]) not in regular_set)
+        ]
+
+        # 2. promote_to_regular_share
+        for challenger in challenger_rows:
+            c_mod = _canonical_model_id(challenger["model"])
+            if (
+                challenger["n_total"] < min_confident_n
+                or challenger["harm_events"] > 0
+                or challenger["circuit_tripped"]
+                or not challenger["meets_accuracy_floor"]
+                or challenger["usd_per_resolved"] is None
+            ):
+                continue
+            beaten_incumbents = [
+                inc
+                for inc in regular_rows
+                if inc["usd_per_resolved"] is not None
+                and challenger["usd_per_resolved"] < inc["usd_per_resolved"]
+                and challenger["resolve_rate"] >= inc["resolve_rate"] - ACCURACY_DROP_TOLERANCE
+                and challenger["resolve_ci_high"] >= inc["resolve_ci_low"]
+            ]
+            if not beaten_incumbents:
+                continue
+            # Compare against the most expensive beaten incumbent.
+            incumbent = max(beaten_incumbents, key=lambda r: float(r["usd_per_resolved"]))
+            inc_mod = _canonical_model_id(incumbent["model"])
+            savings_pct = round(
+                (1.0 - challenger["usd_per_resolved"] / incumbent["usd_per_resolved"]) * 100.0, 1
+            )
+            snippet = _yaml_snippet(
+                {
+                    "routes": {
+                        t_type: {
+                            sev: {
+                                "regular_share": [
+                                    {"model": c_mod, "share_pct": 50},
+                                    {"model": inc_mod, "share_pct": 50},
+                                ]
+                            }
+                        }
+                    }
+                }
+            )
+            _add(
+                EvalProposal(
+                    proposal_id=_proposal_id("promote_to_regular_share", t_type, sev, c_mod, inc_mod),
+                    created_at=created_at,
+                    kind="promote_to_regular_share",
+                    task_type=t_type,
+                    severity=sev,
+                    target_file=TARGET_ROUTING_FILE,
+                    summary=(
+                        f"Promote {c_mod} to regular_share for {t_type}/{sev} "
+                        f"({savings_pct}% lower lifecycle $/resolved than {inc_mod})"
+                    ),
+                    rationale=(
+                        f"{c_mod} achieved {challenger['resolve_rate']:.1%} resolve rate "
+                        f"(n={challenger['n_total']}, 95% CI [{challenger['resolve_ci_low']:.2f}, "
+                        f"{challenger['resolve_ci_high']:.2f}]) with 0 harm events and 0 circuit trips "
+                        f"at ${challenger['usd_per_resolved']:.4f}/resolved vs {inc_mod}'s "
+                        f"${incumbent['usd_per_resolved']:.4f}/resolved ({incumbent['resolve_rate']:.1%})."
+                    ),
+                    evidence={
+                        "challenger": {
+                            "model": c_mod,
+                            "agent": challenger["agent"],
+                            "n_total": challenger["n_total"],
+                            "resolve_rate": challenger["resolve_rate"],
+                            "resolve_ci": [challenger["resolve_ci_low"], challenger["resolve_ci_high"]],
+                            "usd_per_resolved": challenger["usd_per_resolved"],
+                            "cleanup_overhead_ratio": challenger["cleanup_overhead_ratio"],
+                            "harm_events": challenger["harm_events"],
+                        },
+                        "incumbent": {
+                            "model": inc_mod,
+                            "agent": incumbent["agent"],
+                            "n_total": incumbent["n_total"],
+                            "resolve_rate": incumbent["resolve_rate"],
+                            "resolve_ci": [incumbent["resolve_ci_low"], incumbent["resolve_ci_high"]],
+                            "usd_per_resolved": incumbent["usd_per_resolved"],
+                            "cleanup_overhead_ratio": incumbent["cleanup_overhead_ratio"],
+                        },
+                        "savings_pct": savings_pct,
+                    },
+                    proposed_yaml_snippet=snippet,
+                )
+            )
+
+        # 3. rebalance_regular_share
+        healthy_confident = [
+            r
+            for r in ranked
+            if not r["circuit_tripped"]
+            and r["n_total"] >= min_confident_n
+            and r["meets_accuracy_floor"]
+            and r["usd_per_resolved"] is not None
+        ]
+        best_healthy = (
+            min(healthy_confident, key=lambda r: float(r["usd_per_resolved"])) if healthy_confident else None
+        )
+
+        for inc in regular_rows:
+            if inc["n_total"] < min_confident_n or inc["usd_per_resolved"] is None:
+                continue
+            inc_mod = _canonical_model_id(inc["model"])
+            cost_ratio = (
+                round(inc["usd_per_resolved"] / best_healthy["usd_per_resolved"], 2)
+                if best_healthy is not None
+                and _canonical_model_id(best_healthy["model"]) != inc_mod
+                and best_healthy["usd_per_resolved"] > 0.0
+                else None
+            )
+            expensive_vs_best = cost_ratio is not None and cost_ratio >= REBALANCE_COST_MULTIPLIER
+            high_cleanup = inc["cleanup_overhead_ratio"] >= CLEANUP_OVERHEAD_THRESHOLD
+
+            if not (expensive_vs_best or high_cleanup):
+                continue
+
+            reasons: list[str] = []
+            if expensive_vs_best and best_healthy is not None:
+                reasons.append(
+                    f"{cost_ratio:.2f}x higher lifecycle $/resolved (${inc['usd_per_resolved']:.4f}) "
+                    f"than {_canonical_model_id(best_healthy['model'])} (${best_healthy['usd_per_resolved']:.4f})"
+                )
+            if high_cleanup:
+                reasons.append(
+                    f"high cleanup overhead ({inc['cleanup_overhead_ratio']:.1%} of lifecycle spend "
+                    f"is follow-up/CI cleanup: ${inc['cleanup_usd']:.4f} of ${inc['total_lifecycle_usd']:.4f})"
+                )
+
+            replacement = (
+                _canonical_model_id(best_healthy["model"])
+                if best_healthy is not None and _canonical_model_id(best_healthy["model"]) != inc_mod
+                else inc_mod
+            )
+            new_shares = (
+                [{"model": replacement, "share_pct": 80}, {"model": inc_mod, "share_pct": 20}]
+                if replacement != inc_mod
+                else [{"model": inc_mod, "share_pct": 20, "note": "reduce share pending cheaper proving-ground challenger"}]
+            )
+            snippet = _yaml_snippet({"routes": {t_type: {sev: {"regular_share": new_shares}}}})
+            _add(
+                EvalProposal(
+                    proposal_id=_proposal_id("rebalance_regular_share", t_type, sev, inc_mod),
+                    created_at=created_at,
+                    kind="rebalance_regular_share",
+                    task_type=t_type,
+                    severity=sev,
+                    target_file=TARGET_ROUTING_FILE,
+                    summary=f"Rebalance regular_share for {inc_mod} on {t_type}/{sev}",
+                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + ".",
+                    evidence={
+                        "incumbent": {
+                            "model": inc_mod,
+                            "agent": inc["agent"],
+                            "n_total": inc["n_total"],
+                            "resolve_rate": inc["resolve_rate"],
+                            "resolve_ci": [inc["resolve_ci_low"], inc["resolve_ci_high"]],
+                            "initial_usd": inc["initial_usd"],
+                            "cleanup_usd": inc["cleanup_usd"],
+                            "total_lifecycle_usd": inc["total_lifecycle_usd"],
+                            "usd_per_resolved": inc["usd_per_resolved"],
+                            "cleanup_overhead_ratio": inc["cleanup_overhead_ratio"],
+                        },
+                        "best_alternative": (
+                            {
+                                "model": _canonical_model_id(best_healthy["model"]),
+                                "usd_per_resolved": best_healthy["usd_per_resolved"],
+                                "resolve_rate": best_healthy["resolve_rate"],
+                                "n_total": best_healthy["n_total"],
+                            }
+                            if best_healthy is not None and _canonical_model_id(best_healthy["model"]) != inc_mod
+                            else None
+                        ),
+                        "cost_ratio": cost_ratio,
+                        "high_cleanup_overhead": high_cleanup,
+                    },
+                    proposed_yaml_snippet=snippet,
+                )
+            )
+
+    # 4. seed_proving_ground: cells with 0 active standby challengers while cheaper listed models exist.
+    listed_cheapest = _listed_candidate_models()
+    all_cells = sorted(set(routing_cells.keys()) | set(group_by_cell.keys()))
+    for t_type, sev in all_cells:
+        cell_cfg = routing_cells.get((t_type, sev)) or {"regular_share": [], "standby": []}
+        standby_list = [_canonical_model_id(m) for m in cell_cfg.get("standby") or []]
+        if standby_list:
+            continue
+        regular_list = [_canonical_model_id(m) for m in cell_cfg.get("regular_share") or []]
+        if not regular_list:
+            continue
+        inc_prices = [p for m in regular_list if (p := _model_unit_price(m)) is not None]
+        if not inc_prices:
+            continue
+        min_inc_price = min(inc_prices)
+        cheaper = [
+            (mod, price)
+            for mod, price in listed_cheapest
+            if mod not in regular_list and mod not in tripped_model_names and price < min_inc_price
+        ]
+        if not cheaper:
+            continue
+        pick_mod, pick_price = cheaper[0]
+        snippet = _yaml_snippet(
+            {
+                "routes": {
+                    t_type: {
+                        sev: {
+                            "standby": [
+                                {"model": pick_mod, "share_pct": 10},
+                            ]
+                        }
+                    }
+                }
+            }
+        )
+        _add(
+            EvalProposal(
+                proposal_id=_proposal_id("seed_proving_ground", t_type, sev, pick_mod),
+                created_at=created_at,
+                kind="seed_proving_ground",
+                task_type=t_type,
+                severity=sev,
+                target_file=TARGET_ROUTING_FILE,
+                summary=f"Seed proving ground for {t_type}/{sev} with cheaper challenger {pick_mod}",
+                rationale=(
+                    f"{t_type}/{sev} currently has 0 active standby challengers alongside regular_share "
+                    f"({', '.join(regular_list)}; min list price ${min_inc_price:.2f}/1M in+out), "
+                    f"while listed candidate {pick_mod} lists at ${pick_price:.2f}/1M."
+                ),
+                evidence={
+                    "regular_share": regular_list,
+                    "regular_min_unit_price_usd": min_inc_price,
+                    "candidate_model": pick_mod,
+                    "candidate_unit_price_usd": pick_price,
+                    "active_standby_count": 0,
+                },
+                proposed_yaml_snippet=snippet,
+            )
+        )
+
+    return proposals
+
+
+def run_eval_bot(
+    output_dir: str | Path,
+    *,
+    config_dir: str | Path | None = None,
+    proposals_path: str | Path | None = None,
+    dry_run: bool = False,
+    use_llm: bool = False,
+    llm_model: str = DEFAULT_LLM_MODEL,
+    llm_input_tokens: int = DEFAULT_LLM_INPUT_TOKENS,
+    llm_output_tokens: int = DEFAULT_LLM_OUTPUT_TOKENS,
+    min_confident_n: int = MIN_PROMOTE_N,
+    since: str = "",
+    until: str = "",
+) -> dict[str, Any]:
+    """Run the Strict-Weismann advisory eval_bot and persist ``<output_dir>/eval_proposals.json``.
+
+    Raises :class:`WeismannBarrierError` if *proposals_path* points outside *output_dir* or inside
+    any ``config/`` directory or YAML file. With ``dry_run=True``, computes proposals and pricing
+    estimates without writing any file.
+    """
+    out_dir = Path(output_dir)
+    cfg_dir = Path(config_dir) if config_dir is not None else (REPO_ROOT / "config")
+    target_path = Path(proposals_path) if proposals_path is not None else (out_dir / PROPOSALS_FILENAME)
+
+    # Enforce Strict Weismann Barrier up-front (even in dry_run mode).
+    safe_target = _assert_weismann_output_path(target_path, output_dir=out_dir, config_dir=cfg_dir)
+
+    cost_estimate = estimate_eval_cost(
+        use_llm=use_llm,
+        model=llm_model,
+        input_tokens=llm_input_tokens,
+        output_tokens=llm_output_tokens,
+    )
+
+    created_at = utc_now_iso()
+    rank_report = rankings.compute_rankings(
+        out_dir,
+        by="task_severity",
+        min_confident_n=min_confident_n,
+        since=since,
+        until=until,
+    )
+    routing_cells = _load_routing_state(cfg_dir)
+    tripped_circuits = rankings.load_routing_circuit(out_dir)
+
+    proposals = _build_proposals(
+        rank_report,
+        routing_cells,
+        tripped_circuits,
+        created_at=created_at,
+        min_confident_n=min_confident_n,
+    )
+
+    payload: dict[str, Any] = {
+        "generated_at": created_at,
+        "weismann_compliant": True,
+        "target_file": TARGET_ROUTING_FILE,
+        "output_path": str(safe_target),
+        "dry_run": dry_run,
+        "cost_estimate": cost_estimate,
+        "rankings_summary": rank_report["summary"],
+        "proposal_count": len(proposals),
+        "proposals": [asdict(p) for p in proposals],
+    }
+
+    if not dry_run:
+        safe_target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(safe_target, json.dumps(payload, indent=2) + "\n")
+
+    return payload
+
+
+def load_proposals(output_dir: str | Path) -> dict[str, Any]:
+    """Read ``<output_dir>/eval_proposals.json`` (for Chancellor Feed 5), returning an empty shell if absent."""
+    path = Path(output_dir) / PROPOSALS_FILENAME
+    if not path.is_file():
+        return {"generated_at": None, "weismann_compliant": True, "proposal_count": 0, "proposals": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("eval_bot: unreadable proposals file %s: %s", path, exc)
+        return {"generated_at": None, "weismann_compliant": True, "proposal_count": 0, "proposals": []}
+    return data if isinstance(data, dict) else {"generated_at": None, "weismann_compliant": True, "proposal_count": 0, "proposals": []}

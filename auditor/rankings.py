@@ -1,0 +1,937 @@
+"""Unified ``task_type x severity`` economic & accuracy rankings engine (#2268, Epic #2260).
+
+Computes deterministic per-cell rankings over full pack lifecycle telemetry (initial fix session plus
+follow-up/CI cleanup sessions), pairing economic efficiency (``usd_per_resolved``) with accuracy
+(``resolve_rate`` + exact 95% Clopper-Pearson confidence intervals via :mod:`auditor.binomial`), circuit
+breaker health (``routing_circuit.json``), and read-only safety context from ``autonomy.json``.
+
+**Spend never moves rank.** Nothing in ``auditor/autonomy.py`` or the trust/merge gates imports this
+module, and this module never mutates ``autonomy.json`` or any ``config/*.yaml`` file.
+
+When :mod:`auditor.lifecycle_cost` is available, lifecycle records are delegated to
+``lifecycle_cost.build_lifecycle_report``. Until that module lands (or when invoked standalone), a
+compact built-in reader joins ``<output_dir>/pack_loop/*.jsonl`` with ``ci-*.jsonl`` and optional
+pack index metadata so rankings run standalone against ``dev``.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import logging
+import math
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from auditor import binomial, risk
+from auditor.contracts import utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+TASK_TYPES: tuple[str, ...] = ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
+SEVERITY_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")
+GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
+
+MIN_CONFIDENT_N = 30
+SHORT_SAMPLE_N = 10
+ACCURACY_FLOOR = 0.50
+# Two-sided 95% Clopper-Pearson interval => each one-sided tail is 2.5% (conf=0.975 in binomial.interval).
+CI_ONE_SIDED_CONF = 0.975
+
+_RESULT_RE = re.compile(r"RESULT:\s*([a-z_]+)")
+_STOOD_VERDICT = frozenset({"wontfix", "obsolete"})
+_STOOD_RESOLVED = frozenset({"resolved", "obsolete"})
+_AUTONOMY_RANK_ORDER: dict[str, int] = {
+    "draft": 0,
+    "review": 1,
+    "green": 2,
+    "auto": 3,
+    "full": 4,
+}
+
+
+@dataclass(frozen=True)
+class LifecycleRecord:
+    """Normalized full-lifecycle outcome and spend for one pack/work item."""
+
+    pack_id: str
+    agent: str
+    model: str
+    task_type: str
+    severity: str
+    resolved: bool
+    success: bool
+    initial_usd: float
+    cleanup_usd: float
+    started_at: str = ""
+    pr_url: str = ""
+
+    @property
+    def total_lifecycle_usd(self) -> float:
+        return round(self.initial_usd + self.cleanup_usd, 6)
+
+
+def classify_task_type(
+    *,
+    task_type: str = "",
+    kind: str = "",
+    finding_class: str = "",
+    rule: str = "",
+    title: str = "",
+    pack_id: str = "",
+) -> str:
+    """Classify a pack or telemetry row into one of :data:`TASK_TYPES`."""
+    explicit = str(task_type or "").strip().lower()
+    if explicit in TASK_TYPES:
+        return explicit
+
+    blob = " ".join(
+        str(part or "").strip().lower()
+        for part in (explicit, kind, finding_class, rule, title, pack_id)
+        if part
+    )
+    if any(tok in blob for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
+        return "module_cycle"
+    if any(tok in blob for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
+        return "cortex_dedupe"
+    if any(tok in blob for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
+        return "architecture"
+    return "bug_security"
+
+
+def classify_severity(raw_severity: Any) -> str:
+    """Map a severity string to :data:`SEVERITY_TIERS` via :func:`auditor.risk.tier_of`."""
+    return risk.tier_of(str(raw_severity or ""))
+
+
+def _parse_ts(raw: Any) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _within_window(started_at: str, *, since: str = "", until: str = "") -> bool:
+    if not since and not until:
+        return True
+    at = _parse_ts(started_at)
+    if at is None:
+        return False
+    if since:
+        since_dt = _parse_ts(since)
+        if since_dt is not None and at < since_dt:
+            return False
+    if until:
+        until_dt = _parse_ts(until)
+        if until_dt is not None:
+            # Treat bare YYYY-MM-DD as inclusive through the end of that UTC day.
+            if len(until.strip()) == 10 and "T" not in until:
+                if at.date() > until_dt.date():
+                    return False
+            elif at >= until_dt:
+                return False
+    return True
+
+
+def _safe_float(raw: Any) -> float:
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) and val >= 0.0 else 0.0
+
+
+def _result_word(row: dict[str, Any]) -> str:
+    m = _RESULT_RE.match(str(row.get("result_line") or "").strip())
+    return m.group(1) if m else ""
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        logger.warning("rankings: skip unreadable jsonl %s: %s", path, exc)
+        return rows
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            logger.debug("rankings: skip malformed jsonl %s:%d: %s", path.name, line_no, exc)
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def _load_pack_index(output_dir: Path) -> dict[str, dict[str, Any]]:
+    """Read optional pack index metadata (read-only) to enrich severity, kind, and current status."""
+    candidates = (
+        output_dir / "agent_packs" / "INDEX.json",
+        output_dir / "INDEX.json",
+    )
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("rankings: skip unreadable pack index %s: %s", path, exc)
+            continue
+        entries = data.get("packs") if isinstance(data, dict) else data
+        if isinstance(entries, list):
+            return {str(e["id"]): e for e in entries if isinstance(e, dict) and e.get("id")}
+        if isinstance(entries, dict):
+            return {str(k): v for k, v in entries.items() if isinstance(v, dict)}
+    return {}
+
+
+def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, Any]]) -> LifecycleRecord | None:
+    """Convert one lifecycle record dict (from ``lifecycle_cost`` or normalized payload) to :class:`LifecycleRecord`."""
+    pack_id = str(item.get("pack_id") or item.get("id") or "").strip()
+    idx = index.get(pack_id) or {}
+    model = str(item.get("model") or item.get("initial_model") or "").strip()
+    agent = str(item.get("agent") or item.get("initial_agent") or "").strip()
+    if not model and not agent:
+        return None
+    if not agent:
+        agent = model
+    if not model:
+        model = agent
+
+    task_type = classify_task_type(
+        task_type=str(item.get("task_type") or ""),
+        kind=str(item.get("kind") or idx.get("kind") or ""),
+        finding_class=str(item.get("finding_class") or item.get("class") or idx.get("class") or ""),
+        rule=str(item.get("rule") or idx.get("rule") or ""),
+        title=str(item.get("title") or idx.get("title") or ""),
+        pack_id=pack_id,
+    )
+    raw_sev = item.get("severity") or item.get("tier") or idx.get("severity") or ""
+    severity = classify_severity(raw_sev)
+
+    initial_usd = _safe_float(item.get("initial_usd", item.get("initial_cost_usd", item.get("session_usd", 0.0))))
+    cleanup_usd = _safe_float(
+        item.get(
+            "cleanup_usd",
+            item.get("followup_usd", item.get("ci_usd", item.get("ci_cost_usd", 0.0))),
+        )
+    )
+    total_explicit = item.get("total_lifecycle_usd", item.get("total_usd", item.get("lifecycle_usd")))
+    if total_explicit is not None and initial_usd == 0.0 and cleanup_usd == 0.0:
+        initial_usd = _safe_float(total_explicit)
+    elif total_explicit is not None:
+        total_val = _safe_float(total_explicit)
+        if total_val > initial_usd + cleanup_usd + 1e-6:
+            cleanup_usd = round(total_val - initial_usd, 6)
+
+    status = str(item.get("status_after") or item.get("status") or idx.get("status") or "").strip().lower()
+    if "resolved" in item:
+        resolved = bool(item["resolved"])
+    else:
+        resolved = status in _STOOD_RESOLVED
+
+    if "success" in item:
+        success = bool(item["success"])
+    else:
+        success = resolved or status in _STOOD_VERDICT
+
+    return LifecycleRecord(
+        pack_id=pack_id,
+        agent=agent,
+        model=model,
+        task_type=task_type,
+        severity=severity,
+        resolved=resolved,
+        success=success,
+        initial_usd=round(initial_usd, 6),
+        cleanup_usd=round(cleanup_usd, 6),
+        started_at=str(item.get("started_at") or item.get("at") or ""),
+        pr_url=str(item.get("pr_url") or ""),
+    )
+
+
+def _records_from_lifecycle_report(
+    raw: Any,
+    *,
+    index: dict[str, dict[str, Any]],
+    since: str = "",
+    until: str = "",
+) -> list[LifecycleRecord] | None:
+    """Extract :class:`LifecycleRecord` items from a ``lifecycle_cost.build_lifecycle_report`` result."""
+    items: Any = None
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        for key in ("lifecycles", "records", "packs", "items"):
+            candidate = raw.get(key)
+            if isinstance(candidate, list):
+                items = candidate
+                break
+    if not isinstance(items, list):
+        return None
+
+    records: list[LifecycleRecord] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        rec = _normalize_lifecycle_item(item, index)
+        if rec is None:
+            continue
+        if rec.started_at and not _within_window(rec.started_at, since=since, until=until):
+            continue
+        records.append(rec)
+    return records
+
+
+def _load_via_lifecycle_cost(
+    output_dir: Path,
+    *,
+    index: dict[str, dict[str, Any]],
+    since: str = "",
+    until: str = "",
+) -> list[LifecycleRecord] | None:
+    """Delegate to ``auditor.lifecycle_cost.build_lifecycle_report`` when available."""
+    try:
+        from auditor import lifecycle_cost  # type: ignore[attr-defined]
+    except ImportError:
+        return None
+    builder = getattr(lifecycle_cost, "build_lifecycle_report", None)
+    if not callable(builder):
+        return None
+
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(builder).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if since and "since" in params:
+        kwargs["since"] = since
+    if until and "until" in params:
+        kwargs["until"] = until
+
+    try:
+        raw = builder(output_dir, **kwargs)
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning("rankings: lifecycle_cost.build_lifecycle_report failed, using fallback: %s", exc)
+        return None
+    return _records_from_lifecycle_report(raw, index=index, since=since, until=until)
+
+
+def _is_untried(row: dict[str, Any]) -> bool:
+    return bool(
+        (row.get("refused") or row.get("limited") or row.get("box_refused"))
+        and _safe_float(row.get("cost_usd")) == 0.0
+    )
+
+
+def _load_fallback_lifecycles(
+    output_dir: Path,
+    *,
+    index: dict[str, dict[str, Any]],
+    since: str = "",
+    until: str = "",
+) -> list[LifecycleRecord]:
+    """Standalone reader for ``<output_dir>/pack_loop/*.jsonl`` + ``ci-*.jsonl``.
+
+    Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
+    ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
+    """
+    loop_dir = output_dir / "pack_loop"
+    if not loop_dir.is_dir():
+        return []
+
+    initial_rows: list[dict[str, Any]] = []
+    ci_rows: list[dict[str, Any]] = []
+    for path in sorted(loop_dir.glob("*.jsonl")):
+        name = path.name
+        if name.startswith("skips-"):
+            continue
+        rows = _read_jsonl(path)
+        if name.startswith("ci-"):
+            ci_rows.extend(r for r in rows if not _is_untried(r))
+        else:
+            initial_rows.extend(r for r in rows if not r.get("preflight") and not _is_untried(r))
+
+    # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
+    lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_pack_latest: dict[str, tuple[str, str, str]] = {}
+    by_pr_owner: dict[str, tuple[str, str, str]] = {}
+
+    def _row_sort_key(row: dict[str, Any]) -> str:
+        return str(row.get("started_at") or row.get("at") or "")
+
+    initial_rows.sort(key=_row_sort_key)
+    for seq, row in enumerate(initial_rows):
+        started_at = str(row.get("started_at") or row.get("at") or "")
+        if started_at and not _within_window(started_at, since=since, until=until):
+            continue
+        pick = row.get("pick") if isinstance(row.get("pick"), dict) else {}
+        pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
+        model = str(row.get("model") or "").strip()
+        agent = str(row.get("agent") or "").strip() or model
+        if not model:
+            model = agent
+        if not model and not agent:
+            continue
+
+        key_pack = pack_id or str(row.get("session_id") or f"anon-{seq}")
+        lc_key = (key_pack, agent, model)
+        idx = index.get(pack_id) or {}
+        cost = _safe_float(row.get("cost_usd"))
+        status_after = str(row.get("status_after") or "").strip().lower()
+        word = _result_word(row)
+        pr_url = str(row.get("pr_url") or "").strip()
+        now_status = str(idx.get("status") or "").strip().lower()
+
+        row_resolved = bool(
+            row.get("resolved") is True
+            or status_after == "resolved"
+            or word == "resolved"
+            or (pr_url and now_status in _STOOD_RESOLVED)
+        )
+        row_success = bool(
+            row.get("success") is True
+            or row_resolved
+            or status_after in _STOOD_VERDICT
+            or word == "wontfix"
+        )
+
+        if lc_key not in lifecycles:
+            raw_sev = pick.get("severity") or row.get("severity") or row.get("tier") or idx.get("severity") or ""
+            task_type = classify_task_type(
+                task_type=str(pick.get("task_type") or row.get("task_type") or ""),
+                kind=str(pick.get("kind") or row.get("kind") or idx.get("kind") or ""),
+                finding_class=str(
+                    pick.get("class")
+                    or pick.get("finding_class")
+                    or row.get("finding_class")
+                    or idx.get("class")
+                    or ""
+                ),
+                rule=str(pick.get("rule") or row.get("rule") or idx.get("rule") or ""),
+                title=str(pick.get("title") or row.get("title") or idx.get("title") or ""),
+                pack_id=pack_id,
+            )
+            lifecycles[lc_key] = {
+                "pack_id": pack_id,
+                "agent": agent,
+                "model": model,
+                "task_type": task_type,
+                "severity": classify_severity(raw_sev),
+                "initial_usd": cost,
+                "cleanup_usd": 0.0,
+                "resolved": row_resolved,
+                "success": row_success,
+                "started_at": started_at,
+                "pr_url": pr_url,
+            }
+        else:
+            entry = lifecycles[lc_key]
+            # Subsequent attempts on the same pack count as follow-up/cleanup spend.
+            entry["cleanup_usd"] += cost
+            entry["resolved"] = entry["resolved"] or row_resolved
+            entry["success"] = entry["success"] or row_success
+            if pr_url and not entry["pr_url"]:
+                entry["pr_url"] = pr_url
+
+        if pack_id:
+            by_pack_latest[pack_id] = lc_key
+        if pr_url:
+            by_pr_owner[pr_url] = lc_key
+
+    # Join CI / follow-up cleanup sessions onto the owning initial lifecycle by pr_url or pack_id.
+    ci_rows.sort(key=_row_sort_key)
+    for row in ci_rows:
+        started_at = str(row.get("started_at") or row.get("at") or "")
+        if started_at and not _within_window(started_at, since=since, until=until):
+            continue
+        pr_url = str(row.get("url") or row.get("pr_url") or "").strip()
+        pack_id = str(row.get("pack_id") or "").strip()
+        owner = by_pr_owner.get(pr_url) if pr_url else None
+        if owner is None and pack_id:
+            owner = by_pack_latest.get(pack_id)
+        if owner is not None:
+            lifecycles[owner]["cleanup_usd"] += _safe_float(row.get("cost_usd"))
+
+    out = [
+        LifecycleRecord(
+            pack_id=e["pack_id"],
+            agent=e["agent"],
+            model=e["model"],
+            task_type=e["task_type"],
+            severity=e["severity"],
+            resolved=bool(e["resolved"]),
+            success=bool(e["success"]),
+            initial_usd=round(e["initial_usd"], 6),
+            cleanup_usd=round(e["cleanup_usd"], 6),
+            started_at=e["started_at"],
+            pr_url=e["pr_url"],
+        )
+        for e in lifecycles.values()
+    ]
+    out.sort(key=lambda r: (r.started_at, r.pack_id, r.agent, r.model))
+    return out
+
+
+def load_autonomy_context(output_dir: str | Path) -> dict[str, dict[str, Any]]:
+    """Read ``<output_dir>/autonomy.json`` (read-only) for safety rank and harm counts per unit."""
+    path = Path(output_dir) / "autonomy.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("rankings: skip unreadable autonomy.json at %s: %s", path, exc)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    units = data.get("units")
+    if isinstance(units, dict):
+        return {str(k): v for k, v in units.items() if isinstance(v, dict)}
+    return {}
+
+
+def _extract_harm_count(unit: dict[str, Any]) -> int:
+    for key in ("harm_events", "harms", "harm_count"):
+        val = unit.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return max(0, val)
+        if isinstance(val, list):
+            return len(val)
+    harm_prs = unit.get("harm_prs")
+    if isinstance(harm_prs, list):
+        return len(harm_prs)
+    return 0
+
+
+def _lookup_autonomy(
+    units: dict[str, dict[str, Any]],
+    *,
+    agent: str,
+    model: str,
+    severity: str | None,
+) -> tuple[str, int]:
+    """Read-only lookup of ``(autonomy_rank, harm_events)`` for an agent/model and optional severity tier."""
+    if not units:
+        return "unknown", 0
+
+    candidates = [agent, model]
+    if severity:
+        for ident in candidates:
+            if not ident:
+                continue
+            direct = units.get(f"{ident}|{severity}")
+            if isinstance(direct, dict):
+                return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
+        for unit in units.values():
+            if str(unit.get("agent") or "") in candidates and str(unit.get("tier") or "").upper() == severity:
+                return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
+
+    # Aggregate across tiers when severity is pooled (by="task") or no tier-specific match exists.
+    matched = [
+        unit
+        for key, unit in units.items()
+        if str(unit.get("agent") or "") in candidates
+        or any(ident and (key == ident or key.startswith(f"{ident}|")) for ident in candidates)
+    ]
+    if not matched:
+        return "unknown", 0
+    ranks = [str(u.get("rank") or "unknown") for u in matched]
+    known_ranks = [r for r in ranks if r in _AUTONOMY_RANK_ORDER]
+    rank = min(known_ranks, key=lambda r: _AUTONOMY_RANK_ORDER[r]) if known_ranks else ranks[0]
+    harms = sum(_extract_harm_count(u) for u in matched)
+    return rank, harms
+
+
+def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
+    """Read ``<output_dir>/routing_circuit.json`` (read-only) and return normalized tripped circuit entries."""
+    path = Path(output_dir) / "routing_circuit.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("rankings: skip unreadable routing_circuit.json at %s: %s", path, exc)
+        return []
+
+    raw_entries: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                raw_entries.append((str(item.get("model") or item.get("agent") or ""), item))
+    elif isinstance(data, dict):
+        container: Any = None
+        for key in ("tripped", "circuits", "models", "breakers"):
+            if isinstance(data.get(key), (dict, list)):
+                container = data[key]
+                break
+        if isinstance(container, list):
+            for item in container:
+                if isinstance(item, dict):
+                    raw_entries.append((str(item.get("model") or item.get("agent") or ""), item))
+        elif isinstance(container, dict):
+            for k, v in container.items():
+                if isinstance(v, dict):
+                    raw_entries.append((str(k), v))
+                elif isinstance(v, bool) and v:
+                    raw_entries.append((str(k), {"tripped": True}))
+        else:
+            for k, v in data.items():
+                if isinstance(v, dict):
+                    raw_entries.append((str(k), v))
+
+    tripped: list[dict[str, Any]] = []
+    for key, entry in raw_entries:
+        state = str(entry.get("state") or entry.get("status") or "").strip().lower()
+        is_tripped = bool(
+            entry.get("tripped") is True
+            or entry.get("is_tripped") is True
+            or state in ("tripped", "open", "halted", "disabled")
+        )
+        if not is_tripped:
+            continue
+        model = str(entry.get("model") or "").strip()
+        agent = str(entry.get("agent") or "").strip()
+        task_type = str(entry.get("task_type") or "").strip()
+        severity = str(entry.get("severity") or "").strip().upper()
+        if not model and not agent and key:
+            parts = key.split("|")
+            if len(parts) == 3 and parts[0] in TASK_TYPES:
+                task_type = task_type or parts[0]
+                severity = severity or parts[1].upper()
+                model = parts[2]
+            elif len(parts) == 3 and parts[1] in TASK_TYPES:
+                model = parts[0]
+                task_type = task_type or parts[1]
+                severity = severity or parts[2].upper()
+            else:
+                model = key
+        tripped.append(
+            {
+                "key": key or model or agent,
+                "model": model,
+                "agent": agent,
+                "task_type": task_type,
+                "severity": severity,
+                "reason": str(entry.get("reason") or entry.get("error") or "circuit breaker tripped"),
+                "tripped_at": str(entry.get("tripped_at") or entry.get("since") or ""),
+                "consecutive_failures": int(entry.get("consecutive_failures") or entry.get("failures") or 0),
+            }
+        )
+    return tripped
+
+
+def _canonical_id(raw: str) -> str:
+    text = str(raw or "").strip()
+    return text.rsplit("/", 1)[-1] if "/" in text else text
+
+
+def _match_circuit_trip(
+    tripped_entries: list[dict[str, Any]],
+    *,
+    agent: str,
+    model: str,
+    task_type: str | None,
+    severity: str | None,
+) -> tuple[bool, str]:
+    targets = {model, agent, _canonical_id(model)}
+    for entry in tripped_entries:
+        entry_ids = {
+            x
+            for x in (entry["model"], _canonical_id(entry["model"]), entry["agent"], entry["key"], _canonical_id(entry["key"]))
+            if x
+        }
+        if not (entry_ids & targets):
+            continue
+        if entry["task_type"] and task_type and entry["task_type"] != task_type:
+            continue
+        if entry["severity"] and severity and entry["severity"] != severity:
+            continue
+        return True, entry["reason"]
+    return False, ""
+
+
+def _confidence_label(n_total: int, min_confident_n: int) -> str:
+    if n_total >= min_confident_n:
+        return "high"
+    if n_total >= SHORT_SAMPLE_N:
+        return "short"
+    return "low"
+
+
+def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """Deterministic economic & accuracy sort key.
+
+    1. Non-tripped models before circuit-tripped models.
+    2. Sufficient-sample proven models meeting accuracy floor first, then small-n candidates
+       meeting accuracy floor (clearly flagged low/short confidence), then below-floor models,
+       then tripped models last.
+    3. Within each tier: lowest ``usd_per_resolved``, then highest ``resolve_rate``, then highest
+       ``resolve_ci_low``, then highest ``n_total``, then lexical ``(model, agent)``.
+    """
+    tripped = bool(row["circuit_tripped"])
+    sufficient = bool(row["sufficient_sample"])
+    meets_floor = bool(row["meets_accuracy_floor"])
+    upr = row["usd_per_resolved"]
+
+    if tripped:
+        tier = 3
+    elif sufficient and meets_floor and upr is not None:
+        tier = 0
+    elif not sufficient and meets_floor and upr is not None:
+        tier = 1
+    else:
+        tier = 2
+
+    cost_key = float(upr) if upr is not None else math.inf
+    return (
+        tier,
+        cost_key,
+        -float(row["resolve_rate"]),
+        -float(row["resolve_ci_low"]),
+        -int(row["n_total"]),
+        str(row["model"]),
+        str(row["agent"]),
+    )
+
+
+def _brief_recommendation(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "agent": row["agent"],
+        "model": row["model"],
+        "usd_per_resolved": row["usd_per_resolved"],
+        "resolve_rate": row["resolve_rate"],
+        "resolve_ci_low": row["resolve_ci_low"],
+        "resolve_ci_high": row["resolve_ci_high"],
+        "n_total": row["n_total"],
+        "confidence": row["confidence"],
+        "autonomy_rank": row["autonomy_rank"],
+    }
+
+
+def compute_rankings(
+    output_dir: str | Path,
+    *,
+    by: str = "task_severity",
+    task_type: str = "",
+    severity: str = "",
+    min_sample: int = 1,
+    since: str = "",
+    until: str = "",
+    min_confident_n: int = MIN_CONFIDENT_N,
+) -> dict[str, Any]:
+    """Compute unified ``task_type x severity`` economic and accuracy rankings.
+
+    Reads lifecycle telemetry via :mod:`auditor.lifecycle_cost` when available, falling back to
+    ``<output_dir>/pack_loop/*.jsonl`` + ``ci-*.jsonl``. Attaches read-only ``autonomy.json``
+    context and ``routing_circuit.json`` circuit breaker state. Never mutates state or config.
+    """
+    if by not in GROUP_BY_MODES:
+        raise ValueError(f"by must be one of {GROUP_BY_MODES}, got {by!r}")
+    if min_sample < 1:
+        raise ValueError(f"min_sample must be >= 1, got {min_sample}")
+    if min_confident_n < 1:
+        raise ValueError(f"min_confident_n must be >= 1, got {min_confident_n}")
+
+    out_path = Path(output_dir)
+    index = _load_pack_index(out_path)
+    records = _load_via_lifecycle_cost(out_path, index=index, since=since, until=until)
+    source = "lifecycle_cost"
+    if records is None:
+        records = _load_fallback_lifecycles(out_path, index=index, since=since, until=until)
+        source = "pack_loop_fallback"
+
+    want_task = str(task_type or "").strip().lower()
+    want_sev = str(severity or "").strip().upper()
+    if want_sev and want_sev not in SEVERITY_TIERS:
+        want_sev = classify_severity(want_sev)
+
+    filtered = [
+        r
+        for r in records
+        if (not want_task or r.task_type == want_task) and (not want_sev or r.severity == want_sev)
+    ]
+
+    autonomy_units = load_autonomy_context(out_path)
+    tripped_entries = load_routing_circuit(out_path)
+
+    grouped: dict[tuple[str | None, str | None], dict[tuple[str, str], list[LifecycleRecord]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for rec in filtered:
+        if by == "task_severity":
+            gkey: tuple[str | None, str | None] = (rec.task_type, rec.severity)
+        elif by == "task":
+            gkey = (rec.task_type, None)
+        else:
+            gkey = (None, rec.severity)
+        grouped[gkey][(rec.agent, rec.model)].append(rec)
+
+    task_order = {t: i for i, t in enumerate(TASK_TYPES)}
+    sev_order = {s: i for i, s in enumerate(SEVERITY_TIERS)}
+
+    groups: list[dict[str, Any]] = []
+    confident_cells = 0
+    tripped_models: set[str] = set()
+
+    for (g_task, g_sev), by_candidate in sorted(
+        grouped.items(),
+        key=lambda kv: (task_order.get(kv[0][0] or "", 99), sev_order.get(kv[0][1] or "", 99)),
+    ):
+        ranked_models: list[dict[str, Any]] = []
+        for (agent, model), recs in by_candidate.items():
+            n_total = len(recs)
+            if n_total < min_sample:
+                continue
+            n_resolved = sum(1 for r in recs if r.resolved)
+            n_success = sum(1 for r in recs if r.success)
+            resolve_rate = round(n_resolved / n_total, 4)
+            success_rate = round(n_success / n_total, 4)
+            ci_low, ci_high = binomial.interval(n_resolved, n_total, conf=CI_ONE_SIDED_CONF)
+            resolve_ci_low = round(ci_low, 4)
+            resolve_ci_high = round(ci_high, 4)
+
+            initial_usd = round(sum(r.initial_usd for r in recs), 4)
+            cleanup_usd = round(sum(r.cleanup_usd for r in recs), 4)
+            total_lifecycle_usd = round(sum(r.total_lifecycle_usd for r in recs), 4)
+            usd_per_resolved = round(total_lifecycle_usd / n_resolved, 4) if n_resolved > 0 else None
+            usd_per_success = round(total_lifecycle_usd / n_success, 4) if n_success > 0 else None
+            cleanup_overhead_ratio = (
+                round(cleanup_usd / total_lifecycle_usd, 4) if total_lifecycle_usd > 0.0 else 0.0
+            )
+
+            sufficient_sample = n_total >= min_confident_n
+            confidence = _confidence_label(n_total, min_confident_n)
+            meets_accuracy_floor = n_resolved > 0 and resolve_ci_high >= ACCURACY_FLOOR
+
+            circuit_tripped, circuit_reason = _match_circuit_trip(
+                tripped_entries,
+                agent=agent,
+                model=model,
+                task_type=g_task,
+                severity=g_sev,
+            )
+            if circuit_tripped:
+                tripped_models.add(model)
+
+            autonomy_rank, harm_events = _lookup_autonomy(
+                autonomy_units,
+                agent=agent,
+                model=model,
+                severity=g_sev,
+            )
+
+            ranked_models.append(
+                {
+                    "agent": agent,
+                    "model": model,
+                    "n_total": n_total,
+                    "n_resolved": n_resolved,
+                    "n_success": n_success,
+                    "resolve_rate": resolve_rate,
+                    "success_rate": success_rate,
+                    "resolve_ci_low": resolve_ci_low,
+                    "resolve_ci_high": resolve_ci_high,
+                    "sufficient_sample": sufficient_sample,
+                    "confidence": confidence,
+                    "meets_accuracy_floor": meets_accuracy_floor,
+                    "initial_usd": initial_usd,
+                    "cleanup_usd": cleanup_usd,
+                    "total_lifecycle_usd": total_lifecycle_usd,
+                    "usd_per_resolved": usd_per_resolved,
+                    "usd_per_success": usd_per_success,
+                    "cleanup_overhead_ratio": cleanup_overhead_ratio,
+                    "circuit_tripped": circuit_tripped,
+                    "circuit_reason": circuit_reason,
+                    "autonomy_rank": autonomy_rank,
+                    "harm_events": harm_events,
+                }
+            )
+
+        if not ranked_models:
+            continue
+
+        ranked_models.sort(key=_rank_sort_key)
+        for idx_rank, row in enumerate(ranked_models, 1):
+            row["rank"] = idx_rank
+
+        # Small-n noise never masquerades as an authoritative primary winner.
+        primary_row = next(
+            (
+                r
+                for r in ranked_models
+                if not r["circuit_tripped"]
+                and r["sufficient_sample"]
+                and r["meets_accuracy_floor"]
+                and r["usd_per_resolved"] is not None
+            ),
+            None,
+        )
+        standby_row = next(
+            (
+                r
+                for r in ranked_models
+                if r is not primary_row
+                and not r["circuit_tripped"]
+                and r["meets_accuracy_floor"]
+                and r["usd_per_resolved"] is not None
+            ),
+            None,
+        )
+        if primary_row is not None:
+            confident_cells += 1
+
+        if by == "task_severity":
+            group_key = f"{g_task}|{g_sev}"
+        elif by == "task":
+            group_key = str(g_task)
+        else:
+            group_key = str(g_sev)
+
+        groups.append(
+            {
+                "key": group_key,
+                "task_type": g_task,
+                "severity": g_sev,
+                "ranked_models": ranked_models,
+                "recommended_primary": _brief_recommendation(primary_row) if primary_row else None,
+                "recommended_standby": _brief_recommendation(standby_row) if standby_row else None,
+            }
+        )
+
+    return {
+        "generated_at": utc_now_iso(),
+        "source": source,
+        "by": by,
+        "filters": {
+            "task_type": want_task or None,
+            "severity": want_sev or None,
+            "min_sample": min_sample,
+            "min_confident_n": min_confident_n,
+            "since": since or None,
+            "until": until or None,
+        },
+        "groups": groups,
+        "summary": {
+            "total_groups": len(groups),
+            "total_records": len(filtered),
+            "total_lifecycle_usd": round(sum(r.total_lifecycle_usd for r in filtered), 4),
+            "total_cleanup_usd": round(sum(r.cleanup_usd for r in filtered), 4),
+            "confident_cells": confident_cells,
+            "tripped_models": sorted(tripped_models),
+        },
+    }
