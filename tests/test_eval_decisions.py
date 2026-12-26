@@ -29,9 +29,27 @@ def _status(out: Path) -> dict[str, str]:
     return {p["proposal_id"]: p.get("status", "") for p in eval_bot.load_proposals(out)["proposals"]}
 
 
+class NoForge:
+    """No PRs: only the proposals feed matters here."""
+
+    def list_open_prs(self, *a: Any, **k: Any) -> list[Any]:
+        return []
+
+    def list_merged_prs(self, *a: Any, **k: Any) -> list[Any]:
+        return []
+
+    def get_pr(self, *a: Any, **k: Any) -> None:
+        return None
+
+
+def _digest(out: Path) -> dict[str, Any]:
+    """The proposals' cards by id, as the Chancellor shows them."""
+    src = chancellor.DefaultChancellorSources(out, mirrors={}, forge=NoForge())
+    return {c.item_id: c for c in chancellor.build_digest(out, sources=src, feed="eval_proposals").cards}
+
+
 def _cards(out: Path) -> set[str]:
-    src = chancellor.DefaultChancellorSources(output_dir=out)
-    return {i.item_id for i in chancellor._collect_eval_proposals(src, repo=None)}
+    return set(_digest(out))
 
 
 def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
@@ -58,8 +76,7 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     _run(tmp_path, {**then, "evidence": now})
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
     assert p["status"] == "pending" and says in p["returned_because"]
-    item = chancellor._collect_eval_proposals(chancellor.DefaultChancellorSources(output_dir=tmp_path), repo=None)[0]
-    assert item.metadata["returned_because"] == p["returned_because"]
+    assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
 
 
 def test_the_order_of_a_list_is_not_new_evidence(tmp_path: Path) -> None:
@@ -99,11 +116,12 @@ def test_an_unreadable_line_hides_nothing(tmp_path: Path) -> None:
     assert _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
 
 
-def test_the_fallback_digest_leaves_a_rejected_proposal_out(tmp_path: Path) -> None:
+def test_the_fallback_digest_leaves_a_rejected_proposal_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", None)
     _run(tmp_path, PROMOTE, TRIP)
     eval_bot.reject(tmp_path, PROMOTE["proposal_id"], reason=WHY, recorded_by="cli")
-    assert [c["item_id"] for c in governance_surfaces._fallback_collect_eval_proposals(tmp_path)] == [
-        "eval:ep-bbbbbbbbbbbb"]
+    cards = governance_surfaces.get_chancellor_digest(tmp_path, limit=200, adr_root=tmp_path)["cards"]
+    assert [c["item_id"] for c in cards if c["feed"] == "eval_proposals"] == ["eval:ep-bbbbbbbbbbbb"]
 
 
 def test_the_card_gives_the_command_that_rejects_it(
