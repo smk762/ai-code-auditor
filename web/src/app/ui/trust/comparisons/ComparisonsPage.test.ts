@@ -10,8 +10,9 @@ type Comparisons = Json<"/audit/trust/comparisons.json">;
 const fixturePath = join(import.meta.dirname, "..", "..", "..", "..", "..", "fixtures", "trust", "comparisons.json");
 const base = JSON.parse(readFileSync(fixturePath, "utf8")) as Comparisons;
 const state = vi.hoisted(() => ({ data: undefined as Comparisons | undefined }));
+const chartLabels = vi.hoisted(() => [] as string[]);
 
-vi.mock("@/components/Chart", () => ({ Chart: () => null }));
+vi.mock("@/components/Chart", () => ({ Chart: ({ label }: { label: string }) => { chartLabels.push(label); return null; } }));
 vi.mock("next/link", async () => {
   const { createElement: h } = await import("react");
   return { default: ({ href, children }: { href: string; children?: ReactNode }) => h("a", { href }, children) };
@@ -28,6 +29,10 @@ vi.mock("@/lib/api", () => ({
       : { data: undefined, error: "", loading: false, reload: async () => {} }
   ),
 }));
+vi.mock("@/lib/format", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/format")>("@/lib/format");
+  return { ...actual, int: (value: number | null | undefined) => value == null ? "NaN" : actual.int(value) };
+});
 
 import { ComparisonsPage } from "./ComparisonsPage";
 
@@ -59,6 +64,22 @@ test("arms with no resolved packs do not plot as a $0 cost bar", () => {
   expect(cost).toContain("fix-loop:grok-demo");
   expect(cost).toContain("no resolved packs · $12.50 in all");
   expect(cost).not.toContain("— · $12.50 in all");
+});
+
+test("missing outcome keys are labelled as zero", () => {
+  const report = structuredClone(base);
+  const arm = report.comparisons[0]?.arms[0];
+  if (!arm) throw new Error("fixture missing comparison arm");
+  delete (arm.outcomes as Record<string, number>).no_verdict;
+
+  chartLabels.length = 0;
+  state.data = report;
+  renderToStaticMarkup(createElement(ComparisonsPage));
+
+  const outcomeLabel = chartLabels.find((label) => label.startsWith("Attempted packs by outcome:"));
+  expect(outcomeLabel).toContain("0 no verdict");
+  expect(outcomeLabel).not.toContain("NaN");
+  expect(outcomeLabel).not.toContain("undefined");
 });
 
 test("when no arm has resolved packs, no cost bars are drawn", () => {

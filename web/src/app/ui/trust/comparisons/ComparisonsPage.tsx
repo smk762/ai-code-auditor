@@ -190,7 +190,7 @@ function Comparison({ of: c }: { of: Report }) {
           </div>
           <div>
             <h3>How the attempted packs ended</h3>
-            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key])} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
+            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key] ?? 0)} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
               spec={stackedBars({ horizontal: true, format: int, labels: c.arms.map((a) => a.agent), series: OUTCOMES.map((o) => ({ label: o.label, colour: o.colour, values: c.arms.map((a) => a.outcomes[o.key] ?? 0) })) })} />
           </div>
         </div>
