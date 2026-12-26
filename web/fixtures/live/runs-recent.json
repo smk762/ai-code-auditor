@@ -93,12 +93,11 @@
  ],
  "total": 3,
  "pipelines": {
-  "ecosystem-audit": 1,
-  "repo-audit": 4
+
+  "repo-audit": 3
  },
  "statuses": {
   "failed": 1,
-  "running": 2,
   "success": 2
  },
  "filters": {
