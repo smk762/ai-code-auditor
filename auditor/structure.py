@@ -568,7 +568,16 @@ def scan_tree(root: Path) -> dict[str, Any]:
         skipped.append(Path(os.path.relpath(exc.filename, root)).as_posix() + "/" if exc.filename else str(exc))
 
     for d, dirs, files in os.walk(root, onerror=unlistable):
-        dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
+        kept_dirs = []
+        for name in dirs:
+            if name in _SKIP_DIRS:
+                continue
+            p = Path(d) / name
+            if p.is_symlink():
+                skipped.append(p.relative_to(root).as_posix() + "/")
+            else:
+                kept_dirs.append(name)
+        dirs[:] = kept_dirs
         for f in files:
             p = Path(d) / f
             rel = p.relative_to(root).as_posix()
@@ -577,6 +586,7 @@ def scan_tree(root: Path) -> dict[str, Any]:
             try:
                 st = p.lstat()
                 if stat.S_ISLNK(st.st_mode):
+                    skipped.append(rel)
                     continue
                 # a FIFO, socket or device: opening one with no writer blocks the scan
                 if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or (data := _read_regular(p)) is None:
