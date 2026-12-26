@@ -28,6 +28,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import yaml
+from argus_cortex.fs import safe_join
 
 from auditor import proc
 from auditor.textio import read_text_lenient
@@ -138,7 +139,11 @@ def audit(folder: Path, root: Path, *, today: date | None = None,
             if ahead:
                 hits.append(Hit("date", n.file, f"{day} was ahead when the note was written and has passed"))
         for path in sorted(set(_PATH.findall(n.body))):
-            if not (root / path).exists():
+            try:
+                there = safe_join(root, path).exists()
+            except ValueError:  # it leads out of the checkout: no file of this repo
+                there = False
+            if not there:
                 hits.append(Hit("path", n.file, f"{path} is gone"))
         for link in sorted(set(_WIKILINK.findall(n.body)) - names):
             hits.append(Hit("link", n.file, f"[[{link}]] is no note"))

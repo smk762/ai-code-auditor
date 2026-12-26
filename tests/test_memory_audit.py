@@ -67,6 +67,15 @@ def test_missing_files_and_broken_links_are_reported(tmp_path: Path) -> None:
     assert _hits(folder, root=root) == [("link", ma.INDEX), ("path", "b.md"), ("link", "b.md"), ("link", "unlisted.md")]
 
 
+def test_a_path_that_leads_out_of_the_checkout_is_never_looked_up(tmp_path: Path) -> None:
+    root, notes = tmp_path / "repo", tmp_path / "notes"
+    (root / "auditor").mkdir(parents=True)
+    notes.mkdir()
+    (tmp_path / "outside.txt").touch()
+    folder = _folder(notes, {"a": ("x", "`auditor/../../outside.txt`")})
+    assert _hits(folder, root=root) == [("path", "a.md")]
+
+
 def test_a_folder_with_no_index_is_refused_not_clean(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no MEMORY.md"):
         ma.audit(tmp_path, tmp_path)
