@@ -24,7 +24,11 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
   The API then knows which agent made each change and can revoke one agent alone. The pack loop's sessions get
   their own agent's token in their environment (`auditor/pack_loop.py`), for the curl hand-off.
 
-- **Auth.** Read-only tools need no token, like the GET routes they wrap. Tools that change state forward the
+- **Auth.** Read-only tools need no token, like the GET routes they wrap, and their answers are public to anyone
+  who can reach the API: that includes `merge_decide`'s `route` block, which names a person's live merge grant and
+  whether the merge route would merge the PR now (the same facts the trust pages and
+  `/audit/autonomy/grants.json` serve with no auth). Such an answer grants nothing: every step it describes, and
+  `merge_pr` itself, still needs your own agent token. Tools that change state forward the
   connection's `X-API-Token` (or `X-Auth-Code`, or `Authorization: Bearer`) to the route's own check, so without it
   they answer with a message saying the token is missing.
 - **Same rules as HTTP.** Each tool calls the HTTP route in-process: a claim another agent holds is refused, a pack
@@ -64,7 +68,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `merge_decide(repo, pr)`
 
-**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
+**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way. This is a read: it takes no token, and its answer, the person's grant it names included, is public to anyone who can reach the API, like GET /audit/autonomy/grants.json and the trust pages. It grants nothing: merging still needs merge_pr and your own agent token, and route.would_merge only previews what that call would do.
 
 ### `pack_brief(pack_id)`
 

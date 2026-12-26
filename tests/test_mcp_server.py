@@ -319,3 +319,17 @@ def test_a_planted_title_and_path_stay_inside_the_bundles_untrusted_block(mcp, t
 def test_a_bundle_with_no_packs_has_no_titles(mcp) -> None:
     _, got = _bundle(mcp, limit_specialists=0)
     assert got["specialists"] == [] and got["titles"] == ""
+
+
+def test_the_doc_says_merge_decide_is_a_no_token_read_that_grants_nothing() -> None:
+    """pack-ai-code-auditor-6d83d513a6: merge_decide answers anyone with the route block, a person's merge grant
+    included. The design is kept (the grant facts are already on the open trust pages), so the doc states it."""
+    from scripts import gen_mcp_docs
+
+    doc = gen_mcp_docs.DOC.read_text(encoding="utf-8")
+    auth = doc.split("- **Auth.**", 1)[1].split("\n- **", 1)[0]
+    assert "merge_decide" in auth and "grant" in auth
+    assert "grants nothing" in " ".join(auth.split())
+    section = doc.split("### `merge_decide(repo, pr)`", 1)[1].split("### ", 1)[0]
+    assert "takes no token" in " ".join(section.split()) and "grants nothing" in " ".join(section.split())
+    assert "takes no token" in " ".join(mcp_server.merge_decide.__doc__.split())
