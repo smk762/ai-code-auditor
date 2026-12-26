@@ -190,6 +190,25 @@ def _tag_making(text: str) -> list[str]:
     return hits
 
 
+# The MCP tools whose docstrings the prohibition scan reads. A missing one must fail, not drop out of the scan.
+_GUARDED_MCP_TOOLS = ("tag_repo", "tag_decide", "merge_pr", "merge_decide")
+
+
+def _guarded_mcp_tools(mod) -> dict[str, str]:
+    """Docstrings of the guarded MCP tools in *mod*; a name that is renamed or removed fails here."""
+    missing = [name for name in _GUARDED_MCP_TOOLS if not hasattr(mod, name)]
+    assert not missing, f"these guarded MCP tools are gone, so the prohibition scan would skip them: {missing}"
+    return {name: (getattr(mod, name).__doc__ or "") for name in _GUARDED_MCP_TOOLS}
+
+
+def test_a_missing_guarded_mcp_tool_fails_the_scan(monkeypatch) -> None:
+    """A renamed or removed guarded MCP tool fails the prohibition scan; it must not narrow the scan silently."""
+    from auditor import mcp_server
+    monkeypatch.delattr(mcp_server, "tag_decide")
+    with pytest.raises(AssertionError, match="tag_decide"):
+        _guarded_mcp_tools(mcp_server)
+
+
 def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> None:
     """#608: nightly-* and v* tags come only from the tag route under a person's grant. A way to make a tag by hand is
     named once, in the house rules' prohibition (trailers.NO_OTHER_TAG); every text an agent reads that tells it how
@@ -204,8 +223,7 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
     entry = [{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}]
     brief = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-x", "kind": "nightly", "repo": {"name": "demo"},
                                                   "narrative": {"title": "t"}})
-    tools = {name: (fn.__doc__ or "") for name, fn in vars(mcp_server).items()
-             if name in ("tag_repo", "tag_decide", "merge_pr", "merge_decide")}
+    tools = _guarded_mcp_tools(mcp_server)
     surfaces = {
         **{f: (root / f).read_text(encoding="utf-8")
            for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},
