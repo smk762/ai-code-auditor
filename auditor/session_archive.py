@@ -130,6 +130,8 @@ def _scrub_lines(value: list[str], own: list[str], until: float) -> list[str]:
     """A list of strings screened as one text, then cut back to its items. An edit's diff in a transcript is a list
     of lines: a private key split over them is only a key when they are read together. The screen keeps the line
     count; a text it dropped whole (too long) comes back as its one note."""
+    if not value:
+        return []
     lines = _scrub("\n".join(value), own, until).split("\n")
     out, pos = [], 0
     for v in value:

@@ -118,12 +118,13 @@ def test_a_private_key_in_an_edits_diff_lines_is_removed(tmp_path) -> None:
     body = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{i:02d}" + "Ab3/" * 7 for i in range(6)]
     pem = ["-----BEGIN PRIVATE KEY-----", *body, "-----END PRIVATE KEY-----"]
     src = tmp_path / f"{SID}.jsonl"
-    src.write_text(json.dumps({"lines": [" a = 1", *(f"-{ln}" for ln in pem), "+b = 2"], "two": ["x\ny", "z"]}) + "\n")
+    src.write_text(json.dumps({"lines": [" a = 1", *(f"-{ln}" for ln in pem), "+b = 2"], "two": ["x\ny", "z"], "empty_lines": []}) + "\n")
     name = session_archive.save_transcript(tmp_path / "out", src)
     row = _read(tmp_path / "out" / "pack_loop" / "transcripts" / name)[0]
     assert not any(ln in json.dumps(row) for ln in body)
     assert row["lines"][0] == " a = 1" and row["lines"][-1] == "+b = 2" and len(row["lines"]) == len(pem) + 2
     assert row["two"] == ["x\ny", "z"]
+    assert row["empty_lines"] == []
 
 
 def test_a_sessions_subagents_are_kept_with_it_and_a_symlink_is_not_read(tmp_path) -> None:
