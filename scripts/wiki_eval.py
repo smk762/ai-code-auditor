@@ -512,12 +512,16 @@ def check_citations(md: str, repo) -> dict:
         b = int(m.group(3) or a)
         if path not in text_cache:
             f = _cited_file(root, path)
+            text_cache[path], units_cache[path] = None, []
             if f is not None:
-                text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
-                units_cache[path] = [(u.start_line, u.end_line)
-                                     for u in extract_code_units(repo.name, f)]
-            else:
-                text_cache[path] = None
+                # One unreadable or unparsable cited file makes only its own citations invalid;
+                # it must not abort the check for the rest of the document.
+                try:
+                    text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                    units_cache[path] = [(u.start_line, u.end_line)
+                                         for u in extract_code_units(repo.name, f)]
+                except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError):
+                    text_cache[path], units_cache[path] = None, []
         lines = text_cache[path]
         if lines is None or not (1 <= a <= b <= len(lines)):
             bad.append(m.group(0))
