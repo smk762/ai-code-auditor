@@ -2743,6 +2743,41 @@ def _comment_pr_gh(url: str, cwd: Path, body: str) -> bool:
         return False
 
 
+def _swap_test_failing_to_stale(url: str, cwd: Path) -> bool:
+    """Swap ``test-failing`` -> ``evidence-stale`` via REST API (or ``gh api`` fallback) after a fix commit is pushed.
+    Never uses ``gh pr edit`` label flags, and logs & tolerates errors without crashing ``ci_pass``."""
+    m = _PR_SLUG.match(url)
+    if not m:
+        logger.warning("pack-loop: %s is not a GitHub PR URL; not swapping test-failing", url)
+        return False
+    slug, number = m.group(1), int(m.group(2))
+    try:
+        from auditor.awaiting_evidence import GitHubHub
+
+        try:
+            hub = GitHubHub()
+        except RuntimeError:
+            hub = None
+        if hub is not None:
+            hub.labels(slug, number, add=[pr_labels.EVIDENCE_STALE], remove=[pr_labels.TEST_FAILING])
+            return True
+        if not cwd.is_dir():
+            return False
+        _gh_labels(cwd, slug, number, [pr_labels.EVIDENCE_STALE])
+        subprocess.run(
+            ["gh", "api", "--method", "DELETE", f"repos/{slug}/issues/{number}/labels/{pr_labels.TEST_FAILING}"],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=False,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError, urllib.error.URLError, RuntimeError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't swap test-failing -> evidence-stale on %s: %s", url, exc, exc_info=True)
+        return False
+
+
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
     """:func:`needs_human` for ``dev_blocked.release`` and ``pr_scanner`` (a PR parked for another PR): its label must
     go on before the parking label comes off. No try was used up: the cause was found outside the PR, and its wait
@@ -2893,6 +2928,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
             close_pr: Callable[[str, Path, str], bool] | None = None,
             post_comment: Callable[[str, Path, str], bool] | None = None,
+            swap_test_failing: Callable[[str, Path], bool] | None = None,
             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
@@ -3183,6 +3219,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 _give_back(out, url, p, counter)
                                 p["parked_head"] = head
                                 _update_pr(out, url, p, fields=("parked_head",))
+                    if r.result_line.startswith("RESULT: pushed") and pr_labels.TEST_FAILING in {
+                        str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []
+                    }:
+                        (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
                                     reason=pr_labels.AGENT_CANT_FIX)

@@ -678,6 +678,8 @@ def test_b1_test_failing_green_ci_draft_evidence_pr_selected_by_unblock_pack_loo
         },
     )
     assert outcome.result == "retry_in_family"
+    assert "FAILED tests/test_cursor.py::test_edge" in outcome.detail
+    assert "senior counsel granted 1 in-family retry" in outcome.detail
     assert hub.label_calls == [(31, [pr_labels.TEST_FAILING], [])]
 
     # Record awaiting_evidence.json outcome and prs.json entry as the real pipeline does.
@@ -1038,7 +1040,7 @@ def test_b3_ci_pass_sends_real_failure_detail_to_senior_and_fix_pr_injects_couns
 
 
 def test_b4_senior_diagnosis_and_fix_hint_are_redacted_in_store_and_comments(tmp_path: Path) -> None:
-    secret_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
+    secret_token = "ghp_" + "1234567890abcdefghijklmnopqrstuvwxyzABCD"
     pr = _ae_pr(60, author="claude-code:claude-opus-5.6", pack_id=PACK_LOW)
     hub = _ClosableHub([pr])
 
@@ -1109,3 +1111,66 @@ def test_b5_human_opened_pr_with_followup_agent_commit_is_never_closed_by_option
     assert hub.closed == []  # NEVER closed by Option A!
     assert pre_escalation.get_pack_escalation(tmp_path, PACK_LOW) is None
     assert hub.label_calls == [(70, [ae.NEEDS_HUMAN, pr_labels.TEST_FAILING, ae.SWEEP_FAILED], [])]
+
+
+# ── 11. Pass-2 fix: ci_pass swaps test-failing -> evidence-stale after push ──
+
+
+def test_ci_pass_swaps_test_failing_to_evidence_stale_after_push(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    pr_url = _url(80)
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            pr_url: {
+                "pack_id": PACK_LOW,
+                "repo": "demo",
+                "checkout": str(tmp_path),
+                "branch": "fix/pack-loop-80",
+                "model": "claude-opus-5-6",
+                "author": "claude-code:claude-opus-5.6",
+                "fixes": 0,
+                "state": "red",
+                "needs_human": False,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    test_failing_view: dict[str, Any] = {
+        "state": "OPEN",
+        "headRefName": "fix/pack-loop-80",
+        "headRefOid": HEAD_SHA,
+        "isDraft": True,
+        "body": "Draft: evidence",
+        "labels": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_FAILING}],
+        "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }
+
+    swapped: list[tuple[str, Path]] = []
+
+    def fake_fixer(r: pack_loop.CiResult, *_a: Any, **_k: Any) -> pack_loop.CiResult:
+        r.action = "fix"
+        r.result_line = "RESULT: pushed fixed failing assertion"
+        return r
+
+    res = pack_loop.ci_pass(
+        out,
+        binary="claude",
+        per_pack_usd=3.0,
+        budget_left=lambda *_a: 10.0,
+        view=lambda _u: test_failing_view,
+        fixer=fake_fixer,
+        swap_test_failing=lambda u, cwd: swapped.append((u, cwd)) or True,
+        sync=lambda _r: "",
+    )
+    assert [r.action for r in res] == ["fix"]
+    assert swapped == [(pr_url, tmp_path)]
+
+    # Once swapped to needs-evidence + evidence-stale on the green pushed head, neither unblock nor pack_loop sees "red".
+    after_swap_view = {
+        **test_failing_view,
+        "labels": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.EVIDENCE_STALE}],
+    }
+    assert unblock.state_of(after_swap_view) != "red"
+    assert pack_loop.pr_state(out, pr_url, after_swap_view) != "red"

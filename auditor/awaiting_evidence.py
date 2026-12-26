@@ -454,7 +454,11 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                     logger.warning("awaiting-evidence: could not restore labels on %s#%s", slug, n, exc_info=True)
                 return o
             o.result = "retry_in_family"
-            o.detail = f"senior counsel granted 1 in-family retry: {decision.diagnosis}"[:500]
+            o.detail = (
+                f"{o.detail} | senior counsel granted 1 in-family retry"[:500]
+                if o.detail
+                else f"senior counsel granted 1 in-family retry: {decision.diagnosis}"[:500]
+            )
             return o
         senior_diagnosis = decision.diagnosis
     try:
