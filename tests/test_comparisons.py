@@ -53,12 +53,13 @@ _STOPPED = frozenset({"gemini/gemini-4-neon", "xai/grok-4.7", "gemini/gemini-3.8
 LOW_STOPPED = {"LOW": _STOPPED, "INFO": _STOPPED}
 
 
-def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
+def _old_route_model(pid: str, severity: str, outside_may: bool, public: bool = True) -> str:
     """Oracle for the checked-in comparisons.yaml split:
     - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus (35-55% as a counted arm, 2026-12-22).
     - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, 70-90% Opus 5.6 (its
       baseline, 2026-12-22), rest Sonnet.
-    - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt outside-1) 0-10% Neon and
+    - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt low-luna-1, 2026-12-26) 0-75%
+      GPT-5.6 Luna in a public repo, 75-90% Haiku; then (salt outside-1) 0-10% Neon and
       10-60% Grok (both stopped, fall through), 60-72.5% 3.8 Flash (stopped 2026-12-24), 72.5-85% 3.5 Flash-Lite; then (salt
       low-after-grok-1, 2026-12-24) 0-5% Grok, 5-40% 3.8 Flash (stopped the same day: Haiku), 40-75% 3.5 Flash-Lite; rest Haiku (half Sonnet until
       its arm stopped, 2026-12-20)."""
@@ -72,6 +73,12 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
         return pack_loop.MODEL
     if severity != "MEDIUM" and _h("low-opus-5-6-1", pid) % 10000 / 100 < 20.0:
         return "claude-opus-5-6"
+    if severity != "MEDIUM":
+        luna = _h("low-luna-1", pid) % 10000 / 100
+        if luna < 75.0 and outside_may and public:
+            return "openrouter/openai/gpt-5.6-luna"
+        if 75.0 <= luna < 90.0:
+            return pack_loop.HAIKU
     point = _h("outside-1", pid) % 10000 / 100
     arms = (
         (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 10.0), ("gemini/gemini-4-hydrogen", 25.0),
@@ -99,21 +106,25 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
 
 # ── the deal ─────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("opted_in", [True, False])
-def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in):
+@pytest.mark.parametrize(("opted_in", "public"), [(True, True), (True, False), (False, True)])
+def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in, public):
     """Moving the LOW trial and the outside shares into config/comparisons.yaml changed no pack's model: the
     checked-in file deals 3000 ids of each split severity exactly as the old code did (but for the owner's
-    changes since, named in _old_route_model), with outside models allowed and with them held."""
+    changes since, named in _old_route_model), with outside models allowed, with them held, and in a private repo (which OpenRouter's models never see)."""
     from auditor import model_scope
 
     monkeypatch.setenv("XAI_API_KEY", "xk")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
-    set_limits({"spend.pack_loop_night_usd.xai": 5, "spend.pack_loop_night_usd.gemini": 5})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "ok")
+    set_limits({"spend.pack_loop_night_usd.xai": 5, "spend.pack_loop_night_usd.gemini": 5,
+                "spend.pack_loop_night_usd.openrouter": 3})
     monkeypatch.setattr(model_scope, "opted_in", lambda repo, **kw: opted_in)
+    monkeypatch.setattr(model_scope, "public", lambda repo: public)
     for severity in ("HIGH", "MEDIUM", "LOW", "INFO"):
         for i in range(3000):
             pid = f"pack-r-{i:05x}"
-            assert pack_loop.route(_p(pid, severity)).model == _old_route_model(pid, severity, opted_in), (severity, pid)
+            want = _old_route_model(pid, severity, opted_in, public)
+            assert pack_loop.route(_p(pid, severity)).model == want, (severity, pid)
 
 
 def test_the_deal_is_the_salt_and_the_id_alone():
