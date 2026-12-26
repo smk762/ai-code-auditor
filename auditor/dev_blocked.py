@@ -275,7 +275,20 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            forge_api = api or gh_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
+            # A caller may supply an ask function that has a less specific verdict than the
+            # parking rule.  Never release a still-blocked branch merely because that verdict
+            # said it was clear: an outstanding red check on dev remains an external cause
+            # until dev has passed it (or the branch has caught up with dev).
+            if what == "clear":
+                blocked = red_on_dev(url, head, api=forge_api)
+                if blocked:
+                    comparison = forge_api(
+                        f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}"
+                    )
+                    if not comparison or comparison[0].get("behind_by") != 0:
+                        what, why = "wait", f"{', '.join(blocked)} still fails on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
