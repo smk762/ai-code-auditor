@@ -54,7 +54,15 @@ class _SDK:
         return SimpleNamespace(id=f"msgbatch_{len(self.batches_sent)}")
 
     def retrieve(self, batch_id: str) -> Any:
-        return SimpleNamespace(processing_status=self.status, request_counts=SimpleNamespace(processing=1))
+        n = int(batch_id.rsplit("_", 1)[1])
+        reqs = self.batches_sent[n - 1] if 0 < n <= len(self.batches_sent) else []
+        if self.status == "ended":  # an ended batch has nothing left processing, and every request accounted for
+            succeeded = sum(1 for r in reqs if r["custom_id"] in self.replies)
+            counts = SimpleNamespace(processing=0, succeeded=succeeded, errored=len(reqs) - succeeded,
+                                     canceled=0, expired=0)
+        else:  # still running: every request is in flight
+            counts = SimpleNamespace(processing=len(reqs), succeeded=0, errored=0, canceled=0, expired=0)
+        return SimpleNamespace(processing_status=self.status, request_counts=counts)
 
     def results(self, batch_id: str):
         for r in self.batches_sent[int(batch_id.rsplit("_", 1)[1]) - 1]:
@@ -65,6 +73,20 @@ class _SDK:
             msg = SimpleNamespace(model=MODEL, stop_reason=self.stop, content=[SimpleNamespace(type="text", text=text)],
                                   usage=SimpleNamespace(input_tokens=100, output_tokens=10))
             yield SimpleNamespace(custom_id=r["custom_id"], result=SimpleNamespace(type="succeeded", message=msg))
+
+
+def test_the_fake_batch_reports_its_counts_the_way_the_api_does() -> None:
+    """A batch the fake calls ended has nothing processing: counts follow the status, as the real API's do."""
+    sdk = _SDK()
+    sdk.create(requests=[{"custom_id": "a", "params": {}}, {"custom_id": "b", "params": {}}])
+
+    running = sdk.retrieve("msgbatch_1")  # still in_progress
+    assert running.request_counts.processing == 2 and running.request_counts.succeeded == 0
+
+    sdk.status, sdk.replies = "ended", {"a": "[]"}  # one answered, one errored
+    ended = sdk.retrieve("msgbatch_1")
+    assert ended.request_counts.processing == 0
+    assert (ended.request_counts.succeeded, ended.request_counts.errored) == (1, 1)
 
 
 @pytest.fixture
