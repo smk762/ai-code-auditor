@@ -325,14 +325,15 @@ def _runs_in_main(text: str, main: Path, others: list[Path]) -> bool:
     return not re.search(r"(?:^|[;&|]\s*)cd\s|\bgit\s+-C\s", text) and not any(str(o) in text for o in others)
 
 
-def _attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str] | bool:
-    """Whether this session worked in *wt*. A linked worktree is the session's when its tool calls named its path
-    or its branch. The shared main checkout holds other sessions' edits too, so there it answers with the dirty
-    files the session itself touched (by absolute path, or by relative path in a command run there)."""
+def attributed(wt: Worktree, main: Path, others: list[Path], inputs: list[str], *, base: str) -> list[str]:
+    """The paths this session is responsible for in *wt*, always as a list. A linked worktree is the session's
+    when its tool calls named its path or its branch, and the whole worktree is then marked by its own path;
+    nothing otherwise. The shared main checkout holds other sessions' edits too, so there it answers with the
+    dirty files the session itself touched (by absolute path, or by relative path in a command run there)."""
     if wt.path.resolve() != main.resolve():
         named = any(_names(t, str(wt.path)) for t in inputs)
-        return named or bool(wt.branch and wt.branch not in (base, "main", "master")
-                             and any(_names(t, wt.branch) for t in inputs))
+        return [str(wt.path)] if named or bool(wt.branch and wt.branch not in (base, "main", "master")
+                                                and any(_names(t, wt.branch) for t in inputs)) else []
     mine = []
     for rel in _dirty(wt.path, untracked=wt.branch not in (base, "main", "master")):
         absolute = str(wt.path / rel)
@@ -440,7 +441,7 @@ def _may_hold(payload: dict[str, Any], found: list[Item], heads: dict[str, str])
 
 def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, Any] | None:
     """The Stop hook's answer: a block with the reason, or None to let the stop through. Only work this session
-    did counts (``_attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
+    did counts (``attributed``); without a readable transcript nothing can be attributed, and the stop goes through."""
     # Cursor also runs this hook for a turn the user interrupted or that failed, and would send the agent back to work
     if _follows_a_hold(payload) or payload.get("status") in ("aborted", "error"):
         return None
@@ -459,8 +460,8 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     found: list[Item] = []
     for wt in trees:
         try:
-            mine = _attributed(wt, main, others, inputs, base=base)
-            if isinstance(mine, list):  # the shared main checkout: only work this session touched
+            mine = attributed(wt, main, others, inputs, base=base)
+            if wt.path.resolve() == main.resolve():  # the shared main checkout: only work this session touched
                 on_default = wt.branch in (base, "main", "master")
                 committed_here = any("git commit" in t and _runs_in_main(t, main, others) for t in inputs)
                 named_branch = bool(wt.branch and not on_default and any(_names(t, wt.branch) for t in inputs))
@@ -488,7 +489,7 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
                     except (subprocess.SubprocessError, OSError):
                         pass
                 continue
-            if mine is False:
+            if not mine:  # a linked worktree no tool call named: nothing of this session's in it
                 continue
             found += check_worktree(main.name, wt, base=base, pr_lookup=pr_lookup)
         except (subprocess.SubprocessError, OSError):
