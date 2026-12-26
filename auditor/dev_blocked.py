@@ -213,8 +213,8 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     for name in red:
         run, failed_at = devs.get(name) or {}, failed[name]
         began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
-        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
-                and began > failed_at):
+        if not (str(run.get("status") or "").upper() == "COMPLETED" and check_runs.outcome(run) == "SUCCESS"
+                and began and failed_at and began > failed_at):
             unmet.append(name)
     if not unmet:
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
