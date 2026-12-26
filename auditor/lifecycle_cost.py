@@ -48,6 +48,7 @@ SEVERITY_TIERS: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH")
 POOLS: tuple[str, ...] = ("trial", "standby", "regular_share", "pinned")
 
 _POOL_SET = frozenset(POOLS)
+_MODULE_CYCLE_KINDS = frozenset({"module_cycle", "private_import", "structure"})
 _MODULE_CYCLE_CLASSES = frozenset({"module_cycle", "private_import"})
 _CORTEX_DEDUPE_CLASSES = frozenset({"cortex_copy", "shared_helper", "duplicate_logic"})
 
@@ -63,7 +64,7 @@ def classify_task_type(*, kind: str = "", finding_class: str = "") -> str:
     """Map a pack's *kind* and *finding_class* to one of :data:`TASK_TYPES`."""
     norm_kind = str(kind or "").strip().lower()
     norm_class = str(finding_class or "").strip().lower()
-    if norm_class in _MODULE_CYCLE_CLASSES or norm_kind == "structure":
+    if norm_kind in _MODULE_CYCLE_KINDS or norm_class in _MODULE_CYCLE_CLASSES:
         return "module_cycle"
     if norm_kind == "extraction" or norm_class in _CORTEX_DEDUPE_CLASSES:
         return "cortex_dedupe"
@@ -366,22 +367,28 @@ def _load_pack_index(output_dir: Path) -> dict[str, dict[str, Any]]:
 
 # ── Lifecycle join & aggregation ─────────────────────────────────────────────
 
+def _ci_before_record(ci_at: datetime | None, rec_at: datetime | None) -> bool:
+    return ci_at is not None and rec_at is not None and ci_at < rec_at
+
+
 def _pick_ci_target(
     candidates: list[WorkLifecycleRecord],
     *,
+    ci_pack_id: str,
     ci_agent: str,
     ci_model: str,
 ) -> WorkLifecycleRecord:
     if len(candidates) == 1:
         return candidates[0]
 
-    def rank(rec: WorkLifecycleRecord) -> tuple[int, int, str]:
+    def rank(rec: WorkLifecycleRecord) -> tuple[int, int, int, str]:
+        same_pack = int(bool(ci_pack_id) and rec.pack_id == ci_pack_id)
         same_actor = int(
             (bool(ci_agent) and rec.agent == ci_agent)
             or (not ci_agent and bool(ci_model) and rec.model == ci_model)
         )
         has_pr = int(bool(rec.pr_url))
-        return (has_pr, same_actor, rec.started_at)
+        return (same_pack, same_actor, has_pr, rec.started_at)
 
     return max(candidates, key=rank)
 
@@ -415,9 +422,11 @@ def join_lifecycle_records(
 
     records_by_key: dict[tuple[str, str, str], WorkLifecycleRecord] = {}
     records: list[WorkLifecycleRecord] = []
+    rec_started_ts: dict[int, datetime | None] = {}
 
     for _, order, row in filtered_loop:
-        pick = row.get("pick") if isinstance(row.get("pick"), Mapping) else {}
+        raw_pick = row.get("pick")
+        pick: Mapping[str, Any] = raw_pick if isinstance(raw_pick, Mapping) else {}
         pack_id = str(pick.get("id") or row.get("pack_id") or "").strip()
         pr_url = _normalize_url(row.get("pr_url"))
         idx_entry = idx_map.get(pack_id) if pack_id else None
@@ -462,13 +471,16 @@ def join_lifecycle_records(
             )
             records_by_key[key] = rec
             records.append(rec)
+            rec_started_ts[id(rec)] = _parse_ts(started_at)
         else:
             if pr_url and not rec.pr_url:
                 rec.pr_url = pr_url
             if status_after:
                 rec.status_after = status_after
-            if billing == "api" and rec.billing != "api":
+            if billing == "api" and rec.billing not in ("api", "plan") and rec.plan_estimated_usd == 0.0:
                 rec.billing = "api"
+            elif billing == "plan":
+                rec.billing = "plan"
 
         rec.initial_sessions += 1
         if billing == "api":
@@ -484,29 +496,42 @@ def join_lifecycle_records(
         if rec.pack_id:
             by_pack_id[rec.pack_id].append(rec)
 
-    filtered_ci: list[tuple[datetime, int, Mapping[str, Any]]] = []
+    filtered_ci: list[tuple[datetime, int, datetime | None, Mapping[str, Any]]] = []
     for order, row in enumerate(ci_runs):
         if _is_skipped_ci_row(row):
             continue
         at = _parse_ts(row.get("started_at"))
+        if since_dt is not None and (at is None or at < since_dt):
+            continue
         if until_dt is not None and (at is None or at >= until_dt):
             continue
-        filtered_ci.append((at or epoch, order, row))
+        filtered_ci.append((at or epoch, order, at, row))
     filtered_ci.sort(key=lambda item: (item[0], item[1]))
 
-    for _, _, row in filtered_ci:
+    for _, _, ci_at, row in filtered_ci:
         ci_url = _normalize_url(row.get("url") or row.get("pr_url"))
         ci_pack_id = str(row.get("pack_id") or "").strip()
         ci_agent = _resolve_agent(row)
         ci_model = str(row.get("model") or "").strip()
 
-        candidates = by_pr_url.get(ci_url) if ci_url else None
+        candidates: list[WorkLifecycleRecord] = []
+        if ci_url:
+            candidates = [
+                r
+                for r in by_pr_url.get(ci_url, ())
+                if not _ci_before_record(ci_at, rec_started_ts.get(id(r)))
+            ]
         if not candidates and ci_pack_id:
-            candidates = by_pack_id.get(ci_pack_id)
+            candidates = [
+                r
+                for r in by_pack_id.get(ci_pack_id, ())
+                if (not ci_url or not r.pr_url or r.pr_url == ci_url)
+                and not _ci_before_record(ci_at, rec_started_ts.get(id(r)))
+            ]
         if not candidates:
             continue
 
-        rec = _pick_ci_target(candidates, ci_agent=ci_agent, ci_model=ci_model)
+        rec = _pick_ci_target(candidates, ci_pack_id=ci_pack_id, ci_agent=ci_agent, ci_model=ci_model)
         if ci_url and not rec.pr_url:
             rec.pr_url = ci_url
             by_pr_url[ci_url].append(rec)
@@ -576,7 +601,7 @@ def _aggregate_metrics(recs: list[WorkLifecycleRecord]) -> dict[str, Any]:
     total_usd = round(sum(r.total_cost_usd for r in recs), 6)
     plan_estimated_usd = round(sum(r.plan_estimated_usd for r in recs), 6)
 
-    priced = [r for r in recs if r.billing == "api" or r.total_cost_usd > 0.0]
+    priced = [r for r in recs if r.billing == "api" and r.plan_estimated_usd == 0.0]
     priced_usd = sum(r.total_cost_usd for r in priced)
     priced_resolved = sum(1 for r in priced if r.outcome == "resolved")
     priced_success = sum(1 for r in priced if r.outcome in ("resolved", "correct_verdict"))

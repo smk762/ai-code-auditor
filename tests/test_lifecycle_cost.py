@@ -127,6 +127,8 @@ def test_canonical_constants() -> None:
         ("architecture", "", "architecture"),
         ("ARCHITECTURE", "logic_error", "architecture"),
         ("structure", "", "module_cycle"),
+        ("module_cycle", "", "module_cycle"),
+        ("private_import", "", "module_cycle"),
         ("architecture", "module_cycle", "module_cycle"),
         ("bughunt", "private_import", "module_cycle"),
         ("extraction", "", "cortex_dedupe"),
@@ -610,3 +612,135 @@ def test_trust_and_autonomy_modules_never_import_lifecycle_cost() -> None:
                 assert "lifecycle_cost" not in mod, f"{name} imports from {mod}"
                 for alias in node.names:
                     assert alias.name != "lifecycle_cost", f"{name} imports lifecycle_cost"
+
+
+def test_ci_join_prevents_cross_pr_pre_window_and_multi_pack_misattribution() -> None:
+    pr1 = "https://github.com/smk762/ai-code-auditor/pull/3001"
+    pr2 = "https://github.com/smk762/ai-code-auditor/pull/3002"
+    shared_pr = "https://github.com/smk762/ai-code-auditor/pull/3003"
+    loop_runs = [
+        # Pack already linked to PR #2, started at 05:00.
+        _loop_row(
+            "pack-reopened",
+            pr_url=pr2,
+            cost_usd=0.10,
+            started_at="2026-12-25T05:00:00+00:00",
+        ),
+        # Multi-pack PR: pack-a and pack-b share shared_pr.
+        _loop_row(
+            "pack-a",
+            pr_url=shared_pr,
+            cost_usd=0.05,
+            started_at="2026-12-25T06:00:00+00:00",
+        ),
+        _loop_row(
+            "pack-b",
+            pr_url=shared_pr,
+            cost_usd=0.06,
+            started_at="2026-12-25T06:05:00+00:00",
+        ),
+    ]
+    ci_runs = [
+        # Cross-PR CI row for PR #1 naming pack-reopened: must NOT attach to PR #2's record.
+        _ci_row(
+            url=pr1,
+            pack_id="pack-reopened",
+            state="red",
+            cost_usd=0.40,
+            started_at="2026-12-25T06:30:00+00:00",
+        ),
+        # Pre-window CI row before `since`: must be skipped.
+        _ci_row(
+            url=pr2,
+            pack_id="pack-reopened",
+            state="red",
+            cost_usd=0.50,
+            started_at="2026-12-24T23:00:00+00:00",
+        ),
+        # Pre-record CI row inside window (04:00) but strictly before pack-reopened started (05:00): must not attach.
+        _ci_row(
+            url=pr2,
+            pack_id="pack-reopened",
+            state="conflict",
+            cost_usd=0.60,
+            started_at="2026-12-25T04:00:00+00:00",
+        ),
+        # Multi-pack PR CI row explicitly naming pack-a: must attribute to pack-a, not later pack-b.
+        _ci_row(
+            url=shared_pr,
+            pack_id="pack-a",
+            state="red",
+            cost_usd=0.08,
+            started_at="2026-12-25T07:00:00+00:00",
+        ),
+    ]
+
+    records = lc.join_lifecycle_records(loop_runs, ci_runs, since="2026-12-25")
+    by_id = {r.pack_id: r for r in records}
+
+    assert by_id["pack-reopened"].ci_fix_sessions == 0
+    assert by_id["pack-reopened"].conflict_sessions == 0
+    assert by_id["pack-reopened"].total_cost_usd == pytest.approx(0.10)
+
+    assert by_id["pack-a"].ci_fix_sessions == 1
+    assert by_id["pack-a"].ci_fix_cost_usd == pytest.approx(0.08)
+    assert by_id["pack-b"].ci_fix_sessions == 0
+    assert by_id["pack-b"].ci_fix_cost_usd == 0.0
+
+
+def test_plan_billed_pr_with_api_external_review_does_not_pollute_priced_unit_economics() -> None:
+    pr_plan = "https://github.com/smk762/ai-code-auditor/pull/3100"
+    loop_runs = [
+        # Plan-billed initial session ($1.80 estimate), then retried on API ($0.10): must stay plan-tainted.
+        _loop_row(
+            "pack-plan-ext-rev",
+            agent="claude-code:claude-opus-5.6",
+            model="claude-opus-5-6",
+            billing="plan",
+            cost_usd=1.80,
+            pr_url=pr_plan,
+            status_after="unverified",
+            started_at="2026-12-25T01:00:00+00:00",
+        ),
+        _loop_row(
+            "pack-plan-ext-rev",
+            agent="claude-code:claude-opus-5.6",
+            model="claude-opus-5-6",
+            billing="api",
+            cost_usd=0.10,
+            pr_url=pr_plan,
+            status_after="resolved",
+            started_at="2026-12-25T01:30:00+00:00",
+        ),
+    ]
+    ci_runs = [
+        # API-billed external review_bot session ($0.35) on the plan-billed PR.
+        _ci_row(
+            url=pr_plan,
+            pack_id="pack-plan-ext-rev",
+            state="review",
+            action="review",
+            bot="review_bot",
+            agent="fix-loop:gemini-4-neon",
+            model="gemini/gemini-4-neon",
+            billing="api",
+            cost_usd=0.35,
+            started_at="2026-12-25T02:00:00+00:00",
+        ),
+    ]
+
+    (rec,) = lc.join_lifecycle_records(loop_runs, ci_runs)
+    assert rec.billing == "plan"
+    assert rec.plan_estimated_usd == pytest.approx(1.80)
+    assert rec.external_review_usd == pytest.approx(0.35)
+    assert rec.total_cost_usd == pytest.approx(0.45)
+
+    (cell,) = lc.summarize_cells([rec])
+    assert cell.n_resolved == 1
+    assert cell.plan_estimated_usd == pytest.approx(1.80)
+    assert cell.external_review_usd == pytest.approx(0.35)
+    # Must NOT claim $0.45/resolved because the $1.80 initial work was plan-billed.
+    assert cell.mean_lifecycle_usd == 0.0
+    assert cell.usd_per_resolved is None
+    assert cell.usd_per_success is None
+
