@@ -297,7 +297,12 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
     if not token or not token.strip():
         return None
     h = digest(token)
-    now = now or datetime.now(UTC)
+    if now is None:
+        now = datetime.now(UTC)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    else:
+        now = now.astimezone(UTC)
     for row in _load():
         if not secrets.compare_digest(str(row.get("sha256") or ""), h):
             continue

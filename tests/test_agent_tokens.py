@@ -63,6 +63,12 @@ def test_the_token_file_is_never_published_wider_than_0600(monkeypatch) -> None:
     assert modes == ["0o600"]
 
 
+def test_resolve_normalises_a_naive_caller_datetime() -> None:
+    token = agent_tokens.add("cursor", "work", expires_days=1)
+
+    assert agent_tokens.resolve(token, now=datetime.now()) is not None
+
+
 def test_a_revoked_or_expired_token_is_refused_at_once(api: TestClient, tmp_path: Path) -> None:
     tok = agent_tokens.add("cursor", "work")
     assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "claimed"}).status_code == 200
