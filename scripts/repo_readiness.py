@@ -52,7 +52,7 @@ from auditor.config import load_ecosystem_config
 from auditor.llm_client import anthropic_sdk_client, anthropic_stream
 from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
-from auditor.safe_paths import extract_tar
+from auditor.safe_paths import extract_tar, tree_file
 from auditor.textio import LENIENT_TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,6 +180,9 @@ def walk(root: Path) -> tuple[list[Path], list[Path], list[str]]:
             p = Path(dirpath) / name
             parts = p.relative_to(root).parts
             rel = p.relative_to(root).as_posix()
+            # A link out of the tree must never be read into a report or prompt; a dangling one can't be read at all.
+            if p.is_symlink() and tree_file(root, rel) is None:
+                continue
             if DOC_NAMES.search(rel) and len(parts) <= 2:
                 docs.append(p)
             if p.suffix in SOURCE_EXTENSIONS:
