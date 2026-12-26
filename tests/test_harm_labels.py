@@ -152,3 +152,9 @@ def test_a_blank_by_is_refused(api: TestClient, tmp_path: Path, by: str) -> None
     with pytest.raises(harm_labels.LabelError, match="by is blank"):
         harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
     assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
+def test_a_deeply_nested_trust_report_reads_as_empty(tmp_path: Path) -> None:
+    # json.loads raises RecursionError (not ValueError) on a deeply nested document; the report must fall back to {}
+    (tmp_path / harm_labels.TRUST_REPORT_NAME).write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    assert harm_labels.candidates(tmp_path) == []
