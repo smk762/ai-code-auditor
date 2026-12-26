@@ -280,10 +280,23 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
-            if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
-                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
-            elif what == "person":  # and here: were the label off alone, the PR would be nobody's
+            forge = api or gh_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
+            if what == "merge":
+                # Recheck the current heads before removing a blocked-by-dev
+                # label.  The verdict normally does this itself, but callers may
+                # supply an ask function and the forge can change between reads.
+                if label == pr_labels.BLOCKED_BY_DEV:
+                    red = red_checks(m.group(1), head, forge)
+                    broken = _broken_on_dev(m.group(1), forge)
+                    if red and set(red) <= broken:
+                        what = "wait"
+                        why = f"{', '.join(red)} still fails on dev"
+                if what == "merge":
+                    # the mark first: were the label off without it, a red_ci_bot
+                    # session could be paid for
+                    dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
+            elif what == "person":  # and here: were the label off alone, a PR would be nobody's
                 hand_over(url, why)
             if what != "wait":
                 (unlabel or partial(_unlabel, label=label))(url)
