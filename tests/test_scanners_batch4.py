@@ -21,7 +21,24 @@ def _alive(pid: int) -> bool:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except (FileNotFoundError, ProcessLookupError):
         return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"  # a zombie has already exited
+    return _proc_stat_is_live(stat)
+
+
+def _proc_stat_is_live(stat: str) -> bool:
+    if ")" not in stat:  # an empty or truncated read means the process is gone
+        return False
+    fields = stat.rsplit(")", 1)[1].split()
+    if not fields:  # an empty or truncated read means the process is gone
+        return False
+    return fields[0] != "Z"  # a zombie has already exited
+
+
+def test_proc_stat_read_that_is_empty_or_truncated_is_not_alive() -> None:
+    assert not _proc_stat_is_live("")
+    assert not _proc_stat_is_live("1234 (sleep 60")
+    assert not _proc_stat_is_live("1234 (sleep) \n")
+    assert _proc_stat_is_live("1234 (sleep 60) S 1234 1 1 0 -1 0\n")
+    assert not _proc_stat_is_live("1234 (sleep 60) Z 1234 1 1 0 -1 0\n")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
