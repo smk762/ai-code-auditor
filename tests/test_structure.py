@@ -209,6 +209,13 @@ LOOP = {"app/__init__.py": "", "app/one/__init__.py": "from app.one.detect impor
         "app/two/metrics.py": "def m():\n    from app.one.leaf import x\n    return x\n"}
 
 
+def test_a_root_init_is_an_implicit_edge_for_a_top_level_module() -> None:
+    src = {"__init__.py": "from x import value\n", "x.py": "from y import value\n", "y.py": "value = 1\n"}
+    [c] = structure.scan_sources(src)["cycles"]
+    assert c["members"] == ["__init__.py", "x.py"]
+    assert any(e["from"] == "x.py" and e["to"] == "__init__.py" and e["implicit"] for e in c["edges"])
+
+
 def test_a_cycle_through_a_package_init_is_found() -> None:
     [c] = structure.scan_sources(LOOP)["cycles"]
     assert c["members"] == ["app/one/__init__.py", "app/one/detect.py", "app/two/metrics.py"]
