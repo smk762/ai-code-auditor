@@ -56,11 +56,14 @@ quantity. The report says so, and what the change did is a person's to work out.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
 import math
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -119,6 +122,22 @@ def _lines(out: Path) -> list[dict[str, Any]]:
         if isinstance(obj, dict):
             rows.append(obj)
     return rows
+
+
+@contextmanager
+def _locked(out: Path) -> Iterator[None]:
+    """Hold the log's exclusive lock (a sibling ``.lock`` file) across one read-and-append.
+
+    Choosing a change's id reads the log and its append must follow in the same step: two writers running
+    at once (two nightly steps, a CLI call during a scan) would otherwise read the same snapshot, choose the
+    same ``hc-...`` id, and leave two changes sharing it, so observations would name the wrong one."""
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / (HISTORY_NAME + ".lock"), "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def _append(out: Path, row: dict[str, Any]) -> None:
@@ -345,11 +364,6 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         reading = _gate_reading(gate)
     at = now or datetime.now(UTC)
     digest = hashlib.sha256(f"{at.isoformat()}|{component}|{metric}|{change}".encode()).hexdigest()[:6]
-    cid, taken = f"hc-{at:%Y%m%d}-{digest}", {c["id"] for c in load(out)}
-    n = 1
-    while cid in taken:  # ids are never reused: observations name them
-        n += 1
-        cid = f"hc-{at:%Y%m%d}-{digest}-{n}"
     judge_after = at + (timedelta(days=judge_days) if judge_days is not None else
                         timedelta(days=GATE_WINDOW_DAYS) if window(metric) in ("rolling", "manual") else FLOOR)
     spend = _spend_query(at=at, judge_after=judge_after, lanes=spend_lanes, note_prefix=spend_note_prefix,
@@ -358,7 +372,6 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         raise HarnessChangeError("--expected-effect must be a number")
     row = {
         "type": "change",
-        "id": cid,
         "at": at.isoformat(), "component": component, "change": change.strip(), "rationale": rationale.strip(),
         "metric": metric, "better": better, "expect": expect, "problem": problem.strip(),
         "window": window(metric),
@@ -373,7 +386,14 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         row["expected_value"] = expected_value.strip()
     if gulf:
         row["gulf"] = gulf
-    _append(out, row)
+    with _locked(out):  # the id is chosen and the line appended in one step
+        taken = {c["id"] for c in load(out)}
+        cid, n = f"hc-{at:%Y%m%d}-{digest}", 1
+        while cid in taken:  # ids are never reused: observations name them
+            n += 1
+            cid = f"hc-{at:%Y%m%d}-{digest}-{n}"
+        row["id"] = cid
+        _append(out, row)
     return row
 
 
