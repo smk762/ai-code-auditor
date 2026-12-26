@@ -54,7 +54,7 @@ def _semgrep_install_and_pins() -> tuple[str, str]:
         req_path = f"{workdir.rstrip('/')}/{req_raw}"
 
     # Find all COPY lines matching semgrep-requirements.txt
-    copy_matches = [m[1] for m in re.findall(r"^COPY\s+(.+?)\s+(\S+)\s*$", text, re.M) if "semgrep-requirements.txt" in m[0] or "semgrep-requirements.txt" in m[1]]
+    # copy_matches = [m[1] for m in re.findall(r"^COPY\s+(.+?)\s+(\S+)\s*$", text, re.M) if "semgrep-requirements.txt" in m[0] or "semgrep-requirements.txt" in m[1]]
     # Let's inspect how COPY lines are structured or use re.finditer / findall more precisely
     # Or simply:
     copies = []
