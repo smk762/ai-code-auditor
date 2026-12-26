@@ -123,6 +123,17 @@ def _load_packs(out: Path) -> list:
         offset += len(page)
 
 
+def _resolve_repo_paths(repos) -> dict[str, Path]:
+    repo_paths: dict[str, Path] = {}
+    for r in repos:
+        try:
+            repo_paths[r.name] = resolve_repo_path(r)
+        except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the emit
+            print(f"  skipping {r.name}: can't resolve its path: {exc}")
+            continue
+    return repo_paths
+
+
 def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
     """Emit the world-model, architecture and extraction packs; the ids emitted."""
     print("=== 1. Compressed world model ===")
@@ -179,13 +190,7 @@ def _emit_owned(args, cfg, out: Path, base: str) -> set[str]:
             violations = violations + call_v + role_v
             print(f"  call-graph: {len(call_v)}; role: {len(role_v)}")
 
-    repo_paths = {}
-    for r in cfg.repos:
-        try:
-            repo_paths[r.name] = resolve_repo_path(r)
-        except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the emit
-            print(f"  skipping {r.name}: can't resolve its path: {exc}")
-            continue
+    repo_paths = _resolve_repo_paths(cfg.repos)
 
     arch = emit_packs_from_violations(
         violations,
@@ -236,6 +241,11 @@ def main() -> None:
         action="store_true",
         help="Skip compressed world-model packs",
     )
+    parser.add_argument(
+        "--no-shared-helpers",
+        action="store_true",
+        help="Skip distiller shared-helper cortex_dedupe packs",
+    )
     args = parser.parse_args()
 
     cfg = load_ecosystem_config()
@@ -262,6 +272,19 @@ def main() -> None:
     from auditor.class_packs import emit as emit_class_packs
 
     print(f"Class packs: {emit_class_packs(out, public_base_url=base)}")
+    if not args.no_shared_helpers:
+        from auditor.shared_helper_packs import REPORT_NAME as SHARED_HELPERS_REPORT
+        from auditor.shared_helper_packs import sync_from_report as sync_shared_helper_packs
+
+        if (out / SHARED_HELPERS_REPORT).is_file():
+            sh_res = sync_shared_helper_packs(
+                out,
+                repo_paths=_resolve_repo_paths(cfg.repos),
+                public_base_url=base,
+                run_id="emit-packs-manual",
+                rebuild=False,
+            )
+            print(f"Shared helper packs: {sh_res}")
     idx = rebuild_index(out, public_base_url=base)
 
     if ingest_rag:
