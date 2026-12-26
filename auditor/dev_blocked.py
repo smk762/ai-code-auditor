@@ -212,8 +212,15 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     unmet = []
     for name in red:
         run, failed_at = devs.get(name) or {}, failed[name]
+        # A currently red run is still evidence that dev is broken.  Do this
+        # explicitly before the timestamp comparison: a failed rerun on dev
+        # must not be mistaken for a successful replacement merely because a
+        # different representation of the check has a newer timestamp.
+        if check_runs.is_red(run):
+            unmet.append(name)
+            continue
         began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
-        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
+        if not (run.get("status") == "completed" and check_runs.outcome(run) == "SUCCESS" and began and failed_at
                 and began > failed_at):
             unmet.append(name)
     if not unmet:
