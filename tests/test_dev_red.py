@@ -78,6 +78,13 @@ def loop(tmp_path: Path, monkeypatch):
                 "pack_id": f"p-{n}", "repo": "demo", "checkout": "/x/demo", "branch": f"fix/{n}",
                 "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False} for n in forge.red}))
         monkeypatch.setattr(dev_blocked, "gh_api", forge.api)
+
+        class _Clock(datetime):  # the pass runs at NOW, whatever the wall clock says
+            @classmethod
+            def now(cls, tz=None) -> datetime:
+                return NOW
+
+        monkeypatch.setattr(pack_loop, "datetime", _Clock)
         monkeypatch.setattr(pack_loop, "_gh_labels", forge.label)
         monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: None)
         ran: list[int] = []
