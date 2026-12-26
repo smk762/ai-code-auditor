@@ -172,18 +172,19 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _SKIP_HEADERS}
             headers["x-api-key"] = key
             got = b""
-            sent = True
+            # billed only once the upstream answered: an error raised before the status is in sent nothing
+            sent = False
             answered = False  # once the status line is out, an error can only cut the stream short
             try:
                 with client.stream("POST", UPSTREAM + m[2], headers=headers, json=sent_body) as r:
                     answered = True
+                    sent = r.status_code == 200
                     with contextlib.suppress(OSError):  # a fixer that hung up is still billed: read on
                         self.send_response(r.status_code)
                         for h in ("content-type", "request-id", "retry-after"):
                             if h in r.headers:
                                 self.send_header(h, r.headers[h])
                         self.end_headers()
-                    sent = r.status_code == 200
                     for chunk in r.iter_bytes():
                         got += chunk
                         with contextlib.suppress(OSError):  # a fixer that hung up is still billed: read on
@@ -191,9 +192,10 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
                     if not sent:
                         logger.warning("upstream %s: %s", r.status_code, got[:300])
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                # no connection was made, so no request went out and nothing can be billed. A failure after
-                # that (a read timeout, a reset) leaves a request upstream may still charge: that one stays charged
-                sent = False
+                # no connection was made, so no request went out and nothing can be billed. `sent` only turns
+                # True once a status is back, so a failure before that is unbilled too; a failure after it (a
+                # read timeout mid-stream, a reset) leaves a request upstream may still charge: that one stays
+                # charged.
                 reply = f"fixer proxy: upstream unreachable: {exc}"
             except (httpx.HTTPError, OSError) as exc:
                 logger.warning("stream ended early: %s", exc)

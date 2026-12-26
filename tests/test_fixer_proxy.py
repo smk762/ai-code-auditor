@@ -116,6 +116,44 @@ def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter,
     meter.reserve("r1", 0.6)  # the refused request's reservation was released, not charged
 
 
+@pytest.mark.parametrize("failure", [OSError("transport failed before a connection is made"),
+                                    RuntimeError("transport layer failed")], ids=["oserror", "non-httpx"])
+def test_an_error_before_the_upstream_status_costs_nothing(meter, failure):
+    # pack-ai-code-auditor-ad10cf98bb: 'sent' started at True, so an exception raised before a response
+    # settled the reservation as if the request had reached the upstream.
+    import socket
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    attempted: list[str] = []
+
+    class _Broken:
+        def stream(self, *a, **kw):
+            attempted.append("stream")
+            raise failure
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Broken(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
+            deadline = time.monotonic() + 5
+            while meter._next == 0 and time.monotonic() < deadline:  # the reservation is made before the send
+                time.sleep(0.02)
+            while meter._open and time.monotonic() < deadline:  # settle pops the reservation
+                time.sleep(0.02)
+            time.sleep(0.5)  # settle records under its lock right after it pops: give the row time to land
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert attempted, "the request never reached the upstream client"
+    assert meter._open == {}, "the request's reservation was never settled"
+    assert list(meter.ledger.rows_since(0)) == [], "a request that never reached the upstream was billed"
+
+
 def _served_on(monkeypatch, tmp_path, **env) -> tuple:
     bound = []
 
