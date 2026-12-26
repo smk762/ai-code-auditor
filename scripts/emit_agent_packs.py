@@ -43,9 +43,11 @@ from patterns.service_role_violations import detect_competing_providers, detect_
 OWNED_KINDS = frozenset({"world_model", "architecture", "extraction"})
 
 
-def remove_owned_packs(out: Path, keep: frozenset[str] | set[str] = frozenset()) -> int:
+def remove_owned_packs(out: Path, keep: frozenset[str] | set[str] | None = None) -> int:
     """Delete the packs this script re-emits (YAML + brief), except those in *keep* (the ids this
-    run emitted), so stale ones don't linger."""
+    run emitted), so stale ones don't linger. Omitting *keep* (``None``) deletes nothing."""
+    if keep is None:
+        return 0
     import yaml
 
     removed = 0
