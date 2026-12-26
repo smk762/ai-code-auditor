@@ -197,7 +197,7 @@ def key_set(provider: str) -> bool:
 
 def free_tier(provider: str) -> bool:
     raw = os.getenv("AI_AUDIT_FREE_TIER_PROVIDERS", "")
-    return provider in {s.strip().lower() for s in raw.split(",") if s.strip()}
+    return str(provider or "").strip().lower() in {s.strip().lower() for s in raw.split(",") if s.strip()}
 
 
 def is_free_variant(model: str) -> bool:
