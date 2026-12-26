@@ -90,8 +90,19 @@ class Bot:
         """Its canonical hyphenated entry in config/agents.yaml (or legacy config/standing_agents.yaml)."""
         return agents_config.canonical_agent_id(self.name)
 
+    @property
+    def states(self) -> tuple[str, ...]:
+        """Every unblock state this bot works (``red_ci_bot`` handles both ``red`` and ``test_missing``)."""
+        return STATES_FOR.get(self.name, (self.state,))
+
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
+# Every unblock state each session bot works: red_ci_bot (examiner) works both red CI and missing evidence tests.
+STATES_FOR: dict[str, tuple[str, ...]] = {
+    "conflict_resolution_bot": ("conflict",),
+    "red_ci_bot": ("red", "test_missing"),
+    "review_bot": ("review",),
+}
 # these two run no session: auditor/merge_bot.py, auditor/issues_audit.py
 BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
@@ -377,9 +388,10 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
+    state_of_url: dict[str, str] = {}
     followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
-        if item["state"] != who.state:  # another bot's
+        if item["state"] not in who.states:  # another bot's
             continue
         rep.looked_at += 1
         url = item["url"]
@@ -400,6 +412,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         else:
             sessions.append(url)
             provider_of[url] = pack_loop.provider_of(want[0])
+            state_of_url[url] = str(item["state"])
     for url, why in rep.left.items():
         logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
@@ -407,7 +420,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         for url in [] if rep.requested_by else list(sessions):
             entry = prs.get(url, {})
             # an entry from before the attempts were kept per kind has only the last one's time
-            last_at = (entry.get("attempts_at") or {}).get(pack_loop.COUNTERS[who.state]) if "attempts_at" in entry \
+            counter = pack_loop.COUNTERS[state_of_url.get(url, who.state)]
+            last_at = (entry.get("attempts_at") or {}).get(counter) if "attempts_at" in entry \
                 else entry.get("attempt_at")
             try:
                 last = datetime.fromisoformat(str(last_at or ""))
@@ -462,7 +476,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
 
             with pack_loop.in_lane(LANE):
                 done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
-                          view=view or pack_loop.gh_view, urls=batch, states_only=[who.state], sync=_no_mirror_fetch)
+                          view=view or pack_loop.gh_view, urls=batch, states_only=list(who.states), sync=_no_mirror_fetch)
         for r in done:
             r.bot = who.name
         rep.ci += done
