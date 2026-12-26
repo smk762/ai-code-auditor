@@ -23,6 +23,7 @@ def test_a_grouped_short_r_names_its_requirement_file(tmp_path: Path) -> None:
             "      - run: pip install -qr scripts/requirements.txt\n"
             "      - run: pip install -Ur scripts/other.txt\n"
             "      - run: pip install -qrscripts/third.txt\n"
+            # optparse passes the attached value as ``=scripts/fourth.txt``; pip does not read it as a requirement file
             "      - run: pip install -qr=scripts/fourth.txt\n"
             # an option that takes a value ends the group: ``-cr`` names constraint file "r", not a requirement
             "      - run: pip install -cr scripts/never.txt\n"),
@@ -34,4 +35,4 @@ def test_a_grouped_short_r_names_its_requirement_file(tmp_path: Path) -> None:
     })
     assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
         (repo / rel).resolve() for rel in (
-            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt", "scripts/fourth.txt")]
+            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt")]
