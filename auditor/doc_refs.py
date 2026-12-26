@@ -603,7 +603,16 @@ def _mounted(idx: Index, lit: str) -> bool:
 
 
 def _resolve_command(ref: Ref, idx: Index, ctx: Run) -> bool | None:
-    sub = ref.text.split(" ", 1)[1]
+    toks = ref.text.split()
+    if len(toks) < 2:
+        return None
+    sub = None
+    for tok in toks[1:]:
+        if not tok.startswith("-"):
+            sub = tok
+            break
+    if sub is None:
+        return None
     # argparse writes the name as a string; click and typer take it from the function.
     named = [f'"{sub}"', f"'{sub}'", f"def {sub.replace('-', '_')}("]
     idx.grep(named, ("*.py",))

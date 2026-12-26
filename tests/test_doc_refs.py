@@ -405,6 +405,8 @@ def test_a_subcommand_named_by_its_function_resolves() -> None:
     click = {"cli.py": "@main.command()\ndef scan():\n    pass\n\n@main.command()\ndef harness_change():\n    pass\n"}
     assert _dead("Run `demo scan --dry-run`, then `demo harness-change add`.", files=click) == []
     assert _dead("Run `demo gone`.", files=click) == ["demo gone"]
+    assert _dead("Run `demo`.", files=click) == []
+    assert _dead("Run `demo serve --port 8080`.", files={"cli.py": "@main.command()\ndef serve():\n    pass\n"}) == []
 
 
 def test_a_ref_whose_path_part_is_empty_is_not_judged_instead_of_raising(monkeypatch) -> None:
