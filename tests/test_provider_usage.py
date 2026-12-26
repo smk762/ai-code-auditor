@@ -232,6 +232,7 @@ def test_google_usage_peer_refused_returns_error_with_null_figures(
     monkeypatch.setenv("ARGUS_TALLY_URL", "http://example.invalid:8410")
     rep = tally_client.google_usage(ledger=SpendLedger(tmp_path / "ledger.db"), now=NOW)
 
+    assert rep["sources"]
     assert all(s["status"] == "error" for s in rep["sources"])
     assert rep["billing"] is None
     assert rep["balances"] == []
