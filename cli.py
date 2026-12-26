@@ -2765,6 +2765,7 @@ PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ..
     ("approve-extraction", None, None, None),  # approve or dismiss: the Approve button's decision
     ("prompt-gate", None, None, "waive"),  # accepting a MEDIUM+ loss is a reviewer's
     ("wiki", "wiki_command", frozenset({"refresh"}), "ignore_pause"),  # spending through a pause
+    ("chancellor", "chancellor_command", frozenset({"reject", "reopen"}), None),  # an eval-bot routing proposal
 )
 
 

@@ -409,7 +409,9 @@ def _build_proposals(
         )
         _add(
             EvalProposal(
-                proposal_id=_proposal_id("investigate_circuit_trip", t_type, sev, mod),
+                # The circuit's key: the breaker's entries name their tier only there and in `tier`, so without it a
+                # trip in another tier has the same id and a rejection of the first hides it.
+                proposal_id=_proposal_id("investigate_circuit_trip", t_type, sev, mod, trip["key"]),
                 created_at=created_at,
                 kind="investigate_circuit_trip",
                 task_type=t_type,
@@ -417,12 +419,13 @@ def _build_proposals(
                 target_file=TARGET_ROUTING_FILE,
                 summary=f"Investigate circuit-tripped model {mod} ({t_type}/{sev}) before reset or removal",
                 rationale=(
-                    f"routing_circuit.json marks {mod} as tripped ({trip['reason']}). "
+                    f"routing_circuit.json marks {mod} as tripped ({trip['key']}: {trip['reason']}). "
                     "A human reviewer should verify the root cause before resetting the circuit or removing it from routing."
                 ),
                 evidence={
                     "model": mod,
                     "agent": trip["agent"] or None,
+                    "circuit_key": trip["key"],
                     "circuit_reason": trip["reason"],
                     "tripped_at": trip["tripped_at"] or None,
                     "consecutive_failures": trip["consecutive_failures"],
@@ -490,7 +493,9 @@ def _build_proposals(
             )
             _add(
                 EvalProposal(
-                    proposal_id=_proposal_id("promote_to_regular_share", t_type, sev, c_mod, inc_mod),
+                    # Not the incumbent: the costliest one beaten changes from run to run, and a new id would ask a
+                    # rejected promotion again.
+                    proposal_id=_proposal_id("promote_to_regular_share", t_type, sev, c_mod),
                     created_at=created_at,
                     kind="promote_to_regular_share",
                     task_type=t_type,
@@ -784,7 +789,11 @@ def _basis(proposal: Mapping[str, Any]) -> dict[str, Any]:
     if kind in ("promote_to_regular_share", "rebalance_regular_share"):
         side = ev.get("challenger" if kind == "promote_to_regular_share" else "incumbent")
         n = side.get("n_total") if isinstance(side, Mapping) else None
-        return {"n": n} if isinstance(n, int) else {}
+        basis: dict[str, Any] = {"n": n} if isinstance(n, int) else {}
+        if kind == "rebalance_regular_share":  # the model that takes the share isn't in the id
+            alt = ev.get("best_alternative")
+            basis["best_alternative"] = alt.get("model") if isinstance(alt, Mapping) else None
+        return basis
     if kind == "investigate_circuit_trip":
         return {"tripped_at": ev.get("tripped_at"), "circuit_reason": ev.get("circuit_reason")}
     if kind == "seed_proving_ground":

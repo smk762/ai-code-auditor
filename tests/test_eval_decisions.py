@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, chancellor, eval_bot, governance_surfaces
+from auditor import agent_tokens, audit_api, chancellor, eval_bot, governance_surfaces, rankings
 
 WHY = "Luna's PRs still wait for a person to merge them"
 PROMOTE: dict[str, Any] = {"proposal_id": "ep-aaaaaaaaaaaa", "kind": "promote_to_regular_share", "summary": "Promote luna",
@@ -18,6 +18,8 @@ TRIP: dict[str, Any] = {"proposal_id": "ep-bbbbbbbbbbbb", "kind": "investigate_c
                         "evidence": {"tripped_at": "2026-12-25", "circuit_reason": "timeouts"}}
 SEED: dict[str, Any] = {"proposal_id": "ep-cccccccccccc", "kind": "seed_proving_ground", "summary": "Seed luna",
                         "evidence": {"regular_share": ["b", "a"], "candidate_unit_price_usd": 1.0}}
+REBALANCE: dict[str, Any] = {"proposal_id": "ep-eeeeeeeeeeee", "kind": "rebalance_regular_share", "summary": "Less opus",
+                             "evidence": {"incumbent": {"n_total": 100}, "best_alternative": {"model": "haiku"}}}
 
 
 def _run(out: Path, *proposals: dict[str, Any]) -> None:
@@ -67,6 +69,7 @@ def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
     (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
     (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
     (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
+    (REBALANCE, {"incumbent": {"n_total": 101}, "best_alternative": {"model": "luna"}}, "best_alternative"),
 ])
 def test_it_returns_on_new_evidence_and_says_what_changed(
         tmp_path: Path, then: dict[str, Any], now: dict[str, Any], says: str) -> None:
@@ -77,6 +80,51 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
     assert p["status"] == "pending" and says in p["returned_because"]
     assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
+
+
+def test_a_rejected_trip_does_not_hide_one_in_another_tier(tmp_path: Path) -> None:
+    def trip(tier: str, at: str) -> dict[str, Any]:
+        return {"task_type": "bug_security", "tier": tier, "agent": "fix-loop:grok-4.7", "tripped": True,
+                "tripped_at": at, "reason": "consecutive_failures=3 >= 3"}
+
+    def run(*trips: dict[str, Any]) -> dict[str, str]:
+        (tmp_path / "routing_circuit.json").write_text(json.dumps(
+            {f"bug_security:{t['tier']}:{t['agent']}": t for t in trips}), encoding="utf-8")
+        found = [p for p in eval_bot.run_eval_bot(tmp_path)["proposals"] if p["kind"] == "investigate_circuit_trip"]
+        return {p["proposal_id"]: p.get("status", "pending") for p in found}
+
+    (first,) = run(trip("LOW", "2026-12-25"))
+    eval_bot.reject(tmp_path, first, reason=WHY, recorded_by="cli")
+    later = run(trip("LOW", "2026-12-25"), trip("MEDIUM", "2027-01-03"))
+    assert later.pop(first) == "rejected" and list(later.values()) == ["pending"]
+
+
+def test_a_rejected_promotion_stays_rejected_when_another_incumbent_costs_the_most(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "germline"
+    config.mkdir()
+    (config / "routing.yaml").write_text(json.dumps({"tasks": {"bug_security": {"LOW": {
+        "regular_share": [{"model": "inc-a"}, {"model": "inc-b"}], "standby": [{"model": "new-c"}]}}}}), encoding="utf-8")
+
+    def row(model: str, usd: float) -> dict[str, Any]:
+        return {"model": model, "agent": f"fix-loop:{model}", "n_total": 40, "resolve_rate": 0.9, "resolve_ci_low": 0.8,
+                "resolve_ci_high": 0.95, "usd_per_resolved": usd, "cleanup_overhead_ratio": 0.0, "cleanup_usd": 0.0,
+                "initial_usd": usd, "total_lifecycle_usd": usd, "harm_events": 0, "circuit_tripped": False,
+                "meets_accuracy_floor": True}
+
+    def promotion(usd_a: float, usd_b: float) -> dict[str, Any]:
+        report = {"summary": {}, "groups": [{"task_type": "bug_security", "severity": "LOW", "ranked_models": [
+            row("new-c", 1.0), row("inc-a", usd_a), row("inc-b", usd_b)]}]}
+        monkeypatch.setattr(rankings, "compute_rankings", lambda *a, **k: report)
+        proposals = eval_bot.run_eval_bot(tmp_path, config_dir=config)["proposals"]
+        (found,) = [p for p in proposals if p["kind"] == "promote_to_regular_share"]
+        return found
+
+    first = promotion(1.5, 1.4)
+    assert first["evidence"]["incumbent"]["model"] == "inc-a"
+    eval_bot.reject(tmp_path, first["proposal_id"], reason=WHY, recorded_by="cli")
+    again = promotion(1.4, 1.5)
+    assert again["evidence"]["incumbent"]["model"] == "inc-b" and again["status"] == "rejected"
 
 
 def test_the_order_of_a_list_is_not_new_evidence(tmp_path: Path) -> None:

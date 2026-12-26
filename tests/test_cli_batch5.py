@@ -168,10 +168,13 @@ PERSON_ONLY_ARGV = {
     "approve-extraction": ["approve-extraction", "--candidate-id", "ext-1"],
     "prompt-gate --waive": ["prompt-gate", "reports/model_eval/x", "--waive", "u::i=a reason of twenty characters"],
     "wiki refresh --ignore-pause": ["wiki", "refresh", "--ignore-pause"],
+    "chancellor reject": ["chancellor", "reject", "eval:ep-1", "--why", "a reason of twenty characters"],
+    "chancellor reopen": ["chancellor", "reopen", "eval:ep-1"],
 }
-# The rest of each person-only command group: reads, plus `autonomy suspend` (stopping is the safe direction).
+# The rest of each person-only command group: reads, `autonomy suspend` (stopping is the safe direction), and a
+# Chancellor snooze, which an agent may also set over MCP (`chancellor_defer`).
 OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
-                "autonomy": {"suspend", "suspensions"}, "credit": {"show"}}
+                "autonomy": {"suspend", "suspensions"}, "credit": {"show"}, "chancellor": {"digest", "defer", "undefer"}}
 # What a person-only action writes: a call to any of these from cli.py must sit in a gated command's handler.
 PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "revoke"): "merge-grant",
                       ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
@@ -181,7 +184,8 @@ PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "
                       ("provider_credit", "record"): "credit", ("extraction", "decide"): "approve-extraction"}
 # Person-only actions whose effect is a call this list can't name as a write (a waiver, a spend past a pause):
 # mocked so a case that slips through records a run instead of doing it.
-OTHER_RUNS = {("auditor.prompt_gate", "main"): 0, ("wiki.refresh", "refresh"): {}}
+OTHER_RUNS = {("auditor.prompt_gate", "main"): 0, ("wiki.refresh", "refresh"): {},
+              ("auditor.governance_surfaces", "run_cli"): None}
 
 
 def _writes_recorded(monkeypatch) -> list:
