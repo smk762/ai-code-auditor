@@ -115,3 +115,22 @@ def test_install_overnight_timers_governance_crew_no_enable_and_exclusivity(tmp_
             check=False,
         )
         assert bad.returncode == 2, (bad_args, bad.stdout, bad.stderr)
+
+
+def test_merge_bot_timer_runs_every_20_minutes_and_matches_agents_config() -> None:
+    from auditor import agents_config, standing_agents
+
+    tmr = (UNITS_DIR / "ai-audit-merge-bot.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*-*-* *:10,30,50:00" in tmr
+    assert "every 20 minutes" in tmr
+    assert "every 20m, opt-in" in README.read_text(encoding="utf-8")
+
+    cfg = agents_config.load_agents_config()
+    mb = cfg.agents["merge-bot"]
+    assert mb.every_hours == pytest.approx(1 / 3, abs=1e-3)
+    assert "every 20 minutes" in mb.when
+    assert mb.runtime is not None and mb.runtime.retry_minutes == 15
+
+    standing = standing_agents.get("merge-bot")
+    assert standing.every_hours == pytest.approx(1 / 3, abs=1e-3)
+    assert standing.grace_hours == 2.0
