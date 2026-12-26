@@ -61,7 +61,7 @@ def _c_unquote(s: str) -> str:
                 continue
         out += ch.encode("utf-8", errors="surrogateescape")
         i += 1
-    return out.decode("utf-8", errors="replace")
+    return out.decode("utf-8", errors="surrogateescape")
 
 
 def _clean_path(raw: str, prefix: str = "") -> str:
@@ -115,15 +115,21 @@ def _parse_header_path(header: str) -> str:
 
 
 def _section_path(lines: list[str]) -> str:
+    # Only the header block: a hunk body's "+++ x" / "--- x" lines are file content, not headers.
+    head: list[str] = []
     for line in lines:
+        if line.startswith("@@"):
+            break
+        head.append(line)
+    for line in head:
         if line.startswith(("rename to ", "copy to ")):
             return _clean_path(line.split(" ", 2)[2])
-    for line in lines:
+    for line in head:
         if line.startswith("+++ "):
             target = line[4:].strip()
             if target != "/dev/null":
                 return _clean_path(target, "b/")
-    for line in lines:
+    for line in head:
         if line.startswith("--- "):
             target = line[4:].strip()
             if target != "/dev/null":

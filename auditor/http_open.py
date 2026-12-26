@@ -8,8 +8,8 @@ to http(s)/ftp by urllib's own redirect handler.
 
 A request may carry ``same_origin_headers`` (``auditor.http_credential.request`` sets it: the credential). Those
 are sent with the first request and again on a redirect to the same scheme, host and port, and to nothing else:
-urllib by itself either copies a header to every redirect target or to none. Opening such a request installs this
-module's redirect handler as the process's urllib opener.
+urllib by itself either copies a header to every redirect target or to none. Opening such a request sends it
+through this module's own opener without changing the process's default urllib opener.
 """
 
 from __future__ import annotations
@@ -30,7 +30,10 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    return scheme, (parts.hostname or "").lower().rstrip("."), _PORTS.get(scheme) if port is None else port
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:  # 'http:///path', 'http://:80/': no host to compare, so no origin that any URL shares
+        return None
+    return scheme, host, _PORTS.get(scheme) if port is None else port
 
 
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -52,6 +55,10 @@ class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(SameOriginRedirect)
 
 
+def _is_stdlib_urlopen(fn: Any) -> bool:
+    return getattr(fn, "__module__", None) == "urllib.request" and getattr(fn, "__qualname__", None) == "urlopen"
+
+
 def urlopen(req: urllib.request.Request | str, *, timeout: float) -> Any:
     """``urllib.request.urlopen(req, timeout=timeout)``, refusing a URL whose scheme isn't http(s) (ValueError)."""
     url = req.full_url if isinstance(req, urllib.request.Request) else req
@@ -60,10 +67,6 @@ def urlopen(req: urllib.request.Request | str, *, timeout: float) -> Any:
         raise ValueError(f"refusing to open {scheme or 'scheme-less'} URL {url!r}: only http(s) is allowed")
     # the one dynamic urlopen in the auditor's own calls: the scheme was checked just above. urllib-scheme-allowlist
     # can't see that `url` is `req`'s own URL (req.full_url, or req itself), so it takes the check for another URL's.
-    if getattr(req, "same_origin_headers", None):
-        # Installed, not called: the request still goes through urllib.request.urlopen (which a test patches, and the
-        # rule below reads). The handler does what urllib's own does for a request without same_origin_headers, so
-        # every other urlopen in the process is unchanged. An opener installed over it later only loses the
-        # credential on a same-origin redirect.
-        urllib.request.install_opener(_OPENER)
-    return urllib.request.urlopen(req, timeout=timeout)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected, urllib-scheme-allowlist
+    use_opener = bool(getattr(req, "same_origin_headers", None)) and _is_stdlib_urlopen(urllib.request.urlopen)
+    call = _OPENER.open if use_opener else urllib.request.urlopen
+    return call(req, timeout=timeout)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected, urllib-scheme-allowlist

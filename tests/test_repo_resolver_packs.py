@@ -39,35 +39,6 @@ def test_branch_exists_does_not_accept_revision_expressions(tmp_path: Path) -> N
         assert not rr.branch_exists(up, expr), expr
 
 
-# --- diff_files --------------------------------------------------------------------------------
-
-def test_diff_files_returns_unquoted_non_ascii_paths(tmp_path: Path) -> None:
-    up = _upstream(tmp_path)
-    _git("checkout", "-qb", "feat", cwd=up)
-    (up / "café.py").write_text("y = 2\n")
-    _git("add", ".", cwd=up)
-    _git("commit", "-qm", "two", cwd=up)
-    assert rr.diff_files(up, base="dev", head="feat") == frozenset({"café.py"})
-
-
-def test_diff_files_refuses_option_like_ref(tmp_path: Path) -> None:
-    up = _upstream(tmp_path)
-    out = tmp_path / "written"
-    assert rr.diff_files(up, base=f"--output={out}", head="dev") == frozenset()
-    # Unpatched, git parses the whole token as --output=<out>...dev and writes that file.
-    assert not list(tmp_path.glob("written*"))
-
-
-def test_diff_files_timeout_is_an_empty_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".git").mkdir()
-
-    def hang(*a, **k):
-        raise subprocess.TimeoutExpired(cmd="git", timeout=1)
-
-    monkeypatch.setattr(rr.subprocess, "run", hang)
-    assert rr.diff_files(tmp_path, base="dev") == frozenset()
-
-
 # --- remote cache ------------------------------------------------------------------------------
 
 def test_cache_follows_a_force_pushed_upstream_and_drops_local_edits(tmp_path: Path) -> None:

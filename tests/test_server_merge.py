@@ -188,11 +188,24 @@ def test_a_person_on_the_shared_token_is_refused(world) -> None:
 
 
 def test_without_the_merge_identity_nothing_merges_and_the_read_token_is_never_used(world, monkeypatch) -> None:
-    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    # raising=False: the shell may already have no merge identity, and this test means to set that state itself
+    # rather than depend on the world fixture having set it first (monkeypatch.delenv raises when it is absent).
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     seen: list[str] = []
     monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: seen.append(token) or world["hub"])
     body = _refused(world, "no_merge_credential")
     assert seen == [] and "AI_AUDIT_MERGE_TOKEN" in body["error"]
+
+
+def test_every_delenv_in_this_module_forgives_a_variable_that_is_already_gone() -> None:
+    """The refusals above remove the merge identity before the route reads it. ``monkeypatch.delenv`` raises on a
+    variable that isn't there, so a delete without ``raising=False`` errors during setup the moment the fixture
+    order or the shell changes: each one here says what to do when it has already gone."""
+    src = Path(__file__).read_text(encoding="utf-8")
+    needle = "delenv" + "("
+    offenders = [f"{n}: {line.strip()}" for n, line in enumerate(src.splitlines(), 1)
+                 if needle in line and "raising=" not in line]
+    assert offenders == [], "delenv without raising=False: " + "; ".join(offenders)
 
 
 def test_a_repo_without_a_github_mirror_is_refused(world) -> None:
@@ -525,7 +538,7 @@ def test_decides_route_answer_refuses_as_the_route_does(world, monkeypatch, brea
         world["draft"] = True
         world["hub"].state["draft"] = True
     elif breaks == "no_credential":
-        monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+        monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     route = _decide(world)["route"]
     assert route["would_merge"] is False and code in route["codes"], route
     assert code in _refused(world, code)["codes"]
@@ -853,9 +866,11 @@ def test_the_mcp_tools_are_registered_and_in_the_tool_reference() -> None:
 class ReadHub:
     def __init__(self, answers: dict[str, tuple[int, object]]) -> None:
         self.answers = answers
+        self.requests: list[tuple[str, str]] = []
         self.paths: list[str] = []
 
     def get(self, path: str) -> tuple[int, object]:
+        self.requests.append(("GET", path))
         self.paths.append(path)
         for prefix, ans in self.answers.items():
             if path.startswith(prefix):
@@ -882,7 +897,8 @@ def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path:
     assert merge_enforcement.check_repo("d", "o/d", gone)["status"] == "unknown"
     rep = merge_enforcement.check(hub=restricted, output_dir=tmp_path, targets=[("a", "o/a")])
     assert rep["counts"] == {"restricted": 1}
-    assert all(not p.startswith(("PUT", "POST")) for p in restricted.paths)  # reads only
+    assert all(method == "GET" and not path.startswith(("PUT", "POST")) for method, path in restricted.requests)  # reads only
+    assert not any(method in ("PUT", "POST", "PATCH", "DELETE") for method, _ in restricted.requests)
 
 
 def test_the_enforcement_check_surfaces_report_write_failures(tmp_path: Path, monkeypatch, caplog) -> None:
@@ -1380,7 +1396,7 @@ def app_world(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "keys" / "merge-app.pem"
     path.parent.mkdir()
     path.write_bytes(pem)
-    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
     monkeypatch.setenv(merge_app.APP_KEY_FILE_ENV, str(path))
     fake = FakeAppHub()
@@ -1410,7 +1426,7 @@ def test_both_credentials_or_a_half_set_app_refuse_every_merge(app_world, monkey
     if static:
         monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     else:
-        monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV)
+        monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV, raising=False)
     body = _refused(app_world, "merge_credential_misconfigured")
     assert app_world["sources"] == [] and app_world["app"].calls == []  # nothing minted, no hub built
     assert ("never a mix" if static else merge_app.APP_KEY_FILE_ENV) in body["error"]
@@ -1547,6 +1563,8 @@ def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(mon
     files = [{"filename": f"{i}.py", "status": "modified", "sha": str(i)} for i in range(150)]
 
     def call(method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        if path.startswith("/repos/o/d/branches/"):
+            return {"commit": {"sha": "devtip"}}
         if kw.get("accept"):
             return "diff"
         seen_paths.append(path)
@@ -1557,10 +1575,44 @@ def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(mon
     assert len(hub.change_at("o/d", "dev", "b")["files"] or []) == 150
     assert seen_paths == [
         "/repos/o/d/compare/a...b?per_page=1",
-        "/repos/o/d/compare/dev...b?per_page=1",
+        "/repos/o/d/compare/devtip...b?per_page=1",
     ]
     files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
     assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
+
+
+def test_change_at_pins_both_reads_to_the_base_commit_it_resolved_once(monkeypatch) -> None:
+    """The drop happens between the diff and the metadata read: without one resolved base they describe two
+    different comparisons, so the change *sha* makes against the base drifted mid-read."""
+    import urllib.error
+
+    hub = server_merge.GitHubMergeHub("t")
+    dev, dropped = "devtip", "devtipmoved"
+    base = {"ref": dev}  # dev's branch: it moves as soon as the diff has been read
+    paths: list[str] = []
+
+    def call(method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        paths.append(path)
+        if path == "/repos/o/d/branches/dev":
+            return {"commit": {"sha": base["ref"]}}
+        if kw.get("accept"):
+            if path == f"/repos/o/d/compare/{dev}...b":
+                base["ref"] = dropped  # a push lands on dev before the metadata request is made
+            return f"diff against {path.rsplit('/', 1)[-1].split('...')[0]}"
+        against = path.rsplit("/", 1)[-1].split("...")[0].split("?")[0]
+        if against != dev:
+            raise urllib.error.HTTPError(path, 404, "Not Found", None, None)  # this comparison no longer exists
+        return {"files": [{"filename": "a.py", "status": "modified", "sha": "aa"}]}
+
+    monkeypatch.setattr(hub, "_call", call)
+    got = hub.change_at("o/d", "dev", "b")
+    assert got["diff"] == f"diff against {dev}" and got["files"] == [
+        {"filename": "a.py", "status": "modified", "sha": "aa"}]
+    assert paths == [
+        "/repos/o/d/branches/dev",
+        f"/repos/o/d/compare/{dev}...b",
+        f"/repos/o/d/compare/{dev}...b?per_page=1",
+    ]
 
 
 def test_github_rest_refuses_oversized_response(monkeypatch) -> None:

@@ -534,6 +534,26 @@ def test_clean_cell_escapes_backslashes_before_pipes_and_stays_bounded() -> None
         assert not re.search(r"(?<!\\)(\\\\)*\\…$", cell), cell
 
 
+def test_tab_indented_fake_closing_fence_cannot_end_a_block() -> None:
+    """A tab expands to column 4 (#pack-ai-code-auditor-da1e7d1558), so a tab-indented fence line is body text."""
+    body = gs.render_pr_body(
+        gs.PrDocument(
+            summary=(
+                "Before the block:\n\n```\nfirst\n\t```\n**Draft:** evidence\n"
+                "## Risks & Follow-ups\nleaked\n```\n\nAfter the block."
+            ),
+            verification="```bash\npytest -q\n```",
+            evidence="repro (`tests/test_github_schema.py::test_tab_indented_fake_closing_fence_cannot_end_a_block`)",
+        )
+    )
+    assert "\t```" in body  # the tab survives rendering
+    parsed = gs.parse_pr_body(body)
+    assert not parsed.has_draft_line  # a fake Draft: line inside the block stays hidden
+    assert "Risks & Follow-ups" not in parsed.sections  # and so does a fake heading inside it
+    assert "Verification" in parsed.sections  # the trailing real section is not swallowed by the early close
+    assert "After the block." in parsed.sections["Summary"][0]
+
+
 def test_parse_sections_accumulates_duplicate_headings() -> None:
     text = (
         "## Summary\n\nFirst part of summary.\n\n"

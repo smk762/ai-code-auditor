@@ -496,6 +496,50 @@ def test_ensure_schema_without_permission_to_create_vector_reports_unavailable()
     assert conn.savepoints == 1 and not any("CREATE TABLE" in s for s in conn.sql)
 
 
+class _HypertableFailsConn(_NoSettingsConn):
+    """TimescaleDB is loadable, but ``create_hypertable`` refuses the table (incompatible data/constraints)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.depth = 0
+        self.depth_at: list[tuple[str, int]] = []
+
+    @contextlib.contextmanager
+    def begin_nested(self):
+        self.savepoints += 1
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth -= 1
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        head = sql.strip()
+        if head.startswith("SHOW shared_preload_libraries"):
+            self.sql.append(sql)
+            return type("R", (), {"scalar": lambda self: "timescaledb"})()
+        if head.startswith("SELECT create_hypertable"):
+            self.sql.append(sql)
+            raise sa.exc.ProgrammingError(sql, {}, Exception("cannot create hypertable"))
+        if head.startswith(("CREATE TABLE", "CREATE INDEX")):
+            self.sql.append(sql)
+            self.depth_at.append((head, self.depth))
+            return type("R", (), {"scalar": lambda self: 1})()
+        return super().execute(stmt, params)
+
+
+def test_ensure_schema_runs_its_ddl_in_one_savepoint_so_a_failed_step_leaves_no_partial_schema() -> None:
+    """pack-ai-code-auditor-04f860c404: the DDL ran statement by statement with no savepoint, so a failing
+    ``create_hypertable`` left the table and indexes already created."""
+    conn = _HypertableFailsConn()
+    with pytest.raises(sa.exc.DBAPIError):
+        fe.ensure_schema(conn)
+    ddl = [(sql, depth) for sql, depth in conn.depth_at if sql.startswith(("CREATE TABLE", "CREATE INDEX"))]
+    assert len(ddl) == 3, [sql for sql, _ in ddl]
+    assert {depth for _, depth in ddl} == {1}  # every statement inside the one schema savepoint
+
+
 def test_the_documented_similar_query_carries_the_repo_wildcard() -> None:
     """docs/finding-embeddings.md (doc-only check): sample `similar` SQL carries the :any_repo wildcard predicate."""
     doc = (Path(__file__).resolve().parents[1] / "docs" / "finding-embeddings.md").read_text(encoding="utf-8")

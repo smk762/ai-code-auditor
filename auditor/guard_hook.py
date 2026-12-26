@@ -56,7 +56,6 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]  # this repo: the hook runs with another repo as its cwd
 HISTORY_NAME = "guard_hook_history.jsonl"
-HOOK_MODULE = "auditor.guard_hook"
 WINDOW_DAYS = 14
 LOCK_DIR = "_guard_hook"  # under the output dir: one small file per edited file, its lock and what it last checked
 SETTLE_TRIES = 3          # a file still changing after this many checks has a later edit's own check coming

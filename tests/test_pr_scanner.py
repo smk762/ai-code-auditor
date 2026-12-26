@@ -79,7 +79,7 @@ def test_a_pass_with_nothing_to_do_starts_no_session_and_spends_nothing(out: Pat
     rep = _scan(out, forge, ci=_never, spent=_never, month=_never, preflight=_never)
     assert rep.todo == [] and rep.ci == [] and rep.spent == 0 and not rep.stopped
     assert forge.asked == [_url(7)]  # one read of the forge, nothing else
-    status = json.loads((out / "pack_loop" / RED_CI.status_name).read_text())
+    status = json.loads((out / "pack_loop" / pr_fixes.scanner_status(RED_CI.name)).read_text())
     assert status["todo"] == [] and status["spent"] == 0
     # recorded as its standing agent's quiet run, so the watchdog sees the timer is alive; the next quiet pass isn't
     agent = standing_agents.get(RED_CI.agent_id)

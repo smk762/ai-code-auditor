@@ -18,6 +18,7 @@ import sys
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 
@@ -330,7 +331,9 @@ def history_html(p: dict) -> str:
 
 def pack_page(p: dict, prev: dict | None, nxt: dict | None, tape: dict) -> str:
     run = tape["run"]
-    src = f'{run["repo_url"]}/blob/{run["scanned_sha"]}/{p["file"]}#L{p["line"]}' if p["line"] else ""
+    # the path is percent-encoded per segment: '#', '?' or '%' in a name would truncate the URL, and line 0 is a line
+    src = (f'{run["repo_url"]}/blob/{run["scanned_sha"]}/{quote(str(p["file"]))}#L{p["line"]}'
+           if p["line"] is not None else "")
     crit = "".join(f"<li>{md(c)}</li>" for c in p["acceptance_criteria"])
     pager = ('<nav class="pager" aria-label="Packs">'
              + (f'<a href="../{e(prev["id"])}/" rel="prev">← {e(prev["title"][:60])}</a>' if prev else "<span></span>")

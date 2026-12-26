@@ -36,16 +36,10 @@ conductor/draft_pr.py: r = subprocess.run(
 conductor/draft_pr.py: r = subprocess.run(
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
 conductor/rotation.py: res = subprocess.run(
-conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
 conductor/weekly_hunt.py: res = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: r = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err, text=True, timeout=120)
-scripts/mount_ecosystem_sshfs.py: r2 = subprocess.run(
-scripts/mount_ecosystem_sshfs.py: return subprocess.run(cmd, text=True, timeout=60, **kw)
 scripts/repo_readiness.py: scripts = tomllib.loads(pyproject.read_text()).get("project", {}).get("scripts", {}) or {}
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
 tests/test_git_ops_packs.py: assert (copy / "a.py").read_text() == "a = 2\n"
-tests/test_next_round_features.py: notes = Path("memory/context_notes.md").read_text(encoding="utf-8")
 tests/test_proc.py: return "\nState:\tZ" not in status.read_text()  # a zombie is dead, just not reaped
 tests/test_profile.py: items = (yaml.safe_load((d / f).read_text(encoding="utf-8")) or {}).get(key) or []
 tests/test_scanners_batch4.py: stat = Path(f"/proc/{pid}/stat").read_text()

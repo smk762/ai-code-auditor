@@ -286,7 +286,9 @@ def run(rows: list[dict[str, Any]], output_dir: str | Path, packs_dir: str | Pat
         directory = directory or eval_dir()
         prior = review.load_reviews(directory)
         for d in decisions:
-            if (prior.get(d["id"]) or {}).get("council") == d["outcome"] and d["outcome"] != "relabelled":
+            cell = prior.get(d["id"]) or {}
+            if cell.get("council") == d["outcome"] and (
+                    d["outcome"] != "relabelled" or cell.get("final") == d["final"]):
                 continue
             entry: dict[str, Any] = {"id": d["id"], "council": d["outcome"]}
             if d["outcome"] == "relabelled":

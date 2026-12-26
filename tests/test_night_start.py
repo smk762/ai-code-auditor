@@ -3,6 +3,7 @@ tail; when the batch review fails; once a night; and the comparison sample's win
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta, timezone
@@ -268,7 +269,9 @@ def test_the_checked_in_window_and_night_start() -> None:
     raw = yaml.safe_load((ROOT / "config/limits.yaml").read_text())["pack_loop"]
     assert raw["compare_window_minutes"] >= 60
     timer = (UNITS / "ai-audit-batch-review.timer").read_text()
-    hh = int(timer.split("OnCalendar=*-*-* ")[1][:2])
+    match = re.search(r'OnCalendar=.*?(\d{1,2}):\d{2}', timer)
+    assert match, f"No OnCalendar hour found in timer: {timer}"
+    hh = int(match.group(1))
     assert raw["night_start_hour"] <= hh  # the night begins at or before the batch review that starts the loop
 
 

@@ -23,7 +23,7 @@ def test_topic_words_do_not_hijack_into_the_extraction_report(tmp_path: Path, mo
     (tmp_path / "reports" / "extraction_candidates.yaml").write_text(
         "candidates:\n  - title: Extract auth into shared-auth\n    repos_involved: [argus-a, argus-b]\n")
     search = _Search()
-    engine = CopilotEngine(search=search, graph=None)
+    engine = CopilotEngine(search=search)
     for q in ("where is the retry logic in argus-lens?", "which repos import the shared package voluptas?"):
         resp = engine.ask(q, enable_notes=False)
         assert search.queries[-1] == q
@@ -107,7 +107,7 @@ def _extraction_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: st
     monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR", raising=False)
     (tmp_path / "reports").mkdir(exist_ok=True)
     (tmp_path / "reports" / "extraction_candidates.yaml").write_text(body)
-    return CopilotEngine(search=_Search(), graph=None).ask("show the top extraction candidate", enable_notes=False)
+    return CopilotEngine(search=_Search()).ask("show the top extraction candidate", enable_notes=False)
 
 
 @pytest.mark.parametrize("body", [
@@ -135,7 +135,7 @@ def test_extraction_report_is_read_from_the_configured_output_dir(tmp_path: Path
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
-    resp = CopilotEngine(search=_Search(), graph=None).ask("show the top extraction candidate", enable_notes=False)
+    resp = CopilotEngine(search=_Search()).ask("show the top extraction candidate", enable_notes=False)
     assert resp.answer.startswith("Shared retry is currently top-ranked")
 
 

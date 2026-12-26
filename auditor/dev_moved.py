@@ -7,7 +7,7 @@ merge bot asked again every 15 minutes and the PR waited for a person. Now each 
 head, and the cleanup crew takes it in two steps:
 
 1. **Merge dev in.** While the PR's head is the one refused, the conflict bot sees the PR as ``conflict``
-   (:func:`blocks`): a session as its author merges ``origin/dev`` into the branch and pushes. Its prompt says why
+   (:func:`shown`): a session as its author merges ``origin/dev`` into the branch and pushes. Its prompt says why
    (:data:`PROBLEM`).
 2. **Validate again.** The new head's diff is against today's ``dev``, so no validated run matches it yet. Once the
    head has moved (:func:`due`), the merge bot sends that diff to ``validate_patch`` once, as the PR's author, and
@@ -77,12 +77,6 @@ def mark(out: Path, url: str, head: str, code: str, *, now: datetime | None = No
 def clear(out: Path, url: str) -> None:
     if url in load(out):
         _update(out, url)
-
-
-def blocks(out: Path, url: str, head: str) -> bool:
-    """Whether *url* at *head* waits for dev to be merged in: its head is still the one refused."""
-    row = load(out).get(url) or {}
-    return bool(head) and row.get("head") == head
 
 
 def shown(out: Path, url: str, head: str, state: str) -> str:

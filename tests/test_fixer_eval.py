@@ -492,6 +492,34 @@ def test_a_judge_timeout_removes_its_container_and_returns_an_error(setup, monke
     assert ["docker", "rm", "-f", name] in docker
 
 
+@pytest.mark.parametrize("line", ["42", '"a string"', "[1, 2]"])
+def test_a_final_stream_json_line_that_is_no_object_is_no_usage(setup, monkeypatch, line):
+    # there is no error report for this one: the container has already run, its diff must still come back
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import argparse
+
+    import fixer_eval_run as fr
+
+    repo, task, tmp = setup
+    (tmp / "tasks" / "venvs" / "r").mkdir(parents=True)
+    args = argparse.Namespace(tasks=tmp / "tasks", mirrors=tmp, claude=Path("/bin/true"), minutes=1)
+    (tmp / "r").symlink_to(repo)
+    task.repo = "r"
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp / "state" / "proxy.key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-real")
+    real = subprocess.run
+
+    def fake_run(cmd, **kw):  # docker is recorded, never run; git still reads the fixture repo
+        if cmd[0] != "docker":
+            return real(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 0, '{"type":"system"}\n' + line, "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tree = tmp / "w" / "fixer" / "repo"
+    fe.export(repo, task.base_sha, tree)
+    res = fr.ClaudeCodeFixer("claude-opus-5-5", "medium", "run-1", args, checker=False).fix(task, "p", tree)
+    assert res.exit_reason == "done" and res.usage["usd"] is None and res.usage["turns"] is None
+
+
 def test_a_non_ascii_path_is_named_by_its_repo_path(tmp_path):
     """pack-ai-code-auditor-71b29a23f1: git C-quotes such a path in the header ("a/.../caf\\303\\251.py"), the
     rewrite to the repo path never matched it, and the patch named the scratch directory."""
@@ -526,12 +554,13 @@ def test_two_correct_fixes_differ_in_quality_and_quality_never_decides_correct(s
     the quality block tells them apart, and a sprawling fix is not made incorrect by it."""
     scoped = _candidate(setup, {"calc.py": FIXED})
     sprawl = FIXED + "\n\n# HACK: keep the old path around until the caller is fixed\ndef add_v2(a, b):\n    return a + b\n"
-    wide = _candidate_again(setup, {"calc.py": sprawl, "requirements.txt": "six\n"})
+    wide = _candidate_again(setup, {"calc.py": "from helper import _secret\n\n" + sprawl,
+                              "helper.py": "_secret = 1\n", "requirements.txt": "six\n"})
     assert scoped["correct"] and wide["correct"]
     assert scoped["quality"]["vs_reference"] == 1.0 and scoped["quality"]["off_target"] == 0
     q = wide["quality"]
-    assert q["vs_reference"] > 1 and q["off_target"] == 1 and q["new_workarounds"] == 1
-    assert q["new_cycles"] == 0 and q["new_private_imports"] == 0  # the real structure scan ran
+    assert q["vs_reference"] > 1 and q["off_target"] == 2 and q["new_workarounds"] == 1
+    assert q["new_cycles"] == 0 and q["new_private_imports"] == 1  # the real structure scan ran
 
 
 @pytest.mark.parametrize("link", ["conf", "conf/settings"])

@@ -117,7 +117,8 @@ def test_a_unit_the_batch_left_out_is_never_sent_and_is_offered_again(night) -> 
     assert extra["unreviewed_files"] == {"repo": ["costly.py", "huge.py", "noisy.py"]}  # never "clean"
     assert [u.split("::")[0] for u in extra["oversize_units"]] == ["repo:huge.py"]
     assert {Path(f.file_path).name for f in night.seen["stored"]} == {"reviewed.py"}
-    assert night.client.cache.stats()["reviews"] == 1  # nothing recorded for a unit that was left out
+    # nothing recorded for a unit that was left out
+    assert night.client.cache._conn.execute("SELECT COUNT(*) FROM reviews").fetchone() == (1,)
 
     # A later night: money again, and noisy.py past its MAX_DEFER_DAYS. Both deferred units go in the batch.
     night.set_limits({"scan.max_unit_chars": 8000, "spend.lanes.audit_batch_usd": 100})

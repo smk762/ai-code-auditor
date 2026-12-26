@@ -1052,7 +1052,8 @@ def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     rest = [r for pid, r in routes.items() if pid not in opus]
     assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert {(r.tier, r.comparison) for r in rest} == {
+        ("compare", "low-luna-1"), ("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
     assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
@@ -1200,11 +1201,15 @@ def test_a_session_on_a_five_minute_cache_is_priced_at_that_rate(tmp_path, monke
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
     assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
-    assert get_ledger().rows_since(0)[0][3].startswith("ci-fix:p2")
+    rows = get_ledger().rows_since(0)
+    matching = [r for r in rows if r[3].startswith("ci-fix:p2")]
+    assert len(matching) == 1
+    assert matching[0][3].startswith("ci-fix:p2")
 
 
 def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
@@ -1230,6 +1235,10 @@ def test_a_trial_splits_packs_stably_and_ends_on_its_date(monkeypatch):
     assert split == [pack_loop.billing_for(i, "trial") for i in ids]  # stable per pack
     assert 160 < split.count("plan") < 240
     assert pack_loop.billing_mode("2026-12-09") == "trial" and pack_loop.billing_mode("2026-12-10") == "api"
+    # pack-ai-code-auditor-2a11c17d62: compared as text, an end that is no date kept the trial on for good
+    for typo in ("next month", "31/12/2025", "2025-1-5"):
+        monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", typo)
+        assert pack_loop.billing_mode("2026-12-07") == "api", typo
     monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "bogus")
     assert pack_loop.billing_mode() == "api"
     monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING")
@@ -2226,7 +2235,6 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
-    assert pack_loop._outside_sessions(tmp_path / "nowhere") == {}
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):

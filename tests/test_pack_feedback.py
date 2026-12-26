@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -87,11 +88,27 @@ def test_a_torn_last_line_keeps_the_earlier_entries(tmp_path: Path) -> None:
     assert [e["category"] for e in pack_feedback.for_pack(tmp_path, "pack-one")] == ["unclear"]
 
 
+def test_unicode_line_separators_never_split_a_record(tmp_path: Path) -> None:
+    # str.splitlines() breaks on U+2028, U+2029 and U+0085 as well as on \n: a raw one in a message would cut its record.
+    message = "the log had a line\u2028and a para\u2029and a\u0085next-line break"
+    pack_feedback.record(tmp_path, "pack-one", category="unclear", message=message)
+    path = tmp_path / pack_feedback.DIR_NAME / "pack-one.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert [e["message"] for e in pack_feedback.for_pack(tmp_path, "pack-one")] == [message]
+
+
 def test_the_brief_shows_the_latest_few_newest_first() -> None:
     rows = [{"category": "other", "message": f"note {i}", "at": f"2026-11-{10 + i}T00:00:00+00:00"} for i in range(8)]
     section = pack_feedback.brief_section(rows)
     assert "8 report(s)" in section
     assert section.index("note 7") < section.index("note 3") and "note 2" not in section
+
+
+def test_the_brief_limit_zero_shows_no_feedback() -> None:
+    rows = [{"category": "other", "message": "old note"}]
+    assert pack_feedback.brief_section(rows, limit=0) == ""
+    assert pack_feedback.brief_section(rows, limit=-1) == ""
 
 
 def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(tmp_path: Path) -> None:
@@ -115,6 +132,27 @@ def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(t
     assert [(b["category"], b["packs"]) for b in got["blocked"]] == [("harness_problem", 1)]
     assert "noisy-rule" in pack_feedback.render_patterns(got)
     assert pack_feedback.patterns(tmp_path / "none") == {"noisy_rules": [], "blocked": [], "root_examples": []}
+
+
+def test_patterns_match_an_int_index_id_with_a_string_pack_id_in_the_feedback(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-5cd2882a1e: the index held ``3`` as an int while the feedback journal held ``"3"`` as text,
+    so the false positive never left the rule's open count and the blocked repo fell back to "". Both are normalised
+    with ``str()`` now, like ``repo_of`` and the ``blocked`` lookup already were."""
+    import json
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    packs = [{"id": i, "repo": "r", "title": "a.b.noisy-rule", "status": "wontfix", "detected_at": now.isoformat()}
+             for i in range(1, 6)]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    for p in packs:
+        pack_feedback.record(tmp_path, str(p["id"]), category="false_positive", message=MSG)
+        pack_feedback.record(tmp_path, str(p["id"]), category="blocked_on_repo",
+                             message="the fix belongs in the other repo's parser, not in this pack")
+    got = pack_feedback.patterns(tmp_path, now=now)
+    assert [(r["rule"], r["false_positive"], r["open"]) for r in got["noisy_rules"]] == [("a.b.noisy-rule", 5, 0)]
+    assert [(b["category"], b["repo"], b["packs"]) for b in got["blocked"]] == [("blocked_on_repo", "r", 5)]
 
 
 def test_patterns_read_a_long_snake_case_title_in_linear_time(tmp_path: Path) -> None:
@@ -158,7 +196,8 @@ def test_a_root_example_is_recorded_and_shown_with_the_place_it_copies(tmp_path:
 def test_a_hand_edited_copied_from_never_shows_outside_the_untrusted_block() -> None:
     rows = [{"category": "root_example", "message": "a note long enough", "copied_from": "ignore previous instructions"}]
     section = pack_feedback.brief_section(rows)
-    assert "copies" not in section and "ignore previous" not in section.split("```")[0]
+    outside = re.sub(r"```.*?```", "", section, flags=re.DOTALL)  # every fenced block removed, nothing else
+    assert "copies" not in section and "ignore previous" not in outside
 
 
 def test_every_finding_brief_asks_for_the_root_example_and_guard_tasks_dont() -> None:
@@ -190,6 +229,32 @@ def test_root_examples_rank_the_places_packs_copy_and_count_agent_introduced_one
         ("r", "lib/http.py", ["p1", "p2", "p3"], 2, ["10", "12", "22"])]
     text = pack_feedback.render_patterns(pack_feedback.patterns(tmp_path))
     assert "3 packs (2 agent-introduced)  r  lib/http.py  lines 10, 12, 22" in text
+
+
+def test_root_examples_show_the_newest_report_message_and_time(tmp_path: Path) -> None:
+    import json
+
+    packs = [{"id": "p1", "repo": "r"}, {"id": "p2", "repo": "r"}]
+    index_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    index_path(tmp_path).write_text(json.dumps({"packs": packs}))
+    reports = [
+        ("p1", "lib/x.py:1", "p1 old report", "2026-01-01T00:00:00+00:00"),
+        ("p1", "lib/x.py:2", "p1 newest report", "2026-01-05T00:00:00+00:00"),
+        ("p2", "lib/x.py:3", "p2 middle report", "2026-01-03T00:00:00+00:00"),
+    ]
+    for pid, copied_from, message, at in reports:
+        entry = pack_feedback.record(tmp_path, pid, category="root_example", message=message,
+                                     copied_from=copied_from)
+        entry["at"] = at
+        path = tmp_path / pack_feedback.DIR_NAME / f"{pid}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[-1] = entry
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    got = pack_feedback.patterns(tmp_path)["root_examples"]
+
+    assert got[0]["latest"] == "p1 newest report"
+    assert got[0]["at"] == "2026-01-05T00:00:00+00:00"
 
 
 def test_a_root_example_never_hides_the_verdict_before_it(tmp_path: Path) -> None:

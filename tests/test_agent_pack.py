@@ -169,7 +169,6 @@ def test_emit_world_model_layer(tmp_path: Path, monkeypatch):
     class _Cfg:
         output_dir = str(tmp_path)
         architecture_memory_path = str(mem)
-        graph_db_path = str(tmp_path / "g.db")
         repos = [_Repo()]
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
@@ -187,7 +186,6 @@ def test_emit_world_model_layer(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr("auditor.ecosystem_briefing._get_repo_roles", lambda: {"argus-cortex": {"label": "Taxonomy", "role": "foundation"}})
 
-    # GraphBuilder may touch sqlite — use real path under tmp
     world = emit_world_model_packs(
         output_dir=tmp_path,
         run_id="t",
@@ -404,6 +402,29 @@ def test_bundle_ranks_specialists_for_repo(tmp_path: Path):
     assert boosted["specialists"][0]["work_item_id"] == "pack-high"  # q boost (+0.25) can't beat +0.55 severity gap
     narrow = build_pack_bundle(tmp_path, repo="argus-cortex", q="pack-med", limit_specialists=1)
     assert narrow["specialists"][0]["work_item_id"] == "pack-high"
+
+
+def test_bundle_reports_a_ranked_specialist_that_will_not_load_as_dropped(tmp_path: Path, monkeypatch):
+    """A candidate whose file is torn or gone must not vanish from the accounting (#314): the index still ranks
+    it, so a consumer that cannot see it in ``specialists``, ``included_ids`` or ``dropped_ids`` reads the bundle
+    as the whole set."""
+    from auditor.agent_pack import build_pack_bundle, pack_file_path
+
+    _seed_world(tmp_path)
+    write_pack(_mk_pack("pack-high"), tmp_path)
+    write_pack(_mk_pack("pack-torn", severity="LOW"), tmp_path)
+    rebuild_index(tmp_path)
+    pack_file_path(tmp_path, "pack-torn").unlink()  # INDEX.json still ranks it; its file no longer loads
+
+    client = _client(tmp_path, monkeypatch)
+    body = client.get("/audit/packs/bundle", params={"repo": "argus-cortex"}).json()
+
+    assert [s["work_item_id"] for s in body["specialists"]] == ["pack-high"]
+    assert body["included_ids"] == ["pack-high"]
+    assert body["dropped_ids"] == ["pack-torn"]  # by its index id, the only name a consumer has for it
+    assert body["truncated"] is True  # the bundle is not the whole candidate set
+    assert [s["bundle_rank"] for s in body["specialists"]] == [1]  # positions stay contiguous
+    assert build_pack_bundle(tmp_path, repo="argus-cortex")["dropped_ids"] == ["pack-torn"]
 
 
 def test_bundle_offers_only_packs_a_claim_can_take_by_default(tmp_path: Path):
@@ -1092,19 +1113,43 @@ def test_a_re_report_refreshes_detected_at_but_keeps_when_it_was_first_made(tmp_
 
 
 def test_duplicate_note_rejects_chain_longer_than_walk_limit(tmp_path: Path) -> None:
-    """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted."""
+    """pack-ai-code-auditor-20fc3cbab5: a duplicate_of chain exceeding the walk cap must not be accepted.
+
+    The stored links are a strict, acyclic chain of 55 links that ends at pack-a56, a pack that is nobody's
+    duplicate: the walk cap alone is what refuses the link. (A short cycle's own rejection is covered by
+    ``test_link_duplicate_notes_backfills_only_on_apply_and_only_once``.)
+    """
     from auditor import agent_pack as ap
 
-    n = 55
-    for i in range(n):
-        p = _mk_pack(f"pack-c{i}")
-        if i == 0:
-            p.status = "wontfix"
-            p.status_note = "Duplicate of pack-c1"
-        else:
-            p.status = "wontfix"
-            p.governance["duplicate_of"] = f"pack-c{(i + 1) % n}"
+    links = 55  # pack-a1 -> pack-a2 -> ... -> pack-a56, where pack-a56 carries no duplicate_of
+    note = _mk_pack("pack-a0", status="wontfix")
+    note.status_note = "Duplicate of pack-a1"
+    write_pack(note, tmp_path, preserve_status=False)
+    for i in range(1, links + 1):
+        p = _mk_pack(f"pack-a{i}", status="wontfix")
+        if i < links:
+            p.governance["duplicate_of"] = f"pack-a{i + 1}"
         write_pack(p, tmp_path, preserve_status=False)
     rebuild_index(tmp_path)
     dry = ap.link_duplicate_notes(tmp_path)
     assert dry["planned"] == 0 and dry["links"] == []
+    why = [d["why"] for v in dry["skipped_detail"].values() for d in v]
+    assert len(why) == 1 and "chain longer than" in why[0], why
+
+
+def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
+    # An empty repo name must not strip the leading "/" off an absolute path ("/etc/x.py" -> "etc/x.py"),
+    # which would slip past the absolute-path guard and store a wrong repo-relative path.
+    from auditor.agent_pack import finding_from_violation
+    from auditor.contracts import RuleViolation
+
+    v = RuleViolation(
+        rule_name="path_violation",
+        violating_path="/etc/x.py",
+        entities=[""],
+        evidence="",
+        severity="LOW",
+    )
+    f = finding_from_violation(v)
+    assert f.file_path == ""
+    assert f.line == 0

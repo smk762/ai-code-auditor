@@ -11,7 +11,6 @@ from auditor.config import load_architecture_rules
 from ecosystem import arch_contracts
 from ecosystem.arch_contracts import ImportSite, fixtures, repo_dependencies
 from ecosystem.architecture_engine import ArchitectureEngine
-from ecosystem.graph_builder import GraphBuilder
 
 RULES = load_architecture_rules("config/architecture_rules.yaml")
 REPOS = {"argus-cortex", "argus-lens", "argus-lightbox", "argus-ci"}
@@ -139,11 +138,7 @@ def _run(tmp_path: Path, files: list[tuple[str, str, str]]) -> list:
         repo_files.setdefault(repo, []).append(p)
         roots[repo] = str(tmp_path / repo)
     deps = repo_dependencies(repo_files, roots, [r["name"] for r in RULES["service_roles"]])
-    graph = GraphBuilder(str(tmp_path / "graph.db"))
-    try:
-        return ArchitectureEngine(graph, RULES, dependencies=deps).evaluate()
-    finally:
-        graph.close()
+    return ArchitectureEngine(RULES, dependencies=deps).evaluate()
 
 
 def test_every_checked_in_rule_has_a_seeded_fixture() -> None:

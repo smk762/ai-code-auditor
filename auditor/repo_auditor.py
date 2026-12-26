@@ -15,7 +15,6 @@ from auditor.static_tools import drop_excluded, run_static_checks
 def run_repo_audit(
     repo: RepoConfig,
     llm: LLMClient | None = None,
-    graph=None,
     unreviewed: set[str] | None = None,
     lease_events: list[dict] | None = None,
 ) -> tuple[list[CodeUnit], list[Finding]]:
@@ -27,7 +26,7 @@ def run_repo_audit(
 
     # Build a repo-scoped briefing and apply it to the client only for this call
     # so the briefing doesn't bleed across repos while keeping the caller's client.
-    briefing = build_repo_briefing(repo.name, resolved_root, graph=graph)
+    briefing = build_repo_briefing(repo.name, resolved_root)
     injected = llm is not None
     if llm is None:
         llm = LLMClient(repo_briefing=briefing)

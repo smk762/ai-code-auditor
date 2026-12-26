@@ -127,7 +127,7 @@ def load_labels(directory: Path | None = None) -> dict[str, dict[str, Any]]:
         except json.JSONDecodeError as exc:
             failed = exc
             logger.warning("%s:%d: skipping unparseable label line", p, n)
-        except KeyError as exc:
+        except (KeyError, TypeError) as exc:
             failed = exc
             logger.warning("%s:%d: skipping label line without an id", p, n)
     if not out and failed is not None:
@@ -198,16 +198,34 @@ def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]
                          f"missing: {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''})")
 
 
+def _claim_bak(p: Path, tmp: Path) -> Path:
+    """Name ``tmp`` as the first free backup of ``p``, atomically and without overwriting anything.
+
+    ``dest.exists()`` and then ``os.replace`` was a check-then-act: another auditor that claimed the same free
+    name in between had its backup silently replaced and lost. ``os.link`` creates the name only if it is free
+    and fails on one that isn't, so the check and the claim are one step; the loser of that race advances to the
+    next name instead of replacing the winner. The temp name goes once the backup name is claimed: the backup
+    keeps the bytes alone."""
+    n = 1
+    while True:
+        dest = p.with_suffix(".jsonl.bak" if n == 1 else f".jsonl.bak.{n}")
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            n += 1
+            continue
+        with suppress(OSError):
+            tmp.unlink()
+        return dest
+
+
 def _backup(p: Path) -> Path:
     """Copy ``p`` to the first free ``.jsonl.bak``, ``.jsonl.bak.2``, ... An earlier backup is never overwritten.
 
     The copy is the source bytes, newline endings included. They land in a temp file in the same directory, are
-    fsynced, then renamed into place, so a failed write removes the partial file and does not claim the backup name."""
-    dest, n = p.with_suffix(".jsonl.bak"), 1
-    while dest.exists():
-        n += 1
-        dest = p.with_suffix(f".jsonl.bak.{n}")
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    fsynced, then linked to the backup name (:func:`_claim_bak`), so a failed write removes the partial file and
+    does not claim the backup name, and a backup another process named at the same moment is not replaced."""
+    fd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.bak.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as out:
@@ -215,12 +233,11 @@ def _backup(p: Path) -> Path:
             out.flush()
             os.fchmod(out.fileno(), p.stat().st_mode & 0o777)
             os.fsync(out.fileno())
-        os.replace(tmp, dest)
+        return _claim_bak(p, tmp)
     except BaseException:
         with suppress(OSError):
             tmp.unlink()
         raise
-    return dest
 
 
 def promote(directory: Path | None = None) -> dict[str, int]:

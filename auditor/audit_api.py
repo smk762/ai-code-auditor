@@ -169,7 +169,8 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
@@ -236,7 +237,21 @@ except PackageNotFoundError:  # a source tree that was never installed
 
 UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router, prs_routes.router,)
 
-app = FastAPI(title="ai-code-auditor API", version=_VERSION)
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
+    from auditor import pr_audit
+
+    try:
+        if again := pr_audit.resume(_output_dir()):
+            logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
+    except Exception:
+        logger.warning("pre-merge audits not queued again after a restart", exc_info=True)
+    yield
+
+
+app = FastAPI(title="ai-code-auditor API", version=_VERSION, lifespan=_lifespan)
 # The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
 # entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
 for _router in (*UI_ROUTERS, moved_routes.router):
@@ -2801,15 +2816,35 @@ def _reland_scan(readings: list[str], base: Any) -> tuple[list[dict[str, Any]], 
     return found
 
 
-def _sources_named_as_tests(changed: list[str], fresh_base: Callable[[], Path | None]) -> frozenset[str]:
-    """The patch's files that only their name makes a test, as the untouched base has them
-    (``structure.sources_named_as_tests``). The base is read only when a changed file's name asks for it."""
+def _sources_named_as_tests(
+    changed: list[str],
+    fresh_base: Callable[[], Path | None],
+    cited: list[str] | tuple[str, ...] = (),
+) -> frozenset[str]:
+    """The files in *changed* or *cited* that only their name makes a test, as the untouched base has them
+    (``structure.sources_named_as_tests``). The base is read only when a file's name asks for it."""
+    from auditor import evidence
     from auditor.change_kinds import named_like_a_test
     from auditor.structure import sources_named_as_tests
 
     asked = {p for p in changed if named_like_a_test(p)}
-    base = fresh_base() if asked else None
-    return sources_named_as_tests(base) & asked if base is not None else frozenset()
+    rel_cited = {c for c in cited if c and not c.startswith("/") and named_like_a_test(c)}
+    abs_cited = [
+        c for c in cited
+        if c.startswith("/")
+        and not (evidence.TEST_SEGMENTS & set(c.split("/")[:-1]))
+        and named_like_a_test(c.rsplit("/", 1)[-1])
+    ]
+    if not (asked or rel_cited or abs_cited):
+        return frozenset()
+    base = fresh_base()
+    if base is None:
+        return frozenset()
+    all_sources = sources_named_as_tests(base)
+    return frozenset(
+        s for s in all_sources
+        if s in asked or s in rel_cited or any(evidence.suffix_match_non_test_parent(c, s) for c in abs_cited)
+    )
 
 
 def _judge_evidence(
@@ -2833,7 +2868,13 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     cache = repro_cache if repro_cache is not None else {}
     if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
-        cache["sources"] = _sources_named_as_tests(changed, fresh_base)
+        req_ids = _request_pack_ids(request) or [pid]
+        cited_paths = [
+            evidence.cited_rel(p)
+            for rid in req_ids
+            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
+        ]
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
     sources = cache["sources"]
     ch = evidence.classify_changes(changed, sources)
     repro = None
@@ -2848,7 +2889,7 @@ def _judge_evidence(
     # in progress whatever the evidence (below).
     wants_repro = evidence.needs_repro(pack) or (
         pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_in_patch(pack, changed), sources)
+        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
         and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
         if "repro" not in cache:
@@ -3388,8 +3429,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
         if reused is None and not request.python and (
                 validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                  and not val_result.skipped_reason)):
-            # a timeout counts toward this commit's circuit; a run that finished resets the count
+                                                                  and not val_result.skipped_reason
+                                                                  and not val_result.stopped_first)):
+            # a timeout counts toward this commit's circuit; a run that finished resets the count (one refused on
+            # validate.first_tests never ran the suite: it does neither)
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
                                        pinned=bool(request.base_ref), patch_sha=action_log.patch_sha(request.patch)):
@@ -4106,7 +4149,7 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    labels = _label_registered(repo, body.pr)
+    labels = _label_registered(repo, body.pr, found.reads)
     card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [], card_changed=bool(card.get("changed")))
@@ -4226,15 +4269,17 @@ def _audit_registered(repo: str, pr: int, saved: dict[str, Any]) -> dict[str, An
         return {"state": "error", "problem": f"{type(exc).__name__}: {exc}"[:300]}
 
 
-def _label_registered(repo: str, pr: int) -> dict[str, Any]:
-    """Put the PR's labels on (#1456). Best effort: the registration stands whatever the forge says, the answer says
-    what went wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
+def _label_registered(repo: str, pr: int, reads: Any) -> dict[str, Any]:
+    """Put the PR's labels on (#1456), from the *reads* that confirmed the PR (``opened_prs.PrReads``, or None) when
+    they include its diff. Best effort: the registration stands whatever the forge says, the answer says what went
+    wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
     from auditor import pr_labeller
 
     if not pr_labeller.enabled():
         return {"skipped": "AI_AUDIT_PR_LABELS=0"}
     try:
-        r = pr_labeller.label_pr(repo, pr, _output_dir())
+        shared: dict[str, Any] = {"fetch": reads.pull, "current": reads.labels()} if reads and reads.has_diff else {}
+        r = pr_labeller.label_pr(repo, pr, _output_dir(), **shared)
     except Exception as exc:  # reported in the answer; the nightly sweep labels it
         logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}

@@ -18,6 +18,14 @@ it("writes lines that do what the form does", () => {
   expect(rotateLines("", "a1a1a1a1")[1]).toBe("ai-audit agent-token rotate --sha 'a1a1a1a1' --suite-line");
 });
 
+it("adds --confirm-admin only when the admin scope was confirmed, as the API body does", () => {
+  const unconfirmed = { ...BODY, scope: "admin" as const, confirm_admin: false };
+  const [curl, cli] = issueLines("", unconfirmed);
+  expect(curl).not.toContain("confirm_admin"); // filled() drops it: no confirmation was given
+  expect(cli).toBe("ai-audit agent-token add --agent 'cursor' --scope admin --suite-line");
+  expect(issueLines("", { ...unconfirmed, confirm_admin: true })[1]).toBe("ai-audit agent-token add --agent 'cursor' --scope admin --confirm-admin --suite-line");
+});
+
 it("names the variable that holds the caller's token, never a value", () => {
   for (const l of [listLine("/x"), issueLines("", BODY)[0], revokeLines("", { agent: "a", label: "", sha_prefix: "" })[0], rotateLines("", "a1a1a1a1")[0]])
     expect(l).toContain(`-H "X-API-Token: $AI_AUDIT_API_TOKEN"`);

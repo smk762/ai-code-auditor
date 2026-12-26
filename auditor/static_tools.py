@@ -36,27 +36,17 @@ from argus_cortex.fs import PathRefused, safe_name
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
+from auditor.scan_failures import record_failure
+from auditor.scan_failures import recording_failures as recording_failures  # callers use it from here
 
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
 
-_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
 _WARNINGS: ContextVar[list[dict[str, str]] | None] = ContextVar("static_tool_warnings", default=None)
 # Files reported per tool run; the rest are counted in one entry, so a tree of unparseable files can't bloat
 # the run record.
 MAX_WARNINGS_PER_RUN = 50
-
-
-@contextmanager
-def recording_failures() -> Iterator[list[str]]:
-    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
-    sink: list[str] = []
-    token = _FAILURES.set(sink)
-    try:
-        yield sink
-    finally:
-        _FAILURES.reset(token)
 
 
 @contextmanager
@@ -86,14 +76,8 @@ def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Findi
     """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
     logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
                    detail)
-    _record(tool, why, detail)
+    record_failure(tool, why, detail)
     return []
-
-
-def _record(tool: str, why: str, detail: str = "") -> None:
-    sink = _FAILURES.get()
-    if sink is not None:
-        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
 
 
 def _line(value: object) -> int:
@@ -451,7 +435,8 @@ def recorded_rule(source: str, finding_id: str, title: str) -> str:
     if source not in ("semgrep", "bandit"):
         return ""
     if finding_id.startswith(f"{source}:"):
-        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+        if finding_id.count(":") >= 2:
+            return finding_id.split(":", 2)[1]
     return title.strip() if source == "semgrep" else ""
 
 
@@ -507,8 +492,8 @@ def _run_semgrep(repo_name: str, target_args: list[str], *, root: str | None = N
         # are kept either way.
         fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
         if fatal:
-            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
-                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
+            record_failure("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                           str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
         _warn_files("semgrep", [_semgrep_problem(e) for e in errors
                                 if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
     scopes = semgrep_rule_paths()

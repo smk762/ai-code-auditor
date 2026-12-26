@@ -618,3 +618,120 @@ def test_classic_restrictions_do_not_bind_admins_unless_enforce_admins_is_on() -
     assert off["person_can_merge"] is True
     assert any(a["type"] == "Admin" and a["person"] for a in off["bypass"])
     assert row(True)["person_can_merge"] is False
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        ".evil.example/app",
+        "@evil.example/app",
+        "//evil.example/app",
+        "https://evil.example/app",
+        "/repos\\@evil.example/installation",
+        "/repos/%5c@evil.example/installation",
+        "/app\r\nHost: evil.example",
+        "/../app",
+        "/%2e%2e/app",
+        "/repos/owner/..//installation",
+        "/repos/owner#%2f/installation",
+        "/@evil.example/app",
+    ],
+)
+def test_github_app_hub_pins_the_api_host_before_attaching_bearer(
+    monkeypatch: pytest.MonkeyPatch, bad_path: str
+) -> None:
+    from auditor import http_open
+
+    sent: list[tuple[str, str | None]] = []
+
+    def spy_urlopen(req, *, timeout: float):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        auth = req.get_header("Authorization") if hasattr(req, "get_header") else None
+        sent.append((url, auth))
+        raise AssertionError(f"opened {url!r}")
+
+    monkeypatch.setattr(http_open, "urlopen", spy_urlopen)
+    hub = merge_app.GitHubAppHub("https://api.github.com")
+    with pytest.raises(ValueError):
+        hub.request("GET", bad_path, bearer="secret-app-jwt")
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "bad_api",
+    [
+        "ftp://api.github.com",
+        "https://user:secret@api.github.com",
+        "https://api.github.com?x=1",
+        "https://api.github.com#frag",
+        "https://[::1/api",
+        "https://api.github.com/api/../v3",
+    ],
+)
+def test_github_app_hub_refuses_invalid_api_base(bad_api: str) -> None:
+    hub = merge_app.GitHubAppHub(bad_api)
+    with pytest.raises(ValueError):
+        hub.request("GET", "/app", bearer="secret-app-jwt")
+
+
+def test_github_app_hub_joins_subpath_base_and_refuses_cross_origin_redirect() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    seen: list[tuple[str, str, str | None]] = []
+    servers: list[HTTPServer] = []
+
+    def make_handler(tag: str):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append((tag, self.path, self.headers.get("Authorization")))
+                if self.path == "/api/v3/redirect-foreign":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{servers[1].server_port}/forged")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/api/v3/redirect-escape-prefix":
+                    self.send_response(302)
+                    self.send_header("Location", "/outside-api")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/api/v3/redirect-same":
+                    self.send_response(302)
+                    self.send_header("Location", "/api/v3/app")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps({"id": 777 if tag == "primary" else 999, "slug": tag}).encode()
+                self.send_response(200 if tag == "primary" else 401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        return Handler
+
+    servers.append(HTTPServer(("127.0.0.1", 0), make_handler("primary")))
+    servers.append(HTTPServer(("127.0.0.1", 0), make_handler("other")))
+    for s in servers:
+        Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        hub = merge_app.GitHubAppHub(f"http://127.0.0.1:{servers[0].server_port}/api/v3")
+        code, body, _ = hub.request("GET", "/app", bearer="secret-jwt")
+        assert code == 200 and body["id"] == 777
+        code_same, body_same, _ = hub.request("GET", "/redirect-same", bearer="secret-jwt")
+        assert code_same == 200 and body_same["id"] == 777
+        assert hub.request("GET", "/redirect-foreign", bearer="secret-jwt") == (0, {}, None)
+        assert hub.request("GET", "/redirect-escape-prefix", bearer="secret-jwt") == (0, {}, None)
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+    assert seen[0] == ("primary", "/api/v3/app", "Bearer secret-jwt")
+    assert seen[2] == ("primary", "/api/v3/app", "Bearer secret-jwt")
+    assert [auth for tag, _p, auth in seen if tag == "other"] == [None]
+    assert [auth for _tag, p, auth in seen if p == "/outside-api"] == [None]

@@ -143,34 +143,149 @@ class AppHub(Protocol):
         ...
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _api_origin(url: str) -> tuple[str, str, int] | None:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if (
+        scheme not in _DEFAULT_PORTS
+        or not host
+        or "%" in host
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        return None
+    return scheme, host, _DEFAULT_PORTS[scheme] if port is None else port
+
+
+def _in_api_scope(url: str, base_origin: tuple[str, str, int], base_prefix: str) -> bool:
+    if _api_origin(url) != base_origin:
+        return False
+    parts = urllib.parse.urlsplit(url)
+    decoded = urllib.parse.unquote(parts.path)
+    decoded_prefix = urllib.parse.unquote(base_prefix)
+    if (
+        "\\" in parts.path
+        or "\\" in decoded
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
+        or any(seg in (".", "..") for seg in parts.path.split("/"))
+        or any(seg in (".", "..") for seg in decoded.split("/"))
+    ):
+        return False
+    return parts.path.startswith(base_prefix) and decoded.startswith(decoded_prefix)
+
+
 class GitHubAppHub:
     def __init__(self, api: str = API) -> None:
         self.api = api
 
     def request(self, method: str, path: str, *, bearer: str, body: Any = None) -> tuple[int, Any, datetime | None]:
-        from urllib.parse import urlsplit
+        from urllib.parse import unquote, urljoin, urlsplit
 
         from auditor import http_credential, http_open
 
-        url = self.api + path
-        if urlsplit(url).scheme not in ("http", "https"):
-            raise ValueError("the GitHub API base must be http(s)")
+        if not isinstance(self.api, str) or any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in self.api):
+            raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
+        maybe_origin = _api_origin(self.api)
+        if maybe_origin is None:
+            raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
+        base_origin: tuple[str, str, int] = maybe_origin
+        base = urlsplit(self.api)
+        decoded_base = unquote(base.path)
+        if (
+            base.query
+            or base.fragment
+            or "\\" in decoded_base
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded_base)
+            or any(seg in (".", "..") for seg in decoded_base.split("/"))
+        ):
+            raise ValueError("the GitHub API base must be http(s) with a host and no credentials")
+        norm_base_segs = [seg for seg in base.path.split("/") if seg]
+        base_prefix = ("/" + "/".join(norm_base_segs) + "/") if norm_base_segs else "/"
+        base_url = f"{base.scheme}://{base.netloc}{base_prefix}"
+
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "#" in path
+            or any(ord(c) <= 0x20 or ord(c) == 0x7F or c == "\\" for c in path)
+        ):
+            raise ValueError("the GitHub API path must be a single absolute path")
+        try:
+            rel = urlsplit(path)
+        except ValueError:
+            raise ValueError("the GitHub API path must be a single absolute path") from None
+        decoded_rel = unquote(rel.path)
+        if (
+            rel.scheme
+            or rel.netloc
+            or rel.fragment
+            or rel.username is not None
+            or rel.password is not None
+            or "@" in rel.path
+            or "@" in decoded_rel
+            or "\\" in decoded_rel
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded_rel)
+            or any(seg in (".", "..") for seg in rel.path.split("/"))
+            or any(seg in (".", "..") for seg in decoded_rel.split("/"))
+        ):
+            raise ValueError("the GitHub API path must be a single absolute path")
+        url = urljoin(base_url, "./" + path.lstrip("/"))
+        if not _in_api_scope(url, base_origin, base_prefix):
+            raise ValueError("the GitHub API request URL left the configured host")
         req = http_credential.request(url, bearer=bearer, method=method,
                                       data=None if body is None else json.dumps(body).encode(),
                                       headers={"Accept": "application/vnd.github+json",
                                                "X-GitHub-Api-Version": "2022-11-28",
                                                "Content-Type": "application/json",
                                                "User-Agent": "ai-code-auditor-merge-route"})
+        class _ScopedRedirect(http_open.SameOriginRedirect):
+            def redirect_request(self, r: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
+                                 newurl: str) -> urllib.request.Request | None:
+                new = super().redirect_request(r, fp, code, msg, headers, newurl)
+                if new is not None and not _in_api_scope(new.full_url, base_origin, base_prefix):
+                    new.unredirected_hdrs.clear()
+                    setattr(new, "same_origin_headers", None)
+                return new
+
+        use_scoped = (
+            getattr(http_open.urlopen, "__module__", None) == "auditor.http_open"
+            and getattr(http_open.urlopen, "__qualname__", None) == "urlopen"
+            and getattr(urllib.request.urlopen, "__module__", None) == "urllib.request"
+            and getattr(urllib.request.urlopen, "__qualname__", None) == "urlopen"
+        )
+        open_req = urllib.request.build_opener(_ScopedRedirect).open if use_scoped else http_open.urlopen
         try:
-            with http_open.urlopen(req, timeout=30) as resp:
+            with open_req(req, timeout=30) as resp:
+                final_url = resp.geturl() if hasattr(resp, "geturl") else getattr(resp, "url", None)
+                if isinstance(final_url, str) and final_url and not _in_api_scope(final_url, base_origin, base_prefix):
+                    raise urllib.error.URLError("redirect left the configured GitHub API base")
                 raw = resp.read().decode("utf-8", errors="replace")
                 return resp.status, _json(raw), _date(resp.headers.get("Date"))
         except urllib.error.HTTPError as exc:
             try:
-                raw = exc.read().decode("utf-8", errors="replace")
-            except OSError:
-                raw = ""
-            return exc.code, _json(raw), _date(exc.headers.get("Date") if exc.headers else None)
+                exc_url = exc.geturl() if hasattr(exc, "geturl") else getattr(exc, "url", None)
+                if isinstance(exc_url, str) and exc_url and not _in_api_scope(exc_url, base_origin, base_prefix):
+                    logger.info("merge app: %s %s failed: out-of-scope HTTPError", method, path)
+                    return 0, {}, None
+                try:
+                    raw = exc.read().decode("utf-8", errors="replace")
+                except OSError:
+                    raw = ""
+                return exc.code, _json(raw), _date(exc.headers.get("Date") if exc.headers else None)
+            finally:
+                try:
+                    exc.close()
+                except OSError:
+                    pass
         except (urllib.error.URLError, OSError) as exc:
             logger.info("merge app: %s %s failed: %s", method, path, type(exc).__name__)
             return 0, {}, None

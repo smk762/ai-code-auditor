@@ -70,9 +70,12 @@ def _task(tid: str, repo: str, tmp_path: Path) -> WorkerTask:
                       repo_path=str(tmp_path / "repo"), prompt="p")
 
 
-def _found(tid: str, title: str, status: str = "COMPLETED", reason: str = "") -> WorkerResult:
+def _found(tid: str, title: str, status: str = "COMPLETED", reason: str = "", finding_id: str = "") -> WorkerResult:
+    finding = {"title": title, "file": "x.py", "severity": "HIGH"}
+    if finding_id:
+        finding["id"] = finding_id
     return WorkerResult(task_id=tid, status=status, summary="s", escalate_reason=reason,
-                        findings=[{"title": title, "file": "x.py", "severity": "HIGH"}])
+                        findings=[finding])
 
 
 def test_time_budget_keeps_bookkeeping_for_finished_tasks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -104,6 +107,29 @@ def test_top_finding_links_only_its_own_pr(monkeypatch: pytest.MonkeyPatch, tmp_
     assert created == ["https://github.com/smk762/b/pull/1"]
     assert "pr_url" not in top["bug in a"]
     assert top["bug in b"]["pr_url"] == created[0]
+
+
+def test_top_findings_with_duplicate_titles_link_only_their_own_pr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    tasks = [_task("t1", "a", tmp_path), _task("t2", "a", tmp_path)]
+    results = [_found("t1", "same bug", finding_id="finding-one"),
+               _found("t2", "same bug", finding_id="finding-two")]
+    _setup(monkeypatch, tmp_path, tasks, results, freeze_after_first=False, pr_repos={"a"})
+    calls = 0
+
+    def only_first(*args: Any, **kwargs: Any) -> DraftPrResult:
+        nonlocal calls
+        calls += 1
+        return DraftPrResult(
+            draft=DraftPr(url="https://github.com/smk762/a/pull/1", title="t", severity="HIGH", repo="a"),
+            error="",
+        ) if calls == 1 else DraftPrResult(draft=None, error="")
+
+    monkeypatch.setattr(cs, "create_draft_pr", only_first)
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
+
+    top = out["status"]["findings"]["top"]
+    assert len(top) == 2
+    assert sum("pr_url" in finding for finding in top) == 1
 
 
 def test_dry_run_attaches_no_placeholder_pr_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

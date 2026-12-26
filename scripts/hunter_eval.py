@@ -13,7 +13,7 @@ loop's pinned ``origin/dev`` commit.
     python scripts/hunter_eval.py --repos a,b,c,d,e --yes   # run it
 
 ``--dry-run`` prints the price and stops. ``--rejudge DIR --yes`` judges a finished run again without re-running its
-arms. A run needs ``--yes``, and stops starting tasks once this run has spent
+arms, and with ``--dry-run`` prints that price instead. A run needs ``--yes``, and stops starting tasks once this run has spent
 ``--max-usd``. Outputs (they quote findings and paths from scanned repos) go to the gitignored
 ``reports/hunter_eval/<timestamp>/``: ``tasks.json``, ``raw.jsonl``, ``handoffs/<arm>/<task>.json`` (the loop's
 transcripts), ``judgements.jsonl``, ``summary.json``. Only counts and rates are printed. Results are a report
@@ -213,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --yes: judge a finished run's findings again, without re-running its arms")
     args = ap.parse_args(argv)
     if args.rejudge:
+        if args.dry_run:
+            return price_rejudge(Path(args.rejudge), Path(args.ledger), args)
         if not args.yes:
             print("not run: --rejudge spends on the judge; pass --yes", file=sys.stderr)
             return 2
@@ -344,8 +346,10 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         list(ex.map(judge, list(by_task)))
     with (out / "judgements.jsonl").open("w") as fh:
-        for tid, j in judgements.items():
-            fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
+        for t in tasks:
+            j = judgements.get(t.id)
+            if j is not None:
+                fh.write(json.dumps({"task_id": t.id, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
                       "spent_usd": round(run_spent(db, 0, run_id), 4),
@@ -355,6 +359,21 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     print(f"outputs: {out}")
+    return 0
+
+
+def price_rejudge(out: Path, db: Path, args: argparse.Namespace) -> int:
+    """Print what ``--rejudge`` would pay for: one judge call per task of the run. Calls nothing."""
+    import model_eval
+
+    rows = [json.loads(x) for x in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    n = len({r["task_id"] for r in rows})
+    price = stats.estimate(n_tasks=n, model=args.model, judge_model=model_eval.JUDGE.model, max_turns=args.max_turns,
+                           max_tool_bytes=args.max_tool_bytes, single_measured=None, loop_measured=None,
+                           judge_measured=ledger_measures(db)[2])
+    each = price["per_task"]["judge"]
+    print(f"{n} judge calls on {model_eval.JUDGE.model} @ {model_eval.JUDGE.effort}, ${each:.4f} each "
+          f"({price['sources']['judge']}); expected total ${n * each:.2f}")
     return 0
 
 

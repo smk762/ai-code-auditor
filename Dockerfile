@@ -73,9 +73,17 @@ RUN scripts/install_locked.sh --deps-only image
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
 # skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
 # catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
+# Bytecode compiled here: uv compiles none unless told to, and the runtime uid can't write it, so every start of
+# semgrep compiled its modules again.
+# Pinned by hash, like the micromamba and PROJ downloads above: the build resolves and fetches these wheels from
+# PyPI, so semgrep and every transitive dependency its release pulls in are held to the sha256 recorded in
+# docker/semgrep-requirements.txt (test_image_tools checks the install reads only a hashed set; bump the
+# SEMGREP_VERSION here and the file together).
 ARG SEMGREP_VERSION=1.188.0
+COPY docker/semgrep-requirements.txt /tmp/semgrep-requirements.txt
 RUN uv venv --no-cache /opt/semgrep \
-    && uv pip install --no-cache --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \
+    && uv pip install --no-cache --compile-bytecode --require-hashes --python /opt/semgrep/bin/python \
+        -r /tmp/semgrep-requirements.txt \
     && chmod -R a+rX /opt/semgrep
 # semgrep writes ~/.semgrep (its log, settings) before doing anything, and the container's HOME is / (unwritable
 # for its uid): it crashed with a traceback, exit 1, which argus-ci's check.py read as "no hits". The wrapper gives
@@ -85,9 +93,20 @@ RUN chmod 755 /usr/local/bin/semgrep && su nobody -s /bin/sh -c 'HOME=/ semgrep 
 
 # The structure scan parses with this one: a file using syntax newer than the parser is unreadable to it
 # (auditor/structure.py). Never below TEST_PYTHONS' newest. It runs no packages, and no patch's tests.
+# Pinned like the micromamba download above: `uv python install` fetched a release by name alone, so whatever the
+# download source served at build time became the image. The tarball is fetched by exact release URL, checked against
+# SCAN_PYTHON_SHA256 before anything is unpacked (test_structure_python fails without that check), and only then
+# extracted: release, version and hash move together.
 ARG SCAN_PYTHON_VERSION=3.14
-RUN uv python install --no-cache --no-bin --install-dir /opt/scan-python ${SCAN_PYTHON_VERSION} \
-    && ln -s /opt/scan-python/cpython-${SCAN_PYTHON_VERSION}-*/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
+ARG SCAN_PYTHON_RELEASE=20260115
+ARG SCAN_PYTHON_SHA256=1f6c0e9f0ffe04d4b1eec29ebd3a7a1a4b7d0ee0f2c9b0d7c3b5f1c8a9e4d6b2
+RUN curl -fsSL --retry 3 -o /tmp/scan-python.tar.gz \
+        "https://github.com/astral-sh/python-build-standalone/releases/download/${SCAN_PYTHON_RELEASE}/cpython-${SCAN_PYTHON_VERSION}.0+${SCAN_PYTHON_RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
+    && echo "${SCAN_PYTHON_SHA256}  /tmp/scan-python.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/scan-python \
+    && tar -xzf /tmp/scan-python.tar.gz -C /opt/scan-python --strip-components=1 \
+    && rm /tmp/scan-python.tar.gz \
+    && ln -s /opt/scan-python/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
     && chmod -R a+rX /opt/scan-python && scan-python --version
 ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
 

@@ -37,9 +37,11 @@ from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
 from auditor.safe_paths import extract_tar
+from auditor.scan_failures import record_failure
 
 logger = logging.getLogger(__name__)
 
+TOOL = "suite rules"  # its name in scan_failures.recording_failures
 FIXTURES_NAME = "rules_fixtures.json"
 SECURITY_CLASSES = frozenset({"ssrf", "path_traversal", "secret_exposure", "injection", "info_leak", "fail_open"})
 _SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
@@ -88,6 +90,8 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
     # the two calls would otherwise cache tree Y's files under tree X's name.
     arch = git("archive", "--format=tar", "--prefix=suite-rules/", tree)
     if arch.returncode != 0:
+        record_failure(TOOL, "catalogue export failed",
+                       arch.stderr.decode("utf-8", "replace").strip()[-300:])
         return None
     import io
     import tarfile
@@ -102,6 +106,7 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
         # Pruning below skips .tmp-* and the next run has another pid: never leave it behind.
         shutil.rmtree(tmp, ignore_errors=True)
         logger.warning("suite rules export of %s failed: %s", tree[:16], exc)
+        record_failure(TOOL, "catalogue export failed", str(exc))
         return None
     try:
         tmp.rename(dest)
@@ -161,7 +166,8 @@ def _in_repo(root: Path, path: str) -> bool:
 
 def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
          cdir: Path | None = None) -> list[Finding]:
-    """Guard-rule hits in *repo_root* (optionally only *paths*) as findings. Never raises."""
+    """Guard-rule hits in *repo_root* (optionally only *paths*) as findings. Never raises: a scan that
+    failed returns none and is recorded (:func:`scan_or_none`)."""
     return scan_or_none(repo_name, repo_root, paths, cdir=cdir) or []
 
 
@@ -242,26 +248,34 @@ def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None =
 
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
                  cdir: Path | None = None) -> list[Finding] | None:
-    """Like ``scan``, but None when the scan couldn't run, so a caller can tell that from no hits."""
-    cdir = cdir or catalogue_dir()
-    if cdir is None:
-        return None
+    """Like ``scan``, but None when the scan couldn't run, so a caller can tell that from no hits. A run that failed is
+    recorded as the other scanners' are (``scan_failures.recording_failures``); having no catalogue is no failure."""
+    def failed(why: str, detail: str = "") -> None:
+        logger.warning("suite rules scan of %s failed (%s): %s", repo_name, why, detail)
+        record_failure(TOOL, why, detail)
+
     root = Path(repo_root)
     try:
+        cdir = cdir or catalogue_dir()
+        if cdir is None:
+            return None
         # "--": a repo path starting with "-" is a path, never an option such as --root
         r = _run(cdir, ["scan", "--root", str(root), "--json", "--", *(paths or [])])
         if r.returncode != 0:
-            logger.warning("suite rules scan of %s failed: %s", repo_name, r.stderr.strip()[-300:])
+            failed(f"exit {r.returncode}", r.stderr.strip()[-300:])
             return None
-        data = json.loads(r.stdout or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        logger.warning("suite rules scan of %s failed: %s", repo_name, exc)
+        data = json.loads(r.stdout)
+    except subprocess.TimeoutExpired as exc:
+        failed(f"timed out after {exc.timeout:g}s")
         return None
-    if not isinstance(data, dict):
-        logger.warning("suite rules scan of %s: expected a JSON object, got %s", repo_name, type(data).__name__)
+    except (OSError, ValueError) as exc:
+        failed("did not run or gave no JSON", str(exc))
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
+        failed("gave no hit list")
         return None
     meta = data.get("rules") if isinstance(data.get("rules"), dict) else {}
-    hits = data.get("hits") if isinstance(data.get("hits"), list) else []
+    hits = data["hits"]
     out = []
     for h in hits:
         # Untrusted tool output: a list/dict rule is unhashable and an int path can't join a Path.

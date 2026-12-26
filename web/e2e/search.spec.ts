@@ -115,6 +115,17 @@ test("Enter on a word that could start a filter opens the page; Tab completes th
   await expect(box(page)).toHaveValue("repo:");
 });
 
+test("Enter on a word that could start a filter presses enter to open the page", async ({ page, api }) => {
+  api.answer("/audit/jump.json", { json: { q: "repo", items: [], complete: ["repo:"], did_you_mean: "", errors: [] } });
+  await open(page, "/ui/runs");
+  await page.keyboard.press("Control+k");
+  await box(page).fill("repo");
+  await expect(page.getByRole("option", { name: "repo:", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Pages: Repos" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/ui\/repos/);
+});
+
 test("closing the box gives the focus back", async ({ page }) => {
   await open(page, "/ui/runs");
   const opener = page.getByRole("button", { name: "Search" }).first();

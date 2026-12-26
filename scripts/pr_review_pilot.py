@@ -69,7 +69,7 @@ def _git_unquote(path: str) -> str:
     body = path[1:-1]
     out = bytearray()
     i = 0
-    escapes = {"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92}
+    escapes = {"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92, "a": 7, "b": 8, "f": 12, "v": 11}
     while i < len(body):
         if body[i] != "\\":
             out.extend(body[i].encode("utf-8"))
@@ -260,12 +260,16 @@ def parse_findings(text: str) -> list[dict[str, Any]] | None:
 
 
 def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LINE_TOLERANCE) -> bool:
+    raw_line = finding.get("line")
+    if raw_line is None:
+        return False
     try:
-        line = int(finding.get("line") or 0)
+        line = int(raw_line)
     except (TypeError, ValueError):
         return False
-    path = str(finding.get("file") or "").lstrip("./")
-    return path == oracle_pack["file"] and abs(line - oracle_pack["line"]) <= tol
+    # Strip only the literal "./" prefix: lstrip("./") would also eat the leading dot of ".github/..." or ".env".
+    path = str(finding.get("file") or "").removeprefix("./")
+    return path == str(oracle_pack["file"]).removeprefix("./") and abs(line - oracle_pack["line"]) <= tol
 
 
 def assign_catches(findings: list[dict[str, Any]], oracle: list[dict[str, Any]]) -> list[bool]:

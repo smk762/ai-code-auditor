@@ -102,7 +102,7 @@ def test_every_reader_leaves_a_replaced_run_out(tmp_path: Path) -> None:
 
     node = {"number": 1, "mergeable": "MERGEABLE", "baseRefName": "dev", "headRefName": "h",
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}}]}}
-    (pr,) = pr_intel.fetch_repo_prs(lambda _q, _v: {"repository": {"pullRequests": {"nodes": [node]}}}, "r", "o/r")
+    (pr,), _ = pr_intel.fetch_repo(lambda _q, _v: {"repository": {"pullRequests": {"nodes": [node]}}}, "r", "o/r")
     assert pr.failed_checks == [] and pr.pending_checks == 0
 
 
@@ -116,7 +116,7 @@ def test_every_graphql_read_of_the_checks_asks_which_run_they_belong_to(monkeypa
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setattr(pr_intel, "github_graphql", lambda *_a, **_k: call)
     unblock.gh_view("https://github.com/o/r/pull/1")
-    pr_intel.fetch_repo_prs(call, "r", "o/r")
+    pr_intel.fetch_repo(call, "r", "o/r")
     assert len(asked) == 3 and all(check_runs.RUN_FIELDS in q for q in asked)
     assert "hasNextPage" in repo_readiness.ROLLUP_QUERY
 

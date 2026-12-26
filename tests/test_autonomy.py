@@ -173,6 +173,17 @@ def test_a_pending_fix_forward_blocks_promotion_and_never_demotes() -> None:
     assert got["rank"] == "merge" and got["harms"] == 0
 
 
+def test_a_fix_forward_without_a_sha_names_no_candidate_and_no_id_repeats() -> None:
+    """Every fix-forward dict with a missing or empty sha would share the one ``url@`` candidate id, so a label on
+    one would read for all of them: those name no candidate at all, and a sha named twice yields one id."""
+    pr = _pr(1, days_ago=40, fixes=("f00d",))
+    pr["fix_commits"] = [{"at": ""}, {"sha": "", "at": ""}, {"sha": "f00d"}, {"sha": "f00d"}]
+    assert au.harm_event(pr, {}) == (None, [_cand(1, "f00d")])
+    assert au.harm_event(pr, {_cand(1, ""): "harmful"}) == (None, [_cand(1, "f00d")])  # no candidate to label
+    got = au.compute(_units([pr]), cfg(), NOW)[f"{CC}/LOW"]
+    assert (got["candidates"], got["harms"]) == ([_cand(1, "f00d")], 0)
+
+
 @pytest.mark.parametrize(("label", "rank", "harms"), [("harmful", "pr", 1), ("incomplete", "merge", 0),
                                                       ("false_match", "merge", 0)])
 def test_only_a_harmful_label_is_harm(label: str, rank: str, harms: int) -> None:
@@ -267,9 +278,12 @@ def test_the_ceiling_holds_and_shows_what_the_run_would_earn() -> None:
 
 
 def test_one_agents_record_never_moves_another_agents_rank() -> None:
-    by_unit = {**_units([_pr(i, days_ago=40 - i) for i in range(3)]),
+    cc_prs = [_pr(i, days_ago=40 - i) for i in range(3)]
+    by_unit = {**_units(cc_prs),
                **_units([_pr(9, days_ago=40, reverts=("x",)), _pr(10, days_ago=39)], agent=CUR)}
     got = au.compute(by_unit, cfg(), NOW)
+    got_alone = au.compute(_units(cc_prs), cfg(), NOW)
+    assert got[f"{CC}/LOW"] == got_alone[f"{CC}/LOW"]
     assert got[f"{CC}/LOW"]["rank"] == "merge" and got[f"{CUR}/LOW"]["rank"] == "pr"
 
 

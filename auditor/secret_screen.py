@@ -128,8 +128,16 @@ _KEY_MAX = 16_384  # a footer further than this from its header belongs to somet
 _PEM_MIN_BODY = 40  # base64 characters: a key body, not a mention of the header
 _BASE64 = re.compile(r"[A-Za-z0-9+/=]+")
 _JWT_TAIL = re.compile(r"[A-Za-z0-9_\-.+/=]*")
-# a URL password that is a template slot (``{pw}``, ``${PW}``, ``%s``), not a value; ``%40`` is percent-encoding, a value
-_TEMPLATE = re.compile(r"[{}$<>]|%(?![0-9A-Fa-f]{2})")
+# Template slots in a URL password, not a value: whole ones only, since a literal password may hold a lone ``$``, ``{``,
+# ``}`` or ``%``. A closed slot is one anywhere (``${PW}``, ``{pw}``, ``$(cmd)``, ``%(pw)s``, ``%PW%``, ``<pw>``); an open
+# one (``$PW``, ``$$PW``, ``$cfg.pw``, ``%s``) only where nothing but slots stands with it. ``%40`` is percent-encoding, a
+# value, but ``%DB_PW%`` is a slot: its closing ``%`` starts no encoded character. The open slots match possessively:
+# ``_`` is both a name's character and a separator, so backtracking over ``$a_$a_…`` would take exponential time.
+_SLOT = re.compile(r"\$?\{[^{}]*\}|\$\((?:[^()]++|\([^()]*\))*+\)|%\([^()]*\)[a-z]"
+                   r"|%(?![0-9A-Fa-f]{2})\w+%|%[A-Za-z_][\w.:()-]*%(?![0-9A-Fa-f]{2})|<[^<>]*>")
+_OPEN_SLOTS = re.compile(r"(?:\$++\w++(?:[.:]\w++)*+|%[a-z]|[-_.:+])*+")
+_URL_END = re.compile(r"[\"'`\\]")  # what closes a URL's string in code; BasicAuthDetector's match runs past it
+_SLOT_DEPTH = 8  # slots nested deeper are no template's: a pass per level over a long run of ``{`` is quadratic
 # A URL "password" that is a word standing for one (docs: ``user:password@host``), a digit run (``alpine:3@sha256``)
 # or too short to be a credential is left as it is.
 _URL_PLACEHOLDERS = frozenset({"password", "passwd", "pass", "token", "secret", "pat", "apikey", "api_key", "key"})
@@ -316,11 +324,24 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
     return end if body >= _PEM_MIN_BODY else None
 
 
+def _beside_slots(value: str) -> str:
+    """*value* without its closed slots and the separators at its ends: ``dev-${PW}`` leaves ``dev``."""
+    for _ in range(_SLOT_DEPTH):  # a nested slot (``{{pw}}``) from the inside out
+        if (rest := _SLOT.sub("", value)) == value:
+            break
+        value = rest.strip("-_.")
+    return value
+
+
 def _url_slot(value: str) -> bool:
-    """A URL password that names or marks a slot rather than holding a value."""
-    bare = value.strip(".*x")
-    return (len(value) < _URL_MIN or not bare or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
-            or bool(_TEMPLATE.search(value)))
+    """A URL password that names or marks a slot rather than holding a value: what stands beside its slots is no value."""
+    # a slot, then the end of the URL's string: what follows is code (``f\\"http://h:{port}\\"\\n\\n@app.get`` in JSON)
+    head = _URL_END.split(value, maxsplit=1)[0]
+    if head != value and any(c in head for c in "{$%") and _OPEN_SLOTS.fullmatch(_beside_slots(head)):
+        return True
+    value = _beside_slots(value)
+    return (len(value) < _URL_MIN or not value.strip(".*x") or value.isdigit() or value.lower() in _URL_PLACEHOLDERS
+            or bool(_OPEN_SLOTS.fullmatch(value)))
 
 
 def _keys(text: str) -> list[tuple[int, int]]:

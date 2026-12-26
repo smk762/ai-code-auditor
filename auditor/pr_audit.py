@@ -17,7 +17,8 @@ a drop can be noise removed and not defects. :func:`report` therefore also count
 
 The model calls are charged to their own lane, ``pr_audit``: spending the post-merge audits' budget would blind the
 measure. ``ai-audit pr-audit run <repo> <pr> --dry-run`` prices one PR, free. ``pr_audit.share_pct: 0`` turns it off.
-The log is append-only: ``dealt``, ``result`` and ``answer`` lines in ``reports/pr_audits.jsonl``.
+The log is append-only: ``queued``, ``dealt``, ``result`` and ``answer`` lines in ``reports/pr_audits.jsonl``. The queue
+itself lives in the API process, so :func:`resume` reads the ``queued`` lines back when the API starts.
 """
 from __future__ import annotations
 
@@ -78,6 +79,12 @@ def deal(repo: str, pr: int) -> str:
     return AUDITED if point(SALT, f"{repo}#{pr}") < limits.number("pr_audit.share_pct") else CONTROL
 
 
+def _arm(st: State, repo: str, pr: int) -> str:
+    """The PR's arm: the one it was dealt, else the one its session was told when it was queued, else the hash's now."""
+    told = st.dealt or (st.queued[0] if st.queued else {})
+    return str(told.get("arm") or deal(repo, pr))
+
+
 def _write(output_dir: str | Path, row: dict[str, Any]) -> None:
     file = path(output_dir)
     with opened_prs._locked(file):
@@ -92,6 +99,13 @@ class State:
     done: dict[str, Any] | None = None  # the first finished audit stands
     failures: tuple[dict[str, Any], ...] = ()
     answers: dict[str, dict[str, Any]] | None = None  # finding id -> its latest answer
+    queued: tuple[dict[str, Any], ...] = ()  # the times it was queued since its last result; once dealt, from the job that dealt it
+
+    @property
+    def settled(self) -> bool:
+        """Nothing is left to run for this PR."""
+        return self.dealt is not None and (self.dealt["arm"] == CONTROL or not self.dealt["eligible"]
+                                           or self.done is not None or len(self.failures) >= MAX_TRIES)
 
 
 def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
@@ -102,8 +116,12 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
             continue
         st = out.setdefault((repo, pr), State(answers={}))
         kind = row.get("kind")
+        if kind == "queued":
+            st.queued += (row,)
+        elif kind == "result":
+            st.queued = ()
         if kind == "dealt" and st.dealt is None:
-            st.dealt = row
+            st.dealt, st.queued = row, st.queued[-1:]
         elif kind == "result" and row.get("state") == "done" and st.done is None:
             st.done = row
         elif kind == "result" and row.get("state") == "failed":
@@ -239,7 +257,7 @@ def _price(repo: str, tree: Path, mirror: Path, units: Sequence[Any]) -> dict[st
     from auditor.llm_client import LLMClient
     from auditor.spend_ledger import cost_usd
 
-    llm = LLMClient(repo_briefing=build_repo_briefing(repo, tree, graph=None), lane=LANE)
+    llm = LLMClient(repo_briefing=build_repo_briefing(repo, tree), lane=LANE)
     usd, cached = 0.0, 0
     for u in units:
         if llm.cache and llm.cache.get(llm.cache_key(u), *llm.legacy_cache_keys(u)) is not None:
@@ -261,7 +279,7 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     if st.dealt is None:
         floor = limits.count("pr_audit.min_added_lines")
         st.dealt = {"kind": "dealt", "repo": repo, "pr": pr, "agent": agent, "pack_backed": pack_backed,
-                    "arm": deal(repo, pr), "head": found.head, "added": found.added, "min_added": floor,
+                    "arm": _arm(st, repo, pr), "head": found.head, "added": found.added, "min_added": floor,
                     "eligible": found.added >= floor}
         _write(output_dir, st.dealt)
     if not st.dealt["eligible"]:
@@ -289,21 +307,9 @@ def start(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_backed
     if not enabled():
         return {"state": "off"}
     st = state_of(output_dir, repo, pr)
-    arm = st.dealt["arm"] if st.dealt else deal(repo, pr)
-    settled = st.dealt is not None and (arm == CONTROL or not st.dealt["eligible"] or st.done is not None
-                                        or len(st.failures) >= MAX_TRIES)
-    if not settled:
-        key = (repo, pr)
-        with _guard:
-            new = key not in in_flight
-            in_flight.add(key)
-        if new:
-            try:
-                submit(_job, output_dir, key, agent, pack_backed)
-            except BaseException:
-                with _guard:
-                    in_flight.discard(key)
-                raise
+    arm = _arm(st, repo, pr)
+    if not st.settled:
+        _queue(output_dir, (repo, pr), arm, agent, pack_backed)
     if arm == CONTROL or (st.dealt is not None and not st.dealt["eligible"]):
         return {"state": "none"}
     if st.done is None and len(st.failures) >= MAX_TRIES:
@@ -312,6 +318,36 @@ def start(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_backed
     return {"state": "done" if st.done else "queued", "url": url,
             "next": "The server is auditing the lines this PR adds. In about five minutes, and before you finish, "
                     f"fetch the result and follow it: curl -s \"{url}&format=text\""}
+
+
+def _queue(output_dir: str | Path, key: tuple[str, int], arm: str, agent: str, pack_backed: bool) -> bool:
+    """Log and queue the PR, unless it is queued already."""
+    with _guard:
+        if key in in_flight:
+            return False
+        in_flight.add(key)
+    try:
+        _write(output_dir, {"kind": "queued", "repo": key[0], "pr": key[1], "arm": arm, "agent": agent,
+                            "pack_backed": pack_backed})
+        submit(_job, output_dir, key, agent, pack_backed)
+    except BaseException:
+        with _guard:
+            in_flight.discard(key)
+        raise
+    return True
+
+
+def resume(output_dir: str | Path) -> list[tuple[str, int]]:
+    """Queue again the PRs a stopped API left queued or half audited, and return them. Without it an undealt control PR
+    is lost for good: its session is never told to register again, so the two arms' counts would drift apart.
+
+    A dealt PR whose audit was cut ``MAX_TRIES`` times is left alone: its audit may be what stops the API."""
+    if not enabled():
+        return []
+    left = [(key, st) for key, st in _states(output_dir).items()
+            if st.queued and not st.settled and (st.dealt is None or len(st.queued) < MAX_TRIES)]
+    return [key for key, st in left
+            if _queue(output_dir, key, _arm(st, *key), str(st.queued[-1].get("agent") or ""), bool(st.queued[-1].get("pack_backed")))]
 
 
 def _job(output_dir: str | Path, key: tuple[str, int], agent: str, pack_backed: bool) -> None:

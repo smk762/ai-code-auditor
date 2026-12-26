@@ -193,7 +193,7 @@
  },
  "test_evidence.py": {
   "auditor.evidence._copy_into": 3,
-  "auditor.evidence._owner_has": 9
+  "auditor.evidence._owner_has": 8
  },
  "test_evidence_batch4.py": {
   "auditor.evidence._pytest": 4
@@ -339,7 +339,6 @@
  "test_merge_hook_batch5.py": {
   "auditor.merge_hook._ZERO_SHA": 1,
   "auditor.merge_hook._is_root_commit": 1,
-  "auditor.static_tools._record": 1,
   "auditor.static_tools._warn_files": 1
  },
  "test_merge_hook_packs.py": {
@@ -408,8 +407,7 @@
  },
  "test_pack_loop.py": {
   "auditor.pack_loop._attempts_failed": 2,
-  "auditor.pack_loop._load_prs": 2,
-  "auditor.pack_loop._outside_sessions": 1
+  "auditor.pack_loop._load_prs": 2
  },
  "test_parser_properties.py": {
   "auditor.llm_client._parse_findings_json": 1

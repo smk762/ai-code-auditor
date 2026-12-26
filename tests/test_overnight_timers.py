@@ -127,15 +127,21 @@ def test_opt_in_branch_slice_stops_at_its_fi() -> None:
     assert 'if [[ "$SCANNER"' not in branch
 
 
-def _rewrite_home(tmp_path: Path, root: str) -> str:
+def _rewrite_home_run(tmp_path: Path, root: str) -> subprocess.CompletedProcess:
     fn = re.search(r"^rewrite_home\(\) \{.*?^\}\n", SCRIPT, re.M | re.S)
     assert fn, "no rewrite_home function"
     units = tmp_path / "units"
-    units.mkdir()
+    units.mkdir(exist_ok=True)
     (units / "a.service").write_text("WorkingDirectory=%h/ai-code-auditor\nExecStart=%h/ai-code-auditor/x\n")
     env = {"PATH": os.environ["PATH"], "HOME": "/home/u", "ROOT": root, "UNIT_DIR": str(units)}
-    subprocess.run(["bash", "-euc", fn.group(0) + "rewrite_home a.service"], env=env, check=True)
-    return (units / "a.service").read_text()
+    return subprocess.run(["bash", "-euc", fn.group(0) + "rewrite_home a.service"],
+                          env=env, capture_output=True, text=True)
+
+
+def _rewrite_home(tmp_path: Path, root: str) -> str:
+    res = _rewrite_home_run(tmp_path, root)
+    assert res.returncode == 0, res.stderr
+    return (tmp_path / "units" / "a.service").read_text()
 
 
 def test_units_point_at_a_clone_under_home(tmp_path: Path) -> None:
@@ -146,3 +152,11 @@ def test_units_point_at_a_clone_under_home(tmp_path: Path) -> None:
 def test_units_point_at_a_clone_outside_home(tmp_path: Path) -> None:
     # pack-ai-code-auditor-3b93f796b5: a clone outside $HOME kept %h/ai-code-auditor, which isn't it
     assert _rewrite_home(tmp_path, "/opt/aca") == "WorkingDirectory=/opt/aca\nExecStart=/opt/aca/x\n"
+
+
+def test_a_clone_path_with_a_systemd_specifier_is_refused(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-efb9b3cb46: '%' is a systemd specifier, so the unit would not match the clone
+    for root in ("/srv/build%42/aca", "/home/u/src/50%off"):
+        res = _rewrite_home_run(tmp_path, root)
+        assert res.returncode == 2, f"{root} was not refused: {res.stdout}{res.stderr}"
+        assert "can't write unit paths" in res.stderr

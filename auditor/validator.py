@@ -330,8 +330,6 @@ def _find_python_runner(repo_path: Path) -> list[str] | None:
 def _is_writable(path: Path) -> bool:
     """Whether a file can be created in *path*. The probe has a unique name (``O_EXCL``), so
     concurrent checks don't remove each other's probes and an existing file is never touched."""
-    import tempfile
-
     try:
         fd, name = tempfile.mkstemp(dir=path, prefix=".ai_audit_write_probe.")
     except OSError:
@@ -1120,9 +1118,15 @@ def _fits(spec_text: str, minor: str) -> bool:
         spec = SpecifierSet(spec_text)
     except InvalidSpecifier:
         return True
-    named = {s.version for s in spec if "*" not in s.version}
-    probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
-    return any(spec.contains(v) for v in probes)
+    # A contiguous range is met by a version just inside each of its own bounds, as well as by small patches
+    # (which is what an open bound like ``>=3.12`` leaves room for). Reading the patches out of the bounds
+    # themselves keeps a range above patch 99 (``>=3.12.150,<3.12.200``) from probing nothing that fits.
+    patches = set(range(100))
+    for bound in {s.version for s in spec if "*" not in s.version}:
+        if m := re.fullmatch(rf"{re.escape(minor)}\.(\d+)", bound):
+            patch = int(m.group(1))
+            patches |= {patch - 1, patch, patch + 1}
+    return any(spec.contains(f"{minor}.{p}") for p in patches if p >= 0)
 
 
 # PyTorch's own index of CPU-only builds. PyPI's Linux torch wheel brings the CUDA libraries with it (about 5 GB
@@ -1621,10 +1625,6 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     *only* limits the run to those test ids (a rerun of suspected flakes), and such a run is never split across
     workers; *serial* keeps a whole run in one process too. A split run whose workers collected different tests ran
     none of them, so the suite is run again in one process, unless a module is missing too: that is an ``env_gap``."""
-    import os
-
-    from auditor import netns
-
     net = netns.plan_for(root)
     if net.skip:
         return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
@@ -2043,7 +2043,7 @@ def validate_patch_tree(
             passed=False, tool=tool, duration_ms=duration,
             errors=[e for _, r in failed for e in r.errors],
             raw_output="\n".join(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)[-_OUTPUT_LIMIT:], tests=tests,
-            base_failures=base_failures,
+            base_failures=base_failures, stopped_first=any(r.stopped_first for _, r in failed),
         )
     parts = []
     if py_labels := [lbl for lbl, r in ran if r.tool == "pytest"]:
@@ -2120,6 +2120,9 @@ def _test_python_projects(
             stubbed = stub_version_files(root)
             if stubbed:
                 notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
+            if refused := _refused_first(root, tree, base_tree, python, timeout_s, label):
+                ran.append((label, refused))
+                continue
             outcome, res = _run_project_tests(root, python, timeout_s)
             if outcome == "no_network":
                 skips.append(f"{label}: {res.skipped_reason}")
@@ -2138,6 +2141,41 @@ def _test_python_projects(
             if outcome != "no_network" and (net_note := netns.plan_for(root).note):
                 notes.append(f"{label}: {net_note}")
     return ran
+
+
+def first_tests(root: Path) -> list[str]:
+    """The test files of the validated repo that ``validate.first_tests`` names and *root* has."""
+    from auditor import limits
+
+    named = (entry.partition(":") for entry in limits.words("validate.first_tests"))
+    return [path for repo, _, path in named if repo == VALIDATED_REPO.get() and tree_file(root, path)]
+
+
+_FIRST_TESTS_S = 60  # the most one run of them may take: they are there to be quick
+
+
+def _refused_first(root: Path, tree: Path, base_tree: "Callable[[], Path | None] | None", python: Path,
+                   timeout_s: int, label: str) -> ValidationResult | None:
+    """The failed result of the :func:`first_tests` when the patch breaks one, else None: run the whole suite.
+
+    It only ever refuses. The patch must be named as what broke the test (:func:`_against_base`: the base passes it,
+    and it fails again on a second run), so a guard already red on the base, a flake, a timeout or a run that can't be
+    compared goes on to the whole suite. A refusal is marked ``stopped_first``: it says nothing of the suite's length."""
+    first = first_tests(root)
+    if not first or base_tree is None:
+        return None
+    limit = min(timeout_s, _FIRST_TESTS_S)
+    outcome, res = _run_project_tests(root, python, limit, only=first)
+    if outcome != "ran" or res.passed:
+        return None
+    judged = _against_base(root, tree, base_tree, python, limit, res, label, [], only=first, finished=True)
+    if judged.passed or not judged.raw_output.startswith(_NEW_FAILURES):
+        return None
+    judged.stopped_first = True
+    # among the errors: a failed result carries no notes, and without this a refusal reads as the whole list of failures
+    judged.errors = [f"{label}: stopped at {', '.join(first)}, which this patch breaks; the rest of the suite was not "
+                     "run, so there may be more failures", *judged.errors]
+    return judged
 
 
 def _test_loose(
@@ -2279,12 +2317,18 @@ def _test_files(root: Path, ids: list[str] | set[str]) -> list[str]:
     return [f for f in sorted({i.partition("::")[0] for i in ids}) if tree_file(root, f)]
 
 
+_NEW_FAILURES = "new failures from this patch: "
+
+
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
-    kept: BaseRuns | None = None,
+    kept: BaseRuns | None = None, finished: bool = False,
 ) -> ValidationResult:
     """Re-judge a failing run by what the patch broke: failures also present without it don't count.
+
+    *finished*: the patch is named only when the base run and the rerun both finished. Otherwise a run cut short, which
+    lists no failure, reads as a base that passes, or as a rerun that cleared nothing.
 
     A test that fails only with the patch is run once more on the patched tree, and one that then
     passes is a flake, not the patch's (#97). Tests that *error* on both trees are reported apart
@@ -2307,6 +2351,9 @@ def _against_base(
       run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
       what passes there isn't the patch's;
     - a test whose id changes from run to run (a random parameter) isn't cleared by a run where it fails under another.
+
+    With no kept base run, the files of the patch's failures run first on the base tree, in one process. Where they all
+    pass there, no failure could be set aside, so the whole base suite isn't run to learn the same.
 
     A new test that leans on another file still counts against its patch: the base tree can't say that it leans, and
     the repo's own split run fails it too.
@@ -2369,6 +2416,14 @@ def _against_base(
         files = _test_files(where, ids) if split else []
         return files if len(files) == len({i.partition("::")[0] for i in ids}) else sorted(ids)
 
+    def passes_alone() -> ValidationResult | None:
+        """The base tree's run of the files the patch fails, when it finished and failed none of the same tests."""
+        there = {i for i in patched if tree_file(base_root, i.partition("::")[0])}
+        if not there:  # every failing file is new in the patch
+            return ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
+        outcome, ran = run(base_root, only=alone(base_root, there))
+        return ran if outcome == "ran" and _complete_run(ran) and not _failed_ids(ran.raw_output) & patched else None
+
     key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root),
                    split=base_split) if kept else ""
     prior = kept.get(key) if kept and key else None
@@ -2384,9 +2439,12 @@ def _against_base(
         notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
                      f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
                      + ("which didn't finish in time" if cut_short else f"{len(already)} failed there again"))
+    elif split and (alone_res := passes_alone()) is not None:
+        base_res, already = alone_res, set()
+        notes.append(f"{label}: the base tree passes the test files this patch fails, so its whole suite was not run")
     else:
         outcome, base_res = run(base_root, only=base_only)
-        if outcome != "ran":
+        if outcome != "ran" or finished and not _complete_run(base_res):
             return res
         already = _failed_ids(base_res.raw_output)
         keep(key, base_res)
@@ -2422,6 +2480,8 @@ def _against_base(
     if new:
         r_outcome, rerun = run(root, only=alone(root, new))
         duration += rerun.duration_ms
+        if finished and not (r_outcome == "ran" and _complete_run(rerun)):
+            return res
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
         elif (r_outcome == "ran" and (still := _failed_ids(rerun.raw_output))
@@ -2446,7 +2506,7 @@ def _against_base(
                 leaning -= cleared
                 flaky, new = sorted({*flaky, *cleared}), sorted(set(new) - cleared)
     if new:
-        res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
+        res.raw_output = (f"{_NEW_FAILURES}{', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
         return res
     both = patched & already
     errored = sorted(both & set(_ERRORED_ID_RE.findall(res.raw_output)) & set(_ERRORED_ID_RE.findall(base_res.raw_output)))

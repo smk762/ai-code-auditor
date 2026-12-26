@@ -236,6 +236,30 @@ def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monke
     assert seen and not any(seen)  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
 
 
+def test_a_stamp_that_lands_after_eviction_took_the_marker_refuses_the_env(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-6a52e5e6bc: eviction takes ``.ready`` out of the entry (renames it) before its
+    ``rmtree``, so a stamp that succeeds while that happens says nothing: the entry is being emptied. touch()
+    must refuse the env then, or the run starts a test process inside one that is being deleted (#291)."""
+    now = time.time()
+    e = _entry(tmp_path, "raced", used_days_ago=30, now=now)
+    (e / "bin").mkdir()
+    (e / "bin" / "python").symlink_to("/usr/bin/python3")
+    real_utime = validate_cache.os.utime
+    taken: list[bool] = []
+
+    def utime_then_evict(path, *a, **kw):  # the stamp succeeds, then eviction's rename lands on that marker
+        real_utime(path, *a, **kw)
+        if not taken:
+            taken.append(True)
+            marker = Path(path)
+            marker.with_name(".ready.evicting-0").write_bytes(marker.read_bytes())
+            marker.unlink()
+
+    monkeypatch.setattr(validate_cache.os, "utime", utime_then_evict)
+    assert validate_cache.touch(e) is False
+    assert validate_cache.touch_venv(e / "bin" / "python") is False  # so a run's tests don't run from it
+
+
 def _node_entry(cache_dir):
     modules = cache_dir / "proj-abc/node_modules"
     modules.mkdir(parents=True)
@@ -376,6 +400,20 @@ def test_eviction_trims_pips_cache_to_its_own_limit_and_never_counts_it_as_an_en
     assert r["removed"] == [] and env.exists() and r["kept_bytes"] == 1000 + len("k")   # the env alone
     # a node_modules cache has no pip cache: nothing to trim, nothing raised
     assert validate_cache.evict(tmp_path / "none", now=now, force=True)["removed"] == []
+
+
+def test_every_evict_result_carries_the_documented_keys(tmp_path: Path) -> None:
+    """The docstring promises ``downloads_freed_bytes`` always. Both early returns -- a cache_dir that is not a
+    directory, and a stamp touched less than MIN_IDLE_S ago (the repeated-build case) -- used to omit it, so a
+    caller reading the key raised KeyError."""
+    now = time.time()
+    assert validate_cache.evict(tmp_path / "none", now=now) == {
+        "removed": [], "freed_bytes": 0, "kept_bytes": 0, "downloads_freed_bytes": 0}
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / validate_cache.STAMP).touch()
+    throttled = validate_cache.evict(cache, now=now)
+    assert throttled["downloads_freed_bytes"] == 0 and throttled["removed"] == []
 
 
 def test_a_stamp_and_the_ready_check_follow_no_link(tmp_path: Path) -> None:

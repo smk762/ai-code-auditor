@@ -284,7 +284,9 @@ def load_ci_runs(output_dir: Path) -> list[dict[str, Any]]:
         for line in lines:
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
+                # RecursionError: json.loads on a pathologically nested line (thousands of brackets), which is
+                # not a ValueError: skipping only that line keeps one bad row from losing every CI log.
                 continue
             if isinstance(row, dict):
                 out.append(row)

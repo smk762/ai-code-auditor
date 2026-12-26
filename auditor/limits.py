@@ -117,6 +117,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "validate.max_concurrent": (COUNT, 3),
     "validate.test_workers": (COUNT, 1),
     "validate.split_repos": (WORDS, ()),
+    "validate.first_tests": (WORDS, ()),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
     "validate.pip_cache_max_gb": (Kind(False, 0.0, lo_open=True), 6.0),

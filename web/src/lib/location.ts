@@ -55,7 +55,7 @@ export function back() {
 export function write(patch: Patch, push: boolean, defaults: Record<string, string> = {}) {
   if (landing) { landing.push(() => write(patch, push, defaults)); return; }
   const qs = patched(window.location.search, patch, defaults);
-  const url = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+  const url = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
   if (push) window.history.pushState(null, "", url); else window.history.replaceState(null, "", url);
 }
 

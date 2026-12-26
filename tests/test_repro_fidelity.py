@@ -199,6 +199,17 @@ def test_save_label_records_clears_and_refuses_what_it_cannot_place(tmp_path: Pa
     assert path.read_text() == "{half written"
 
 
+def test_save_label_rejects_falsy_non_dict_labels(tmp_path: Path) -> None:
+    _queue(tmp_path)
+    path = tmp_path / "eval" / "labels.json"
+    path.parent.mkdir()
+    for invalid in ([], "", 0, False):
+        path.write_text(json.dumps({"labels": invalid}))
+        with pytest.raises(ValueError):
+            rf.save_label("a", "adjacent", output_dir=tmp_path, path=path)
+        assert json.loads(path.read_text()) == {"labels": invalid}
+
+
 # ── the API ──────────────────────────────────────────────────────────────────
 
 def test_label_endpoints(client, tmp_path: Path) -> None:

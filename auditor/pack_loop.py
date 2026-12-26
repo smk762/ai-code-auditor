@@ -172,7 +172,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -912,13 +912,6 @@ def _history(out: Path) -> _History:
     return got
 
 
-def _outside_sessions(out: Path) -> Counter[str]:
-    """Per pack id, the paid fix-loop sessions the run log holds. A session that ended without a validation (its
-    budget, the turn cap, a silent model, a provider error after some turns, a ``give_up`` that doesn't block)
-    leaves no attempt on the pack, so the log is the only record that an outside model has had its one session."""
-    return _history(out).outside
-
-
 def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
     """A Python or TS/JS project holds the pack's file: a marker in its directory or one above it, up to the
     checkout (monorepos keep theirs in subprojects). Without a file, the checkout or one directory down."""
@@ -1379,14 +1372,20 @@ def _drop_empty_branch(checkout: Path, branch: str) -> None:
 
 
 def billing_mode(today: str | None = None) -> str:
-    """api | plan | trial, from the env; a trial past its end date reads as api."""
+    """api | plan | trial, from the env; a trial past its end date, or with one that isn't a date, reads as api."""
     mode = (os.getenv(BILLING_VAR) or "api").strip().lower()
     if mode not in ("api", "plan", "trial"):
         logger.warning("%s=%r is not api, plan or trial: using api", BILLING_VAR, mode)
         return "api"
     until = (os.getenv(BILLING_UNTIL_VAR) or "").strip()
-    if mode == "trial" and until and (today or datetime.now(UTC).date().isoformat()) > until:
-        return "api"
+    if mode == "trial" and until:
+        try:
+            end = date.fromisoformat(until)
+        except ValueError:  # an end nobody can read must not mean a trial that never ends
+            logger.warning("%s=%r is not a YYYY-MM-DD date: using api", BILLING_UNTIL_VAR, until)
+            return "api"
+        if (date.fromisoformat(today) if today else datetime.now(UTC).date()) > end:
+            return "api"
     return mode
 
 

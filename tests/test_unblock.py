@@ -131,6 +131,39 @@ def test_the_forge_is_asked_once_a_minute_however_often_the_list_is(prs: Path) -
     assert len(asked) == 2 * n
 
 
+def test_a_cache_stamped_without_a_utc_offset_is_read_as_utc_never_a_crash(prs: Path) -> None:
+    """A cache an older version wrote, or one stamped by ``datetime.utcnow().isoformat()``, has no UTC offset. The
+    stamp is UTC like every other one in the repo, so a fresh one is honoured (no forge call) and an old one is stale:
+    before this, ``now - at`` raised TypeError out of the route and the unblock list 500'd."""
+    unblock.selection(prs, view=_view(), now=NOW)
+    cache = prs / "pack_loop" / unblock.CACHE_NAME
+    data = json.loads(cache.read_text())
+    data["_meta"] = {"at": NOW.replace(tzinfo=None).isoformat(timespec="seconds")}  # as utcnow wrote it
+    cache.write_text(json.dumps(data), encoding="utf-8")
+
+    asked: list[str] = []
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=unblock.CACHE_S - 1))
+    assert asked == []  # read as UTC and still fresh: the forge is not asked again
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert asked  # older than the max age: stale, so the forge is read
+
+
+def test_a_cache_with_no_usable_stamp_is_stale_and_never_stops_the_list(prs: Path) -> None:
+    """A ``_meta`` that isn't a mapping is dropped by the cache reader (:func:`pr_lease.read_map`), and one whose
+    ``at`` doesn't parse is stale: either way the list still reads the forge and answers, never a crash. The freshness
+    check also refuses such a cache itself, so it holds wherever the cache mapping comes from."""
+    unblock.selection(prs, view=_view(), now=NOW)
+    cache = prs / "pack_loop" / unblock.CACHE_NAME
+    for meta in (["2026-12-17T12:00:00"], {"at": ["2026-12-17T12:00:00"]}, {"at": None}):
+        data = json.loads(cache.read_text())
+        data["_meta"] = meta
+        cache.write_text(json.dumps(data), encoding="utf-8")
+        asked: list[str] = []
+        items = unblock.selection(prs, view=_view(asked), now=NOW)
+        assert set(asked) == {_url(1), _url(2), _url(3), _url(5), _url(6), _url(7)}  # stale: the forge is read
+        assert {i["number"] for i in items} == {1, 2, 3}
+
+
 def test_a_claim_is_exclusive_even_to_its_own_agent_and_expires(tmp_path: Path) -> None:
     url = _url(1)
     pr_lease.claim(tmp_path, url, HAIKU, now=NOW)

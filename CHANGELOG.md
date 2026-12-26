@@ -7,8 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the
+  server writes, so anything that filters on it — dashboards, MCP clients, the merge bot's own checks, external
+  automation — must switch to `needs-evidence`. The nightly sweeper (`ai-audit awaiting-evidence`, `ai-audit
+  pr-labels`) still selects the old label and swaps it for `needs-evidence` plus a reason (`test-missing`,
+  `test-timeout`, `test-env-error`, ...), so an open PR carrying `awaiting-evidence` is migrated on its next pass and
+  has the old label removed once it is proven. Until then, filter on `needs-evidence` (or on both names) to see every
+  such PR.
+- **The ecosystem run no longer writes a graph database:** nothing read `graph/ecosystem_graph.db`, which had grown to
+  1 GB. The `graph_db_path` setting, `AI_AUDIT_GRAPH_DB_PATH` and the `./graph` mount are gone; an old value left in a
+  config file or `.env` is ignored. The run's stage is now named `embedding_index`. Rebuild and recreate `audit-api`
+  as soon as you pull: with no database file in it, git removes the `./graph` folder the old container has mounted, and
+  its merge refreshes fail until it is recreated. Delete the file, if it is still there, after deploying.
+
 ### Changed
 
+- **OpenRouter may work 80 packs of a severity a night, up from 40:** the 80 sessions left in the `low-openrouter-1`
+  sample can fit one night. Its $3 night budget and its month cap are unchanged.
+- **`ai-audit prompt-gate` counts only the waivers given on that run:** one kept in the gate file from an earlier run is
+  dropped and named, so give it again with `--waive` if you still accept the loss.
 - **MCP `packs_list` answers in short rows:** a 20-pack answer was 1.5 MB on the wire, most of it the id of every pack
   there is (`layers`), and agents got it as a file instead of an answer. `layers` is gone from the tool and a row keeps
   ten fields: 14 kB. `pack_brief` has the rest of a pack, and `GET /audit/packs` answers as before.
@@ -30,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   less than 3 days after a property's pack resolved makes no new pack for it, and the watchdog's new `bombadil` check fails when a repo couldn't be ingested or the
   step stopped running. A scheduled Bombadil workflow whose command can't be found (its script is gone, a link or too
   long, or the command moved) is such a failure too.
+- **validate_patch runs a repo's quick guard files first** (`validate.first_tests`, now: ai-code-auditor's private-access
+  guard). A patch that breaks one is refused without the whole suite; every other answer runs the whole suite as before.
 - **Several models work packs side by side:** `ai-audit pack-loop --assign <model>=<pack id>` (repeatable) works each
   pack on the model named, up to `pack_loop.night_sessions` at once, under one run lock and one CI pass; `--model` is
   as it was. `ai-audit compare run` gives each arm of a router (OpenRouter) a lane of its own, and its lanes may share
@@ -75,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
   why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
   come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an
-  agent registers the PR, and every night through `ai-audit pr-labels`. `awaiting-evidence` is now `needs-evidence`.
+  agent registers the PR, and every night through `ai-audit pr-labels`. (The label the server used to put on such a
+  PR, `awaiting-evidence`, is renamed: see Removed.)
   A PR that the nightly re-validation hands to a person keeps it, so the PR shows both labels. The pack loop's
   `needs-human` label now goes on through the REST API: `gh pr edit --add-label` had failed on every repo, leaving the
   comment without the label. A draft's body now starts with a `Draft:` line saying why it is one (`evidence`,
@@ -155,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The usage page adds up the ledger in SQL:** building it takes about a third of the time, and it no longer stalls while
+  another job runs in the API process. Every figure is the same.
 - **The image installs its dependencies before it copies the code**, so a code-only rebuild reuses them, semgrep and
   scan-python, and successive images share those layers.
 - **A refused session no longer uses up a sampled pack's one attempt:** in a comparison's fixed sample, a session the
@@ -171,9 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fsync that really fails now raises instead of being ignored.
 - **validate_patch runs a suite in parallel** where the repo's own CI does (`pytest -n`), on `validate.test_workers`
   (6) workers. This repo's suite took under 5 minutes in the API container, against a median of 11.
-- **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
-  models with per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
-  validation result reuse (#933, #1012, #1021, #1069).
+- **BREAKING: listed models and per-agent work tokens:** pack claims and validations are restricted to the models in
+  `models.allow` and to per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
+  validation result reuse (#933, #1012, #1021, #1069). Automation that claimed, held or validated packs with the shared
+  `AI_AUDIT_API_TOKEN`, or as a model that is no longer listed, is refused: issue each agent its own work token
+  (`ai-audit agent-token add --agent <model> --scope work`) and put it in the checkout's `.env` as
+  `AI_AUDIT_AGENT_TOKEN`.
 - **Host job token authentication:** Added host-job token auth for automated maintenance endpoints
   (#310, #1058).
 - **Gateway spend caps:** Enforced gateway allowlist and cap guards across uncapped provider call

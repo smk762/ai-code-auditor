@@ -1,5 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { arrow, CLEAR, layout, MOST, nearest, oval, ring, rise, route, short } from "./CycleGraph";
+import { arrow, CLEAR, CycleGraph, layout, MOST, nearest, oval, ring, rise, route, short } from "./CycleGraph";
 
 describe("a cycle's drawing", () => {
   it("puts the modules evenly round a ring, the first at the top", () => {
@@ -101,5 +103,19 @@ describe("a cycle's drawing", () => {
     expect(short("pkg/sub/module.py")).toBe("sub/module.py");
     expect(short("a_very_long_package_name/another_long_module.py")).toMatch(/^….*module\.py$/);
     expect(short("a_very_long_package_name/another_long_module.py").length).toBeLessThanOrEqual(18);
+  });
+});
+
+describe("the arrowheads of two drawings on one page", () => {
+  it("gives each drawing its own marker ids, so one drawing's url(#…) can't resolve to another's", () => {
+    const cycle = { members: ["a", "b", "c"], edges: [{ from: "a", to: "b", names: [], lazy: false, implicit: false }], cuts: [] };
+    const html = renderToStaticMarkup(
+      createElement("div", null, createElement(CycleGraph, cycle), createElement(CycleGraph, cycle)),
+    );
+    const defined = [...html.matchAll(/<marker [^>]*id="([^"]+)"/g)].map((m) => m[1] ?? "");
+    const used = [...html.matchAll(/markerEnd="url\(#([^)]+)\)"|marker-end="url\(#([^)]+)\)"/g)].map((m) => m[1] ?? m[2] ?? "");
+    expect(defined.length).toBe(4);
+    expect(new Set(defined).size).toBe(defined.length);
+    for (const id of used) expect(defined.filter((d) => d === id)).toHaveLength(1);
   });
 });

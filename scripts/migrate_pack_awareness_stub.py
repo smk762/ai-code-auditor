@@ -300,7 +300,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", action="append", default=[], help="only this repo (repeatable)")
     ap.add_argument("--yes", action="store_true", help="push and open the PRs; without it, print the plan")
     args = ap.parse_args(argv)
-    targets = [t for t in drift.suite_targets() if not args.repo or t.repo in args.repo]
+    suite = drift.suite_targets()
+    targets = [t for t in suite if not args.repo or t.repo in args.repo]
+    unknown = sorted(set(args.repo) - {t.repo for t in suite})
+    if unknown:
+        known = ", ".join(sorted(t.repo for t in suite)) or "none"
+        print(f"{', '.join(unknown)}: unknown --repo (suite targets: {known})", flush=True)
+        return 2
     failed = 0
     for target in targets:
         try:

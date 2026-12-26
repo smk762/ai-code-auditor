@@ -94,6 +94,20 @@ def test_cases_take_one_pack_fixes_under_the_size_cap_named_by_one_commit(mirror
     assert got[0].added == 1
 
 
+def test_cases_skips_a_commit_whose_git_show_fails_without_aborting_other_repos(mirror, monkeypatch):
+    real_run = subprocess.run
+
+    def flaky_run(cmd, *args, **kwargs):
+        if "show" in cmd and str(mirror) in cmd and not getattr(flaky_run, "failed", False):
+            flaky_run.failed = True
+            raise subprocess.CalledProcessError(128, cmd, stderr="bad object")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", flaky_run)
+    got = model_taste.cases(["bad", "good"], lambda _r: mirror, max_added=80)
+    assert [(c.repo, c.pack_id) for c in got] == [("bad", "pack-r-small"), ("good", "pack-r-small")]
+
+
 def test_eligible_needs_public_and_opted_in(monkeypatch):
     monkeypatch.setattr(model_scope, "opted_in", lambda r: r != "closed")
     vis = {"pub": "public", "priv": "private", "closed": "public", "lost": None}

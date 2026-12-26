@@ -264,11 +264,11 @@ def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_wi
     assert "handed over 350 units" in finder_report.render(rep)
 
 
-def test_units_asked_twice_are_counted_and_both_calls_charged(nights: Nights) -> None:
+def test_units_asked_twice_are_counted_and_both_calls_charged(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
     nights.deal(GROK, 10, usd=0.01)
     again = nights.deal(GROK, 3, why="asked again", usd=0.01)
     nights.deal(GROK, 2, state="failed", why="its answer couldn't be read, asked again")
-    llm_cache.time = SimpleNamespace(time=lambda: NIGHT)
+    monkeypatch.setattr(llm_cache, "time", SimpleNamespace(time=lambda: NIGHT))
     _charge(f"xai:cd34:{again[0]}", 0.04, GROK)
     rep = nights.report()
     g = _arm(rep, GROK)

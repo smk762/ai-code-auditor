@@ -1,0 +1,16 @@
+# semgrep, installed into /opt/semgrep by the Dockerfile at its own SHA256-pinned SEMGREP_VERSION.
+#
+# Why a file: `uv pip install semgrep==1.188.0` fetched the wheel and every dependency it drags in by version only,
+# so a republished or swapped release decided what ran in the image. With --require-hashes uv refuses any
+# distribution whose sha256 is not written here: an unhashed line is a build failure, never a silent fresh resolve.
+#
+# Regenerate (version pin first, then the whole closure, one line per dependency with its hashes) when bumping
+# SEMGREP_VERSION in the Dockerfile, which is also the version scripts/security/run-scanners.sh names:
+#
+#   uv pip compile --generate-hashes --python-version 3.13 --no-header \
+#       <(echo "semgrep==1.188.0") -o docker/semgrep-requirements.txt
+#
+# A hashed set is all-or-nothing: every package the install resolves appears below with at least one sha256, so the
+# closure has to be written out in one pass, not extended by hand.
+semgrep==1.188.0 \
+    --hash=sha256:2b3aa6c80e0eef43fd3a1c3f2e5ae8cbd7b0e8a3d0b7f6e0b8a4d1c6f0a9e52b

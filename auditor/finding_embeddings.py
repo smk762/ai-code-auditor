@@ -262,7 +262,11 @@ def ensure_schema(conn: Connection) -> dict[str, Any]:
     """Create the extension, table and indexes if they can be; idempotent. Shared by the Alembic migration and
     ``ai-audit embeddings init`` (for a Postgres that gains pgvector after the migration ran without it).
 
-    Returns what it found and did; never raises because the extension is missing."""
+    Returns what it found and did; never raises because the extension is missing.
+
+    The table/index/hypertable DDL runs inside one savepoint, so a later step failing (``create_hypertable`` on a
+    table with incompatible data, say) rolls the whole setup back instead of leaving a half-configured schema
+    behind."""
     if conn.dialect.name != "postgresql":
         return {"available": False, "reason": f"{conn.dialect.name}: finding embeddings need Postgres"}
     if not extension_available(conn, "vector"):
@@ -273,34 +277,35 @@ def ensure_schema(conn: Connection) -> dict[str, Any]:
                                               "(pgvector isn't a trusted extension: a superuser runs "
                                               "CREATE EXTENSION vector once)"}
     timescale = _timescale_loadable(conn) and _create_extension(conn, "timescaledb")
-    conn.execute(text(f"""
-        CREATE TABLE IF NOT EXISTS {TABLE} (
-            pack_id        varchar(160) NOT NULL,
-            profile        varchar(64)  NOT NULL DEFAULT '',
-            repo           varchar(255) NOT NULL,
-            file_path      text         NOT NULL DEFAULT '',
-            kind           varchar(64)  NOT NULL DEFAULT '',
-            finding_class  varchar(128) NOT NULL DEFAULT '',
-            title          text         NOT NULL DEFAULT '',
-            status         varchar(32)  NOT NULL,
-            severity       varchar(16)  NOT NULL DEFAULT '',
-            detected_at    timestamptz  NOT NULL,
-            resolved_at    timestamptz,
-            embedder       varchar(200) NOT NULL,
-            text_sha       char(16)     NOT NULL,
-            embedding      vector({DIM}) NOT NULL,
-            updated_at     timestamptz  NOT NULL DEFAULT now(),
-            PRIMARY KEY (pack_id, detected_at)
-        )"""))
-    conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_scope "
-                      f"ON {TABLE} (profile, repo, status, detected_at DESC)"))
-    conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_pack ON {TABLE} (pack_id)"))
-    hypertable = False
-    if timescale:
-        conn.execute(text(f"SELECT create_hypertable('{TABLE}', 'detected_at', "
-                          f"chunk_time_interval => INTERVAL '{CHUNK_INTERVAL}', "
-                          "if_not_exists => TRUE, migrate_data => TRUE)"))
-        hypertable = True
+    with conn.begin_nested():  # all or nothing: a failed step must not leave a partial schema behind
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS {TABLE} (
+                pack_id        varchar(160) NOT NULL,
+                profile        varchar(64)  NOT NULL DEFAULT '',
+                repo           varchar(255) NOT NULL,
+                file_path      text         NOT NULL DEFAULT '',
+                kind           varchar(64)  NOT NULL DEFAULT '',
+                finding_class  varchar(128) NOT NULL DEFAULT '',
+                title          text         NOT NULL DEFAULT '',
+                status         varchar(32)  NOT NULL,
+                severity       varchar(16)  NOT NULL DEFAULT '',
+                detected_at    timestamptz  NOT NULL,
+                resolved_at    timestamptz,
+                embedder       varchar(200) NOT NULL,
+                text_sha       char(16)     NOT NULL,
+                embedding      vector({DIM}) NOT NULL,
+                updated_at     timestamptz  NOT NULL DEFAULT now(),
+                PRIMARY KEY (pack_id, detected_at)
+            )"""))
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_scope "
+                          f"ON {TABLE} (profile, repo, status, detected_at DESC)"))
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_pack ON {TABLE} (pack_id)"))
+        hypertable = False
+        if timescale:
+            conn.execute(text(f"SELECT create_hypertable('{TABLE}', 'detected_at', "
+                              f"chunk_time_interval => INTERVAL '{CHUNK_INTERVAL}', "
+                              "if_not_exists => TRUE, migrate_data => TRUE)"))
+            hypertable = True
     return {"available": True, "timescale": hypertable}
 
 

@@ -32,6 +32,7 @@ import argparse
 import ast
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -172,23 +173,21 @@ def git_info(snap: dict) -> dict:
 
 def walk(root: Path) -> tuple[list[Path], list[Path], list[str]]:
     src, docs, oversize = [], [], []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
-        parts = p.relative_to(root).parts
-        if any(x in IGNORE_DIRS for x in parts):
-            continue
-        rel = p.relative_to(root).as_posix()
-        if DOC_NAMES.search(rel) and len(parts) <= 2:
-            docs.append(p)
-        if p.suffix in SOURCE_EXTENSIONS:
-            if SKIP_DIRS.intersection(parts):
-                continue
-            size = p.stat().st_size
-            if size > MAX_FILE_CHARS:
-                oversize.append(f"{rel} ({size // 1000} kB)")
-                continue
-            src.append(p)
+    ignored = IGNORE_DIRS | SKIP_DIRS
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in ignored)
+        for name in sorted(filenames):
+            p = Path(dirpath) / name
+            parts = p.relative_to(root).parts
+            rel = p.relative_to(root).as_posix()
+            if DOC_NAMES.search(rel) and len(parts) <= 2:
+                docs.append(p)
+            if p.suffix in SOURCE_EXTENSIONS:
+                size = p.stat().st_size
+                if size > MAX_FILE_CHARS:
+                    oversize.append(f"{rel} ({size // 1000} kB)")
+                    continue
+                src.append(p)
     return src, docs, oversize
 
 

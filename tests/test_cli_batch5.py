@@ -235,9 +235,25 @@ def test_a_person_only_action_needs_the_admin_login_when_auth_is_on(monkeypatch,
 
 def test_every_person_only_action_has_a_refusal_case() -> None:
     assert sorted(cli._person_only_names()) == sorted(PERSON_ONLY_ARGV)
-    for name, argv in PERSON_ONLY_ARGV.items():  # each case is the action it names, and the open form is not
-        args = cli._build_parser().parse_args(argv)
+    parser = cli._build_parser()
+    for name, argv in PERSON_ONLY_ARGV.items():
+        args = parser.parse_args(argv)
         assert cli._person_only_action(args) == name
+
+        # Also parse the corresponding open form, so the refusal gate cannot match every invocation.
+        command, attr, values, flag = next(row for row in cli.PERSON_ONLY if row[0] == argv[0])
+        open_argv = list(argv)
+        if flag:
+            flag_index = open_argv.index("--" + flag.replace("_", "-"))
+            del open_argv[flag_index]
+            if flag_index < len(open_argv) and not open_argv[flag_index].startswith("--"):
+                del open_argv[flag_index]
+        elif attr:
+            open_action = next(iter(OPEN_ACTIONS[command]))
+            open_argv = [command, open_action]
+        else:
+            continue  # whole-command actions have no open form to compare
+        assert cli._person_only_action(parser.parse_args(open_argv)) == ""
 
 
 def _choices(command: str, dest: str) -> set[str]:

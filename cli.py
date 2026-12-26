@@ -19,7 +19,6 @@ from auditor.auth import enforce_role  # noqa: E402
 from auditor.config import load_ecosystem_config  # noqa: E402
 from auditor.runtime import require_auth  # noqa: E402
 from copilot.copilot_engine import CopilotEngine  # noqa: E402
-from ecosystem.graph_builder import GraphBuilder  # noqa: E402
 from pipelines.ecosystem_audit import run as run_ecosystem_audit  # noqa: E402
 from pipelines.nightly_repo_audit import run as run_repo_audit  # noqa: E402
 from qa.benchmark import run_benchmark  # noqa: E402
@@ -989,6 +988,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
+    ma = sub.add_parser("memory-audit", help="Agent memory notes that events have overtaken: closed issues, passed "
+                        "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
+    ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
+
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
@@ -1379,10 +1382,6 @@ def _refresh_pr_intel_quietly() -> dict:
         return {"error": str(exc)[:300]}
 
 
-def _pct(v: float | None) -> str:
-    return "  n/a" if v is None else f"{v:>5.0%}"
-
-
 def _run_eval_classes(args) -> None:
     from auditor import finding_class as fc
     from auditor import finding_class_review as review
@@ -1465,8 +1464,6 @@ def _run_eval_classes(args) -> None:
     reports = {"rules": fc.evaluate(rows)}
     priced = []
     for model in [m.strip() for m in args.llm.split(",") if m.strip()]:
-        from auditor import finding_class_llm as llm
-
         system = llm.frozen_system(_output_dir_default(), review.load_gold(reviewed=False), freeze=not args.dry_run)
         out = llm.classify_rows(rows, model, _output_dir_default(), system=system,
                                 mode="sync" if args.sync else "batch", dry_run=args.dry_run)
@@ -1475,8 +1472,6 @@ def _run_eval_classes(args) -> None:
             llm.save_gold_preds(_output_dir_default(), rows, model, out["preds"])
             reports[model] = fc.evaluate(rows, predict=llm.predictor(rows, out["preds"]))
     if priced and all(p["preds"] is not None for p in priced):
-        from auditor import finding_class_llm as llm
-
         cp = llm.consensus_predictor(_output_dir_default())
         if cp:
             reports["consensus"] = fc.evaluate(rows, predict=cp)
@@ -1903,6 +1898,14 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_memory_audit(args) -> None:
+    from auditor import memory_audit, profile
+    try:
+        print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
+    except ValueError as exc:
+        raise SystemExit(f"memory-audit: {exc}") from exc
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -3410,38 +3413,34 @@ def _run_ask(
     if not search.enabled:
         print("note: code search is off: the embedder is local-hash (no meaning). Configure one in "
               "config/embedder.yaml and rebuild the index to search code by meaning.", file=sys.stderr)
-    graph = GraphBuilder(cfg.graph_db_path)
-    try:
-        engine = CopilotEngine(search=search, graph=graph)
-        if deep:
-            deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
-            if as_json:
-                print(json.dumps(deep_result, indent=2))
-            else:
-                print("Research Plan:")
-                print(deep_result["plan"])
-                print("\nUpdates:")
-                for step in deep_result["updates"]:
-                    print(f"- Iteration {step['iteration']}: {step['insight']}")
-                print("\nConclusion:")
-                print(deep_result["conclusion"])
-                if deep_result["citations"]:
-                    print("\nCitations:")
-                    for cite in deep_result["citations"][:10]:
-                        print(f"- {cite}")
-            return
-        response = engine.ask(
-            query,
-            context_profile=context_profile,
-            max_context_tokens=max_context_tokens,
-            enable_compaction=not disable_compaction,
-            enable_notes=not disable_notes,
-            enable_subagents=enable_subagents,
-            external_agent_brief=agent_brief,
-            notes_path=notes_path,
-        )
-    finally:
-        graph.close()
+    engine = CopilotEngine(search=search)
+    if deep:
+        deep_result = engine.deep_research(query, max_iterations=max(iterations, 1))
+        if as_json:
+            print(json.dumps(deep_result, indent=2))
+        else:
+            print("Research Plan:")
+            print(deep_result["plan"])
+            print("\nUpdates:")
+            for step in deep_result["updates"]:
+                print(f"- Iteration {step['iteration']}: {step['insight']}")
+            print("\nConclusion:")
+            print(deep_result["conclusion"])
+            if deep_result["citations"]:
+                print("\nCitations:")
+                for cite in deep_result["citations"][:10]:
+                    print(f"- {cite}")
+        return
+    response = engine.ask(
+        query,
+        context_profile=context_profile,
+        max_context_tokens=max_context_tokens,
+        enable_compaction=not disable_compaction,
+        enable_notes=not disable_notes,
+        enable_subagents=enable_subagents,
+        external_agent_brief=agent_brief,
+        notes_path=notes_path,
+    )
 
     if as_json:
         print(json.dumps(asdict(response), indent=2))
@@ -4750,6 +4749,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "memory-audit":
+        _run_memory_audit(args)
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":

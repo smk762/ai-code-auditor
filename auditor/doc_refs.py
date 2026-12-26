@@ -58,6 +58,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import unquote
 
 from auditor.repo_tree import Mirrors, MirrorTree, Tree, Unreadable, skipped
 
@@ -76,6 +77,8 @@ _LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:[-:]\d+)?|#L\d+(?:-L?\d+)?|#[\w-]*)$")
 _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 _ROUTE_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(/[\w\-./{}<>:]+)")
 _NOT_A_PATH = frozenset("*?<>{}$|=@,;()[]\"'\\`…%&!+^# ")
+# A link's target is written percent-encoded, so it is unquoted first and a space it names is a file's own.
+_NOT_IN_A_LINK = _NOT_A_PATH - {" "}
 _EXTS = frozenset({"py", "pyi", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "go", "rs", "sh", "bash", "md",
                    "mdc", "yml", "yaml", "toml", "json", "jsonl", "cfg", "ini", "sql", "html", "css", "scss", "tf",
                    "hcl", "j2", "jinja", "vue", "svelte", "ipynb", "txt", "csv", "lock", "log", "db", "sqlite", "png",
@@ -178,8 +181,8 @@ def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[
             elif _pathish(tok):
                 found.append((off, PATH, tok))
     for m in _LINK_RE.finditer(_SPAN_RE.sub(_blank, prose)):
-        tok = _clean(m.group(1))
-        if tok and tok[0] not in "-~/#" and ":" not in tok and not any(c in _NOT_A_PATH for c in tok):
+        tok = _clean(unquote(m.group(1)).rstrip())
+        if tok and tok[0] not in "-~/#" and ":" not in tok and not any(c in _NOT_IN_A_LINK for c in tok):
             found.append((m.start(1), LINK, tok))
     out, seen = [], set()
     lines = text.split("\n")
@@ -452,16 +455,18 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 
 def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
-    """A link's target is a path from the doc's directory (or, as GitHub also reads it, the root)."""
+    """A link's target is a path from the doc's directory (or, as GitHub also reads it, the root). Markdown
+    writes it percent-encoded, so it is unquoted before the tree is asked."""
+    text = unquote(ref.text.strip())
     here = list(PurePosixPath(ref.doc).parent.parts)
-    for seg in ref.text.strip("/").split("/"):
+    for seg in text.strip("/").split("/"):
         if seg == "..":
             if not here:
                 return None  # out of the repo: a sibling checkout
             here.pop()
         elif seg not in ("", "."):
             here.append(seg)
-    local, path = "/".join(here), ref.text.strip("/")
+    local, path = "/".join(here), text.strip("/")
     if not local or idx.has(local) or idx.has(path):
         return True
     return None if idx.ignored(local) else False

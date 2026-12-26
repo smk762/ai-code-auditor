@@ -699,7 +699,6 @@ def _cooccurring(rule: Rule, idx: Index) -> list[dict[str, Any]]:
     if not idents:
         return []
     files: set[str] | None = None
-    tests = sorted(idx.test_defs)
     for ident in idents[:4]:
         try:
             hits = {p for p, _ in _git_grep(idx.tree, re.escape(ident), ["*.py", "*.ts", "*.tsx", "*.js", "*.mjs"])
@@ -709,7 +708,7 @@ def _cooccurring(rule: Rule, idx: Index) -> list[dict[str, Any]]:
         files = hits if files is None else files & hits
         if not files:
             return []
-    if not files or not tests or len(files) > (3 if len(idents) > 1 else 2):
+    if not files or len(files) > (3 if len(idents) > 1 else 2):
         return []  # an identifier many tests use says nothing about this rule
     return [{"kind": "test", "ref": f, "shared": idents[:4], "by": "identifiers"} for f in sorted(files)]
 
@@ -1022,8 +1021,9 @@ def _output_dir(output_dir: str | Path | None) -> Path:
 def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None, llm: bool = False, dry_run: bool = False, client: Any = None,
         model: str = DEFAULT_MODEL, ledger: Any = None, write: bool = True) -> dict[str, Any]:
-    """Read every scanned repo's agent docs (or *repos*'; the others keep their last result) and write the
-    report. *dry_run* prices the model pass and writes nothing; *llm* runs it."""
+    """Read every scanned repo's agent docs (or *repos*'; the others keep their last result, and one with none
+    is ``unknown`` "not scanned in this run" so every configured repo is in the report) and write the report.
+    *dry_run* prices the model pass and writes nothing; *llm* runs it."""
     from auditor.repo_readiness import _mirrors_config
 
     out = _output_dir(output_dir)
@@ -1036,8 +1036,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     indexes: dict[str, Index] = {}
     for name in sorted(paths):
         if repos and name not in repos:
-            if name in prev:
-                results[name] = prev[name]
+            results[name] = prev[name] if name in prev else {
+                "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [], "counts": {}}
             continue
         try:
             tree = mirrors.tree(name)

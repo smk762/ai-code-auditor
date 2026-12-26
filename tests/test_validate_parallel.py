@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auditor import validator
+from auditor import validator, yamlio
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 
@@ -104,7 +104,7 @@ def test_only_a_listed_repo_is_split(tmp_path: Path, monkeypatch, set_limits) ->
     fails = {"test_a.py": "def test_x(): assert 0\n"}
     set_limits(LISTED)
     _, seen = _judge(tmp_path / "listed", monkeypatch, None, fails, ok)
-    assert seen[:2] == [("patched", [], True), ("base", [], True)]
+    assert seen[:2] == [("patched", [], True), ("base", ["tests/test_a.py"], False)]
     limits: list[float] = []
     real = validator.proc_run
     monkeypatch.setattr(validator, "proc_run", lambda cmd, **kw: (limits.append(kw["timeout"]), real(cmd, **kw))[1])
@@ -119,8 +119,8 @@ def test_only_a_listed_repo_is_split(tmp_path: Path, monkeypatch, set_limits) ->
 def test_a_rerun_of_suspects_stays_serial(tmp_path: Path, monkeypatch) -> None:
     """The rerun decides whether a failure is a flake: it must not share the machine with other workers."""
     _, seen = _validate(tmp_path, monkeypatch, ["-n", "2"])
-    assert [run[:2] for run in seen if run[2]] == [("patched", []), ("base", [])]
-    assert [only for _, only, split in seen if not split] == [["tests/test_s.py"]] * 2
+    assert [run[:2] for run in seen if run[2]] == [("patched", [])]
+    assert [only for _, only, split in seen if not split] == [["tests/test_s.py"]] * 3
 
 
 def test_a_split_runs_failures_and_counts_read_like_a_serial_runs(tmp_path: Path, monkeypatch) -> None:
@@ -147,7 +147,7 @@ def test_a_test_leaning_on_another_file_is_not_charged_to_a_good_patch(tmp_path:
                        {"test_a.py": LEAVES, "test_b.py": LUCKY})
     assert res.passed, res.raw_output
     assert res.base_failures == {".": {"flaky": [f"{B}::test_needs"]}}
-    assert seen == [("patched", [], True), ("base", [], True), ("patched", [B], False), ("base", [B], False),
+    assert seen == [("patched", [], True), ("base", [B], False), ("base", [], True), ("patched", [B], False), ("base", [B], False),
                     ("patched", [f"{B}::test_needs"], False), ("patched", [], False)]
 
 
@@ -177,7 +177,7 @@ def test_judging_a_split_runs_failures_takes_no_longer_than_two_runs(tmp_path: P
     monkeypatch.setattr(validator, "_run_project_tests", run)
     monkeypatch.setattr(validator, "time", SimpleNamespace(monotonic=lambda: now[0]))
     res, _ = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_b.py": FAILS_SPLIT}, {"test_b.py": LUCKY}, timeout_s=100)
-    assert not res.passed and given == [100, 100, 100, 60, 1, 1]
+    assert not res.passed and given == [100, 100, 100, 60, 1, 1, 1]
 
 
 def test_a_test_leaning_on_its_own_file_is_cleared_without_a_whole_run(tmp_path: Path, monkeypatch) -> None:
@@ -192,7 +192,7 @@ def test_a_failure_the_patch_causes_still_fails_without_a_whole_run(tmp_path: Pa
     ok = "def test_x(): assert {}\n"
     res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": ok.format(0)}, {"test_a.py": ok.format(1)})
     assert not res.passed and f"new failures from this patch: {A}::test_x" in res.raw_output
-    assert seen[2:] == [("patched", [A], False), ("base", [A], False)]
+    assert seen[1:] == [("base", [A], False), ("patched", [A], False), ("base", [A], False)]
 
 
 def test_a_base_failure_the_split_caused_excuses_nothing(tmp_path: Path, monkeypatch) -> None:
@@ -346,3 +346,76 @@ def test_a_run_in_one_process_is_one_where_the_repos_own_pytest_options_split(tm
     res, _ = _judge(tmp_path / "leans", monkeypatch, ["-n", "2"], {"test_a.py": LEAVES + FAILS_SPLIT},
                     {"test_a.py": LEAVES + LUCKY}, addopts="-n 2")
     assert res.passed, res.raw_output
+
+
+def test_the_base_suite_is_not_run_when_the_base_passes_the_files_the_patch_fails(tmp_path: Path, monkeypatch) -> None:
+    ok, bad = "def test_x(): assert 1\n", "def test_x(): assert 0\n"
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": bad, "test_b.py": ok},
+                       {"test_a.py": ok, "test_b.py": ok})
+    assert not res.passed and "new failures from this patch: tests/test_a.py::test_x" in res.raw_output
+    assert ("base", [A], False) in seen and all(only for tree, only, _ in seen if tree == "base")
+
+
+def test_a_failure_the_base_shares_still_gets_the_whole_base_suite(tmp_path: Path, monkeypatch) -> None:
+    ok, bad = "def test_x(): assert 1\n", "def test_x(): assert 0\n"
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": bad, "test_b.py": ok},
+                       {"test_a.py": bad, "test_b.py": ok})
+    assert res.passed and ("base", [], True) in seen
+
+
+def test_a_test_new_in_the_patch_needs_no_base_run(tmp_path: Path, monkeypatch) -> None:
+    ok, bad = "def test_x(): assert 1\n", "def test_x(): assert 0\n"
+    res, seen = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_a.py": ok, "test_b.py": bad}, {"test_a.py": ok})
+    assert not res.passed and not [run for run in seen if run[0] == "base"]
+
+
+# ── the files that run before the whole suite (validate.first_tests) ────────────────────────────────────────
+
+FIRST = {"validate.first_tests": ["demo:tests/test_a.py", "another:tests/test_b.py", "demo:tests/test_gone.py"]}
+PASSES, BREAKS = "def test_x(): assert 1\n", "def test_x(): assert 0\n"
+
+
+def test_a_patch_that_breaks_a_first_test_never_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits) -> None:
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": BREAKS, "test_b.py": PASSES},
+                       {"test_a.py": PASSES, "test_b.py": PASSES})
+    assert not res.passed and "new failures from this patch: tests/test_a.py::test_x" in res.raw_output
+    assert seen and all(only for _, only, _ in seen), "the whole suite ran"
+    assert res.stopped_first
+    assert any("the rest of the suite was not run" in e for e in res.errors)  # the agent must see it
+
+
+@pytest.mark.parametrize("first, base_first", [
+    (BREAKS, "import time\n\ndef test_x():\n    time.sleep(30)\n    assert 0\n"),  # red on the base, too slow to show it
+    ("import pathlib, time\n\ndef test_x():\n    f = pathlib.Path(__file__).with_suffix('.ran')\n    if f.exists():\n"
+     "        time.sleep(30)\n    f.touch()\n    assert 0\n", PASSES),  # the second run never finishes
+])
+def test_a_first_test_run_cut_short_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits, first: str,
+                                                         base_first: str) -> None:
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": first}, {"test_a.py": base_first}, timeout_s=5)
+    assert ("patched", [], False) in seen and not res.stopped_first
+
+
+@pytest.mark.parametrize("first, base_first", [
+    (PASSES, PASSES),  # the patch keeps it green
+    (BREAKS, BREAKS),  # it is red without the patch too: not the patch's
+    ("import pathlib\n\ndef test_x():\n    f = pathlib.Path(__file__).with_suffix('.ran')\n    ran = f.exists()\n"
+     "    f.touch()\n    assert ran\n", PASSES),  # a flake: it passes on the second run
+])
+def test_any_other_first_answer_runs_the_whole_suite(tmp_path: Path, monkeypatch, set_limits, first: str,
+                                                     base_first: str) -> None:
+    """A first run can only refuse: what it can't pin on the patch is left to the whole suite, which still fails the
+    patch for what it breaks elsewhere."""
+    set_limits(FIRST)
+    res, seen = _judge(tmp_path, monkeypatch, [], {"test_a.py": first, "test_b.py": BREAKS},
+                       {"test_a.py": base_first, "test_b.py": PASSES})
+    assert ("patched", [], False) in seen
+    assert not res.passed and "new failures from this patch: tests/test_b.py::test_x" in res.raw_output
+
+
+def test_the_first_tests_named_in_our_limits_exist() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    named = yamlio.safe_load((repo / "config" / "limits.yaml").read_text(encoding="utf-8"))["validate"]["first_tests"]
+    ours = [entry.partition(":")[2] for entry in named if entry.startswith("ai-code-auditor:")]
+    assert ours and all((repo / f).is_file() for f in ours)

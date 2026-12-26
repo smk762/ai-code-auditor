@@ -387,6 +387,28 @@ def test_test_env_collects_isolated_and_marks_a_project_that_needs_the_network(t
     assert seen[0][:4] == WRAPPER and seen[1][:4] != WRAPPER
 
 
+@pytest.mark.parametrize("how", ["setup_failed", "oserror"])
+def test_test_env_does_not_blame_the_network_for_a_failed_sandbox(tmp_path, isolates, monkeypatch, how) -> None:
+    # pack-ai-code-auditor-a1908dfa8a: isolation that never got to collect (its own setup failing, or an
+    # OSError spawning it) is an env_failed cause, not "this project needs the network to collect".
+    from auditor import test_env_readiness as ter
+
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+
+    def fake(cmd, **kw):
+        if cmd[:4] == WRAPPER:
+            if how == "oserror":
+                raise OSError("spawning the sandbox failed: EAGAIN")
+            return subprocess.CompletedProcess(
+                cmd, netns.EXIT_SETUP_FAILED, "", f"{netns.SENTINEL} unshare(CLONE_NEWUSER) failed: EPERM\n")
+        return subprocess.CompletedProcess(cmd, 0, "3 tests collected in 0.1s\n", "")
+
+    monkeypatch.setattr(ter.subprocess, "run", fake)
+    res = ter.check_python(tmp_path, tmp_path / "v")
+    assert res["status"] == "env_failed" and res["network"] == "isolated", res
+    assert "needs_network_to_collect" not in res, res
+
+
 def test_test_env_says_when_it_could_not_isolate(tmp_path, cannot_isolate, monkeypatch):
     from auditor import test_env_readiness as ter
 

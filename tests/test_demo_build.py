@@ -96,6 +96,21 @@ def test_an_offset_timestamp_is_labelled_in_utc(tmp_path: Path, monkeypatch) -> 
     assert build.when("2026-11-24T04:35:00") == "24 Nov 2026, 04:35 UTC"
 
 
+def test_a_source_link_percent_encodes_the_path_and_keeps_line_zero(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-fa36ee256e: the path went into the blob URL raw, and a line of 0 was dropped
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    tape = json.loads(TAPE.read_text())
+    pack = tape["packs"][0]
+    pack["file"] = "src/a#b?c%d name.py"
+    pack["line"] = 0
+    build = _build_module()
+    build.build(tmp_path / "out", tape)
+    page = (tmp_path / "out" / "packs" / pack["id"] / "index.html").read_text()
+    src = f'{tape["run"]["repo_url"]}/blob/{tape["run"]["scanned_sha"]}/src/a%23b%3Fc%25d%20name.py#L0'
+    assert f'href="{src}"' in page
+    assert "<code>src/a#b?c%d name.py:0</code>" in page
+
+
 def test_the_sitemap_lists_every_page_by_its_canonical_link_and_robots_names_it(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
     build, out = _build_module(), tmp_path / "out"

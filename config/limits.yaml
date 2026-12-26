@@ -73,10 +73,10 @@ spend:
                     # for the rest of December, re-evaluated in January (#501)
     gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
-    openrouter: 3   # OpenRouter, every model it serves together (owner, 2026-12-24): the nightly loop deals it only
-                    # low-openrouter-1's sample (config/comparisons.yaml), about $0.02 a session; a run by hand
-                    # (`pack-loop --model openrouter/…`, or --assign) has it whole, with the CI and review sessions of
-                    # those PRs. Sessions side by side share it: each one's cap is its part of what is left.
+    openrouter: 3   # OpenRouter, every model it serves together (owner, 2026-12-24): the nightly loop deals it
+                    # low-openrouter-1's sample and low-luna-1's Luna packs (config/comparisons.yaml), about $0.01 to
+                    # $0.03 a session; a run by hand (`pack-loop --model openrouter/…`, or --assign) has it whole, with
+                    # the CI and review sessions of those PRs. Sessions side by side share it: each one's cap is its part of what is left.
                     # The month cap above binds both.
   # USD one night's batch review may spend on each outside model provider of its mix (jobs.batch_review in
   # config/models.yaml), apart from the fix loop's night budget above; the provider's monthly cap binds both. Units past
@@ -132,7 +132,8 @@ pack_loop:
     gemini: 40      # Google Gemini; was 20, raised 2026-12-24 to take Grok's LOW packs (low-after-grok-1 in
                     # comparisons.yaml). It lets Gemini do more MEDIUM too; its night budget above still binds
     openai: 20      # OpenAI
-    openrouter: 40  # OpenRouter: only low-openrouter-1's sample reaches it nightly, 120 sessions in about three nights;
+    openrouter: 80  # OpenRouter: low-openrouter-1's sample and, from 2026-12-26, low-luna-1's Luna packs; was 40, raised
+                    # 2026-12-25 (owner) so the 80 left fit one night, about $1.20 of its $3 night budget above;
                     # a run by hand (--model, --assign) has no such cap
   # Packs of each severity a provider may work on top of that cap on a night another provider or model is really down,
   # and only packs handed over from it. Down is what the provider says outright: its credit is spent or its key refused
@@ -181,6 +182,11 @@ validate:
   # Measured 2026-12-25 on 10,795 small projects built from hard cases, so not rates to expect (#1875): of 5,325 bad
   # patches a split passed 1,089 and one process 1,037, and 549 of the split's were ones that one process catches.
   split_repos: [ai-code-auditor]
+  # Test files run before the whole suite, each as repo:path. A patch that fails one, where its base passes it, is
+  # refused at once; any other answer runs the whole suite as before, so this can refuse a patch but never pass one.
+  # Default none. The private-access guard takes 4 s, and from 2026-12-19 to 12-24 it failed 71 of the 139 failed
+  # ai-code-auditor runs, each after the whole suite: 10.6 h.
+  first_tests: ["ai-code-auditor:tests/test_private_access_guard.py"]
   # GB each cache of test envs (the venvs, and the node_modules) may hold before the least recently used are
   # evicted. Default 8. 120, from the API's log of 2026-12-21/22 (19.5 h, one night): 53 different venvs were built,
   # about 120 GB of them, while 8 held 5: one env with torch's CUDA build was 8.0 GB by itself, so every hourly pass

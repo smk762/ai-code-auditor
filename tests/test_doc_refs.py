@@ -128,6 +128,15 @@ def test_a_route_is_read_up_to_its_first_parameter_and_in_the_repos_whose_api_it
     assert _dead(doc) == ["GET /audit/house-rules"]
 
 
+def test_a_percent_encoded_link_target_is_unquoted_before_the_tree_is_asked() -> None:
+    # Markdown writes a space or a non-ASCII character in a target percent-encoded: the file it names is the
+    # decoded one, here only, and a link that names a file nothing holds is still dead.
+    files = {"docs/my notes.md": "# notes\n", "docs/café.md": "# café\n"}
+    doc = "Read [the notes](docs/my%20notes.md) and [the café](docs/caf%C3%A9.md)."
+    assert _dead(doc, files=files) == []
+    assert _dead("Read [the gone](docs/my%20gone.md).", files=files) == ["docs/my gone.md"]
+
+
 def test_colon_or_bracket_inside_segment_not_treated_as_param() -> None:
     doc = "The run is at `GET /audit/runs/12345`."
     # Valid route parameter syntax: doc reference resolves
@@ -325,9 +334,12 @@ def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> 
     # Whether a level counts it is the check's own word, not the old report's.
     stale = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": {**kept, "scored": True}}))
     assert next(c for c in stale if c["id"] == "doc_refs") == kept
+    before = datetime.now(UTC)
     fresh = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None)) if c["id"] == "doc_refs")
     assert fresh["status"] == FAIL and fresh["scored"] is False
-    assert datetime.fromisoformat(fresh["checked_at"]) > datetime(2026, 12, 12, tzinfo=UTC)
+    checked_at = datetime.fromisoformat(fresh["checked_at"])
+    assert checked_at >= before
+    assert fresh["checked_at"] != kept["checked_at"]
 
 
 def test_a_carried_result_takes_todays_level_and_label_not_the_old_reports() -> None:

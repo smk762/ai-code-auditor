@@ -7,7 +7,9 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -260,6 +262,20 @@ def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path:
     assert not (work / "AGENTS.md").exists()
 
 
+def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
+    """pack-ai-code-auditor-feb2bf4d4b: a misspelled or retired --repo matched nothing, so the loop
+    never ran and main returned 0, which a caller reads as "the migration succeeded"."""
+    from auditor import profile
+
+    m = _migrate()
+    monkeypatch.setattr(profile, "refuse", lambda *_a, **_k: None)
+    monkeypatch.setattr(m.drift, "suite_targets", lambda: [m.drift.Target("argus-x", "o/argus-x", "dev")])
+    monkeypatch.setattr(m, "migrate", lambda *a, **k: pytest.fail(f"migrate ran for an unknown --repo: {a}"))
+    assert m.main(["--repo", "argus-typo"]) != 0
+    out = capsys.readouterr().out
+    assert "argus-typo" in out and "unknown --repo" in out and "argus-x" in out
+
+
 def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch) -> None:
     m = _migrate()
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
@@ -313,6 +329,29 @@ def test_get_opens_only_https(check, monkeypatch, url) -> None:
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._get(url)
     assert opened == []
+
+
+def test_a_broken_error_body_keeps_the_status_and_closes_the_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-1ad11a469a: an error body that resets mid-read raised a raw OSError past the
+    ReadFailure contract, and the HTTPError's socket was never closed."""
+    check = _script()
+    closed: list[bool] = []
+
+    class Broken(io.BytesIO):
+        def read(self, *a):
+            raise ConnectionResetError("reset by peer")
+
+    class Err(urllib.error.HTTPError):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    def fake_open(req, timeout=0):
+        raise Err(req.full_url, 500, "Server Error", {}, Broken(b"partial"))
+
+    monkeypatch.setattr(check._OPENER, "open", fake_open)
+    assert check._get(check.repo_url("o/r")) == (500, b"")
+    assert closed == [True]
 
 
 def test_flow_served_caps_the_response(monkeypatch) -> None:

@@ -401,9 +401,3 @@ class ReviewCache:
         with self._lock:
             self._conn.execute("UPDATE batches SET harvested = 1 WHERE batch_id = ?", (batch_id,))
             self._conn.commit()
-
-    def stats(self) -> dict[str, int]:
-        with self._lock:
-            n = self._conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
-            p = self._conn.execute("SELECT COUNT(*) FROM batches WHERE harvested = 0").fetchone()[0]
-        return {"reviews": int(n), "pending_batches": int(p)}

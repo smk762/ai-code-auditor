@@ -3,10 +3,12 @@
 The nightly scan's cache key is the provider, model, effort, scan prompt, repo, path, symbol and the unit's
 normalised code (``auditor/llm_cache.review_key``). The 2026-11-21 chunker fixes changed how every unit is cut,
 and the next night re-reviewed 8,594 units for about $40, unpriced. This test pins the keys of a frozen corpus:
-if it fails, the change would do the same. Price it, record it, and only then refresh the snapshot:
+if it fails, the change would do the same. Price it, record it, and only then refresh the snapshot with that recorded change:
 
     ai-audit harness-change add --component other --change "<what re-keys>" ... --spend-lane audit_batch
-    python tests/test_review_key_stability.py --update
+    python tests/test_review_key_stability.py --update --harness-change <change-id>
+
+The updater reads the append-only harness-change log; an unrecorded refresh is a violation.
 """
 from __future__ import annotations
 
@@ -55,7 +57,16 @@ def test_the_review_cache_keys_are_unchanged(monkeypatch: pytest.MonkeyPatch) ->
             f"At that share the nightly scan re-reviews about {share * PRODUCTION_UNITS:,.0f} units, "
             f"roughly ${share * PRODUCTION_UNITS * USD_PER_REVIEW:,.0f} (at ${USD_PER_REVIEW} a review). "
             "Record the change with its expected spend (ai-audit harness-change add ... --spend-lane audit_batch), "
-            "then run `python tests/test_review_key_stability.py --update`.")
+            "then run `python tests/test_review_key_stability.py --update --harness-change <change-id>`.")
+
+
+def test_snapshot_update_requires_a_recorded_harness_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auditor import harness_changes
+
+    monkeypatch.setattr(harness_changes, "load", list)
+    monkeypatch.setattr(sys.modules[__name__], "current_keys", dict)
+    with pytest.raises(SystemExit, match="recorded harness change"):
+        update_snapshot("hc-missing")
 
 
 def test_the_corpus_covers_the_shapes_the_chunker_cuts() -> None:
@@ -64,9 +75,25 @@ def test_the_corpus_covers_the_shapes_the_chunker_cuts() -> None:
     assert sum(k.startswith("service.py::") for k in keys) >= 5  # module code, functions, a class, methods
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--update"]:
+def update_snapshot(change_id: str) -> None:
+    """Refresh only for a change already recorded in the append-only harness log."""
+    from auditor.harness_changes import load
+
+    if not change_id or change_id not in {row["id"] for row in load() if row.get("id")}:
+        raise SystemExit("--harness-change must name a recorded harness change")
     import os
 
     os.environ.pop("AI_AUDIT_LLM_PROMPT", None)
     SNAPSHOT.write_text(json.dumps(current_keys(), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"wrote {SNAPSHOT}")
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--update", action="store_true")
+    parser.add_argument("--harness-change", default="")
+    args = parser.parse_args()
+    if args.update:
+        update_snapshot(args.harness_change)

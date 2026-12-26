@@ -40,7 +40,6 @@ class RepoConfig:
 class EcosystemConfig:
     repos: list[RepoConfig]
     output_dir: str = "reports"
-    graph_db_path: str = "graph/ecosystem_graph.db"
     embedding_index_path: str = "index/code_embeddings.faiss"
     architecture_memory_path: str = "memory/architecture_memory.md"
     auth_mode: bool = False
@@ -138,8 +137,14 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     if not isinstance(items, list):
         raise ValueError(f"{path}: repos must be a list, got {type(items).__name__}")
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
-            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name, got {item!r}"[:300])
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("name"), str)
+            or not item["name"].strip()
+            or not isinstance(item.get("path"), str)
+            or not item["path"].strip()
+        ):
+            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name and path, got {item!r}"[:300])
     repos = [
         RepoConfig(
             name=item["name"],
@@ -162,7 +167,6 @@ def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
     return EcosystemConfig(
         repos=enabled,
         output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
-        graph_db_path=os.getenv("AI_AUDIT_GRAPH_DB_PATH", _opt(raw, "graph_db_path", "graph/ecosystem_graph.db")),
         embedding_index_path=os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH", _opt(raw, "embedding_index_path", "index/code_embeddings.faiss")),
         architecture_memory_path=os.getenv(
             "AI_AUDIT_ARCH_MEMORY_PATH",
@@ -295,14 +299,6 @@ def load_model_provider_config(path: str | Path | None = None) -> ModelProviderC
     raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
     selected = _select_provider(raw, provider, "ollama", "LLM")
-    if not selected:
-        selected = {
-            "model": "deepseek-coder-33b",
-            "endpoint": "http://localhost:11434/api/generate",
-            "timeout_s": 90,
-            "api_key_env": "",
-            "temperature": 0.1,
-        }
     return ModelProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_LLM_MODEL", selected.get("model", "deepseek-coder-33b"))),
@@ -318,12 +314,7 @@ def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderPro
     provider = str(os.getenv("AI_AUDIT_EMBEDDER_PROVIDER", raw.get("provider", "local-hash"))).lower()
     selected = _select_provider(raw, provider, "local-hash", "embedder")
     if not selected:
-        selected = {
-            "model": "local-hash",
-            "dim": 64,
-            "endpoint": "",
-            "api_key_env": "",
-        }
+        selected = {"model": "local-hash"}
     return EmbedderProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_EMBEDDER_MODEL", selected.get("model", "nomic-embed-code"))),

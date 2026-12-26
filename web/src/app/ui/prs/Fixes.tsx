@@ -32,7 +32,12 @@ const OUTCOME: Record<Outcome, { label: string; tone: "" | "ok" | "warn"; title:
   unknown: { label: "not recorded", tone: "", title: "from before PR states were logged, or its provider refused the session" },
 };
 const pct = (x: number | null) => (x == null ? "—" : `${Math.round(x * 100)}%`);
-const hours = (h: number | null) => (h == null ? "—" : h < 1 ? `${Math.round(h * 60)} min` : `${h.toFixed(1)} h`);
+/** A duration in hours: minutes below an hour, decided on the rounded minutes so 0.995 h reads "1.0 h", not "60 min". */
+const hours = (h: number | null) => {
+  if (h == null) return "—";
+  const m = Math.round(h * 60);
+  return m < 60 ? `${m} min` : `${h.toFixed(1)} h`;
+};
 
 function Result({ of: f }: { of: Fix }) {
   const o = OUTCOME[f.outcome];

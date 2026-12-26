@@ -37,6 +37,7 @@ class _SDK:
         self.batches_sent: list[list[dict[str, Any]]] = []
         self.status = "in_progress"
         self.replies: dict[str, str] = {}  # custom_id -> text; a request without one errored
+        self.stop = "end_turn"  # why each batched reply ended
         self.create_error: Exception | None = None
         self.messages = SimpleNamespace(create=self._create, batches=self)
         self.with_options = lambda **kw: self
@@ -61,7 +62,7 @@ class _SDK:
             if text is None:
                 yield SimpleNamespace(custom_id=r["custom_id"], result=SimpleNamespace(type="errored"))
                 continue
-            msg = SimpleNamespace(model=MODEL, content=[SimpleNamespace(type="text", text=text)],
+            msg = SimpleNamespace(model=MODEL, stop_reason=self.stop, content=[SimpleNamespace(type="text", text=text)],
                                   usage=SimpleNamespace(input_tokens=100, output_tokens=10))
             yield SimpleNamespace(custom_id=r["custom_id"], result=SimpleNamespace(type="succeeded", message=msg))
 
@@ -102,6 +103,23 @@ def test_a_batched_review_is_the_sync_request_under_the_sync_key(env: Path) -> N
     assert sync.cache is not None and sync.cache.get(key) == "[]"  # the sync call caches under the batched key
 
 
+@pytest.mark.parametrize(("stop", "reviewed"), [("max_tokens", False), ("end_turn", True)])
+def test_a_batched_reply_cut_off_at_its_limit_is_billed_and_no_review(env: Path, stop: str, reviewed: bool) -> None:
+    sdk = _SDK()
+    first = _client(sdk)
+    q = first.batch_queue = br.audit_queue(first)
+    first.analyze_code(_unit(), "/m/r")
+    br.submit_queue(first, q)
+    (req,) = sdk.batches_sent[0]
+    # it reads as a clean review, so only the stop reason tells
+    sdk.status, sdk.stop, sdk.replies = "ended", stop, {req["custom_id"]: "Checked it all: []"}
+    later = _client(sdk)
+    br.audit_queue(later)  # harvests what has ended
+    assert later.cache is not None
+    assert (later.cache.get(req["custom_id"]) is not None) is reviewed
+    assert _spend(env) == [("audit", MODEL, 1, "r")]
+
+
 def test_a_batch_is_reserved_in_the_audit_lane_and_harvested_at_the_batch_rate(env: Path) -> None:
     sdk = _SDK()
     c = _client(sdk)
@@ -140,6 +158,7 @@ def test_a_unit_a_batch_already_tried_gets_one_sync_call(env: Path, why: str) ->
     c.analyze_code(_unit(), "/m/r")
     bid = br.submit_queue(c, q)
     assert c.cache is not None
+    assert sdk.sent == []  # the batch went out (sdk.batches_sent), not a sync call
     if why == "errored":
         sdk.status = "ended"  # no reply: the request errored
     else:  # the batch is older than Message Batches live, and still unharvested
@@ -150,7 +169,10 @@ def test_a_unit_a_batch_already_tried_gets_one_sync_call(env: Path, why: str) ->
     retry = _client(sdk)
     retry.batch_queue = br.audit_queue(retry)
     retry.analyze_code(_unit(), "/m/r")
-    assert len(sdk.sent) == 1 and not retry.batch_queue.items and not retry.batch_queue.waiting
+    # The retry itself made exactly one sync call, with the unit's own request; nothing new was queued.
+    (batched,) = sdk.batches_sent[0]
+    assert len(sdk.sent) == 1 and sdk.sent[0] == batched["params"]
+    assert not retry.batch_queue.items and not retry.batch_queue.waiting
     assert not retry.unreviewed_files
 
 
@@ -165,9 +187,11 @@ def test_a_batch_the_api_refused_leaves_the_files_unreviewed_and_the_retry_sync(
     assert c.batch_queue is None and not q.waiting and c.unreviewed_files == {"/m/r/a.py"}
     assert get_ledger().reserved("audit") == 0  # the hold went with it
 
+    sdk.create_error = None  # the API is healthy again: the retry must not be sparing the failed call
     retry = _client(sdk)
     retry.batch_queue = br.audit_queue(retry)
     retry.analyze_code(_unit(), "/m/r")
+    assert sdk.batches_sent == []  # never a second batch, even with batches working
     assert len(sdk.sent) == 1
 
 

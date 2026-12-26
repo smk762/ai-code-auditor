@@ -4,6 +4,7 @@ Claude budget is spent? Measured on public repos only, in two steps.
 
     python scripts/overflow_eval.py --n 40 --dry-run   # sample + opsec gate, no API calls
     python scripts/overflow_eval.py --n 40             # outside models review every unit
+    python scripts/overflow_eval.py --judge reports/model_eval/<dir> --dry-run   # step 2's price, no API calls
     python scripts/overflow_eval.py --judge reports/model_eval/<dir>
                                                        # Claude baseline + blind Opus judge
 
@@ -56,6 +57,7 @@ from auditor.public_scope import PublicScope
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
+from wiki.batch import estimate_usd
 from wiki.pages import ECOSYSTEM_DOC
 from wiki.public import scrubber_for
 
@@ -64,6 +66,7 @@ logger = logging.getLogger(__name__)
 
 LANE = "eval"
 BASELINE = me.Arm("claude-haiku-v2", "claude-haiku-5-5", "low")  # the production scan model
+BASELINE_OUT_TOKENS, JUDGE_OUT_TOKENS = 1500, 4000  # expected per call, for the price: as in scripts/model_eval.py
 OUT_ROOT = Path(os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports") / "model_eval"
 
 
@@ -190,7 +193,8 @@ def arm_rows(arms: list[str], uids: list[str], results: dict[tuple[str, str], di
     rows = []
     for arm in arms:
         rs = [results.get((arm, uid), {}) for uid in uids]
-        sent = [r for r in rs if not r.get("cached")]
+        # only a call that was answered has a latency: a missing unit, or one that failed before that, is no 0 s call
+        sent = [r for r in rs if not r.get("cached") and "latency_s" in r]
         cost = sum(r.get("cost", 0.0) for r in rs)
         rows.append({
             "arm": arm, "units": len(rs),
@@ -273,6 +277,63 @@ def _usable_judgement(value: Any) -> dict | None:
     return None
 
 
+def paid_judgements(out: Path) -> dict[str, dict]:
+    """{unit: judgement} an earlier run paid for, reused when the findings shown to the judge are unchanged."""
+    done: dict[str, dict] = {}
+    if (out / "judgements.jsonl").exists():
+        for line in (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines():
+            if line.strip() and _usable_judgement((d := json.loads(line)).get("judgement")):
+                done[d.pop("unit")] = d
+    return done
+
+
+def judge_arms(results: dict[tuple[str, str], dict]) -> list[str]:
+    """Every arm with a result, the baseline first."""
+    return sorted({a for a, _ in results}, key=lambda a: (a != BASELINE.name, a))
+
+
+def label_findings(uid: str, arms: list[str], results: dict[tuple[str, str], dict]) -> tuple[list[dict], str]:
+    """*uid*'s findings from every arm, shuffled and labelled for the judge, and their hash.
+
+    The labels alone depend only on the uid and each arm's finding count: an arm re-run to other findings, as many,
+    would keep them. The hash is of what the judge was shown."""
+    pooled = [{**f, "arm": a} for a in arms for f in results.get((a, uid), {}).get("findings", [])]
+    random.Random(uid).shuffle(pooled)
+    labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+    return labelled, hashlib.sha256(json.dumps(labelled, sort_keys=True).encode()).hexdigest()
+
+
+def reusable(prior: dict | None, labelled: list[dict], shown: str) -> bool:
+    """Whether the judgement *prior* was made on exactly these findings."""
+    return bool(prior) and prior.get("shown") == shown and prior.get("labels") == {f["id"]: f["arm"] for f in labelled}
+
+
+def price_judge(out: Path) -> int:
+    """Print what step 2 would still pay for: the baseline and judge calls with no result on disk. Sends and writes
+    nothing."""
+    prompts: dict[str, dict] = json.loads((out / "prompts.json").read_text(encoding="utf-8"))
+    results = read_raw(out)
+    arms, done = judge_arms(results), paid_judgements(out)
+    n_baseline = n_judge = 0
+    baseline = judge = 0.0
+    for uid, p in prompts.items():
+        labelled, shown = label_findings(uid, arms, results)
+        if (BASELINE.name, uid) not in results:
+            n_baseline += 1
+            baseline += estimate_usd(me.request_params(BASELINE, p["prompt"], 8192), BASELINE_OUT_TOKENS, batch=False)
+            # the judge will read these findings too: not known yet, so priced at the expected length
+            judge += BASELINE_OUT_TOKENS * me.PRICES[me.JUDGE.model][0] / 1e6
+        elif reusable(done.get(uid), labelled, shown):
+            continue
+        n_judge += 1
+        judge += estimate_usd(me.request_params(me.JUDGE, me.judge_prompt(p["prompt"], labelled), 16000),
+                              JUDGE_OUT_TOKENS, batch=False)
+    print(f"{len(prompts)} units: {n_baseline} baseline calls on {BASELINE.model} ${baseline:.2f}, {n_judge} judge "
+          f"calls on {me.JUDGE.model} @ {me.JUDGE.effort} ${judge:.2f}; rough cost estimate ${baseline + judge:.2f} "
+          "(sync, full price)\ndry run: nothing sent")
+    return 0
+
+
 def step_judge(args: argparse.Namespace) -> int:
     from auditor.llm_client import anthropic_sdk_client
 
@@ -309,27 +370,17 @@ def step_judge(args: argparse.Namespace) -> int:
             list(pool.map(baseline, list(prompts)))
     finally:  # every baseline already paid for is kept
         write_raw(out, results)
-    arms = sorted({a for a, _ in results}, key=lambda a: (a != BASELINE.name, a))
+    arms = judge_arms(results)
 
     judgements: dict[str, dict] = {}
     labels: dict[str, dict[str, str]] = {}
     shown: dict[str, str] = {}  # unit -> hash of the findings its judge saw
-    # judgements an earlier run paid for, reused when the findings shown to the judge are unchanged
-    done: dict[str, dict] = {}
-    if (out / "judgements.jsonl").exists():
-        for line in (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines():
-            if line.strip() and _usable_judgement((d := json.loads(line)).get("judgement")):
-                done[d.pop("unit")] = d
+    done = paid_judgements(out)
 
     def judge(uid: str) -> None:
-        pooled = [{**f, "arm": a} for a in arms for f in results.get((a, uid), {}).get("findings", [])]
-        random.Random(uid).shuffle(pooled)
-        labelled = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+        labelled, shown[uid] = label_findings(uid, arms, results)
         unit_labels = {f["id"]: f["arm"] for f in labelled}
-        # The labels alone depend only on the uid and each arm's finding count: an arm re-run to other findings,
-        # as many, would keep them. The hash is of what the judge was shown.
-        shown[uid] = hashlib.sha256(json.dumps(labelled, sort_keys=True).encode()).hexdigest()
-        if uid in done and done[uid].get("shown") == shown[uid] and done[uid].get("labels") == unit_labels:
+        if reusable(done.get(uid), labelled, shown[uid]):
             prior = {k: v for k, v in done[uid].items() if k not in ("labels", "shown")}
             with lock:
                 labels[uid], judgements[uid] = unit_labels, prior
@@ -424,10 +475,12 @@ def main() -> int:
     ap.add_argument("--risky-share", type=float, default=0.7)
     ap.add_argument("--models", default="", help="Comma-separated <provider>/<model>; default AI_AUDIT_OUTSIDE_MODELS")
     ap.add_argument("--pace", type=float, default=1.0, help="Seconds between one model's calls")
-    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--dry-run", action="store_true", help="call no model; with --judge, print the price of its calls")
     ap.add_argument("--judge", default="", help="A step-1 output dir: add the Claude baseline and judge it")
     args = ap.parse_args()
-    return step_judge(args) if args.judge else step_outside(args)
+    if args.judge:
+        return price_judge(Path(args.judge)) if args.dry_run else step_judge(args)
+    return step_outside(args)
 
 
 if __name__ == "__main__":

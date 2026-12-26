@@ -106,7 +106,13 @@ def _get(url: str, timeout: float = 20) -> tuple[int, bytes]:
     except ReadFailure:
         raise
     except urllib.error.HTTPError as exc:
-        body = exc.read() if exc.fp is not None else b""
+        try:
+            body = exc.read() if exc.fp is not None else b""
+        except OSError:  # the server failed mid-body: report the status, not a raw socket error
+            body = b""
+        finally:
+            if exc.fp is not None:
+                exc.close()
         return exc.code, body
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc

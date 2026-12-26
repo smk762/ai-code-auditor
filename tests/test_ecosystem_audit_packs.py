@@ -11,18 +11,17 @@ import pipelines.ecosystem_audit as eco
 def test_setup_failure_still_records_the_run_as_finished(tmp_path, monkeypatch: pytest.MonkeyPatch):
     events: list[str] = []
 
-    cfg = SimpleNamespace(log_level="INFO", log_file_path="", output_dir=str(tmp_path), repos=[],
-                          graph_db_path=str(tmp_path / "g.db"))
+    cfg = SimpleNamespace(log_level="INFO", log_file_path="", output_dir=str(tmp_path), repos=[])
     monkeypatch.setattr(eco, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(eco, "setup_logging", lambda **kw: None)
     monkeypatch.setattr(eco, "load_architecture_rules", dict)
     monkeypatch.setattr(eco, "record_run_finish", lambda meta, pipeline: events.append(f"finish:{meta.status}"))
     monkeypatch.setattr(eco, "write_run_metadata", lambda meta, output_dir: tmp_path / "run.json")
 
-    def broken_graph(path):
-        raise OSError("graph DB unavailable")
+    def broken_settings():
+        raise OSError("settings unreadable")
 
-    monkeypatch.setattr(eco, "GraphBuilder", broken_graph)
+    monkeypatch.setattr(eco, "get_settings", broken_settings)
     monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
     with pytest.raises(OSError):
         eco.run()

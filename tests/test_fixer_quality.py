@@ -66,7 +66,12 @@ def test_size_scope_and_the_reference_ratio():
 def test_no_reference_or_an_empty_one_gives_no_ratio():
     before, after = {"a.md": b"x\n"}, {"a.md": b"y\n"}
     assert fq.measure(before, after, cited="a.md", scan=_scan_must_not_run)["vs_reference"] is None
-    assert fq.measure(before, after, cited="a.md", reference=b"x\n", scan=_scan_must_not_run)["vs_reference"] is None
+    assert fq.measure(before, after, cited="a.md", reference=b"", scan=_scan_must_not_run)["vs_reference"] is None
+    # A non-empty reference — the cited file as read_reference hands it to measure — does give a number,
+    # so the None above is the empty reference's doing, not the shape of the input.
+    ref = fq.read_reference(None, "abc", "a.md", lambda *_a: b"y\n")
+    assert ref == b"y\n"
+    assert fq.measure(before, after, cited="a.md", reference=ref, scan=_scan_must_not_run)["vs_reference"] == 1.0
 
 
 def test_only_workaround_comments_the_base_lacks_count():
