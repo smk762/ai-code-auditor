@@ -158,7 +158,7 @@ def test_rankings_grouping_modes_and_filters(tmp_path: Path) -> None:
 
     # by="task_severity"
     rep = rankings.compute_rankings(tmp_path, by="task_severity")
-    assert rep["source"] == "pack_loop_fallback"
+    assert rep["source"] == "lifecycle_cost"
     assert rep["by"] == "task_severity"
     assert rep["generated_at"]
     by_key = {g["key"]: g for g in rep["groups"]}
@@ -875,5 +875,24 @@ def test_eval_bot_excludes_regular_share_incumbent_from_standby_and_promotion(tm
         if p["kind"] == "promote_to_regular_share"
     ]
     assert "gpt-5.6-luna" not in promoted_models
+
+
+def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
+    """Real cross-module integration: rankings delegates to auditor.lifecycle_cost.join_lifecycle_records without mocks."""
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", [
+        _session_row("lc-api-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.05),
+        {**_session_row("lc-plan-1", agent="fix-loop:gpt-5.6-luna", model="gpt-5.6-luna", severity="LOW", cost_usd=0.50), "billing": "plan"},
+    ])
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-25.jsonl", [
+        {**_ci_row("lc-api-1", cost_usd=0.10), "state": "conflict", "bot": "conflict_resolution_bot"},
+        {**_ci_row("lc-api-1", cost_usd=0.05), "action": "review", "state": "review"},
+    ])
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["source"] == "lifecycle_cost"
+    row = rep["groups"][0]["ranked_models"][0]
+    assert (row["n_total"], row["n_resolved"], row["n_plan"]) == (2, 2, 1)
+    assert (row["initial_usd"], row["cleanup_usd"], row["total_lifecycle_usd"], row["plan_usd_estimate"]) == (
+        pytest.approx(0.05), pytest.approx(0.15), pytest.approx(0.20), pytest.approx(0.50),
+    )
 
 

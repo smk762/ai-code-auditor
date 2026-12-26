@@ -241,17 +241,19 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         title=str(item.get("title") or idx.get("title") or ""),
         pack_id=pack_id,
     )
-    raw_sev = item.get("severity") or item.get("tier") or idx.get("severity") or ""
+    raw_sev = item.get("severity_tier") or item.get("severity") or item.get("tier") or item.get("raw_severity") or idx.get("severity") or ""
     severity = classify_severity(raw_sev)
 
     initial_usd = _safe_float(item.get("initial_usd", item.get("initial_cost_usd", item.get("session_usd", 0.0))))
-    cleanup_usd = _safe_float(
-        item.get(
-            "cleanup_usd",
-            item.get("followup_usd", item.get("ci_usd", item.get("ci_cost_usd", 0.0))),
+    explicit_cleanup = item.get("cleanup_usd", item.get("followup_usd", item.get("ci_usd")))
+    if explicit_cleanup is not None:
+        cleanup_usd = _safe_float(explicit_cleanup)
+    else:
+        cleanup_usd = round(
+            _safe_float(item.get("ci_fix_cost_usd", item.get("ci_cost_usd", 0.0)))
+            + _safe_float(item.get("conflict_cost_usd", 0.0)) + _safe_float(item.get("review_cost_usd", 0.0)), 6
         )
-    )
-    total_explicit = item.get("total_lifecycle_usd", item.get("total_usd", item.get("lifecycle_usd")))
+    total_explicit = item.get("total_lifecycle_usd", item.get("total_cost_usd", item.get("total_usd", item.get("lifecycle_usd"))))
     if total_explicit is not None and initial_usd == 0.0 and cleanup_usd == 0.0:
         initial_usd = _safe_float(total_explicit)
     elif total_explicit is not None:
@@ -267,16 +269,10 @@ def _normalize_lifecycle_item(item: dict[str, Any], index: dict[str, dict[str, A
         initial_usd = 0.0
         cleanup_usd = 0.0
 
+    outcome = str(item.get("outcome") or "").strip().lower()
     status = str(item.get("status_after") or item.get("status") or idx.get("status") or "").strip().lower()
-    if "resolved" in item:
-        resolved = bool(item["resolved"])
-    else:
-        resolved = status in _STOOD_RESOLVED
-
-    if "success" in item:
-        success = bool(item["success"])
-    else:
-        success = resolved or status in _STOOD_VERDICT
+    resolved = bool(item["resolved"]) if "resolved" in item else (outcome == "resolved" if outcome else status in _STOOD_RESOLVED)
+    success = bool(item["success"]) if "success" in item else (outcome in ("resolved", "correct_verdict") if outcome else (resolved or status in _STOOD_VERDICT))
 
     return LifecycleRecord(
         pack_id=pack_id,
@@ -317,15 +313,32 @@ def _records_from_lifecycle_report(
 
     records: list[LifecycleRecord] = []
     for item in items:
-        if not isinstance(item, dict):
+        to_dict = getattr(item, "to_dict", None)
+        row = to_dict() if callable(to_dict) else item
+        if not isinstance(row, dict):
             continue
-        rec = _normalize_lifecycle_item(item, index)
+        rec = _normalize_lifecycle_item(row, index)
         if rec is None:
             continue
         if rec.started_at and not _within_window(rec.started_at, since=since, until=until):
             continue
         records.append(rec)
     return records
+
+
+def _load_pack_loop_logs(output_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read dated ``pack_loop/YYYY-MM-DD.jsonl`` and ``ci-YYYY-MM-DD.jsonl`` logs."""
+    loop_dir = output_dir / "pack_loop"
+    if not loop_dir.is_dir():
+        return [], []
+    loop_rows: list[dict[str, Any]] = []
+    ci_rows: list[dict[str, Any]] = []
+    for path in sorted(loop_dir.glob("*.jsonl")):
+        if _CI_LOG_RE.fullmatch(path.name):
+            ci_rows.extend(_read_jsonl(path))
+        elif _SESSION_LOG_RE.fullmatch(path.name):
+            loop_rows.extend(_read_jsonl(path))
+    return loop_rows, ci_rows
 
 
 def _load_via_lifecycle_cost(
@@ -335,11 +348,24 @@ def _load_via_lifecycle_cost(
     since: str = "",
     until: str = "",
 ) -> list[LifecycleRecord] | None:
-    """Delegate to ``auditor.lifecycle_cost.build_lifecycle_report`` when available."""
+    """Delegate to ``auditor.lifecycle_cost`` (``join_lifecycle_records`` or ``build_lifecycle_report``)."""
     try:
         lifecycle_cost = importlib.import_module("auditor.lifecycle_cost")
     except ImportError:
         return None
+
+    joiner = getattr(lifecycle_cost, "join_lifecycle_records", None)
+    if callable(joiner):
+        loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
+        sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
+        sample_comps = sample_loader() if callable(sample_loader) else ()
+        try:
+            raw_joined = joiner(loop_rows, ci_rows, index=index, sample_comparisons=sample_comps, since=since, until=until)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("rankings: lifecycle_cost.join_lifecycle_records failed, using fallback: %s", exc)
+            return None
+        return _records_from_lifecycle_report(raw_joined, index=index, since=since, until=until)
+
     builder = getattr(lifecycle_cost, "build_lifecycle_report", None)
     if not callable(builder):
         return None
@@ -382,20 +408,11 @@ def _load_fallback_lifecycles(
     Joins initial fix sessions with follow-up sessions and CI cleanup sessions on the same
     ``pack_id`` or ``pr_url`` so models pay full lifecycle cost (initial + cleanup).
     """
-    loop_dir = output_dir / "pack_loop"
-    if not loop_dir.is_dir():
+    raw_loop, raw_ci = _load_pack_loop_logs(output_dir)
+    if not raw_loop and not raw_ci:
         return []
-
-    initial_rows: list[dict[str, Any]] = []
-    ci_rows: list[dict[str, Any]] = []
-    for path in sorted(loop_dir.glob("*.jsonl")):
-        name = path.name
-        if _CI_LOG_RE.fullmatch(name):
-            rows = _read_jsonl(path)
-            ci_rows.extend(r for r in rows if not _is_untried(r))
-        elif _SESSION_LOG_RE.fullmatch(name):
-            rows = _read_jsonl(path)
-            initial_rows.extend(r for r in rows if not r.get("preflight") and not _is_untried(r))
+    initial_rows = [r for r in raw_loop if not r.get("preflight") and not _is_untried(r)]
+    ci_rows = [r for r in raw_ci if not _is_untried(r)]
 
     # Group initial + follow-up sessions per (pack_id, agent, model), preserving chronological order.
     lifecycles: dict[tuple[str, str, str], dict[str, Any]] = {}

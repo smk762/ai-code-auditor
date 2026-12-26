@@ -219,6 +219,17 @@ def test_extract_harness_commands_handles_post_merge_commands() -> None:
     assert "systemctl restart ai-audit-merge-poll.timer" in cmds[1]
 
 
+def test_harness_path_heuristic_scoped_to_ai_code_auditor_only(tmp_path: Path) -> None:
+    """CLAUDE.md/AGENTS.md stub PRs in other repos do not trigger Feed 2; explicit commands anywhere still do."""
+    other_stub = _pr(601, repo="argus-cortex", state="merged", labels=(), changed_files=("AGENTS.md", "CLAUDE.md"))
+    other_cmd = _pr(
+        602, repo="argus-cortex", state="merged", labels=(),
+        body='ai-audit harness-change add --component guard --change "Add hook (#602)" --metric evidence.waiver_rate',
+    )
+    ids = [c.item_id for c in build_digest(tmp_path, sources=FakeSources(merged_prs=[other_stub, other_cmd])).cards]
+    assert ids == ["harness:argus-cortex#602"]
+
+
 # ── Feed 3: Proposed ADRs & post-merge drift (including real git mirror) ─────
 
 
@@ -742,7 +753,7 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
         state="merged",
         labels=(),
         title=hostile_title,
-        changed_files=("CLAUDE.md",),
+        body='ai-audit harness-change add --component guard --change "Cross-repo cmd" --metric manual:review',
         merged_at="2026-12-25T12:00:00+00:00",
     )
     pr_recorded_other = _pr(
@@ -751,11 +762,12 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
         state="merged",
         labels=(),
         title="Recorded cross-repo PR",
-        changed_files=("CLAUDE.md",),
+        body='ai-audit harness-change add --component guard --change "Recorded" --metric manual:review',
         merged_at="2026-12-25T12:00:00+00:00",
     )
+    pr_auditor = _pr(49, repo="ai-code-auditor", state="merged", labels=(), title=hostile_title, changed_files=("CLAUDE.md",))
     sources = FakeSources(
-        merged_prs=[pr_other_repo, pr_recorded_other],
+        merged_prs=[pr_auditor, pr_other_repo, pr_recorded_other],
         harness_changes=[
             # Bare #50 in ai-code-auditor must NOT suppress argus-cortex#50; empty change must NOT match everything
             {"change": "Recorded PR #50 in auditor", "metric": "manual:review", "rationale": "auditor change"},
@@ -764,11 +776,11 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
         ],
     )
     digest = build_digest(tmp_path, sources=sources)
-    assert [c.item_id for c in digest.cards] == ["harness:argus-cortex#50"]
-    cmd = digest.cards[0].metadata["primary_command"]
+    assert {c.item_id for c in digest.cards} == {"harness:ai-code-auditor#49", "harness:argus-cortex#50"}
+    cmd = next(c for c in digest.cards if c.item_id == "harness:ai-code-auditor#49").metadata["primary_command"]
     tokens = shlex.split(cmd)
     change_idx = tokens.index("--change")
-    assert tokens[change_idx + 1] == f"PR #50: {hostile_title}"
+    assert tokens[change_idx + 1] == f"PR #49: {hostile_title}"
 
 
 def test_defer_without_fingerprint_stays_deferred_during_build_digest(tmp_path: Path) -> None:
