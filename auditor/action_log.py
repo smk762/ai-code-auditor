@@ -123,7 +123,7 @@ def origin_headers(origin: str, session: str = "") -> dict[str, str]:
 
 def patch_sha(patch: str) -> str:
     """12 hex of a patch's sha256: the same patch sent twice reads the same, and nothing of it is kept."""
-    return hashlib.sha256(patch.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return hashlib.sha256(patch.encode("utf-8", errors="surrogatepass")).hexdigest()[:12]
 
 
 def _fact(value: object) -> object:

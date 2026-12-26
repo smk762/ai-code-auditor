@@ -96,6 +96,10 @@ def test_an_origin_that_is_not_a_label_is_dropped_whole(api: TestClient, value: 
     assert "origin" not in row and "session" not in row
 
 
+def test_patch_sha_distinguishes_lone_surrogates_from_replacement_characters() -> None:
+    assert action_log.patch_sha("patch\udc80") != action_log.patch_sha("patch?")
+
+
 def test_validate_patch_says_what_it_was_asked_without_the_patch(api: TestClient) -> None:
     """Refused before any work (an unknown repo), the line still names the repo, the packs and the patch's hash."""
     patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
