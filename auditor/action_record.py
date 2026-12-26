@@ -315,6 +315,12 @@ def load_ledger(since: datetime, until: datetime, path: str | Path | None = None
         cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
         if not cols:
             return None
+        # A ledger without its time or its cost cannot be summed honestly: a NULL cost_usd reads as zero spend in
+        # every total, so that is unreadable, not an empty or zero-cost ledger.
+        if not {"ts", "cost_usd"} <= cols:
+            logger.warning("action record: spend ledger %s has no %s column", db,
+                           " or ".join(c for c in ("ts", "cost_usd") if c not in cols))
+            return None
         want = ["rowid", "ts", "lane", "model", "input_tokens", "output_tokens", "cache_write", "cache_read",
                 "cost_usd", "note", "request_key", "agent"]
         sel = ", ".join(c if c in cols or c == "rowid" else f"NULL AS {c}" for c in want)
