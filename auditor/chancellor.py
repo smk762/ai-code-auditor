@@ -31,6 +31,7 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -53,10 +54,13 @@ from auditor import (
     repo_paths,
     spend_ledger,
     structure_packs,
+    textio,
     untrusted,
     waiting_pr,
     yamlio,
 )
+
+MAX_CONCURRENT_FETCH = 8
 
 logger = logging.getLogger(__name__)
 
@@ -288,21 +292,27 @@ class ChancellorDigest:
     stale_dropped_count: int
     feed_counts: dict[str, int]
     cost_estimate: CostEstimate
+    total_active_count: int = 0
+    returned_count: int = 0
     counsel_prompt_preview: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "generated_at": self.generated_at,
             "dry_run": self.dry_run,
             "prescreen_model": self.prescreen_model,
             "counsel_model": self.counsel_model,
             "cards": [card.to_dict() for card in self.cards],
+            "total_active_count": self.total_active_count,
+            "returned_count": self.returned_count or len(self.cards),
             "deferred_count": self.deferred_count,
             "stale_dropped_count": self.stale_dropped_count,
             "feed_counts": dict(self.feed_counts),
             "cost_estimate": self.cost_estimate.to_dict(),
-            "counsel_prompt_preview": self.counsel_prompt_preview,
         }
+        if self.counsel_prompt_preview:
+            out["counsel_prompt_preview"] = self.counsel_prompt_preview
+        return out
 
 
 # ── Injectable protocols & production adapters ───────────────────────────────
@@ -422,13 +432,22 @@ class GhForgeClient:
         )
 
     def list_open_prs(self, repo: str | None = None) -> list[PullRequestRecord]:
-        out: list[PullRequestRecord] = []
         fields = "number,title,url,state,isDraft,labels,body,headRefOid,updatedAt,createdAt"
-        for name in self._target_repos(repo):
+        repos = self._target_repos(repo)
+
+        def _fetch(name: str) -> list[PullRequestRecord]:
             slug = f"{self.owner}/{name}" if "/" not in name else name
             rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json", fields])
-            if isinstance(rows, list):
-                out.extend(self._to_record(slug, r) for r in rows if isinstance(r, Mapping))
+            if not isinstance(rows, list):
+                return []
+            return [self._to_record(slug, r) for r in rows if isinstance(r, Mapping)]
+
+        if len(repos) <= 1:
+            return _fetch(repos[0]) if repos else []
+        out: list[PullRequestRecord] = []
+        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(repos))) as pool:
+            for batch in pool.map(_fetch, repos):
+                out.extend(batch)
         return out
 
     def get_pr(self, slug: str, number: int) -> PullRequestRecord | None:
@@ -440,18 +459,29 @@ class GhForgeClient:
 
     def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
         cutoff = (datetime.now(UTC) - timedelta(days=since_days)).isoformat()
-        out: list[PullRequestRecord] = []
         fields = "number,title,url,state,labels,body,headRefOid,mergedAt,files,comments"
-        for name in self._target_repos(repo):
+        repos = self._target_repos(repo)
+
+        def _fetch(name: str) -> list[PullRequestRecord]:
             slug = f"{self.owner}/{name}" if "/" not in name else name
             rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "50", "--json", fields])
-            if isinstance(rows, list):
-                for r in rows:
-                    if not isinstance(r, Mapping):
-                        continue
-                    rec = self._to_record(slug, r)
-                    if not rec.merged_at or rec.merged_at >= cutoff:
-                        out.append(rec)
+            if not isinstance(rows, list):
+                return []
+            batch: list[PullRequestRecord] = []
+            for r in rows:
+                if not isinstance(r, Mapping):
+                    continue
+                rec = self._to_record(slug, r)
+                if not rec.merged_at or rec.merged_at >= cutoff:
+                    batch.append(rec)
+            return batch
+
+        if len(repos) <= 1:
+            return _fetch(repos[0]) if repos else []
+        out: list[PullRequestRecord] = []
+        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(repos))) as pool:
+            for batch in pool.map(_fetch, repos):
+                out.extend(batch)
         return out
 
 
@@ -500,7 +530,7 @@ class DefaultChancellorSources:
     def read_open_packs(self) -> list[dict[str, Any]]:
         idx_path = self.output_dir / "agent_packs" / "INDEX.json"
         try:
-            raw = json.loads(idx_path.read_text(encoding="utf-8"))
+            raw = json.loads(textio.read_text_lenient(idx_path))
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as exc:
@@ -522,7 +552,7 @@ class DefaultChancellorSources:
         explicit = self.output_dir / "pending_approvals.json"
         if explicit.is_file():
             try:
-                raw = json.loads(explicit.read_text(encoding="utf-8"))
+                raw = json.loads(textio.read_text_lenient(explicit))
                 rows = raw.get("approvals") if isinstance(raw, Mapping) else raw
                 if isinstance(rows, list):
                     for item in rows:
@@ -537,7 +567,7 @@ class DefaultChancellorSources:
             struct_path = self.output_dir / "structure_report.json"
         if struct_path.is_file():
             try:
-                rep = json.loads(struct_path.read_text(encoding="utf-8"))
+                rep = json.loads(textio.read_text_lenient(struct_path))
                 dec_fallback = self.output_dir / "structure_decisions.json"
                 dec_path = (
                     Path(self._structure_decisions_path)
@@ -566,7 +596,7 @@ class DefaultChancellorSources:
         ext_path = self.output_dir / "extraction_candidates.yaml"
         if ext_path.is_file():
             try:
-                ext_raw = yamlio.safe_load(ext_path.read_text(encoding="utf-8")) or {}
+                ext_raw = yamlio.safe_load(textio.read_text_lenient(ext_path)) or {}
                 dec_fallback = self.output_dir / "extraction_decisions.json"
                 dec_path = (
                     Path(self._extraction_decisions_path)
@@ -613,7 +643,7 @@ class DefaultChancellorSources:
     def read_eval_proposals(self) -> list[dict[str, Any]]:
         path = self.output_dir / "eval_proposals.json"
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(textio.read_text_lenient(path))
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as exc:
@@ -632,11 +662,17 @@ class DefaultChancellorSources:
 
     def list_adr_files(self, repo: str | None = None) -> list[AdrFile]:
         mirrors = self._get_mirrors()
+        targets = [
+            (repo_name, Path(root))
+            for repo_name, root in sorted(mirrors.items())
+            if not repo or repo_name == repo
+        ]
+        if len(targets) <= 1:
+            return _scan_repo_adrs(targets[0][0], targets[0][1], owner=self.owner) if targets else []
         out: list[AdrFile] = []
-        for repo_name, root in sorted(mirrors.items()):
-            if repo and repo_name != repo:
-                continue
-            out.extend(_scan_repo_adrs(repo_name, Path(root), owner=self.owner))
+        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(targets))) as pool:
+            for batch in pool.map(lambda item: _scan_repo_adrs(item[0], item[1], owner=self.owner), targets):
+                out.extend(batch)
         return out
 
 
@@ -932,16 +968,20 @@ def _collect_needs_human_prs(
                 f"{pr.repo}#{pr.number}"
             )
 
+    candidates = [
+        pr
+        for pr in open_prs
+        if (not repo or pr.repo == repo) and pr_labels.NEEDS_HUMAN in {lb.lower() for lb in pr.labels}
+    ]
+    if len(candidates) <= 1:
+        verified = [sources.verify_pr(pr.slug, pr.number) for pr in candidates]
+    else:
+        with ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_FETCH, len(candidates))) as pool:
+            verified = list(pool.map(lambda pr: sources.verify_pr(pr.slug, pr.number), candidates))
+
     items: list[RawFeedItem] = []
     stale_dropped = 0
-    for pr in open_prs:
-        if repo and pr.repo != repo:
-            continue
-        lower_labels = {lb.lower() for lb in pr.labels}
-        if pr_labels.NEEDS_HUMAN not in lower_labels:
-            continue
-
-        live = sources.verify_pr(pr.slug, pr.number)
+    for live in verified:
         if live is None:
             stale_dropped += 1
             continue
@@ -1783,7 +1823,10 @@ def build_digest(
     *,
     sources: ChancellorSources | None = None,
     repo: str | None = None,
+    feed: str | None = None,
+    limit: int | None = None,
     include_deferred: bool = False,
+    include_prompts: bool = False,
     dry_run: bool = False,
     counsel_model: str = DEFAULT_COUNSEL_MODEL,
     prescreen_model: str = DEFAULT_PRESCREEN_MODEL,
@@ -1796,7 +1839,12 @@ def build_digest(
 
     When ``dry_run=True``, computes exact token estimates and USD price from
     :mod:`auditor.model_registry` (``config/models.yaml``) without calling any LLM callback.
+    With *limit*, slices ranked items before Stage 2 counsel prompting and pricing while
+    preserving full ``feed_counts`` and ``total_active_count``. Raw prompt text is omitted
+    unless ``include_prompts=True``.
     """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be >= 1, got {limit}")
     at = now.astimezone(UTC) if (now and now.tzinfo) else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
     src = sources if sources is not None else DefaultChancellorSources(output_dir)
 
@@ -1807,6 +1855,8 @@ def build_digest(
     eval_items = _collect_eval_proposals(src, repo=repo)
 
     all_raw = [*pr_items, *harness_items, *adr_items, *approval_items, *eval_items]
+    if feed:
+        all_raw = [it for it in all_raw if it.feed == feed]
     filtered, deferred_count = _apply_deferrals(
         all_raw,
         output_dir=output_dir,
@@ -1821,25 +1871,32 @@ def build_digest(
             prescreen_complete=prescreen_complete,
         )
 
+    feed_counts = {name: 0 for name in FEEDS}
+    total_active_count = 0
+    for item in filtered:
+        if not item.deferred:
+            total_active_count += 1
+            feed_counts[item.feed] = feed_counts.get(item.feed, 0) + 1
+
+    selected = filtered[:limit] if limit is not None else filtered
     cost_estimate = estimate_digest_cost(
-        filtered,
+        selected,
         prescreen_model=prescreen_model,
         counsel_model=counsel_model,
         include_prescreen_llm=(prescreen_complete is not None or dry_run),
     )
 
-    active_items = [it for it in filtered if not it.deferred]
-    prompt_preview = build_counsel_prompt(active_items) if active_items else ""
+    active_items = [it for it in selected if not it.deferred]
+    counsel_prompt = (
+        build_counsel_prompt(active_items)
+        if active_items and (include_prompts or (not dry_run and llm_complete is not None))
+        else ""
+    )
 
-    cards = [_default_card(it) for it in filtered]
+    cards = [_default_card(it) for it in selected]
     if not dry_run and llm_complete is not None and active_items:
-        raw_counsel = llm_complete(counsel_model, prompt_preview)
+        raw_counsel = llm_complete(counsel_model, counsel_prompt)
         cards = _merge_llm_counsel(cards, raw_counsel)
-
-    feed_counts = {feed: 0 for feed in FEEDS}
-    for card in cards:
-        if not card.deferred:
-            feed_counts[card.feed] = feed_counts.get(card.feed, 0) + 1
 
     return ChancellorDigest(
         generated_at=at.isoformat() if now is not None else utc_now_iso(),
@@ -1847,9 +1904,11 @@ def build_digest(
         prescreen_model=prescreen_model,
         counsel_model=counsel_model,
         cards=tuple(cards),
+        total_active_count=total_active_count,
+        returned_count=len(cards),
         deferred_count=deferred_count,
         stale_dropped_count=stale_dropped,
         feed_counts=feed_counts,
         cost_estimate=cost_estimate,
-        counsel_prompt_preview=prompt_preview,
+        counsel_prompt_preview=counsel_prompt if include_prompts else "",
     )

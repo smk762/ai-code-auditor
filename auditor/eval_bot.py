@@ -259,9 +259,9 @@ def _model_unit_price(model: str) -> float | None:
     return round(rates[0] + rates[1], 6)
 
 
-def _listed_candidate_models() -> list[tuple[str, float]]:
-    """Listed models from ``model_registry.REGISTRY`` sorted cheapest first."""
-    candidates: list[tuple[str, float]] = []
+def _listed_candidate_models() -> list[tuple[str, str, float]]:
+    """Listed models from ``model_registry.REGISTRY`` as ``(model, agent, unit_price)``, sorted cheapest first."""
+    candidates: list[tuple[str, str, float]] = []
     seen: set[str] = set()
     for _name, agent, _line in model_registry.REGISTRY.listed_models:
         _tool, _, model_part = agent.partition(":")
@@ -272,9 +272,18 @@ def _listed_candidate_models() -> list[tuple[str, float]]:
         seen.add(mod)
         price = _model_unit_price(mod)
         if price is not None:
-            candidates.append((mod, price))
-    candidates.sort(key=lambda pair: (pair[1], pair[0]))
+            candidates.append((mod, agent, price))
+    candidates.sort(key=lambda entry: (entry[2], entry[0]))
     return candidates
+
+
+def _agent_for_model(model: str) -> str:
+    """Resolve canonical agent id for *model* from ``model_registry`` or default ``fix-loop:<model>``."""
+    canon = _canonical_model_id(model)
+    for mod, agent, _price in _listed_candidate_models():
+        if mod == canon:
+            return agent
+    return f"fix-loop:{canon}"
 
 
 def _yaml_snippet(doc: dict[str, Any]) -> str:
@@ -368,13 +377,15 @@ def _build_proposals(
                         "cleanup_overhead_ratio": row["cleanup_overhead_ratio"],
                     }
                     break
+        trip_agent = trip["agent"] or _agent_for_model(mod)
         snippet = _yaml_snippet(
             {
-                "routes": {
+                "tasks": {
                     t_type: {
                         sev: {
                             "quarantine": [
                                 {
+                                    "agent": trip_agent,
                                     "model": mod,
                                     "action": "review_before_reset",
                                     "reason": trip["reason"],
@@ -454,12 +465,12 @@ def _build_proposals(
             )
             snippet = _yaml_snippet(
                 {
-                    "routes": {
+                    "tasks": {
                         t_type: {
                             sev: {
                                 "regular_share": [
-                                    {"model": c_mod, "share_pct": 50},
-                                    {"model": inc_mod, "share_pct": 50},
+                                    {"agent": challenger["agent"], "model": challenger["model"], "share_pct": 50},
+                                    {"agent": incumbent["agent"], "model": incumbent["model"], "share_pct": 50},
                                 ]
                             }
                         }
@@ -559,11 +570,21 @@ def _build_proposals(
                 else inc_mod
             )
             new_shares = (
-                [{"model": replacement, "share_pct": 80}, {"model": inc_mod, "share_pct": 20}]
-                if replacement != inc_mod
-                else [{"model": inc_mod, "share_pct": 20, "note": "reduce share pending cheaper proving-ground challenger"}]
+                [
+                    {"agent": best_healthy["agent"], "model": best_healthy["model"], "share_pct": 80},
+                    {"agent": inc["agent"], "model": inc["model"], "share_pct": 20},
+                ]
+                if best_healthy is not None and replacement != inc_mod
+                else [
+                    {
+                        "agent": inc["agent"],
+                        "model": inc["model"],
+                        "share_pct": 20,
+                        "note": "reduce share pending cheaper proving-ground challenger",
+                    }
+                ]
             )
-            snippet = _yaml_snippet({"routes": {t_type: {sev: {"regular_share": new_shares}}}})
+            snippet = _yaml_snippet({"tasks": {t_type: {sev: {"regular_share": new_shares}}}})
             _add(
                 EvalProposal(
                     proposal_id=_proposal_id("rebalance_regular_share", t_type, sev, inc_mod),
@@ -620,20 +641,20 @@ def _build_proposals(
             continue
         min_inc_price = min(inc_prices)
         cheaper = [
-            (mod, price)
-            for mod, price in listed_cheapest
+            (mod, agent, price)
+            for mod, agent, price in listed_cheapest
             if mod not in regular_list and mod not in tripped_model_names and price < min_inc_price
         ]
         if not cheaper:
             continue
-        pick_mod, pick_price = cheaper[0]
+        pick_mod, pick_agent, pick_price = cheaper[0]
         snippet = _yaml_snippet(
             {
-                "routes": {
+                "tasks": {
                     t_type: {
                         sev: {
                             "standby": [
-                                {"model": pick_mod, "share_pct": 10},
+                                {"agent": pick_agent, "model": pick_mod, "share_pct": 10},
                             ]
                         }
                     }

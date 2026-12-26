@@ -1236,6 +1236,7 @@ def get_chancellor_digest(
         # and not dry_run; GET /audit/chancellor always passes llm=False.
         kwargs: dict[str, Any] = {
             "include_deferred": include_deferred,
+            "limit": limit,
             "dry_run": dry_run,
         }
         if llm and not dry_run:

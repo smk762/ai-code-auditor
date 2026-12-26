@@ -512,21 +512,29 @@ def test_eval_bot_generates_all_proposal_kinds_and_persists_atomically(tmp_path:
     assert promote["proposal_id"].startswith("ep-")
     assert promote["target_file"] == "config/routing.yaml"
     assert promote["weismann_compliant"] is True
+    assert promote["proposed_yaml_snippet"].startswith("tasks:")
+    assert "agent: fix-loop:gpt-5.6-luna" in promote["proposed_yaml_snippet"]
     assert "gpt-5.6-luna" in promote["proposed_yaml_snippet"]
     assert promote["evidence"]["challenger"]["n_total"] == 32
 
     rebalance = by_kind["rebalance_regular_share"]
     assert rebalance["evidence"]["high_cleanup_overhead"] is True
     assert rebalance["evidence"]["cost_ratio"] >= 2.0
+    assert rebalance["proposed_yaml_snippet"].startswith("tasks:")
+    assert "agent:" in rebalance["proposed_yaml_snippet"]
     assert "claude-sonnet-5-6" in rebalance["summary"]
 
     circuit = by_kind["investigate_circuit_trip"]
     assert circuit["evidence"]["model"] == "grok-4.7"
+    assert circuit["proposed_yaml_snippet"].startswith("tasks:")
+    assert "agent:" in circuit["proposed_yaml_snippet"]
     assert "repeated timeout" in circuit["rationale"]
 
     seed = by_kind["seed_proving_ground"]
     assert seed["task_type"] == "architecture"
     assert seed["severity"] == "HIGH"
+    assert seed["proposed_yaml_snippet"].startswith("tasks:")
+    assert "agent:" in seed["proposed_yaml_snippet"]
     assert seed["evidence"]["active_standby_count"] == 0
     assert seed["evidence"]["candidate_unit_price_usd"] < seed["evidence"]["regular_min_unit_price_usd"]
 
