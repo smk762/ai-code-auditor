@@ -72,7 +72,8 @@ def test_requirement_include_cycles_are_read_once(tmp_path: Path) -> None:  # c5
     real = Path.read_text
 
     def counting(self, *a, **k):
-        reads.append(self)
+        if self.suffix == ".txt":  # only requirements reads; limits' first load also goes through read_text
+            reads.append(self)
         return real(self, *a, **k)
 
     with pytest.MonkeyPatch.context() as mp:
