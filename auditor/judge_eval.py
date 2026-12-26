@@ -204,11 +204,15 @@ def score(rows: Iterable[dict[str, Any]], labels: dict[str, dict[str, str]] | No
     sets: dict[str, Any] = {}
     for s in (REAL, FALSE):
         verdicts = Counter(str(r.get("verdict") or "") for r in rows if r.get("set") == s)
+        unknown = sum(count for value, count in verdicts.items() if value and value not in VERDICTS)
         n = sum(v for k, v in verdicts.items() if k)
         k = verdicts.get(EXPECTED[s], 0)
+        breakdown = {v: verdicts.get(v, 0) for v in VERDICTS}
+        if unknown:
+            breakdown["unknown"] = unknown
         enough = n >= MIN_PER_SET
         sets[s] = {"n": n, "right": k, "failed": verdicts.get("", 0),
-                   "verdicts": {v: verdicts.get(v, 0) for v in VERDICTS},
+                   "verdicts": breakdown,
                    "rate": round(k / n, 4) if enough else None, "ci95": wilson(k, n) if enough else None,
                    "status": "measured" if enough else "insufficient"}
     out = {"min_per_set": MIN_PER_SET, "known_real": sets[REAL], "known_false": sets[FALSE],
