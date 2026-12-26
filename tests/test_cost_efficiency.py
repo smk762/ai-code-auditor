@@ -120,6 +120,20 @@ def test_interactive_work_is_one_unit_per_agent_and_pack_and_reads_what_each_req
     assert units["p3"].bucket == "correct_verdict"
 
 
+def test_interactive_units_are_split_on_parsed_time_not_the_raw_timestamp_string() -> None:
+    """Two requests 27 hours apart whose offsets make the raw strings sort the wrong way round: the chain is ordered by
+    parsed time, so the gap splits them into two units, each led by its own earliest request."""
+    me = "claude-code:claude-opus-5.5"
+    early, late = "2026-12-08T00:00:00+14:00", "2026-12-07T23:00:00-14:00"  # 10:00Z on the 7th, then 13:00Z on the 8th
+    assert early > late, "the raw string order must be the reverse of the parsed time order"
+    recs = [_rec(id="request:e", at=early, agent=me, action_type="claim", source="action_log", billing="unknown",
+                 model=OPUS, pack_id="p1", request_id="e"),
+            _rec(id="request:l", at=late, agent=me, action_type="validate", source="action_log", billing="unknown",
+                 model=OPUS, pack_id="p1", request_id="l", outcome="resolved")]
+    units = [w for w in _work(recs, index=_index(p1="resolved")) if w.kind == "interactive"]
+    assert [u.at for u in units] == [datetime.fromisoformat(early), datetime.fromisoformat(late)]
+
+
 # ── cost ─────────────────────────────────────────────────────────────────────
 
 def test_the_run_log_cost_corrects_an_under_priced_ledger_row_and_lists_it() -> None:
