@@ -519,7 +519,7 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
            came_back=[{"pack": mine[1], "source": "link", "kind": "regressed"}]),
         pr("u2", mine[2], fix_commits=[{"sha": "0a1b2c"}]),
         {**pr("u3", mine[2]), "attribution": "unverified", "reverts": ["fff"]},  # never counted: not verified
-    ]}}}
+    ]}, f"{SONNET_AGENT}/LOW/duplicate": {"prs": [pr("u2", mine[2])]}}}
     from auditor.harm_labels import candidate_id
 
     labels = {candidate_id("u2", "0a1b2c"): "harmful"}
