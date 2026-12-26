@@ -202,6 +202,7 @@ from auditor import (
     pr_lease,
     pr_progress,
     pr_read,
+    pre_escalation,
     pre_merge_review,
     providers,
     review_findings,
@@ -721,12 +722,21 @@ def route_with_task_policy(
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
 
+    esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if esc is not None and esc.min_severity in TIER_MODEL:
+        tier = esc.min_severity
+
     from auditor import model_scope
 
     is_public = model_scope.public(pick.repo) if public_repo is None else bool(public_repo)
     allow_outside = model_scope.opted_in(pick.repo) if allow_outside_models is None else bool(allow_outside_models)
 
     def usable(model: str) -> bool:
+        if esc is not None and (
+            pre_escalation.same_agent_or_model(model, esc.escalated_from_model)
+            or pre_escalation.same_agent_or_model(model, esc.escalated_from_agent)
+        ):
+            return False
         if pick.outside_failed and is_outside(model):
             return False
         if hold is not None and hold(model, pick)[1]:
@@ -800,15 +810,27 @@ def route(
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
+    esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if esc is not None and esc.min_severity in TIER_MODEL:
+        tier = esc.min_severity
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
+        if esc is not None and (
+            pre_escalation.same_agent_or_model(arm.model, esc.escalated_from_model)
+            or pre_escalation.same_agent_or_model(arm.agent, esc.escalated_from_agent)
+        ):
+            return "escalated", f"escalated away from {esc.escalated_from_agent or esc.escalated_from_model}"
         if arm.model not in seen:
             seen[arm.model] = (hold or arm_hold_code)(arm.model, pick)
         return seen[arm.model]
 
     got = comparisons.walk(pick.id, tier, hold=lambda arm: held(arm)[1], codes=lambda arm: held(arm)[0])
-    deal = {"tier": tier, "config": got.config, "steps": [s.record() for s in got.steps]}
+    deal: dict[str, Any] = {"tier": tier, "config": got.config, "steps": [s.record() for s in got.steps]}
+    if esc is not None:
+        deal["escalated_from_agent"] = esc.escalated_from_agent
+        deal["escalated_from_model"] = esc.escalated_from_model
+        deal["escalated_min_severity"] = esc.min_severity
     holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
@@ -924,6 +946,12 @@ def _task_routing_cell_models(
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return [MODEL]
+    escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if escalation is not None and tier != "CRITICAL":
+        min_sev = escalation.min_severity.upper()
+        tier_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+        if min_sev in TIER_MODEL and tier_rank.get(min_sev, 0) > tier_rank.get(tier, 0):
+            tier = min_sev
     cell = (loaded.tasks.get(task_type) or {}).get(tier)
     if cell is None:
         return [MODEL]
@@ -938,6 +966,11 @@ def _task_routing_cell_models(
     ]
     for agent, model, stopped in arms:
         if model in seen or stopped:
+            continue
+        if escalation is not None and (
+            pre_escalation.same_agent_or_model(agent, escalation.escalated_from_agent)
+            or pre_escalation.same_agent_or_model(model, escalation.escalated_from_model)
+        ):
             continue
         if not is_public and task_routing.is_public_only_model(model):
             continue
@@ -1010,6 +1043,9 @@ def exclusive_first(
                 output_dir=output_dir,
             )
             is_excl = exclusive(p, r, hold, routing_cfg=routing_cfg, output_dir=output_dir)
+        elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
+            r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
+            is_excl = exclusive(p, r, hold, output_dir=output_dir)
         else:
             r = route(p, cfg=cfg, hold=hold)
             is_excl = exclusive(p, r, hold)
@@ -1299,6 +1335,27 @@ def checkouts() -> dict[str, Path]:
     return {name: path for name, path in stranded.suite_checkouts()}
 
 
+def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalation.PackEscalation) -> int:
+    """Count failed ``validate_patch`` attempts recorded strictly after Option A tier-up escalation."""
+    from auditor.agent_pack import load_pack
+
+    data = load_pack(output_dir, pack_id) or {}
+    attempts = (data.get("verification") or {}).get("attempts") or []
+    esc_at = _parse_iso_utc(esc.escalated_at)
+    count = 0
+    for a in attempts:
+        if not isinstance(a, dict) or a.get("outcome") == "resolved":
+            continue
+        agent = str(a.get("agent") or "")
+        if pre_escalation.same_agent_or_model(agent, esc.escalated_from_agent):
+            continue
+        att_ts = _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))
+        if esc_at is not None and (att_ts is None or att_ts <= esc_at):
+            continue
+        count += 1
+    return count
+
+
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
@@ -1331,7 +1388,13 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         if repos and repo not in repos:
             continue
-        if sevs and sev not in sevs:
+        esc = pre_escalation.get_pack_escalation(out, pid)
+        effective_sev = (
+            esc.min_severity
+            if (esc is not None and sev != "CRITICAL" and esc.min_severity in TIER_MODEL)
+            else sev
+        )
+        if sevs and effective_sev not in sevs:
             continue
         stale = False
         if status in CLAIMED:
@@ -1364,17 +1427,20 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if blocking:
             skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
             continue
+        post_esc_fails = _post_escalation_failures(out, pid, esc) if esc is not None else 0
         if (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
-            skip(e, f"{n} failed validate_patch runs already")
-            continue
+            if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
+                skip(e, f"{n} failed validate_patch runs already")
+                continue
         tried = _tried(out, pid)
-        picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
+        outside_failed = 0 if (esc is not None and post_esc_fails == 0) else (tried.outside or history.outside[pid])
+        picks.append(Pick(id=pid, repo=repo, severity=effective_sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
-                          outside_failed=tried.outside or history.outside[pid],
+                          outside_failed=outside_failed,
                           worked=history.worked[pid] + tried.total, was_handed=pid in history.handed))
-        order[pid] = work.work_order(e)
+        order[pid] = work.work_order({**e, "severity": effective_sev} if effective_sev != sev else e)
     picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
         given = {pid: i for i, pid in enumerate(ids)}
@@ -2177,7 +2243,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         r = Route(model, "forced", "--model")
     elif handed is not None:
         r = handed
-    elif routing_cfg is not None or use_task_routing():
+    elif routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(output_dir, pick.id):
         r = route(pick, routing_cfg=routing_cfg, output_dir=output_dir)
     else:
         r = route(pick)
@@ -2639,6 +2705,79 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
                    timeout=60, check=False)
 
 
+def _close_pr_gh(url: str, cwd: Path, body: str) -> bool:
+    """Post redacted explanation *body* and close PR *url* via ``gh pr close``. Returns False on error."""
+    if not cwd.is_dir():
+        return False
+    try:
+        subprocess.run(
+            ["gh", "pr", "close", url, "--comment", body],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=True,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("pack-loop: couldn't close %s for tier-up: %s", url, exc)
+        return False
+
+
+def _comment_pr_gh(url: str, cwd: Path, body: str) -> bool:
+    """Post a redacted comment on PR *url* via ``gh pr comment``. Returns False on error."""
+    if not cwd.is_dir():
+        return False
+    try:
+        subprocess.run(
+            ["gh", "pr", "comment", url, "--body", body],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=True,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("pack-loop: couldn't post senior counsel comment on %s: %s", url, exc)
+        return False
+
+
+def _swap_test_failing_to_stale(url: str, cwd: Path) -> bool:
+    """Swap ``test-failing`` -> ``evidence-stale`` via REST API (or ``gh api`` fallback) after a fix commit is pushed.
+    Never uses ``gh pr edit`` label flags, and logs & tolerates errors without crashing ``ci_pass``."""
+    m = _PR_SLUG.match(url)
+    if not m:
+        logger.warning("pack-loop: %s is not a GitHub PR URL; not swapping test-failing", url)
+        return False
+    slug, number = m.group(1), int(m.group(2))
+    try:
+        from auditor.awaiting_evidence import GitHubHub
+
+        try:
+            hub = GitHubHub()
+        except RuntimeError:
+            hub = None
+        if hub is not None:
+            hub.labels(slug, number, add=[pr_labels.EVIDENCE_STALE], remove=[pr_labels.TEST_FAILING])
+            return True
+        if not cwd.is_dir():
+            return False
+        _gh_labels(cwd, slug, number, [pr_labels.EVIDENCE_STALE])
+        subprocess.run(
+            ["gh", "api", "--method", "DELETE", f"repos/{slug}/issues/{number}/labels/{pr_labels.TEST_FAILING}"],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=False,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError, urllib.error.URLError, RuntimeError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't swap test-failing -> evidence-stale on %s: %s", url, exc, exc_info=True)
+        return False
+
+
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
     """:func:`needs_human` for ``dev_blocked.release`` and ``pr_scanner`` (a PR parked for another PR): its label must
     go on before the parking label comes off. No try was used up: the cause was found outside the PR, and its wait
@@ -2660,9 +2799,64 @@ def past_deadline_line(n: int) -> str:
             "hourly PR bots take them")
 
 
+def _awaiting_evidence_detail(output_dir: Path | None, url: str) -> str:
+    """Read the last ``awaiting_evidence.json`` failure detail for *url*, or ``""``."""
+    if output_dir is None or not url:
+        return ""
+    path = Path(output_dir) / "awaiting_evidence.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(read_text_lenient(path))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, Mapping):
+        return ""
+    for row in reversed(data.get("outcomes") or []):
+        if isinstance(row, Mapping) and str(row.get("url") or "") == url:
+            if detail := str(row.get("detail") or "").strip():
+                return detail[:pre_escalation.MAX_DETAIL_CHARS]
+    return ""
+
+
+def _pr_diff_excerpt(url: str, cwd: Path, branch: str) -> str:
+    """Fetch a bounded PR diff excerpt from local git or ``gh pr diff`` for senior counsel; ``""`` when unavailable."""
+    if not cwd.is_dir():
+        return ""
+    try:
+        if branch:
+            safe_br = plain_branch(branch)
+            proc = subprocess.run(
+                ["git", "-C", str(cwd), "diff", f"origin/dev...origin/{safe_br}"],
+                capture_output=True,
+                **LENIENT_TEXT,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout[:pre_escalation.MAX_DIFF_CHARS]
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pass
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "diff", url],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout[:pre_escalation.MAX_DIFF_CHARS]
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return ""
+
+
 def pr_state(out: Path, url: str, v: dict[str, Any]) -> str:
     """What the CI pass calls PR *url* as *v* shows it: :func:`ci_state`, ``review`` where only the review is missing,
-    ``test_missing`` where evidence tests are missing, ``conflict`` where dev is to be merged in."""
+    ``test_missing`` where evidence tests are missing, ``red`` where ``test-failing`` is on, ``conflict`` where dev
+    is to be merged in."""
     st = ci_state(v)
     if st in ("merged", "closed"):
         return st
@@ -2674,15 +2868,23 @@ def pr_state(out: Path, url: str, v: dict[str, Any]) -> str:
         and pr_labels.BLOCKED_BY_DEV not in names
         and pr_labels.WAITING_FOR_PR not in names
     )
-    if wants_test and v.get("isDraft") and not pr_progress.marked(v):
+    test_failing = (
+        pr_labels.TEST_FAILING in names
+        and pr_labels.NEEDS_HUMAN not in names
+        and pr_labels.HUMAN_ONLY not in names
+        and pr_labels.BLOCKED_BY_DEV not in names
+        and pr_labels.WAITING_FOR_PR not in names
+    )
+    if (wants_test or test_failing) and v.get("isDraft") and not pr_progress.marked(v):
         reasons = pr_labels.draft_reasons(str(v.get("body") or ""))
         if reasons and reasons != {pr_labels.DRAFT_EVIDENCE}:
             wants_test = False
+            test_failing = False
     is_review_only = st == "red" and review_only(v)
     if st == "conflict":
         return "conflict"
-    if st == "red" and not is_review_only:
-        return dev_moved.shown(out, url, str(v.get("headRefOid") or ""), st)
+    if (st == "red" and not is_review_only) or test_failing:
+        return dev_moved.shown(out, url, str(v.get("headRefOid") or ""), "red")
     if wants_test:
         return "test_missing"
     if is_review_only:
@@ -2722,7 +2924,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
             urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
             progress: Callable[..., AbstractContextManager[None]] | None = None,
-            stopping: Callable[[], bool] = lambda: False, deadline: datetime | None = None) -> list[CiResult]:
+            stopping: Callable[[], bool] = lambda: False, deadline: datetime | None = None,
+            senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
+            close_pr: Callable[[str, Path, str], bool] | None = None,
+            post_comment: Callable[[str, Path, str], bool] | None = None,
+            swap_test_failing: Callable[[str, Path], bool] | None = None,
+            routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
     bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
@@ -2833,23 +3040,85 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # reviews, conflicts and CI/evidence fixes count apart; all run as the PR's author (auditor/unblock.py)
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
+            has_bonus = state != "review" and pre_escalation.has_retry_grant(out, url)
+            effective_most = most + 1 if has_bonus else most
             recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             author = pr_author(p)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
-            tried_out = int(p.get(counter) or 0) >= most
+            tried_out = int(p.get(counter) or 0) >= effective_most
             nobodys = not want and author.startswith(f"{OUTSIDE_TOOL}:")
             now = reread(out, url, state, view) if tried_out or nobodys else None
+            handled_exhausted = False
             if now and now.why:
-                pass  # told below
+                handled_exhausted = True  # told below
             elif tried_out:
-                r.action = "needs_human"
                 why = (f"the pre-merge review is still missing after {p.get(counter)} review attempts"
                        if state == "review" else
                        f"evidence test is still missing after {p.get(counter)} fix attempts"
                        if state == "test_missing" else
                        f"still {state} after {p.get(counter)} fix attempts")
-                needs_human(url, Path(str(p.get("checkout"))), why)
-                p["needs_human"] = True
+                pr_view = now.view if now is not None else v
+                pr_label_names = [str((lb or {}).get("name") or "") for lb in pr_view.get("labels") or []]
+                co_path = Path(str(p.get("checkout")))
+                close_fn = close_pr or _close_pr_gh
+                comment_fn = post_comment or _comment_pr_gh
+
+                def _do_close(body: str) -> bool:
+                    return close_fn(url, co_path, body)
+
+                pr_head = str(pr_view.get("headRefOid") or "")
+                pr_branch = str(p.get("branch") or pr_view.get("headRefName") or "")
+                diag_parts: list[str] = []
+                if state == "red":
+                    if any(check_runs.is_red(c) for c in check_runs.current(pr_view.get("statusCheckRollup"))):
+                        try:
+                            diag_parts.append(failure_detail(pr_view, co_path))
+                        except (LogUnreadable, subprocess.SubprocessError, OSError):
+                            pass
+                    if ae_detail := _awaiting_evidence_detail(out, url):
+                        diag_parts.append(f"validate_patch failure: {ae_detail}")
+                elif state == "conflict":
+                    diag_parts.append(dev_moved.problem(out, url, pr_head) or "Merge conflict with origin/dev.")
+                else:
+                    if ae_detail := _awaiting_evidence_detail(out, url):
+                        diag_parts.append(ae_detail)
+                if not diag_parts and str(pr_view.get("body") or "").strip():
+                    diag_parts.append(str(pr_view.get("body") or ""))
+                diag_detail = "\n\n".join(diag_parts)[:pre_escalation.MAX_DETAIL_CHARS]
+                diag_diff = _pr_diff_excerpt(url, co_path, pr_branch)
+
+                decision = pre_escalation.evaluate_pre_escalation(
+                    out,
+                    pr_url=url,
+                    head=pr_head,
+                    state=state,
+                    reason=why,
+                    author=author,
+                    model=recorded,
+                    pack_ids=[r.pack_id] if r.pack_id else [],
+                    labels=pr_label_names,
+                    diff_excerpt=diag_diff,
+                    failure_detail=diag_detail,
+                    close_pr_fn=_do_close,
+                    routing_cfg=routing_cfg,
+                    senior_llm_fn=senior_llm_fn,
+                )
+                if decision.action == "tier_up":
+                    r.action = "tier_up"
+                    p["state"] = "closed"
+                    handled_exhausted = True
+                elif decision.action == "retry_in_family":
+                    comment_fn(url, co_path, decision.comment)
+                    effective_most = most + 1
+                    tried_out = False
+                else:
+                    r.action = "needs_human"
+                    escalate_why = f"{why}\n\nSenior diagnosis: {decision.diagnosis}" if decision.diagnosis else why
+                    needs_human(url, co_path, escalate_why)
+                    p["needs_human"] = True
+                    handled_exhausted = True
+            if handled_exhausted:
+                pass
             elif nobodys:
                 # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
                 why = (f"the pack loop has no unattended {'review' if state == 'review' else 'session'} that runs as "
@@ -2871,7 +3140,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             elif is_outside(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
-            elif (now := reread(out, url, state, view)).why:
+            elif (now := (now if now is not None else reread(out, url, state, view))).why:
                 pass  # told below
             elif late():  # last, so it is said only of a PR that would have had its session
                 r.action, r.error = "left", PAST_DEADLINE
@@ -2898,7 +3167,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         # the attempt counts before it's paid for (no repeat on a crash), against prs.json as it is
                         # now: another pass (the PR scanner beside a nightly run) may have taken the last one, or
                         # handed the PR to a person, since this pass read it
-                        if taken := _update_pr(out, url, p, bump=counter, most=most):
+                        if taken := _update_pr(out, url, p, bump=counter, most=effective_most):
                             # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no
                             # PR: its session works from the PR branch in the working checkout, which
                             # branch_worktree fetches on its own
@@ -2950,6 +3219,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 _give_back(out, url, p, counter)
                                 p["parked_head"] = head
                                 _update_pr(out, url, p, fields=("parked_head",))
+                    if r.result_line.startswith("RESULT: pushed") and pr_labels.TEST_FAILING in {
+                        str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []
+                    }:
+                        (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
                                     reason=pr_labels.AGENT_CANT_FIX)
@@ -3091,13 +3364,44 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 detail = ""
         else:
             marked = "" if output_dir is None else dev_moved.problem(output_dir, r.url, str(v.get("headRefOid") or ""))
-            problem = ((marked or "it conflicts with dev.") if r.state == "conflict"
-                       else "CI is red. The failed checks and logs:")
-            detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
+            has_red_checks = any(check_runs.is_red(c) for c in check_runs.current(v.get("statusCheckRollup")))
+            label_names = {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}
+            if r.state == "conflict":
+                problem = marked or "it conflicts with dev."
+                detail = ""
+            elif pr_labels.TEST_FAILING in label_names and not has_red_checks:
+                problem = "validate_patch failed on this PR (labelled test-failing). Failure details:"
+                ae_detail = _awaiting_evidence_detail(output_dir, r.url) or "validate_patch reported failing tests on this PR."
+                detail = untrusted.NOTE + "\n\n" + untrusted.block(ae_detail)
+            else:
+                problem = "CI is red. The failed checks and logs:"
+                detail = failure_detail(v, logs_cwd)
+                if pr_labels.TEST_FAILING in label_names and (ae_detail := _awaiting_evidence_detail(output_dir, r.url)):
+                    detail += "\n\n" + untrusted.block(f"validate_patch failure:\n{ae_detail}")
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
                                    max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+        if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
+            consult = pre_escalation.get_consult(output_dir, r.url)
+            if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):
+                from auditor import secret_screen
+
+                counsel_raw = f"Root cause: {consult.diagnosis}"
+                if consult.fix_hint:
+                    counsel_raw += f"\nFix hint: {consult.fix_hint}"
+                counsel_safe = secret_screen.redact(counsel_raw, where=f"senior counsel fix_pr {r.url}")
+                if outside:
+                    detail = (detail + "\n\n" if detail else "") + (
+                        "Senior pre-escalation counsel (final in-family retry):\n" + counsel_safe
+                    )
+                else:
+                    prompt += (
+                        "\n\nSenior pre-escalation counsel (final in-family retry):\n"
+                        + untrusted.NOTE
+                        + "\n\n"
+                        + untrusted.block(counsel_safe)
+                    )
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
@@ -3508,7 +3812,11 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
         taker = kw["handed"].model if kw.get("handed") else ""
         if model or taker:
             routed_model = model or taker
-        elif kw.get("routing_cfg") is not None or use_task_routing():
+        elif (
+            kw.get("routing_cfg") is not None
+            or use_task_routing()
+            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+        ):
             routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
         else:
             routed_model = route(pick).model
@@ -3688,7 +3996,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         return model or assign.get(pick.id)
 
     def _route_pick(pick: Pick) -> Route:
-        if routing_cfg is not None or use_task_routing():
+        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
             return route(pick, routing_cfg=routing_cfg, output_dir=out)
         return route(pick)
 
@@ -3712,6 +4020,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         try:
             if routing_cfg is not None or use_task_routing():
                 rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
+            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+                rep.picks = exclusive_first(rep.picks, output_dir=out)
             else:
                 rep.picks = exclusive_first(rep.picks)
         except (ValueError, OSError, yaml.YAMLError):  # a broken config: the clean-up and the CI pass still run

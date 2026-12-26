@@ -1,0 +1,813 @@
+"""Two-tier pre-escalation gate before ``needs-human``:
+
+* **Option A (Tier-Up Abandon & Re-Queue):** When a lower-tier hosted agent (``claude-code:*`` or ``fix-loop:*``,
+  not a frontier ``HIGH``-tier model) exhausts fix attempts or fails validation on a non-sensitive PR whose pack(s)
+  have not yet been escalated, post an explanation, close the PR without ``needs-human``, record each pack in
+  ``<output_dir>/pack_escalations.json`` with ``min_severity: "HIGH"``, and reset the pack(s) to ``open`` so the
+  next routing pass assigns a frontier model. Sunk ``spend_ledger`` rows remain intact on the closed PR.
+* **Option B (Read-Only Senior Diagnosis + 1 Final In-Family Retry):** When a frontier PR, an already-escalated
+  pack, or a sensitive/held PR exhausts retries (and has not yet been consulted), ask the pinned senior model
+  (``config/routing.yaml`` ``pinned.chancellor``, default ``claude-opus-5-6``) for a read-only JSON diagnosis.
+  On ``verdict == "retry_in_family"`` (for in-family retryable states), post a senior counsel comment, withhold
+  ``needs-human``, and grant exactly 1 final in-family retry. On ``verdict == "escalate_human"`` (or if the bonus
+  retry also fails, or the senior LLM is unavailable), proceed to ``needs-human`` with the diagnosis attached.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import logging
+import os
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from argus_cortex.fs import safe_join
+from argus_cortex.timestamps import utc_now_iso
+
+from auditor import pr_labels, pr_lease, secret_screen, untrusted, yamlio
+from auditor.fsutil import atomic_write_text
+from auditor.profile import config_path as profile_config_path
+from auditor.textio import read_text_lenient
+
+logger = logging.getLogger(__name__)
+
+ESCALATION_FILE = "pack_escalations.json"
+SENIOR_COUNSEL_MARKER = "<!-- senior-consult -->"
+DEFAULT_SENIOR_MODEL = "claude-opus-5-6"
+DEFAULT_SENIOR_EFFORT = "high"
+DEFAULT_FRONTIER_PREFIXES: tuple[str, ...] = ("claude-opus-5", "gemini-4-carbon", "gemini-4-neon")
+HOSTED_AGENT_PREFIXES: tuple[str, ...] = ("claude-code:", "fix-loop:")
+TIER_UP_STATES: frozenset[str] = frozenset({"red", "conflict", "test_missing", "review", "failed", "no_patch"})
+IN_FAMILY_RETRYABLE_STATES: frozenset[str] = frozenset({"red", "conflict", "test_missing", "failed"})
+
+MAX_DIFF_CHARS = 8_000
+MAX_DETAIL_CHARS = 4_000
+SENIOR_MAX_TOKENS = 1024
+SENIOR_SPEND_LANE = "pr_scanner"
+
+ROUTING_CONFIG_ENV = "AI_AUDIT_ROUTING_CONFIG"
+DEFAULT_ROUTING_CONFIG_PATH = "config/routing.yaml"
+PRS_FILE = "prs.json"
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+_FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
+_PROVIDER_PREFIX_RE = re.compile(
+    r"^(?:claude-code:|fix-loop:|cursor:|antigravity:|anthropic/|gemini/|xai/|openrouter/[^/]+/|openrouter/)"
+)
+
+SeniorVerdict = Literal["retry_in_family", "escalate_human"]
+PreEscalationAction = Literal["tier_up", "retry_in_family", "escalate_human"]
+SeniorLlmFn = Callable[[str, str], str | tuple[str, float] | Mapping[str, Any] | None]
+
+
+@dataclass(frozen=True)
+class PackEscalation:
+    """Persisted Option A tier-up record for one pack."""
+
+    pack_id: str
+    escalated_from_agent: str
+    escalated_from_model: str
+    closed_pr_url: str
+    reason: str
+    min_severity: str = "HIGH"
+    escalated_at: str = ""
+
+
+@dataclass(frozen=True)
+class SeniorConsult:
+    """Persisted Option B read-only senior counsel record for one PR URL."""
+
+    pr_url: str
+    head: str
+    verdict: SeniorVerdict
+    diagnosis: str
+    fix_hint: str = ""
+    model: str = ""
+    cost_usd: float = 0.0
+    at: str = ""
+
+
+@dataclass(frozen=True)
+class PreEscalationDecision:
+    """Outcome of running the combined Option A / Option B pre-escalation gate."""
+
+    action: PreEscalationAction
+    reason: str = ""
+    comment: str = ""
+    diagnosis: str = ""
+    fix_hint: str = ""
+    consult: SeniorConsult | None = None
+    escalations: tuple[PackEscalation, ...] = ()
+
+
+# ── Frontier vs lower-tier classification ────────────────────────────────────
+
+def normalize_model_token(agent_or_model: str) -> str:
+    """Canonical comparable token for an agent id or model name (strips harness/provider prefixes, ``.`` -> ``-``)."""
+    raw = str(agent_or_model or "").strip().lower()
+    if not raw:
+        return ""
+    stripped = _PROVIDER_PREFIX_RE.sub("", raw)
+    # Handle nested provider prefixes like "fix-loop:openrouter/openai/gpt-5.6-luna"
+    stripped = _PROVIDER_PREFIX_RE.sub("", stripped)
+    return stripped.replace(".", "-")
+
+
+def same_agent_or_model(candidate: str, excluded: str) -> bool:
+    """Whether *candidate* and *excluded* refer to the same underlying model or agent."""
+    if not candidate or not excluded:
+        return False
+    c_raw, e_raw = str(candidate).strip().lower(), str(excluded).strip().lower()
+    if c_raw == e_raw:
+        return True
+    c_norm, e_norm = normalize_model_token(c_raw), normalize_model_token(e_raw)
+    return bool(c_norm and e_norm and c_norm == e_norm)
+
+
+def _default_routing_config_path() -> Path:
+    override = os.getenv(ROUTING_CONFIG_ENV, "").strip()
+    return Path(override) if override else Path(profile_config_path("routing.yaml", DEFAULT_ROUTING_CONFIG_PATH))
+
+
+def _read_raw_routing_mapping(routing_cfg: Any = None) -> Mapping[str, Any] | None:
+    """Read raw routing mapping from a Mapping, path, or ``config/routing.yaml`` without importing ``task_routing``."""
+    if isinstance(routing_cfg, Mapping):
+        return routing_cfg
+    if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)):
+        return None
+    path = _default_routing_config_path() if routing_cfg is None else Path(routing_cfg)
+    try:
+        loaded = yamlio.safe_load(read_text_lenient(path))
+    except (OSError, yaml.YAMLError) as exc:
+        logger.debug("pre-escalation: could not read routing config %s: %s", path, exc)
+        return None
+    return loaded if isinstance(loaded, Mapping) else None
+
+
+def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
+    """Normalized frontier model tokens derived from ``HIGH`` ``regular_share`` + ``standby`` pools across tasks."""
+    tokens: set[str] = set()
+    cfg_tasks = getattr(routing_cfg, "tasks", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
+    if isinstance(cfg_tasks, Mapping):
+        for tiers in cfg_tasks.values():
+            if not isinstance(tiers, Mapping):
+                continue
+            cell = tiers.get("HIGH")
+            if cell is None:
+                continue
+            for pool_attr in ("regular_share", "standby"):
+                for arm in getattr(cell, pool_attr, ()) or ():
+                    for field_attr in ("model", "agent"):
+                        if t := normalize_model_token(str(getattr(arm, field_attr, "") or "")):
+                            tokens.add(t)
+        return frozenset(tokens)
+
+    raw = _read_raw_routing_mapping(routing_cfg)
+    if isinstance(raw, Mapping) and isinstance(raw.get("tasks"), Mapping):
+        for tiers_raw in raw["tasks"].values():
+            if not isinstance(tiers_raw, Mapping):
+                continue
+            cell_raw = tiers_raw.get("HIGH")
+            if not isinstance(cell_raw, Mapping):
+                continue
+            for pool_key in ("regular_share", "standby"):
+                arms = cell_raw.get(pool_key)
+                if not isinstance(arms, list):
+                    continue
+                for arm in arms:
+                    if not isinstance(arm, Mapping):
+                        continue
+                    for field_key in ("model", "agent"):
+                        if t := normalize_model_token(str(arm.get(field_key) or "")):
+                            tokens.add(t)
+    return frozenset(tokens)
+
+
+def is_frontier_agent(agent_or_model: str, routing_cfg: Any = None) -> bool:
+    """Whether *agent_or_model* belongs to the ``HIGH`` frontier pool (falling back to static prefixes if config unreadable)."""
+    token = normalize_model_token(agent_or_model)
+    if not token:
+        return False
+    derived = frontier_models(routing_cfg)
+    if derived:
+        return token in derived
+    return any(token.startswith(prefix) for prefix in DEFAULT_FRONTIER_PREFIXES)
+
+
+def is_hosted_agent(author: str) -> bool:
+    """Whether *author* is a hosted autonomous agent (``claude-code:*`` or ``fix-loop:*``), not a human/IDE PR."""
+    norm = str(author or "").strip().lower()
+    return any(norm.startswith(prefix) for prefix in HOSTED_AGENT_PREFIXES)
+
+
+# ── Escalation state store (<output_dir>/pack_escalations.json) ──────────────
+
+def _store_path(output_dir: str | Path) -> Path:
+    return Path(output_dir) / ESCALATION_FILE
+
+
+@contextlib.contextmanager
+def _store_locked(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = safe_join(path.parent, path.name + ".lock", label="pack escalations lock")
+    with open(lock, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _read_store_unlocked(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        raw = read_text_lenient(path)
+    except FileNotFoundError:
+        return {"packs": {}, "consults": {}}
+    except OSError as exc:
+        logger.warning("pre-escalation: could not read %s: %s", path, exc)
+        return {"packs": {}, "consults": {}}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("pre-escalation: corrupt JSON in %s: %s", path, exc)
+        return {"packs": {}, "consults": {}}
+    if not isinstance(data, dict):
+        return {"packs": {}, "consults": {}}
+    packs_raw = data.get("packs")
+    consults_raw = data.get("consults")
+    packs: dict[str, Any] = dict(packs_raw) if isinstance(packs_raw, dict) else {}
+    consults: dict[str, Any] = dict(consults_raw) if isinstance(consults_raw, dict) else {}
+    return {"packs": packs, "consults": consults}
+
+
+def _write_store_unlocked(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def load_store(output_dir: str | Path) -> dict[str, dict[str, Any]]:
+    """Read ``<output_dir>/pack_escalations.json`` (empty dicts when absent)."""
+    return _read_store_unlocked(_store_path(output_dir))
+
+
+def get_pack_escalation(output_dir: str | Path | None, pack_id: str) -> PackEscalation | None:
+    """Return the persisted :class:`PackEscalation` for *pack_id*, or ``None``."""
+    if output_dir is None or not pack_id:
+        return None
+    entry = load_store(output_dir)["packs"].get(pack_id)
+    if not isinstance(entry, Mapping):
+        return None
+    return PackEscalation(
+        pack_id=pack_id,
+        escalated_from_agent=str(entry.get("escalated_from_agent") or ""),
+        escalated_from_model=str(entry.get("escalated_from_model") or ""),
+        closed_pr_url=str(entry.get("closed_pr_url") or ""),
+        reason=str(entry.get("reason") or ""),
+        min_severity=str(entry.get("min_severity") or "HIGH").upper(),
+        escalated_at=str(entry.get("escalated_at") or ""),
+    )
+
+
+def is_pack_escalated(output_dir: str | Path | None, pack_id: str) -> bool:
+    """Whether *pack_id* has already received its 1 Option A tier-up escalation."""
+    return get_pack_escalation(output_dir, pack_id) is not None
+
+
+def record_pack_escalation(output_dir: str | Path, escalation: PackEscalation) -> PackEscalation:
+    """Atomically persist *escalation* in ``<output_dir>/pack_escalations.json``."""
+    path = _store_path(output_dir)
+    stamped = PackEscalation(
+        pack_id=escalation.pack_id,
+        escalated_from_agent=escalation.escalated_from_agent,
+        escalated_from_model=escalation.escalated_from_model,
+        closed_pr_url=escalation.closed_pr_url,
+        reason=escalation.reason,
+        min_severity=(escalation.min_severity or "HIGH").upper(),
+        escalated_at=escalation.escalated_at or utc_now_iso(),
+    )
+    with _store_locked(path):
+        store = _read_store_unlocked(path)
+        payload = asdict(stamped)
+        payload.pop("pack_id", None)
+        store["packs"][stamped.pack_id] = payload
+        _write_store_unlocked(path, store)
+    return stamped
+
+
+def get_consult(output_dir: str | Path | None, pr_url: str) -> SeniorConsult | None:
+    """Return the persisted :class:`SeniorConsult` for *pr_url*, or ``None``."""
+    if output_dir is None or not pr_url:
+        return None
+    entry = load_store(output_dir)["consults"].get(pr_url)
+    if not isinstance(entry, Mapping):
+        return None
+    raw_verdict = str(entry.get("verdict") or "escalate_human")
+    verdict: SeniorVerdict = "retry_in_family" if raw_verdict == "retry_in_family" else "escalate_human"
+    return SeniorConsult(
+        pr_url=pr_url,
+        head=str(entry.get("head") or ""),
+        verdict=verdict,
+        diagnosis=str(entry.get("diagnosis") or ""),
+        fix_hint=str(entry.get("fix_hint") or ""),
+        model=str(entry.get("model") or ""),
+        cost_usd=float(entry.get("cost_usd") or 0.0),
+        at=str(entry.get("at") or ""),
+    )
+
+
+def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorConsult:
+    """Atomically persist *consult* in ``<output_dir>/pack_escalations.json`` with redacted diagnosis/hint."""
+    path = _store_path(output_dir)
+    safe_diagnosis = secret_screen.redact(consult.diagnosis, where=f"senior diagnosis {consult.pr_url}")
+    safe_hint = secret_screen.redact(consult.fix_hint, where=f"senior fix_hint {consult.pr_url}") if consult.fix_hint else ""
+    stamped = SeniorConsult(
+        pr_url=consult.pr_url,
+        head=consult.head,
+        verdict=consult.verdict,
+        diagnosis=safe_diagnosis,
+        fix_hint=safe_hint,
+        model=consult.model,
+        cost_usd=round(float(consult.cost_usd), 6),
+        at=consult.at or utc_now_iso(),
+    )
+    with _store_locked(path):
+        store = _read_store_unlocked(path)
+        payload = asdict(stamped)
+        payload.pop("pr_url", None)
+        store["consults"][stamped.pr_url] = payload
+        _write_store_unlocked(path, store)
+    return stamped
+
+
+def read_tracked_pr(output_dir: str | Path | None, pr_url: str) -> dict[str, Any] | None:
+    """Read one PR's entry from ``<output_dir>/pack_loop/prs.json`` without importing ``pack_loop``."""
+    if output_dir is None or not pr_url:
+        return None
+    prs_path = Path(output_dir) / pr_lease.REPORT_DIR / PRS_FILE
+    if not prs_path.exists():
+        return None
+    try:
+        loaded = json.loads(read_text_lenient(prs_path))
+    except (OSError, ValueError) as exc:
+        logger.debug("pre-escalation: could not read %s: %s", prs_path, exc)
+        return None
+    if not isinstance(loaded, Mapping):
+        return None
+    entry = loaded.get(pr_url)
+    return dict(entry) if isinstance(entry, Mapping) else None
+
+
+def mark_pr_closed_in_store(output_dir: str | Path, pr_url: str) -> bool:
+    """Mark *pr_url* ``state = "closed"`` in ``<output_dir>/pack_loop/prs.json`` under lock if tracked."""
+    if not pr_url:
+        return False
+    prs_path = Path(output_dir) / pr_lease.REPORT_DIR / PRS_FILE
+    if not prs_path.exists():
+        return False
+    try:
+        with pr_lease.locked(prs_path):
+            loaded = json.loads(read_text_lenient(prs_path))
+            if not isinstance(loaded, dict):
+                return False
+            entry = loaded.get(pr_url)
+            if not isinstance(entry, dict):
+                return False
+            entry["state"] = "closed"
+            atomic_write_text(prs_path, json.dumps(loaded, indent=1, sort_keys=True))
+            return True
+    except (OSError, ValueError) as exc:
+        logger.warning("pre-escalation: could not mark %s closed in %s: %s", pr_url, prs_path, exc)
+        return False
+
+
+def has_retry_grant(output_dir: str | Path | None, pr_url: str) -> bool:
+    """Whether *pr_url* was granted 1 final in-family bonus retry by Option B senior counsel."""
+    consult = get_consult(output_dir, pr_url)
+    return consult is not None and consult.verdict == "retry_in_family"
+
+
+# ── Option A: Abandon & Re-Queue One Tier Up ─────────────────────────────────
+
+def can_tier_up(
+    output_dir: str | Path,
+    *,
+    author: str,
+    model: str,
+    pack_ids: Sequence[str],
+    labels: Iterable[str] = (),
+    held: Mapping[str, str] | None = None,
+    relands: bool = False,
+    routing_cfg: Any = None,
+) -> tuple[bool, str]:
+    """Whether this PR is eligible for Option A (close PR + re-queue pack(s) at ``HIGH`` tier)."""
+    cleaned_packs = [str(pid).strip() for pid in pack_ids if str(pid).strip()]
+    if not cleaned_packs:
+        return False, "PR names no packs to re-queue"
+    if not is_hosted_agent(author):
+        return False, f"author {author or 'unknown'!r} is not a hosted agent"
+    if is_frontier_agent(author, routing_cfg) or is_frontier_agent(model, routing_cfg):
+        return False, f"{author or model} is already a frontier model"
+    if relands:
+        return False, "PR re-lands reverted work"
+    if held:
+        return False, f"PR has sensitive hold(s): {', '.join(sorted(held))}"
+    have = {str(lb).strip().lower() for lb in labels if str(lb).strip()}
+    if blocking := sorted(have & (pr_labels.TOUCHES | {pr_labels.HUMAN_ONLY})):
+        return False, f"PR carries sensitive/human label(s): {', '.join(blocking)}"
+    already = [pid for pid in cleaned_packs if is_pack_escalated(output_dir, pid)]
+    if already:
+        return False, f"pack(s) already escalated once: {', '.join(already)}"
+    return True, ""
+
+
+def tier_up_comment(
+    *,
+    author: str,
+    model: str,
+    pack_ids: Sequence[str],
+    reason: str,
+    pr_url: str,
+) -> str:
+    """Build a secret-screened explanation comment posted when Option A closes a lower-tier PR."""
+    packs_md = ", ".join(f"`{pid}`" for pid in pack_ids)
+    who = author or model or "lower-tier agent"
+    body = (
+        f"**Pre-escalation tier-up** (closing PR without `needs-human`): `{who}` exhausted retries "
+        f"({reason}).\n\n"
+        f"Re-queuing {packs_md} as `open` with minimum routing tier `HIGH` so a frontier model starts fresh "
+        "on the next pass. Sunk spend on this closed PR remains attributed to the original agent."
+    )
+    return secret_screen.redact(body, where=f"pre-escalation tier-up comment {pr_url}")
+
+
+def _reset_pack_open(output_dir: str | Path, pack_id: str, note: str) -> None:
+    """Reset *pack_id* back to ``open`` locally, tolerating absent pack files in test/minimal environments."""
+    from auditor import agent_pack
+
+    try:
+        agent_pack.update_pack_status(
+            output_dir,
+            pack_id,
+            "open",
+            note=note,
+            repair_updates={"draft_pr_url": ""},
+        )
+    except (OSError, ValueError, agent_pack.PackStatusConflict) as exc:
+        logger.info("pre-escalation: could not reset local pack %s to open: %s", pack_id, exc)
+
+
+def execute_tier_up(
+    output_dir: str | Path,
+    *,
+    pr_url: str,
+    author: str,
+    model: str,
+    pack_ids: Sequence[str],
+    reason: str,
+    close_pr_fn: Callable[[str], bool],
+) -> list[PackEscalation] | None:
+    """Close the PR via *close_pr_fn*, then record ``HIGH`` tier escalations and reset local packs to ``open``.
+
+    Returns ``None`` (without mutating state) if *close_pr_fn* fails to close the PR on GitHub.
+    """
+    cleaned_packs = [str(pid).strip() for pid in pack_ids if str(pid).strip()]
+    if not cleaned_packs:
+        return None
+    body = tier_up_comment(author=author, model=model, pack_ids=cleaned_packs, reason=reason, pr_url=pr_url)
+    if not close_pr_fn(body):
+        logger.warning("pre-escalation: Option A could not close %s; falling back", pr_url)
+        return None
+    mark_pr_closed_in_store(output_dir, pr_url)
+    escalated_at = utc_now_iso()
+    note = f"Escalated to HIGH tier after {author or model} exhausted retries on {pr_url}"
+    recorded: list[PackEscalation] = []
+    for pid in cleaned_packs:
+        esc = record_pack_escalation(
+            output_dir,
+            PackEscalation(
+                pack_id=pid,
+                escalated_from_agent=author,
+                escalated_from_model=model,
+                closed_pr_url=pr_url,
+                reason=reason[:300],
+                min_severity="HIGH",
+                escalated_at=escalated_at,
+            ),
+        )
+        _reset_pack_open(output_dir, pid, note)
+        recorded.append(esc)
+    return recorded
+
+
+# ── Option B: Read-Only Senior Diagnosis + 1 Final In-Family Retry ───────────
+
+def pinned_senior_model(routing_cfg: Any = None) -> tuple[str, str]:
+    """Resolve ``(model, effort)`` from ``config/routing.yaml`` ``pinned.chancellor`` (default Opus 5.6)."""
+    cfg_pinned = getattr(routing_cfg, "pinned", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
+    if isinstance(cfg_pinned, Mapping):
+        pin = cfg_pinned.get("chancellor")
+        if pin is not None and str(getattr(pin, "model", "") or "").strip():
+            return (
+                str(getattr(pin, "model")).strip(),
+                str(getattr(pin, "effort", "") or DEFAULT_SENIOR_EFFORT).strip(),
+            )
+        return DEFAULT_SENIOR_MODEL, DEFAULT_SENIOR_EFFORT
+    raw = _read_raw_routing_mapping(routing_cfg)
+    if isinstance(raw, Mapping) and isinstance(raw.get("pinned"), Mapping):
+        pin_raw = raw["pinned"].get("chancellor")
+        if isinstance(pin_raw, Mapping) and str(pin_raw.get("model") or "").strip():
+            return (
+                str(pin_raw["model"]).strip(),
+                str(pin_raw.get("effort") or DEFAULT_SENIOR_EFFORT).strip(),
+            )
+    return DEFAULT_SENIOR_MODEL, DEFAULT_SENIOR_EFFORT
+
+
+def build_senior_prompt(
+    *,
+    pr_url: str,
+    state: str,
+    reason: str,
+    pack_ids: Sequence[str],
+    diff_excerpt: str = "",
+    failure_detail: str = "",
+) -> str:
+    """Build a strict read-only diagnostic prompt with fenced untrusted PR diff and failure excerpts."""
+    packs_str = ", ".join(pack_ids) if pack_ids else "(none)"
+    untrusted_sections: list[str] = []
+    if diff_excerpt.strip():
+        untrusted_sections.append("=== PR DIFF EXCERPT ===\n" + diff_excerpt[:MAX_DIFF_CHARS])
+    if failure_detail.strip():
+        untrusted_sections.append("=== FAILURE DETAILS ===\n" + failure_detail[:MAX_DETAIL_CHARS])
+    fenced = untrusted.block("\n\n".join(untrusted_sections) or "(no diff or failure details available)")
+    return (
+        "You are performing a strict READ-ONLY senior engineering diagnosis on an automated pull request "
+        "that has exhausted its normal fix retries and is about to be escalated to `needs-human`.\n\n"
+        f"- PR: {pr_url}\n"
+        f"- Blocked state: {state}\n"
+        f"- Escalation trigger: {reason}\n"
+        f"- Pack ID(s): {packs_str}\n\n"
+        "Decide whether ONE final in-family retry by the PR's author agent is very likely to succeed with a "
+        "concrete technical hint (`retry_in_family`), OR whether the issue requires human judgment/access "
+        "(`escalate_human`, e.g., missing secrets/credentials, external infra outage, ambiguous product decision, "
+        "harness/policy change, or fundamental architectural mismatch).\n\n"
+        "Respond with ONLY a single JSON object (no surrounding prose):\n"
+        '{"verdict": "retry_in_family" | "escalate_human", '
+        '"diagnosis": "<concise root cause in 1-3 sentences>", '
+        '"fix_hint": "<concrete in-family fix steps if retry_in_family, else empty string>"}\n\n'
+        f"{untrusted.NOTE}\n\n"
+        f"{fenced}\n"
+    )
+
+
+def parse_senior_response(raw: Any) -> tuple[SeniorVerdict, str, str] | None:
+    """Parse ``(verdict, diagnosis, fix_hint)`` from a dict or JSON string; ``None`` when malformed."""
+    obj: Any = None
+    if isinstance(raw, Mapping):
+        obj = raw
+    elif isinstance(raw, str):
+        text = _THINK_RE.sub("", raw).strip()
+        if m := _FENCE_RE.search(text):
+            text = m.group(1).strip()
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            start, end = text.find("{"), text.rfind("}")
+            if start >= 0 and end > start:
+                try:
+                    obj = json.loads(text[start : end + 1])
+                except ValueError:
+                    return None
+            else:
+                return None
+    if not isinstance(obj, Mapping):
+        return None
+    raw_verdict = str(obj.get("verdict") or "").strip().lower()
+    if raw_verdict not in ("retry_in_family", "escalate_human"):
+        return None
+    verdict: SeniorVerdict = "retry_in_family" if raw_verdict == "retry_in_family" else "escalate_human"
+    diagnosis = str(obj.get("diagnosis") or "").strip()[:1000]
+    if not diagnosis:
+        return None
+    fix_hint = str(obj.get("fix_hint") or "").strip()[:1500] if verdict == "retry_in_family" else ""
+    return verdict, diagnosis, fix_hint
+
+
+def _call_live_senior_llm(
+    model: str,
+    prompt: str,
+    *,
+    effort: str = "",
+    pr_url: str = "",
+    pack_id: str = "",
+) -> tuple[str, float] | None:
+    """Call pinned Anthropic senior model via :func:`auditor.llm_client.anthropic_create`, degrading cleanly to None."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("AI_AUDIT_ALLOW_LIVE_SENIOR_LLM"):
+        return None
+    if not os.getenv("ANTHROPIC_API_KEY", "").strip():
+        return None
+    try:
+        from auditor.llm_client import anthropic_create
+
+        note_target = pack_id or pr_url
+        note = f"senior-consult:{note_target} ({pr_url})" if pr_url and pack_id else f"senior-consult:{note_target}"
+        params: dict[str, Any] = {
+            "max_tokens": SENIOR_MAX_TOKENS,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if effort:
+            params["output_config"] = {"effort": effort}
+        msg, usd = anthropic_create(SENIOR_SPEND_LANE, model, note=note, **params)
+        text = "".join(
+            getattr(block, "text", "")
+            for block in (getattr(msg, "content", None) or ())
+            if getattr(block, "type", None) == "text"
+        )
+        return text, float(usd)
+    except Exception as exc:
+        logger.warning("pre-escalation: senior LLM consult failed for %s: %s", pr_url, exc, exc_info=True)
+        return None
+
+
+def format_senior_counsel_comment(consult: SeniorConsult) -> str:
+    """Render a secret-screened PR comment with the senior diagnosis and optional in-family fix hint."""
+    lines = [
+        SENIOR_COUNSEL_MARKER,
+        f"**Senior pre-escalation diagnosis** (`{consult.model or DEFAULT_SENIOR_MODEL}`, verdict: `{consult.verdict}`):",
+        "",
+        f"**Root cause:** {consult.diagnosis}",
+    ]
+    if consult.verdict == "retry_in_family" and consult.fix_hint:
+        lines.extend([
+            "",
+            f"**In-family retry guidance (1 final attempt granted):** {consult.fix_hint}",
+        ])
+    return secret_screen.redact("\n".join(lines), where=f"senior counsel comment {consult.pr_url}")
+
+
+def consult_senior(
+    output_dir: str | Path,
+    *,
+    pr_url: str,
+    head: str,
+    state: str,
+    reason: str,
+    pack_ids: Sequence[str],
+    diff_excerpt: str = "",
+    failure_detail: str = "",
+    routing_cfg: Any = None,
+    senior_llm_fn: SeniorLlmFn | None = None,
+) -> SeniorConsult | None:
+    """Run at most 1 read-only senior counsel call for *pr_url* and persist the result."""
+    if get_consult(output_dir, pr_url) is not None:
+        return None
+    model, effort = pinned_senior_model(routing_cfg)
+    prompt = build_senior_prompt(
+        pr_url=pr_url,
+        state=state,
+        reason=reason,
+        pack_ids=pack_ids,
+        diff_excerpt=diff_excerpt,
+        failure_detail=failure_detail,
+    )
+    cost_usd = 0.0
+    raw_reply: Any = None
+    if senior_llm_fn is not None:
+        try:
+            got = senior_llm_fn(model, prompt)
+        except Exception as exc:
+            logger.warning("pre-escalation: injected senior_llm_fn failed for %s: %s", pr_url, exc, exc_info=True)
+            return None
+        if isinstance(got, tuple) and len(got) == 2:
+            raw_reply, cost_usd = got[0], float(got[1] or 0.0)
+        else:
+            raw_reply = got
+    else:
+        live = _call_live_senior_llm(
+            model, prompt, effort=effort, pr_url=pr_url, pack_id=pack_ids[0] if pack_ids else ""
+        )
+        if live is None:
+            return None
+        raw_reply, cost_usd = live
+
+    parsed = parse_senior_response(raw_reply)
+    if parsed is None:
+        logger.warning("pre-escalation: senior response for %s could not be parsed", pr_url)
+        return None
+    verdict, diagnosis, fix_hint = parsed
+    if state not in IN_FAMILY_RETRYABLE_STATES:
+        verdict = "escalate_human"
+        fix_hint = ""
+    return record_consult(
+        output_dir,
+        SeniorConsult(
+            pr_url=pr_url,
+            head=head,
+            verdict=verdict,
+            diagnosis=diagnosis,
+            fix_hint=fix_hint,
+            model=model,
+            cost_usd=cost_usd,
+            at=utc_now_iso(),
+        ),
+    )
+
+
+# ── Unified Option A + Option B gate ─────────────────────────────────────────
+
+def evaluate_pre_escalation(
+    output_dir: str | Path,
+    *,
+    pr_url: str,
+    head: str,
+    state: str,
+    reason: str,
+    author: str,
+    model: str,
+    pack_ids: Sequence[str],
+    labels: Iterable[str] = (),
+    held: Mapping[str, str] | None = None,
+    relands: bool = False,
+    diff_excerpt: str = "",
+    failure_detail: str = "",
+    close_pr_fn: Callable[[str], bool] | None = None,
+    routing_cfg: Any = None,
+    senior_llm_fn: SeniorLlmFn | None = None,
+) -> PreEscalationDecision:
+    """Evaluate Option A (tier-up) then Option B (senior counsel) before stamping ``needs-human``."""
+    # Option A: Abandon & re-queue one tier up for eligible non-frontier hosted PRs.
+    if state in TIER_UP_STATES and close_pr_fn is not None:
+        eligible, _why = can_tier_up(
+            output_dir,
+            author=author,
+            model=model,
+            pack_ids=pack_ids,
+            labels=labels,
+            held=held,
+            relands=relands,
+            routing_cfg=routing_cfg,
+        )
+        if eligible:
+            escalations = execute_tier_up(
+                output_dir,
+                pr_url=pr_url,
+                author=author,
+                model=model,
+                pack_ids=pack_ids,
+                reason=reason,
+                close_pr_fn=close_pr_fn,
+            )
+            if escalations:
+                return PreEscalationDecision(
+                    action="tier_up",
+                    reason=f"closed PR and escalated {len(escalations)} pack(s) to HIGH tier",
+                    escalations=tuple(escalations),
+                )
+
+    # Option B cap: at most 1 senior consult per pr_url.
+    existing = get_consult(output_dir, pr_url)
+    if existing is not None:
+        return PreEscalationDecision(
+            action="escalate_human",
+            reason="senior counsel already used for this PR",
+            diagnosis=existing.diagnosis,
+            fix_hint=existing.fix_hint,
+            consult=existing,
+        )
+
+    # Option B: Read-only senior diagnosis (+1 final in-family retry if retry_in_family).
+    consult = consult_senior(
+        output_dir,
+        pr_url=pr_url,
+        head=head,
+        state=state,
+        reason=reason,
+        pack_ids=pack_ids,
+        diff_excerpt=diff_excerpt,
+        failure_detail=failure_detail,
+        routing_cfg=routing_cfg,
+        senior_llm_fn=senior_llm_fn,
+    )
+    if consult is None:
+        return PreEscalationDecision(action="escalate_human", reason="senior counsel unavailable")
+    if consult.verdict == "retry_in_family" and state in IN_FAMILY_RETRYABLE_STATES:
+        return PreEscalationDecision(
+            action="retry_in_family",
+            reason="senior counsel granted 1 final in-family retry",
+            comment=format_senior_counsel_comment(consult),
+            diagnosis=consult.diagnosis,
+            fix_hint=consult.fix_hint,
+            consult=consult,
+        )
+    return PreEscalationDecision(
+        action="escalate_human",
+        reason="senior counsel recommended human escalation",
+        diagnosis=consult.diagnosis,
+        fix_hint=consult.fix_hint,
+        consult=consult,
+    )
