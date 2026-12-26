@@ -1,8 +1,8 @@
 [Unit]
-Description=Governance crew eval-bot weekly Sunday at 09:00 (opt-in: install_overnight_timers.sh --governance-crew)
+Description=Governance crew eval-bot daily at 09:00 (opt-in: install_overnight_timers.sh --governance-crew)
 
 [Timer]
-OnCalendar=Sun *-*-* 09:00:00
+OnCalendar=*-*-* 09:00:00
 Persistent=true
 
 [Install]

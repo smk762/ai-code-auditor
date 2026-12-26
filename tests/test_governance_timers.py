@@ -14,7 +14,7 @@ INSTALLER = ROOT / "scripts" / "install_overnight_timers.sh"
 README = UNITS_DIR / "README.md"
 
 GOVERNANCE_UNITS: dict[str, tuple[str, str]] = {
-    "ai-audit-eval-bot": ("ai-audit eval-bot --json", "Sun *-*-* 09:00:00"),
+    "ai-audit-eval-bot": ("ai-audit eval-bot --json", "*-*-* 09:00:00"),
     "ai-audit-chancellor": ("ai-audit chancellor digest --limit 25 --json", "*-*-* 09:30:00"),
     "ai-audit-dependency-sweeper": (
         "python -m auditor.governance_surfaces dependency-sweep --json",

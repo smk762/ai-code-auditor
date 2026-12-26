@@ -1118,3 +1118,198 @@ def test_dependency_sweeper_deterministic_pass_and_module_cli(
     assert cli_out["cost_usd"] == 0.0
     assert cli_out["blocked_by_dev_parked"] == ["https://github.com/smk762/repo/pull/11"]
     assert cli_out["waiting_for_pr_parked"] == ["https://github.com/smk762/repo/pull/12"]
+
+
+def test_chancellor_records_failed_and_stage1_cost_on_direct_exception_api_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An SDK error inheriting directly from Exception (like anthropic.APIError) records failed + Stage 1 cost."""
+    from datetime import UTC, datetime
+
+    from auditor import standing_agents
+    from auditor.spend_ledger import SpendLedger
+
+    class FakeApiError(Exception):
+        pass
+
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml")
+    ledger = SpendLedger(tmp_path / "spend.db")
+    call_count = 0
+
+    def _create(**kwargs: Any) -> Any:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            usage = types.SimpleNamespace(
+                input_tokens=500,
+                output_tokens=100,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
+            return types.SimpleNamespace(
+                model=kwargs["model"],
+                content=[types.SimpleNamespace(type="text", text='{"keep_ids": ["eval:ep-1"]}')],
+                stop_reason="end_turn",
+                usage=usage,
+            )
+        raise FakeApiError("429 rate limited")
+
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(create=_create))
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["prescreen_complete"](kwargs["prescreen_model"], "prescreen prompt")
+        kwargs["llm_complete"](kwargs["counsel_model"], "counsel prompt")
+        return {"cards": []}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    with pytest.raises(FakeApiError, match="429 rate limited"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_path,
+            llm_client=client,
+            ledger=ledger,
+        )
+
+    rows = standing_agents.runs(standing_agents.get("chancellor", cfg_path), tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "failed"
+    assert "FakeApiError" in rows[0]["note"]
+    assert rows[0]["cost_usd"] > 0.0
+    assert rows[0]["cost_usd"] == pytest.approx(ledger.spent("conductor"), abs=1e-5)
+
+
+def test_chancellor_stage1_spend_exhausting_cap_records_cost_and_stops_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-run StandingAgentRefusedError after Stage 1 spend records Stage 1 cost and transitions agent to stopped."""
+    from datetime import UTC, datetime
+
+    from auditor import standing_agents
+    from auditor.spend_ledger import SpendLedger
+
+    assert issubclass(governance_surfaces.StandingAgentRefusedError, RuntimeError)
+    assert not issubclass(governance_surfaces.StandingAgentRefusedError, ValueError)
+
+    # Cap tiny enough that one prescreen call (100k in / 20k out on Haiku = $0.02) exceeds remaining_cap ($0.01)
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=0.01)
+    ledger = SpendLedger(tmp_path / "spend.db")
+    sent: list[dict[str, Any]] = []
+
+    def _big_prescreen_create(**kwargs: Any) -> Any:
+        sent.append(dict(kwargs))
+        usage = types.SimpleNamespace(
+            input_tokens=100_000,
+            output_tokens=20_000,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+        )
+        return types.SimpleNamespace(
+            model=kwargs.get("model", "claude-haiku-5-5"),
+            content=[types.SimpleNamespace(type="text", text='{"keep_ids": ["eval:ep-1"]}')],
+            stop_reason="end_turn",
+            usage=usage,
+        )
+
+    client = types.SimpleNamespace(messages=types.SimpleNamespace(create=_big_prescreen_create))
+
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["prescreen_complete"](kwargs["prescreen_model"], "prescreen prompt")
+        kwargs["llm_complete"](kwargs["counsel_model"], "counsel prompt")
+        return {"cards": []}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="counsel refused"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_path,
+            llm_client=client,
+            ledger=ledger,
+        )
+
+    # Only Stage 1 fired; Stage 2 was refused before hitting the API
+    assert len(sent) == 1
+    agent = standing_agents.get("chancellor", cfg_path)
+    rows = standing_agents.runs(agent, tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "failed"
+    assert rows[0]["cost_usd"] > 0.01
+    st = standing_agents.state(agent, tmp_path, now=now)
+    assert st.status == "stopped"
+
+
+def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import dev_blocked, pack_loop, unblock, waiting_pr
+
+    released_url = "https://github.com/smk762/repo/pull/21"
+    waiting_url = "https://github.com/smk762/repo/pull/22"
+    prs_dir = tmp_path / pack_loop.REPORT_DIR
+    prs_dir.mkdir(parents=True, exist_ok=True)
+    prs_file = prs_dir / pack_loop.PRS_NAME
+    prs_file.write_text(
+        json.dumps(
+            {
+                released_url: {"repo": "repo", "state": "open", "dev_red": ["pytest"]},
+                waiting_url: {"repo": "repo", "state": "open", "dev_red": ["ruff"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml")
+    now = datetime(2026, 6, 1, 10, 10, tzinfo=UTC)
+
+    def _fake_selection(out: Any, *, states: tuple[str, ...] = (), **kwargs: Any) -> list[dict[str, Any]]:
+        if dev_blocked.STATE in states:
+            return [
+                {"url": released_url, "head": "aaa111"},
+                {"url": waiting_url, "head": "bbb222"},
+            ]
+        return []
+
+    monkeypatch.setattr(unblock, "selection", _fake_selection)
+    monkeypatch.setattr(
+        dev_blocked,
+        "release",
+        lambda out, items, **kw: {
+            released_url: "merge: dev passed pytest",
+            waiting_url: "wait: ruff still red on dev",
+        },
+    )
+    monkeypatch.setattr(waiting_pr, "release", lambda out, items, **kw: {})
+
+    rep = governance_surfaces.run_dependency_sweeper(
+        tmp_path,
+        dry_run=False,
+        record_run=True,
+        now=now,
+        standing_config_path=cfg_path,
+    )
+    assert rep["released_count"] == 1
+
+    updated = json.loads(prs_file.read_text(encoding="utf-8"))
+    assert updated[released_url]["dev_red"] == []
+    assert updated[waiting_url]["dev_red"] == ["ruff"]

@@ -187,7 +187,7 @@ def _safe_child(root: Path, *parts: str) -> Path | None:
 # ── Standing-agent watchdog integration & pinned LLM callbacks (#2328) ──────
 
 
-class StandingAgentRefusedError(ValueError):
+class StandingAgentRefusedError(RuntimeError):
     """Raised before spending when a standing agent is stopped, ended, expired, or over its spend cap."""
 
 
@@ -1107,8 +1107,8 @@ def run_eval_bot_surface(
                 raise ValueError(f"Refused unsafe eval proposals path inside {out_dir}")
             target_json.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(target_json, json.dumps(payload, indent=2) + "\n")
-    except (RuntimeError, OSError, ValueError, TypeError) as exc:
-        if record_run and not dry_run and not isinstance(exc, StandingAgentRefusedError):
+    except Exception as exc:
+        if record_run and not dry_run:
             record_standing_agent_run(
                 EVAL_BOT_AGENT_ID,
                 out_dir,
@@ -1710,8 +1710,8 @@ def get_chancellor_digest(
         if persist and not dry_run:
             saved = _persist_chancellor_latest(out_dir, digest)
             digest["output_path"] = str(saved)
-    except (RuntimeError, OSError, ValueError, TypeError) as exc:
-        if record_run and not dry_run and not isinstance(exc, StandingAgentRefusedError):
+    except Exception as exc:
+        if record_run and not dry_run:
             record_standing_agent_run(
                 CHANCELLOR_AGENT_ID,
                 out_dir,
@@ -1815,13 +1815,27 @@ def run_dependency_sweeper(
             if dev_parked
             else {}
         )
+        if dev_outcomes:
+            prs_path = _safe_child(out_dir, pack_loop.REPORT_DIR, pack_loop.PRS_NAME)
+            prs_doc: dict[str, Any] = {}
+            if prs_path is not None and prs_path.is_file() and not prs_path.is_symlink():
+                try:
+                    loaded_prs = json.loads(read_text_lenient(prs_path))
+                    if isinstance(loaded_prs, dict):
+                        prs_doc = loaded_prs
+                except (OSError, ValueError) as exc:
+                    logger.warning("governance_surfaces: unreadable %s: %s", prs_path, exc)
+            for url, came in dev_outcomes.items():
+                entry = prs_doc.get(url)
+                if isinstance(entry, dict) and not str(came).startswith("wait"):
+                    pack_loop.set_dev_red(out_dir, url, entry, [])
         wait_outcomes = (
             waiting_pr.release(out_dir, wait_parked, now=at, hand_over=handoff_fn, api=api, unlabel=unlabel)
             if wait_parked
             else {}
         )
-    except (RuntimeError, OSError, ValueError, TypeError) as exc:
-        if record_run and not dry_run and not isinstance(exc, StandingAgentRefusedError):
+    except Exception as exc:
+        if record_run and not dry_run:
             record_standing_agent_run(
                 DEPENDENCY_SWEEPER_AGENT_ID,
                 out_dir,
@@ -2255,7 +2269,7 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
             else:
                 _print_chancellor_digest(digest)
             return
-    except ValueError as exc:
+    except (ValueError, StandingAgentRefusedError) as exc:
         raise SystemExit(str(exc)) from exc
 
 
@@ -2284,7 +2298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             dry_run=bool(parsed.dry_run),
             record_run=bool(parsed.record_run) and not bool(parsed.dry_run),
         )
-    except ValueError as exc:
+    except (ValueError, StandingAgentRefusedError) as exc:
         raise SystemExit(str(exc)) from exc
     if parsed.json:
         print(json.dumps(report, indent=2))

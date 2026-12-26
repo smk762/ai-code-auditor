@@ -20,7 +20,7 @@
 # agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd, and once a day a look at the open issues (auditor/issues_audit.py). It spends money every day, so the default install
 # leaves it out too.
 #
-# --governance-crew installs only the governance crew's deterministic ($0) timers: weekly eval-bot proposals
+# --governance-crew installs only the governance crew's deterministic ($0) timers: daily eval-bot proposals
 # (ai-audit-eval-bot.timer), daily Chancellor digest refresh (ai-audit-chancellor.timer), and hourly
 # dependency-sweeper release of blocked-by-dev / waiting-for-pr PRs (ai-audit-dependency-sweeper.timer).
 # Opt-in so hosts enable governance automation deliberately.

@@ -1,5 +1,5 @@
 [Unit]
-Description=AI Code Auditor — governance crew: weekly strict-Weismann eval-bot routing proposals
+Description=AI Code Auditor — governance crew: daily strict-Weismann eval-bot routing proposals
 Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
 After=network-online.target
 Wants=network-online.target
