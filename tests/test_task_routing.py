@@ -1,0 +1,613 @@
+"""Tests for auditor.task_routing: proving-ground ladder, PUBLIC_ONLY failover, and downward-only circuit breakers."""
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor import hash_deal
+from auditor.providers import provider_of
+from auditor.task_routing import (
+    CIRCUIT_STATE_NAME,
+    CONFIG_PATH,
+    MIN_HUMAN_RESET_REASON_LEN,
+    ROUTING_CONFIG_ENV,
+    ROUTING_TIERS,
+    TASK_TYPES,
+    CircuitBreakerStore,
+    CircuitThresholds,
+    NoEligibleModelError,
+    RoutingConfigError,
+    RoutingStateError,
+    classify_task_type,
+    default_config_path,
+    evaluate_and_trip,
+    get_circuit_state,
+    human_reset_breaker,
+    is_circuit_tripped,
+    is_public_only_model,
+    list_tripped_circuits,
+    load_routing_config,
+    parse_routing_config,
+    route_pinned,
+    route_task,
+)
+
+
+def _base_config() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "defaults": {
+            "standby_pct": {"LOW": 15, "MEDIUM": 15, "HIGH": 10, "CRITICAL": 0},
+            "circuit_breaker": {
+                "max_consecutive_failures": 3,
+                "min_sample_for_rate": 10,
+                "min_resolve_rate": 0.25,
+                "trip_on_harm": True,
+            },
+        },
+        "tasks": {
+            "bug_security": {
+                "LOW": {
+                    "salt": "bug-low-v1",
+                    "standby_pct": 15,
+                    "regular_share": [
+                        {"agent": "fix-loop:gpt-5.6-luna", "model": "openrouter/openai/gpt-5.6-luna", "share_pct": 80},
+                        {"agent": "claude-code:claude-haiku-5.5", "model": "claude-haiku-5-5", "share_pct": 20},
+                    ],
+                    "standby": [
+                        {"agent": "fix-loop:gemini-3.5-flash-lite", "model": "gemini/gemini-3.5-flash-lite", "weight": 3},
+                        {"agent": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "weight": 1},
+                    ],
+                },
+                "MEDIUM": {
+                    "salt": "bug-med-v1",
+                    "standby_pct": 15,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-sonnet-5.5", "model": "claude-sonnet-5-5", "share_pct": 50},
+                        {"agent": "fix-loop:gemini-4-hydrogen", "model": "gemini/gemini-4-hydrogen", "share_pct": 50},
+                    ],
+                    "standby": [
+                        {"agent": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "weight": 1},
+                    ],
+                },
+                "HIGH": {
+                    "salt": "bug-high-v1",
+                    "standby_pct": 10,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 60},
+                        {"agent": "fix-loop:gemini-4-carbon", "model": "gemini/gemini-4-carbon", "share_pct": 40},
+                    ],
+                    "standby": [
+                        {"agent": "fix-loop:gemini-4-neon", "model": "gemini/gemini-4-neon", "weight": 1},
+                    ],
+                },
+                "CRITICAL": {
+                    "salt": "bug-crit-v1",
+                    "standby_pct": 0,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 100},
+                    ],
+                    "standby": [],
+                },
+            },
+            "architecture": {
+                "HIGH": {
+                    "salt": "arch-high-v1",
+                    "standby_pct": 10,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 100},
+                    ],
+                    "standby": [],
+                },
+            },
+            "module_cycle": {
+                "MEDIUM": {
+                    "salt": "cycle-med-v1",
+                    "standby_pct": 15,
+                    "regular_share": [
+                        {"agent": "claude-code:claude-sonnet-5.5", "model": "claude-sonnet-5-5", "share_pct": 100},
+                    ],
+                    "standby": [],
+                },
+            },
+            "cortex_dedupe": {
+                "LOW": {
+                    "salt": "dedupe-low-v1",
+                    "standby_pct": 15,
+                    "regular_share": [
+                        {"agent": "fix-loop:free-challenger", "model": "openrouter/meta/llama-4:free", "share_pct": 100},
+                    ],
+                    "standby": [],
+                },
+            },
+        },
+        "trials": [
+            {
+                "name": "sample-trial-1",
+                "task_type": "bug_security",
+                "tier": "LOW",
+                "start": "2026-12-26",
+                "stop": "2027-01-10",
+                "pack_ids": ["pack-trial-001", "pack-trial-002", "pack-trial-003", "pack-trial-004"],
+                "arms": [
+                    {"agent": "claude-code:claude-haiku-5.5", "model": "claude-haiku-5-5"},
+                    {"agent": "fix-loop:gpt-5.6-luna", "model": "openrouter/openai/gpt-5.6-luna"},
+                ],
+            },
+        ],
+        "pinned": {
+            "chancellor": {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "effort": "high"},
+            "chancellor_prescreen": {
+                "agent": "claude-code:claude-haiku-5.5",
+                "model": "claude-haiku-5-5",
+                "effort": "low",
+            },
+        },
+    }
+
+
+def _find_item_in_band(salt: str, lo: int, hi: int, *, prefix: str = "pack-item") -> str:
+    for i in range(50000):
+        cand = f"{prefix}-{i}"
+        pt = hash_deal.hash_int(salt, cand) % hash_deal.BAND_POINTS
+        if lo <= pt < hi:
+            return cand
+    raise AssertionError(f"could not find item for salt={salt!r} in [{lo}, {hi})")
+
+
+# ── Classification & Scope ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("kind", "finding_class", "expected"), [
+    ("structure", "", "module_cycle"),
+    ("architecture", "module_cycle", "module_cycle"),
+    ("bughunt", "private_import", "module_cycle"),
+    ("extraction", "", "cortex_dedupe"),
+    ("nightly", "cortex_copy", "cortex_dedupe"),
+    ("bughunt", "shared_helper", "cortex_dedupe"),
+    ("architecture", "duplicate_logic", "cortex_dedupe"),
+    ("architecture", "", "architecture"),
+    ("security", "ssrf", "bug_security"),
+    ("bughunt", "null_deref", "bug_security"),
+    ("", "", "bug_security"),
+])
+def test_classify_task_type(kind: str, finding_class: str, expected: str) -> None:
+    assert classify_task_type(kind=kind, finding_class=finding_class) == expected
+    assert expected in TASK_TYPES
+
+
+def test_is_public_only_model() -> None:
+    assert is_public_only_model("openrouter/openai/gpt-5.6-luna")
+    assert is_public_only_model("openrouter/openrouter/free")
+    assert is_public_only_model("gemini/gemini-3.5-flash-lite:free")
+    assert not is_public_only_model("claude-haiku-5-5")
+    assert not is_public_only_model("gemini/gemini-3.5-flash-lite")
+    assert not is_public_only_model("xai/grok-4.7")
+
+
+# ── Config Loading & Validation ──────────────────────────────────────────────
+
+def test_load_routing_config_from_yaml_and_sample_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    samples_dir = tmp_path / "samples"
+    samples_dir.mkdir()
+    (samples_dir / "low-openrouter-1.json").write_text(
+        json.dumps({"arms": {"claude-code:claude-haiku-5.5": ["pack-s1", "pack-s2"]}}),
+        encoding="utf-8",
+    )
+    yaml_text = """
+version: 1
+defaults:
+  standby_pct: {LOW: 15, MEDIUM: 15, HIGH: 10, CRITICAL: 0}
+  circuit_breaker:
+    max_consecutive_failures: 3
+    min_sample_for_rate: 10
+    min_resolve_rate: 0.25
+    trip_on_harm: true
+tasks:
+  bug_security:
+    LOW:
+      salt: bug-low-v1
+      regular_share:
+        - {agent: "claude-code:claude-haiku-5.5", model: "claude-haiku-5-5", share_pct: 100}
+trials:
+  - name: yaml-trial
+    task_type: bug_security
+    tier: LOW
+    start: "2026-12-26"
+    sample: samples/low-openrouter-1.json
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: "claude-haiku-5-5"}
+pinned:
+  chancellor: {agent: "claude-code:claude-opus-5.6", model: "claude-opus-5-6", effort: "high"}
+"""
+    cfg_path = tmp_path / "routing.yaml"
+    cfg_path.write_text(yaml_text, encoding="utf-8")
+
+    monkeypatch.setenv(ROUTING_CONFIG_ENV, str(cfg_path))
+    assert default_config_path() == cfg_path
+    cfg = load_routing_config()
+    assert cfg.version == 1
+    assert cfg.tasks["bug_security"]["LOW"].standby_pct == 15.0
+    assert cfg.trials[0].sample_ids == frozenset({"pack-s1", "pack-s2"})
+    assert CONFIG_PATH == "config/routing.yaml"
+    assert ROUTING_TIERS == ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+    route = route_task(cfg, item_id="pack-s1", task_type="bug_security", tier="LOW", today=date(2026, 12, 26))
+    assert route.pool == "trial"
+    assert route.agent == "claude-code:claude-haiku-5.5"
+
+
+def test_parse_routing_config_validation_errors() -> None:
+    bad_critical = _base_config()
+    bad_critical["defaults"]["standby_pct"]["CRITICAL"] = 5
+    with pytest.raises(RoutingConfigError, match="CRITICAL"):
+        parse_routing_config(bad_critical)
+
+    bad_version = _base_config()
+    bad_version["version"] = 2
+    with pytest.raises(RoutingConfigError, match="version"):
+        parse_routing_config(bad_version)
+
+    bad_share = _base_config()
+    bad_share["tasks"]["bug_security"]["LOW"]["regular_share"][0]["share_pct"] = 90
+    with pytest.raises(RoutingConfigError, match="exceeding 100%"):
+        parse_routing_config(bad_share)
+
+    bad_trial_tier = _base_config()
+    bad_trial_tier["trials"][0]["tier"] = "CRITICAL"
+    with pytest.raises(RoutingConfigError, match="expected LOW, MEDIUM, or HIGH"):
+        parse_routing_config(bad_trial_tier)
+
+
+# ── Trials, Standby Slice Allocation & Empty-Pool Rollback ───────────────────
+
+def test_trial_dealing_and_dates() -> None:
+    cfg = parse_routing_config(_base_config())
+    # Before start date -> trial is inactive, falls through to standby/regular_share.
+    before = route_task(cfg, item_id="pack-trial-001", task_type="bug_security", tier="LOW", today=date(2026, 12, 25))
+    assert before.pool != "trial"
+
+    # During active window -> dealt deterministically across trial arms.
+    active_routes = [
+        route_task(cfg, item_id=pid, task_type="bug_security", tier="LOW", today=date(2026, 12, 26))
+        for pid in ("pack-trial-001", "pack-trial-002", "pack-trial-003", "pack-trial-004")
+    ]
+    assert all(r.pool == "trial" for r in active_routes)
+    # Deterministic replay yields identical arm.
+    again = route_task(cfg, item_id="pack-trial-001", task_type="bug_security", tier="LOW", today=date(2026, 12, 26))
+    assert again == active_routes[0]
+
+    # On or after stop date -> trial inactive.
+    after = route_task(cfg, item_id="pack-trial-001", task_type="bug_security", tier="LOW", today=date(2027, 1, 10))
+    assert after.pool != "trial"
+
+
+def test_standby_slice_proportions_low_high_critical() -> None:
+    cfg = parse_routing_config(_base_config())
+    day = date(2026, 12, 26)
+    n = 2000
+
+    low_standby = sum(
+        1 for i in range(n)
+        if route_task(cfg, item_id=f"pack-stat-{i}", task_type="bug_security", tier="LOW", today=day).pool == "standby"
+    )
+    high_standby = sum(
+        1 for i in range(n)
+        if route_task(cfg, item_id=f"pack-stat-{i}", task_type="bug_security", tier="HIGH", today=day).pool == "standby"
+    )
+    crit_standby = sum(
+        1 for i in range(n)
+        if route_task(
+            cfg, item_id=f"pack-stat-{i}", task_type="bug_security", raw_severity="CRITICAL", today=day
+        ).pool == "standby"
+    )
+
+    assert 0.12 <= low_standby / n <= 0.18
+    assert 0.07 <= high_standby / n <= 0.13
+    assert crit_standby == 0
+
+
+def test_standby_empty_pool_and_all_held_rollback_to_regular_share(tmp_path: Path) -> None:
+    # Case 1: configured standby list is empty -> rolls back to regular_share.
+    raw = _base_config()
+    raw["tasks"]["bug_security"]["LOW"]["standby"] = []
+    cfg = parse_routing_config(raw)
+    standby_item = _find_item_in_band("bug-low-v1", 0, 1500)
+    r_empty = route_task(cfg, item_id=standby_item, task_type="bug_security", tier="LOW", today=date(2026, 12, 26))
+    assert r_empty.pool == "regular_share"
+    assert r_empty.deal["standby_rollback"] is True
+    assert r_empty.deal["standby_rollback_reason"] == "empty_standby_pool"
+
+    # Case 2: all standby challengers are circuit-broken -> rolls back cleanly to regular_share.
+    cfg_full = parse_routing_config(_base_config())
+    store = CircuitBreakerStore(tmp_path)
+    for agent in ("fix-loop:gemini-3.5-flash-lite", "fix-loop:grok-4.7"):
+        store.evaluate_and_trip(
+            task_type="bug_security", tier="LOW", agent=agent,
+            consecutive_failures=3, n_completed=3, n_resolved=0,
+        )
+    r_held = route_task(
+        cfg_full, item_id=standby_item, task_type="bug_security", tier="LOW",
+        circuit_store=store, today=date(2026, 12, 26),
+    )
+    assert r_held.pool == "regular_share"
+    assert r_held.deal["standby_rollback"] is True
+    assert r_held.deal["standby_rollback_reason"] == "all_standby_ineligible"
+
+
+# ── Step A: CRITICAL & sensitive=True Guard ──────────────────────────────────
+
+def test_critical_and_sensitive_force_standby_pct_zero_and_skip_trials() -> None:
+    cfg = parse_routing_config(_base_config())
+    standby_item = _find_item_in_band("bug-high-v1", 0, 1000)
+
+    # Normal HIGH item lands in standby.
+    normal = route_task(cfg, item_id=standby_item, task_type="bug_security", raw_severity="HIGH", today=date(2026, 12, 26))
+    assert normal.pool == "standby"
+
+    # Same item with sensitive=True MUST NOT hit standby!
+    sens = route_task(
+        cfg, item_id=standby_item, task_type="bug_security", raw_severity="HIGH",
+        sensitive=True, today=date(2026, 12, 26),
+    )
+    assert sens.pool == "regular_share"
+    assert sens.deal["standby_pct"] == 0.0
+    assert sens.deal["guarded"] is True
+
+    # Trial item with sensitive=True MUST NOT enter trial either!
+    sens_trial = route_task(
+        cfg, item_id="pack-trial-001", task_type="bug_security", tier="LOW",
+        sensitive=True, today=date(2026, 12, 26),
+    )
+    assert sens_trial.pool == "regular_share"
+    assert sens_trial.deal["standby_pct"] == 0.0
+
+    # raw_severity="CRITICAL" on a task_type without an explicit CRITICAL cell falls back to HIGH cell with standby=0.
+    arch_standby_item = _find_item_in_band("arch-high-v1", 0, 1000)
+    crit_arch = route_task(
+        cfg, item_id=arch_standby_item, kind="architecture", raw_severity="CRITICAL", today=date(2026, 12, 26),
+    )
+    assert crit_arch.pool == "regular_share"
+    assert crit_arch.deal["standby_pct"] == 0.0
+    assert crit_arch.agent == "claude-code:claude-opus-5.6"
+
+
+def test_sensitive_cell_with_no_eligible_regular_falls_back_to_highest_tier_non_public_only() -> None:
+    cfg = parse_routing_config(_base_config())
+    # cortex_dedupe LOW only has a :free openrouter model. On a private repo (or when guarded/ineligible),
+    # it must climb to the highest-tier approved non-PUBLIC_ONLY regular_share model (CRITICAL Opus 5.6).
+    route = route_task(
+        cfg,
+        item_id="pack-dedupe-1",
+        kind="extraction",
+        raw_severity="LOW",
+        sensitive=True,
+        public_repo=False,
+        today=date(2026, 12, 26),
+    )
+    assert route.pool == "regular_share"
+    assert not is_public_only_model(route.model)
+    assert route.model == "claude-opus-5-6"
+    assert route.fallback_from == "openrouter/meta/llama-4:free"
+    assert route.deal["cross_tier_fallback"]["to_tier"] == "CRITICAL"
+
+
+# ── PUBLIC_ONLY & allow_outside_models Privacy Failover ──────────────────────
+
+def test_private_repo_blocks_openrouter_and_free_models_and_fails_over() -> None:
+    cfg = parse_routing_config(_base_config())
+    # Find an item in regular_share whose primary arm is Luna (openrouter/*, 80% share).
+    luna_item = ""
+    for i in range(1000):
+        cand = f"pack-priv-{i}"
+        sp = hash_deal.hash_int("bug-low-v1", cand) % hash_deal.BAND_POINTS
+        rp = hash_deal.point("bug-low-v1:regular", cand)
+        if sp >= 1500 and rp < 80.0:
+            luna_item = cand
+            break
+    assert luna_item
+
+    pub = route_task(cfg, item_id=luna_item, task_type="bug_security", tier="LOW", public_repo=True, today=date(2026, 12, 26))
+    assert pub.model == "openrouter/openai/gpt-5.6-luna"
+    assert pub.fallback_from == ""
+
+    priv = route_task(cfg, item_id=luna_item, task_type="bug_security", tier="LOW", public_repo=False, today=date(2026, 12, 26))
+    assert priv.pool == "regular_share"
+    assert priv.model == "claude-haiku-5-5"
+    assert priv.fallback_from == "openrouter/openai/gpt-5.6-luna"
+    assert priv.deal["excluded_regular"]["fix-loop:gpt-5.6-luna"] == "public_only"
+
+    # Also test allow_outside_models=False blocks Gemini/xAI/OpenRouter and routes to Anthropic.
+    no_out = route_task(
+        cfg, item_id=luna_item, task_type="bug_security", tier="LOW",
+        public_repo=True, allow_outside_models=False, today=date(2026, 12, 26),
+    )
+    assert no_out.model == "claude-haiku-5-5"
+    assert no_out.deal["excluded_regular"]["fix-loop:gpt-5.6-luna"] == "outside_not_opted_in"
+
+
+def test_private_repo_skips_openrouter_trial_arm() -> None:
+    cfg = parse_routing_config(_base_config())
+    # Find a trial pack whose dealt arm is OpenRouter Luna.
+    or_pack = next(
+        pid for pid in ("pack-trial-001", "pack-trial-002", "pack-trial-003", "pack-trial-004")
+        if hash_deal.hash_int("sample-trial-1", pid) % 2 == 1
+    )
+    pub = route_task(cfg, item_id=or_pack, task_type="bug_security", tier="LOW", public_repo=True, today=date(2026, 12, 26))
+    assert pub.pool == "trial"
+    assert pub.model == "openrouter/openai/gpt-5.6-luna"
+
+    priv = route_task(cfg, item_id=or_pack, task_type="bug_security", tier="LOW", public_repo=False, today=date(2026, 12, 26))
+    assert priv.pool != "trial"
+    assert not is_public_only_model(priv.model)
+    assert priv.deal["trial_holds"][0]["reason"] == "public_only"
+
+
+# ── Correlated Provider Outage Failover ──────────────────────────────────────
+
+def test_correlated_anthropic_outage_failover_records_fallback_from() -> None:
+    cfg = parse_routing_config(_base_config())
+    anthropic_down = lambda model: provider_of(model) != "anthropic"
+
+    # Find a MEDIUM item whose primary hashed arm is Claude Sonnet 5.5 (first 50% band).
+    claude_item = ""
+    for i in range(1000):
+        cand = f"pack-med-{i}"
+        sp = hash_deal.hash_int("bug-med-v1", cand) % hash_deal.BAND_POINTS
+        rp = hash_deal.point("bug-med-v1:regular", cand)
+        if sp >= 1500 and rp < 50.0:
+            claude_item = cand
+            break
+    assert claude_item
+
+    healthy = route_task(cfg, item_id=claude_item, task_type="bug_security", tier="MEDIUM", today=date(2026, 12, 26))
+    assert healthy.model == "claude-sonnet-5-5"
+    assert healthy.fallback_from == ""
+
+    failed_over = route_task(
+        cfg,
+        item_id=claude_item,
+        task_type="bug_security",
+        tier="MEDIUM",
+        provider_usable=anthropic_down,
+        today=date(2026, 12, 26),
+    )
+    assert failed_over.pool == "regular_share"
+    assert failed_over.model == "gemini/gemini-4-hydrogen"
+    assert failed_over.fallback_from == "claude-sonnet-5-5"
+    assert failed_over.deal["failover_reason"] == "provider_unavailable"
+
+    # On CRITICAL (Anthropic-only cell), Anthropic outage must climb to highest-tier cross-provider non-PUBLIC_ONLY model.
+    crit_outage = route_task(
+        cfg,
+        item_id="pack-crit-1",
+        task_type="bug_security",
+        raw_severity="CRITICAL",
+        provider_usable=anthropic_down,
+        today=date(2026, 12, 26),
+    )
+    assert crit_outage.pool == "regular_share"
+    assert crit_outage.model == "gemini/gemini-4-carbon"
+    assert crit_outage.fallback_from == "claude-opus-5-6"
+
+    # When every provider is down, fail closed with NoEligibleModelError.
+    with pytest.raises(NoEligibleModelError):
+        route_task(
+            cfg,
+            item_id="pack-crit-1",
+            task_type="bug_security",
+            raw_severity="CRITICAL",
+            provider_usable=lambda _m: False,
+            today=date(2026, 12, 26),
+        )
+
+
+def test_route_pinned_roles_and_health_checks() -> None:
+    cfg = parse_routing_config(_base_config())
+    chancellor = route_pinned(cfg, "chancellor")
+    assert chancellor.pool == "pinned"
+    assert chancellor.agent == "claude-code:claude-opus-5.6"
+    assert chancellor.deal["effort"] == "high"
+
+    prescreen = route_pinned(cfg, "chancellor_prescreen")
+    assert prescreen.model == "claude-haiku-5-5"
+    assert prescreen.deal["effort"] == "low"
+
+    with pytest.raises(RoutingConfigError, match="unknown pinned role"):
+        route_pinned(cfg, "nonexistent")
+
+    with pytest.raises(NoEligibleModelError, match="provider_unavailable"):
+        route_pinned(cfg, "chancellor", provider_usable=lambda _m: False)
+
+
+# ── Soma-Safe Downward-Only Circuit Breakers ─────────────────────────────────
+
+def test_circuit_breaker_trips_on_failures_rate_and_harm_and_never_self_resets(tmp_path: Path) -> None:
+    # 1) Below threshold -> stays closed.
+    s0 = evaluate_and_trip(
+        tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7",
+        consecutive_failures=2, n_completed=9, n_resolved=1, harm=False,
+    )
+    assert s0.tripped is False
+    assert s0.status == "closed"
+    assert (tmp_path / CIRCUIT_STATE_NAME).exists()
+
+    # 2) Trips on 3 consecutive failures.
+    s1 = evaluate_and_trip(
+        tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7",
+        consecutive_failures=3, n_completed=3, n_resolved=0, harm=False,
+    )
+    assert s1.tripped is True
+    assert s1.status == "tripped"
+    assert s1.tripped_at
+    assert "consecutive_failures=3 >= 3" in s1.reason
+    assert is_circuit_tripped(tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7")
+
+    # 3) Strict Weismann invariant: subsequent healthy metrics NEVER untrip it!
+    s2 = evaluate_and_trip(
+        tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7",
+        consecutive_failures=0, n_completed=50, n_resolved=50, harm=False,
+    )
+    assert s2.tripped is True
+    assert s2.status == "tripped"
+    assert s2.tripped_at == s1.tripped_at
+    assert s2.reason == s1.reason
+
+    # 4) Trips on resolve rate < 25% once n_completed >= 10.
+    s_rate = evaluate_and_trip(
+        tmp_path, task_type="bug_security", tier="MEDIUM", agent="fix-loop:gemini-4-hydrogen",
+        consecutive_failures=0, n_completed=10, n_resolved=2, harm=False,
+        thresholds=CircuitThresholds(max_consecutive_failures=3, min_sample_for_rate=10, min_resolve_rate=0.25),
+    )
+    assert s_rate.tripped is True
+    assert "resolve_rate=2/10" in s_rate.reason
+
+    # 5) Trips immediately on harm=True.
+    s_harm = evaluate_and_trip(
+        tmp_path, task_type="bug_security", tier="HIGH", agent="fix-loop:gemini-4-neon",
+        consecutive_failures=0, n_completed=1, n_resolved=1, harm=True,
+    )
+    assert s_harm.tripped is True
+    assert "harm_detected" in s_harm.reason
+
+    tripped = list_tripped_circuits(tmp_path)
+    assert len(tripped) == 3
+
+    # 6) Human reset requires a non-empty reason >= MIN_HUMAN_RESET_REASON_LEN chars.
+    with pytest.raises(ValueError, match=str(MIN_HUMAN_RESET_REASON_LEN)):
+        human_reset_breaker(
+            tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7", actor_reason="too short",
+        )
+
+    cleared = human_reset_breaker(
+        tmp_path,
+        task_type="bug_security",
+        tier="LOW",
+        agent="fix-loop:grok-4.7",
+        actor_reason="Root cause fixed in prompt template #2266",
+        actor="smk",
+    )
+    assert cleared.tripped is False
+    assert cleared.status == "closed"
+    assert len(cleared.reset_history) == 1
+    assert cleared.reset_history[0]["actor"] == "smk"
+    assert get_circuit_state(tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7").tripped is False
+
+    # Store class methods exercise same persistence cleanly.
+    store = CircuitBreakerStore(tmp_path)
+    assert len(store.tripped_entries()) == 2
+    assert store.get(task_type="bug_security", tier="HIGH", agent="fix-loop:gemini-4-neon").tripped is True
+    store.human_reset(
+        task_type="bug_security", tier="HIGH", agent="fix-loop:gemini-4-neon",
+        actor_reason="Verified false positive harm label on review",
+    )
+    assert store.is_tripped(task_type="bug_security", tier="HIGH", agent="fix-loop:gemini-4-neon") is False
+
+
+def test_corrupt_circuit_file_fails_closed(tmp_path: Path) -> None:
+    (tmp_path / CIRCUIT_STATE_NAME).write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(RoutingStateError, match="corrupt"):
+        get_circuit_state(tmp_path, task_type="bug_security", tier="LOW", agent="fix-loop:grok-4.7")
