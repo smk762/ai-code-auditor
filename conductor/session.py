@@ -186,7 +186,6 @@ def run_rest_session(
         if len(pending_tasks) >= rest.max_tasks_per_session:
             state.repos_deferred = [r.name for r in ordered[idx:]]
             break
-        state.repos.append(repo.name)
         # The kill switch (#273): no missions in a repo a suspension covers whole for this agent.
         if sus := suspension.covering(repo.name, "", me, output_dir=out):
             logger.warning("%s: suspended (%s), no missions: %s", repo.name, sus["id"], sus["reason"])
@@ -232,9 +231,10 @@ def run_rest_session(
         )
         if pending_tasks and len(pending_tasks) + len(tasks) > rest.max_tasks_per_session:
             # Not this repo by halves: it waits whole for the next session, first in line.
-            state.repos.pop()
             state.repos_deferred = [r.name for r in ordered[idx:]]
             break
+        # Only a repo this session really scanned counts as reached (pack-ai-code-auditor-5f73224f64).
+        state.repos.append(repo.name)
         pending_tasks.extend(tasks)
         planned[repo.name] = heads.get(repo.name, "")
 
