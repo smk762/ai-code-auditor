@@ -144,7 +144,9 @@ def _explain(resp: httpx.Response) -> str:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
     if code == 409:  # a held pack's 409 already says where to look next
-        return detail if "packs_bundle" in detail else f"{detail}. Pick another pack from packs_bundle."
+        # Only a 409 whose own text names packs_bundle gets that advice: any other conflict (a wiki refresh already
+        # running, a refusal with no next step in it) must not send the agent to a tool the answer never offered.
+        return detail if "packs_bundle" in detail else f"{detail}. Retry once; if it conflicts again, tell the user."
     return f"{code}: {detail}"
 
 

@@ -312,8 +312,11 @@ def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
     held = httpx.Response(409, json={"detail": {"error": "pack p is already claimed; pick another pack: "
                                                          "packs_bundle lists only packs a claim can take"}})
     assert mcp_server._explain(held).lower().count("pick another pack") == 1
+    # pack-ai-code-auditor-1868e52950: a 409 whose own text never names packs_bundle must not send the agent to it
     other = httpx.Response(409, json={"detail": "conflict"})
-    assert mcp_server._explain(other).endswith("Pick another pack from packs_bundle.")
+    text = mcp_server._explain(other)
+    assert "packs_bundle" not in text
+    assert text.startswith("conflict") and "retry" in text.lower()
 
 
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:
