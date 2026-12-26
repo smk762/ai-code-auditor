@@ -88,7 +88,10 @@ def parse_ecosystem_doc(text: str) -> tuple[dict[str, dict[str, str]], list[tupl
     """(repo → {area, role, url}, documented flow edges as (from, to) short names)."""
     repos: dict[str, dict[str, str]] = {}
     for m in re.finditer(r"^\|\s*([^|]+?)\s*\|\s*\[([\w.-]+)\]\(([^)]+)\)\s*\|\s*([^|]+?)\s*\|\s*$", text, re.M):
-        repos[m.group(2)] = {"area": m.group(1), "url": m.group(3), "role": m.group(4)}
+        name = m.group(2)
+        if name in repos:
+            raise ValueError(f"Duplicate repository entry in ecosystem doc: {name}")
+        repos[name] = {"area": m.group(1), "url": m.group(3), "role": m.group(4)}
     flow: list[tuple[str, str]] = []
     # the first fence in the section, tolerating a language tag, CRLF and prose before it
     text = text.replace("\r\n", "\n")
