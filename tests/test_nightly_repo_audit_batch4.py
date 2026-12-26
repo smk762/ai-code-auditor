@@ -115,17 +115,31 @@ def test_a_failed_static_scanner_marks_the_repo_scan_incomplete(tmp_path, monkey
 
 
 def test_a_file_a_scanner_could_not_analyse_is_reported_and_the_scan_stays_complete(tmp_path, monkeypatch) -> None:
+    import json
+    import os
+
     import auditor.static_tools as st
 
+    broken = str(tmp_path / "broken.py")  # under the harness's scan root, as a real bandit path would be
+    bandit_output = {"results": [], "errors": [{"filename": broken, "reason": "syntax error"}]}
+
+    def fake_tool(cmd):  # bandit reports the unparseable file; the other scanners come back clean
+        if os.path.basename(cmd[0]) == "bandit":
+            return SimpleNamespace(returncode=1, stdout=json.dumps(bandit_output), stderr="")
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"results": [], "errors": []}), stderr="")
+
+    monkeypatch.setattr(st, "tool_path", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(st, "_run_tool", fake_tool)
+
     def audit(repo, llm=None, unreviewed=None, lease_events=None):
-        st._warn_files("bandit", [("/m/r1/broken.py", "syntax error")])  # what _run_bandit does on a bad file
+        st.run_static_checks_on_files(repo.name, [broken])  # the public scan entry point, down to _run_bandit
         return [], []
 
     seen = _harness(tmp_path, monkeypatch, audit)
     nightly.run()
     meta = seen["meta"]
     assert meta.scanned_repos == ["r1"]
-    assert meta.extra["static_warnings"] == {"r1": [{"tool": "bandit", "file": "/m/r1/broken.py",
+    assert meta.extra["static_warnings"] == {"r1": [{"tool": "bandit", "file": broken,
                                                      "message": "syntax error"}]}
     assert "static_failures" not in meta.extra and meta.errors == []
     assert meta.stage_status["repo_scan_and_audit"] == "success"
