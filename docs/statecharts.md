@@ -1,8 +1,57 @@
 # Statecharts
 
-How a pack moves from a finding to a fix, and how the server decides whether an agent's PR merges or a repo gets a
-tag. Generated from the code by `scripts/render_statecharts.py`: don't edit by hand, run the script. A test fails when
-this file differs from what the script renders, or when a step below is no longer in the code in this order.
+Which model does which job, how a pack moves from a finding to a fix, and how the server decides whether an agent's
+PR merges or a repo gets a tag. Generated from the code and config by `scripts/render_statecharts.py`: don't edit by
+hand, run the script. A test fails when this file differs from what the script renders, or when a step below is no
+longer in the code in this order.
+
+## Agent mix
+
+Who finds, fixes, reviews and merges. Each share is the part of a tier's packs a model is dealt, from
+`config/comparisons.yaml` and `config/models.yaml`, once every start and stop date in them has passed. Spend caps, a
+provider that is down and `AI_AUDIT_ROUTING_MODE` (which can switch the router to `config/routing.yaml`) are not in it.
+The chart shows a public repo; the table shows the others.
+
+```mermaid
+flowchart LR
+    scan["Scanners<br/>no model"] --> pack["Pack"]
+    find["Finders: nightly review, weekly hunt<br/>claude-opus-5-5 30%<br/>claude-opus-5-6 15%<br/>grok-4.7 15%<br/>gemini-4-neon 15%<br/>gemini-helium 15%<br/>claude-sonnet-5-5 5%<br/>claude-sonnet-5-6 5%"] --> pack
+    pack --> router{"Router<br/>risk, then a hash of the pack id"}
+    router -- "CRITICAL, security, sensitive" --> TOP["claude-opus-5-6 100%"]
+    TOP --> validate
+    router -- HIGH --> HIGH["claude-opus-5-6 65%<br/>gemini-4-carbon 25%<br/>gemini-4-neon 10%"]
+    HIGH --> validate
+    router -- MEDIUM --> MEDIUM["gemini-4-hydrogen 25%<br/>gemini-helium 25%<br/>claude-opus-5-6 20%<br/>gemini-4-neon 10%<br/>grok-4.7 10%<br/>claude-sonnet-5-6 10%"]
+    MEDIUM --> validate
+    router -- LOW --> LOW["gpt-5.6-luna 60%<br/>claude-opus-5-6 20%<br/>claude-haiku-5-5 16%<br/>gemini-3.5-flash-lite 3%<br/>grok-4.7 under 1%"]
+    LOW --> validate
+    validate{"validate_patch<br/>no model"} -- proven --> pr["Pull request"]
+    pr -- "red CI or a conflict" --> crew["Fix session<br/>the PR author's model"]
+    crew --> pr
+    pr -- "review required" --> review["Pre-merge review<br/>the author's model, in a fresh session"]
+    review --> pr
+    pr -- green --> merge{"Merge decision<br/>no model"}
+    merge -- held --> person(["A person"])
+    merge -- merged --> audit["Merge audit<br/>the configured scan model"]
+    audit -- "new findings" --> pack
+    crew -- "out of attempts" --> tierup{"Can the pack move up a tier?"}
+    tierup -- "yes: PR closed, pack goes back as HIGH" --> router
+    tierup -- no --> senior["Senior counsel, read only<br/>claude-opus-5-6"]
+    senior -- "one last try" --> crew
+    senior -- stuck --> person
+```
+
+| Tier | Public repo | Private repo, outside models allowed | Outside models not allowed |
+|---|---|---|---|
+| HIGH | claude-opus-5-6 65%, gemini-4-carbon 25%, gemini-4-neon 10% | claude-opus-5-6 65%, gemini-4-carbon 25%, gemini-4-neon 10% | claude-opus-5-6 100% |
+| MEDIUM | gemini-4-hydrogen 25%, gemini-helium 25%, claude-opus-5-6 20%, gemini-4-neon 10%, grok-4.7 10%, claude-sonnet-5-6 10% | gemini-4-hydrogen 25%, gemini-helium 25%, claude-opus-5-6 20%, gemini-4-neon 10%, grok-4.7 10%, claude-sonnet-5-6 10% | claude-sonnet-5-6 80%, claude-opus-5-6 20% |
+| LOW | gpt-5.6-luna 60%, claude-opus-5-6 20%, claude-haiku-5-5 16%, gemini-3.5-flash-lite 3%, grok-4.7 under 1% | claude-haiku-5-5 48%, gemini-3.5-flash-lite 29%, claude-opus-5-6 20%, grok-4.7 3% | claude-haiku-5-5 80%, claude-opus-5-6 20% |
+
+A PR gets at most 3 CI fixes, 3 conflict fixes and 2 reviews before it moves up or goes to a person.
+
+Fixed-sample trials take their own packs first, outside these shares: `low-cheap-4way-1` (LOW: claude-haiku-5-5, claude-sonnet-5-5, grok-4.7); `low-flash-1` (LOW: claude-haiku-5-5, gemini-3.5-flash-lite); `low-openrouter-1` (LOW: claude-haiku-5-5, particle-1, gpt-5.6-luna, deepseek-v4.1-flash).
+
+By hand, these models may also work packs or review: Claude Opus 5.6 in Claude Code, Claude Sonnet 5.6 in Claude Code, Claude Opus 5.5 in Claude Code, Claude Sonnet 5.5 in Claude Code, Claude Haiku 5.5 in Claude Code, Claude Fable 5.2 in Claude Code, Grok 4.7 in Cursor, Gemini 4 Neon in Antigravity, Gemini 4 Carbon in Antigravity, Gemini 4 Hydrogen in Antigravity, Gemini Helium in Antigravity.
 
 ## Pack lifecycle
 
