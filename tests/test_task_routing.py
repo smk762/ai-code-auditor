@@ -163,6 +163,8 @@ def _find_item_in_band(salt: str, lo: int, hi: int, *, prefix: str = "pack-item"
 
 @pytest.mark.parametrize(("kind", "finding_class", "expected"), [
     ("structure", "", "module_cycle"),
+    ("module_cycle", "", "module_cycle"),
+    ("private_import", "", "module_cycle"),
     ("architecture", "module_cycle", "module_cycle"),
     ("bughunt", "private_import", "module_cycle"),
     ("extraction", "", "cortex_dedupe"),
