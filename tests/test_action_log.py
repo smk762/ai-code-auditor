@@ -266,9 +266,12 @@ def test_a_refusal_says_why_by_label_never_its_text(api: TestClient) -> None:
                     json={"status": "claimed"}).status_code == 200
     r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 409 and "packs_bundle lists only packs a claim can take" in r.json()["detail"]["error"]
+    refusal_text = r.json()["detail"]["error"]
     row = action_log.read()[-1]
     assert row["detail"]["refusal"] == "pack_held"
-    assert "already" not in action_log.log_path().read_text()
+    assert refusal_text not in action_log.log_path().read_text()
+    new_line = action_log.log_path().read_text().splitlines()[-1]
+    assert "packs_bundle" not in new_line and "pick another pack" not in new_line
 
 
 def test_a_rejected_body_names_its_fields_and_never_their_values(api: TestClient) -> None:
