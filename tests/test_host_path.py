@@ -53,7 +53,10 @@ SHIPPED_TEXT = {".py", ".yaml", ".yml", ".sh", ".md", ".service", ".timer", ".js
 
 
 def test_no_home_directory_is_checked_in() -> None:
-    shipped = [ROOT / "docker-compose.yml", ROOT / "CLAUDE.md", ROOT / "AGENTS.md",
+    root_files = [ROOT / "docker-compose.yml", ROOT / "CLAUDE.md", ROOT / "AGENTS.md"]
+    for p in root_files:
+        assert p.is_file()
+    shipped = [*root_files,
                *(p for d in ("auditor", "conductor", "config", "contrib", "scripts")
-                 for p in (ROOT / d).rglob("*") if p.suffix in SHIPPED_TEXT)]
+                 for p in (ROOT / d).rglob("*") if p.is_file() and p.suffix in SHIPPED_TEXT)]
     assert not [str(p) for p in shipped if "/home/smk" in p.read_text(encoding="utf-8", errors="replace")]
