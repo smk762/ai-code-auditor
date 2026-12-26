@@ -275,12 +275,28 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            forge = api or gh_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
+            # Keep a stale/optimistic verdict from releasing a still-red PR.  In
+            # particular, a forge can change between the verdict's reads; the
+            # label is the safety barrier against paying for that PR again.
+            if what in ("merge", "clear"):
+                # Recheck before removing the safety label.  The forge can
+                # change while the first verdict is being assembled; never
+                # release a PR whose current checks are still red on dev.
+                still_external = red_on_dev(url, head, api=forge)
+                if still_external:
+                    what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            if what == "clear" and red_checks(m.group(1), head, forge):
+                what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            if what != "wait":
+            # Only a verdict that has acted on the parked PR may release its
+            # label.  Keep the wait case explicit: a new verdict value must
+            # never accidentally turn a still-blocked PR loose.
+            if what in ("merge", "clear", "person"):
                 (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:

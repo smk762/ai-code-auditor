@@ -664,7 +664,7 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
                 if t[j] in _PIP_SHORT_VALUE_CHARS:
                     break
                 if t[j] == "r":
-                    out += [t[j + 1:].lstrip("=")] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    out += [t[j + 1:]] if j + 1 < len(t) else toks[i + 1:i + 2]
                     break
     return [f for f in out if f]
 
