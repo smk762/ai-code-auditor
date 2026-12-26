@@ -188,7 +188,9 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
+        if not since:  # the label is on, but when it went on couldn't be read: nothing says the wait has run out
+            return "wait", f"{why}, but when it was parked couldn't be read"
+        if now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
     return what, why
 
