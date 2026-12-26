@@ -288,11 +288,13 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             continue
         try:
             what, why = ask(m.group(1), int(m.group(2)), head, query_api, now)
-            # Keep the label while the forge still says the PR's failing checks
-            # fail on dev.  This final live check protects the parked state from
-            # a stale/inconsistent verdict (and from releasing on a transient
-            # read of the wrong check source).
-            if what in ("merge", "clear") and red_on_dev(url, head, api=query_api):
+            # Recheck the cause before releasing a dev-blocked PR.  The
+            # verdict can be based on a check run that is already stale by
+            # the time the release action is made; in that case keeping the
+            # parking label is safer than paying for a session.  A waiting PR
+            # has a different proof (its dependency reached dev), so it must
+            # not be subjected to this check.
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear") and red_on_dev(url, head, api=query_api):
                 what, why = "wait", "the failing checks still fail on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
