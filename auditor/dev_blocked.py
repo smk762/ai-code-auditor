@@ -269,13 +269,22 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
     read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
     raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
+    forge_api = api or gh_api
     for item in items:
         url, head = item["url"], item["head"]
         m = _PR.match(url)
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
+            # A release must never remove this label while the same red check is still broken on dev.  Re-read
+            # the invariant here as well as in the normal verdict path: callers may supply a custom asker, and a
+            # concurrent dev change must not turn a stale answer into a paid CI session.
+            if label == pr_labels.BLOCKED_BY_DEV and what != "wait":
+                still_broken = red_on_dev(url, head, api=forge_api)
+                if still_broken:
+                    what = "wait"
+                    why = f"{', '.join(still_broken)} hasn't passed on dev since it failed here"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
