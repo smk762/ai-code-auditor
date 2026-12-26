@@ -26,7 +26,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260109-000003",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
@@ -89,7 +89,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260107-000009",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
@@ -162,7 +162,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260106-00000f",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
@@ -225,7 +225,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260104-000015",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
@@ -290,7 +290,7 @@
    "latest": {
     "type": "observation",
     "change_id": "hc-20260103-00001b",
-    "at": "2026-01-09T03:00:00+00:00",
+    "at": "2026-01-10T03:00:00+00:00",
     "window": "since_change",
     "source": "nightly",
     "after": {
