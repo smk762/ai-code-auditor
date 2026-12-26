@@ -275,9 +275,16 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            forge_api = api or gh_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
+            # Do not trust an actionable answer that was produced from a transient
+            # or inconsistent read: if the PR is still red for a check that is
+            # currently red on dev, it remains parked.  In particular, releasing
+            # here would let the next pack pass pay for the same external failure.
+            if what in ("merge", "clear") and red_on_dev(url, head, api=forge_api):
+                what, why = "wait", "the same red check is still failing on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
-                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
+*** End Patch                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
             # Only an actionable verdict may remove the parking label.  Keep it on for
