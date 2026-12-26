@@ -56,7 +56,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr
+from auditor import agents_config, dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -87,8 +87,8 @@ class Bot:
 
     @property
     def agent_id(self) -> str:
-        """Its entry in config/standing_agents.yaml."""
-        return self.name.replace("_", "-")
+        """Its canonical hyphenated entry in config/agents.yaml (or legacy config/standing_agents.yaml)."""
+        return agents_config.canonical_agent_id(self.name)
 
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
@@ -96,19 +96,54 @@ SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "rev
 BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
 
-def bot(name: str, path: Path | None = None) -> Bot:
-    """Bot *name* as ``config/cleanup_crew.yaml`` sets it. ValueError for an unknown one or a bad entry: a bot whose
-    switch can't be read doesn't run."""
-    if name not in BOTS:
-        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
-    data = yaml.safe_load((path or CONFIG).read_text(encoding="utf-8"))
-    entry = (data.get("bots") or {}).get(name) if isinstance(data, dict) else None
+def _bot_from_runtime(legacy_name: str, entry: Any, source: str) -> Bot:
     if not isinstance(entry, dict) or not isinstance(entry.get("enabled"), bool):
-        raise ValueError(f"{name}: config/cleanup_crew.yaml must say enabled: true or false")
+        raise ValueError(f"{legacy_name}: {source} must say enabled: true or false")
     retry, most = entry.get("retry_minutes"), entry.get("max_sessions")
     if type(retry) is not int or retry < 1 or type(most) is not int or not 1 <= most <= 2:
-        raise ValueError(f"{name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)")
-    return Bot(name, BOTS[name], entry["enabled"], timedelta(minutes=retry), most)
+        raise ValueError(
+            f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
+        )
+    return Bot(legacy_name, BOTS[legacy_name], entry["enabled"], timedelta(minutes=retry), most)
+
+
+def _bot_from_agents_cfg(legacy_name: str, cfg_path: Path) -> Bot:
+    cfg = agents_config.load_agents_config(cfg_path)
+    try:
+        agent = cfg.resolve(legacy_name)
+    except KeyError as exc:
+        raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
+    rt = agent.runtime
+    if rt is None:
+        raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
+    return _bot_from_runtime(
+        legacy_name,
+        {"enabled": rt.enabled, "retry_minutes": rt.retry_minutes, "max_sessions": rt.max_sessions},
+        cfg_path.name,
+    )
+
+
+def bot(name: str, path: Path | None = None) -> Bot:
+    """Bot *name* as ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``) sets it.
+
+    Accepts both legacy underscore names (``red_ci_bot``) and canonical hyphenated IDs (``red-ci-bot``).
+    ValueError for an unknown one or a bad entry: a bot whose switch can't be read doesn't run.
+    """
+    legacy_name = name if name in BOTS else agents_config.legacy_bot_id(name)
+    if legacy_name not in BOTS:
+        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
+    if path is None:
+        agents_path = agents_config.agents_config_file()
+        if agents_path.exists():
+            return _bot_from_agents_cfg(legacy_name, agents_path)
+        target = CONFIG
+    else:
+        target = Path(path)
+    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
+        return _bot_from_agents_cfg(legacy_name, target)
+    entry = (data.get("bots") or {}).get(legacy_name) if isinstance(data, dict) else None
+    return _bot_from_runtime(legacy_name, entry, "config/cleanup_crew.yaml")
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
