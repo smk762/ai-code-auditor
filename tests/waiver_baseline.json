@@ -54,6 +54,9 @@
  "auditor/llm_client.py": {
   "noqa: BLE001": 3
  },
+ "auditor/locks.py": {
+  "noqa: BLE001": 1
+ },
  "auditor/merge_app.py": {
   "noqa: BLE001": 1,
   "pragma: no cover": 1
