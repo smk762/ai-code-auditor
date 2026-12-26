@@ -423,3 +423,16 @@ def test_the_real_loader_reads_the_ledger_read_only_for_this_profile(tmp_path, m
     rows = action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="")
     assert [r["lane"] for r in rows] == ["audit", "pack_loop"] and rows[1]["agent"] == OPUS
     assert action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="other") == []
+
+
+def test_a_ledger_missing_its_spend_columns_is_unreadable_not_zero_spend(tmp_path) -> None:
+    # A spend table from before cost_usd (or ts) existed: the loader must say "unreadable" (None), not return rows
+    # whose cost is NULL, which a sum over cost_usd would read as zero spend.
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE spend (ts REAL NOT NULL, lane TEXT NOT NULL, model TEXT NOT NULL, "
+                 "input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL)")
+    conn.execute("INSERT INTO spend VALUES (?, 'audit', 'm', 1, 1)", ((SINCE + timedelta(days=1)).timestamp(),))
+    conn.commit()
+    conn.close()
+    assert action_record.load_ledger(SINCE, UNTIL, db, profile="") is None
