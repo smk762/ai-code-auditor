@@ -167,13 +167,26 @@ class _P:
 def _fake_build(packs: list[_P]):
     """A trust report from links alone: one verified, mature PR per resolved pack, in one (agent, tier) unit."""
     def build(_out, *, now=None, packs_hook=None):
+        from datetime import UTC, datetime, timedelta
         ps = packs_hook(list(packs)) if packs_hook else list(packs)
         resolved = [p for p in ps if p.status == "resolved"]
         back = {p.id for p in resolved if any(q.recurrence_of == p.id for q in ps)}
-        prs = [{"url": f"u/{p.id}", "merged_at": f"2026-11-{1 + i // 4:02d}T00:00:00+00:00", "attribution": "verified",
-                "observed": True, "packs": [p.id], "pack_tiers": {p.id: "LOW"}, "reverts": [], "fixes": [], "unproven": [],
-                "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": "2026-11-20T00:00:00+00:00"}]
-                if p.id in back else []} for i, p in enumerate(resolved)]
+        base = datetime(2026, 1, 1, tzinfo=UTC)
+        prs = []
+        for i, p in enumerate(resolved):
+            merged = base + timedelta(hours=i)
+            came_back_at = merged + timedelta(minutes=30)
+            prs.append({
+                "url": f"u/{p.id}",
+                "merged_at": merged.isoformat(),
+                "attribution": "verified",
+                "observed": True,
+                "packs": [p.id],
+                "pack_tiers": {p.id: "LOW"},
+                "reverts": [], "fixes": [], "unproven": [],
+                "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": came_back_at.isoformat()}]
+                if p.id in back else []
+            })
         return {"by_unit": {"claude-code:test/LOW": {"agent": "claude-code:test", "tier": "LOW", "prs": prs}},
                 "recurrence": {"regressed": len(back), "rate": round(len(back) / len(resolved), 4)}}
     return build
