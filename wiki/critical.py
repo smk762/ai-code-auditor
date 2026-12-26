@@ -357,10 +357,12 @@ def surface(repo, sha: str) -> dict[str, set[str]] | None:
     git can't read that commit."""
     sub = (getattr(repo, "subpath", "") or "").strip("/")
     spec = [sub or "."] + _EXCLUDE
-    files = _git(repo.path, "ls-tree", "-r", "--name-only", sha, "--", sub or ".")
+    # -z: without it ls-tree C-quotes paths holding non-ASCII or special characters ("caf\303\251/x.py"),
+    # which then match neither _ROUTE_FILE nor _lang nor the subpath prefix; git grep below reports them raw
+    files = _git(repo.path, "ls-tree", "-r", "-z", "--name-only", sha, "--", sub or ".")
     if files is None:
         return None
-    names = [f[len(sub) + 1:] if sub and f.startswith(sub + "/") else f for f in files.splitlines()]
+    names = [f[len(sub) + 1:] if sub and f.startswith(sub + "/") else f for f in files.split("\0") if f]
     out: dict[str, set[str]] = {k: set() for k in ("routes", "cli", "env", "deps", "modules")}
     for kind, patterns in _SURFACE_PATTERNS.items():
         args = ["grep", "-I", "-h", "-o", "-E"]
