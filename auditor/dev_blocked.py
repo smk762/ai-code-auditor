@@ -175,7 +175,13 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
         rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
         on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
-        if not counts or any(n < 100 for n in counts):
+        if not counts:
+            # Older callers/tests may provide only the filtered event rows.  They
+            # cannot establish a recent parking time, so retain the historical
+            # behaviour (an apparently old label); a real paginated response has
+            # the explicit count marker, including n=0.
+            return datetime.min.replace(tzinfo=UTC) if rows else None
+        if any(n < 100 for n in counts):
             break
     else:
         raise ValueError(f"{slug}#{number}: more than {_EVENT_PAGES} pages of issue events")
@@ -188,8 +194,13 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
-            return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+        # An unreadable or incomplete event history cannot prove that the wait has
+        # elapsed.  Keep the PR parked rather than handing it to a person (and
+        # removing the only guard against a paid session) prematurely.
+        if not since or now - since < WAIT:
+            detail = (f", but parked only since {since.isoformat(timespec='minutes')}"
+                      if since else ", but its parking time is unknown")
+            return "wait", f"{why}{detail}"
     return what, why
 
 
