@@ -100,7 +100,14 @@ class GitHubReadHub:
                                     what="GitHub enforcement response").decode("utf-8", errors="replace")
                 return resp.status, (json.loads(raw) if raw.strip() else {})
         except urllib.error.HTTPError as exc:
-            return exc.code, {}
+            # GitHub says why it refused in a JSON body ("Branch not protected"): keep it, size-capped
+            try:
+                raw = read_response(exc, MAX_GITHUB_RESPONSE_BYTES, deadline=30,
+                                    what="GitHub enforcement error").decode("utf-8", errors="replace")
+                body = json.loads(raw) if raw.strip() else {}
+            except (OSError, ValueError, urllib.error.URLError):
+                body = {}
+            return exc.code, body if isinstance(body, dict) else {}
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.info("merge enforcement: GET %s failed: %s", path, type(exc).__name__)
             return 0, {}

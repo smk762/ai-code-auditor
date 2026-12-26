@@ -909,6 +909,39 @@ def test_requires_pr_is_unknown_not_false_when_the_rules_or_classic_protection_a
     assert merge_enforcement.check_repo("g", "o/g", unexplained_404)["requires_pr"] is None
 
 
+def test_the_real_hub_keeps_github_s_error_body_so_a_ruleset_only_dev_reads_as_known() -> None:
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.endswith("/branches/dev/protection"):
+                body, code = b'{"message": "Branch not protected"}', 404
+            elif "/rules/" in self.path:
+                body, code = b"[]", 200
+            else:
+                body, code = b'{"protected": true}', 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        hub = merge_enforcement.GitHubReadHub(token="t", api=f"http://127.0.0.1:{server.server_port}")
+        assert hub.get("/repos/o/e/branches/dev/protection") == (404, {"message": "Branch not protected"})
+        r = merge_enforcement.check_repo("e", "o/e", hub)
+        assert r["requires_pr"] is False and r["status"] == merge_enforcement.OPEN
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_the_enforcement_check_reads_dev_as_restricted_open_or_unknown(tmp_path: Path) -> None:
     restricted = ReadHub({"/repos/o/a/branches/dev/protection": (403, {}), "/repos/o/a/branches/dev": (200, {"protected": True}),
                           "/repos/o/a/rules/branches/dev": (200, [{"type": "update", "ruleset_id": 9},
