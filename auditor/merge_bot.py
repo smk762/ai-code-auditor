@@ -1,7 +1,7 @@
 """merge_bot: merges the green PRs the pack loop's agents opened, where the server says they may merge.
 
 An agent's session ends when its PR is open, so a PR that goes green an hour later had nobody to ask for its merge: a
-person merged it, also where the agent's rank or a person's merge grant already allowed it. Every five minutes this
+person merged it, also where the agent's rank or a person's merge grant already allowed it. Every 20 minutes this
 bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that are green and asks for them.
 
 * **It decides nothing.** ``GET /audit/autonomy/decide`` says whether the merge route would merge the PR and for which

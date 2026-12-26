@@ -174,7 +174,7 @@ agents:
       spend_cap_usd: 50
 
   merge-bot:
-    # Not a chat session either: `ai-audit merge-bot` hourly (auditor/merge_bot.py). It runs no model.
+    # Not a chat session either: `ai-audit merge-bot` every 20 minutes (auditor/merge_bot.py). It runs no model.
     started: 2026-12-19
     archetype: deterministic_sweeper
     aliases:
@@ -183,7 +183,7 @@ agents:
       enabled: true
       retry_minutes: 15   # the least time between two asks about one PR
       max_sessions: 1     # it starts none
-    responsibility: A green pack-loop PR its agent may merge is merged within about an hour, instead of waiting for a person.
+    responsibility: A green pack-loop PR its agent may merge is merged within about 20 minutes, instead of waiting for a person.
     operations:
       look_at: |
         Each pass: the green PRs in the pack loop's prs.json. For each, GET /audit/autonomy/decide; where it says the
@@ -191,8 +191,8 @@ agents:
         with the server's reason.
       ask_first: Any merge the server's route doesn't make, or any change to a rank, a grant or the merge policy.
     cadence:
-      every_hours: 1
-      when: hourly, all day, Australia/Perth; a pass that merges nothing is recorded at most hourly
+      every_hours: 0.3333
+      when: every 20 minutes, all day, Australia/Perth; a pass that merges nothing is recorded at most hourly
       grace_hours: 2
     key_result:
       done_when: Green PRs an agent may merge no longer wait for a person, and none it merged is reverted; the last run
