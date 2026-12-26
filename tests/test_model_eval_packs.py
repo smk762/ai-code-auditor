@@ -537,3 +537,49 @@ def test_retention_audit_trail_keeps_identifiers_when_the_payload_repeats_them(t
     assert {(r["run"], r["arm"], r["unit"], r["pack"]) for r in raw} == {(1, "v2", "u1", "p1"), (1, "v3", "u1", "p1")}
     matches = [json.loads(line) for line in (tmp_path / "matches_retention.jsonl").read_text().splitlines()]
     assert [(r["run"], r["unit"], r["pack"]) for r in matches] == [(1, "u1", "p1")]
+
+
+def test_parallel_eval_calls_cannot_overshoot_the_total_cap(tmp_path: Path, monkeypatch, set_limits) -> None:
+    """``call`` checked the cap, sent the request, and recorded the spend only after the reply, so calls in flight
+    together each passed the check and the cap was overshot. A call now reserves its estimated cost under the
+    ledger lock before it is sent, so a cap that fits one call admits one of several concurrent calls."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from wiki.batch import estimate_usd
+
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    me = _load(monkeypatch)
+    arm = me.Arm("opus-medium", "claude-opus-5-5", "medium")
+    est = estimate_usd(me.request_params(arm, "review this", 1000), 1000, batch=False)
+    set_limits({"spend.total_usd": est * 1.5})  # room for one call in flight, not two
+    usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_creation_input_tokens=0,
+                            cache_read_input_tokens=0, cache_creation=None)
+    calls = []
+    lock = threading.Lock()
+
+    def create(**kw):
+        with lock:
+            calls.append(kw)
+        time.sleep(0.5)  # in flight while the other threads check
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="[]")], stop_reason="end_turn", usage=usage)
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    start = threading.Barrier(4)
+    results: list[dict] = []
+
+    def run() -> None:
+        start.wait()
+        results.append(me.call(client, arm, "review this", 1000))
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1, f"{len(calls)} calls were sent under a cap that fits one"
+    assert sum("BudgetExceeded" in r.get("error", "") for r in results) == 3
+    from auditor import spend_ledger
+
+    assert spend_ledger.get_ledger().spent("eval") <= est * 1.5

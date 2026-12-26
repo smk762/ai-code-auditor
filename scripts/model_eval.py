@@ -427,19 +427,27 @@ def call(client: anthropic.Anthropic, arm: Arm, content: str, max_tokens: int, s
     recorded in the spend ledger's ``eval`` lane, so evals count toward the total cap and show up beside the other
     spend."""
     from auditor.spend_ledger import BudgetExceeded, get_ledger
+    from wiki.batch import estimate_usd
 
     ledger = get_ledger()
     try:
         ledger.check(LEDGER_LANE, arm.model)
     except BudgetExceeded as exc:
         return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
+    params = request_params(arm, content, max_tokens, schema)
     t0 = time.time()
     try:
-        msg = client.messages.create(**request_params(arm, content, max_tokens, schema))
-    except anthropic.APIError as exc:
-        return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
-    text = "".join(b.text for b in msg.content if b.type == "text")
-    cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+        # reserved under the ledger lock before the request goes out, so calls in flight together can't each pass
+        # the same headroom; the hold is released once the real cost is recorded (or the call failed)
+        with ledger.hold(LEDGER_LANE, estimate_usd(params, max_tokens, batch=False), model=arm.model):
+            try:
+                msg = client.messages.create(**params)
+            except anthropic.APIError as exc:
+                return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
+            text = "".join(b.text for b in msg.content if b.type == "text")
+            cost = ledger.record_usage(LEDGER_LANE, arm.model, msg.usage, note=f"{RUN_NOTE} {arm.name}")
+    except BudgetExceeded as exc:
+        return {"error": f"BudgetExceeded: {exc}", "latency_s": 0.0, "cost": 0.0}
     return {
         "text": text,
         "stop_reason": msg.stop_reason,
