@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,24 +14,24 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS = (pp.MERGE_POLICY, pp.JUDGES, pp.AGENT_TEXT, pp.LOOP_CONTROLS)
 
 
-def _rank(path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    """What decide answers an agent whose every tier stands at merge, as a person's grant makes it."""
-    monkeypatch.setattr(autonomy, "_unit_rank", lambda *a, **k: ("merge", "granted", None, False))
+def _rank(path: str, tmp_path: Path) -> str:
+    """What decide answers an agent pinned at merge in every tier, as a person's grant makes it."""
+    pin = {"repo": "*", "agent": "*", "tier": "*", "rank": "merge", "reason": "granted"}
+    cfg = replace(autonomy.load_config(), ceiling="merge", overrides=(pin,))
     return autonomy.decide("ai-code-auditor", agent="a:b", tier="LOW", paths=[path], title="tidy up",
-                           output_dir=tmp_path).rank
+                           output_dir=tmp_path, cfg=cfg).rank
 
 
 @pytest.mark.parametrize("path", pp.JUDGES)
-def test_a_judge_is_never_merged_by_the_server_and_is_labelled(
-        path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _rank(path, tmp_path, monkeypatch) == "pr"
+def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_path: Path) -> None:
+    assert _rank(path, tmp_path) == "pr"
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
     assert pre_merge_review.why_needed(base="dev", body="", author_is_bot=False, additions=1, paths=[path],
                                        title="tidy up", min_lines=400)
 
 
-def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _rank("auditor/work.py", tmp_path, monkeypatch) == "merge"
+def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
+    assert _rank("auditor/work.py", tmp_path) == "merge"
     assert not pr_labeller.sensitive(["auditor/work.py"], "tidy up")
 
 
