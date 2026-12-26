@@ -238,6 +238,24 @@ def test_an_automatic_suspension_says_it_lifts_itself_when_its_gate_passes(tmp_p
     assert sus["id"] in need["text"] and "lifts by itself the night evidence.seeded_recall passes" in need["text"]
 
 
+def test_an_automatic_suspension_with_no_gate_names_no_night_and_no_plural(tmp_path: Path) -> None:
+    """A hand-completed automatic row can name no gates: 'the night  pass' with no gate, and a plural for none,
+    is wrong in the report-to-pr step's own text."""
+    c = cfg()
+    _refresh(tmp_path, _units([_pr(1)]), c)
+    row = {"action": "suspend", "id": "sus-nogates", "at": NOW.isoformat(timespec="seconds"),
+           "repo": "*", "finding_class": "*", "agent": "*", "reason": "automatic hold that names no gate",
+           "by": "auto:rules", "gates": []}
+    (tmp_path / suspension.LOG_NAME).write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
+
+    assert got["rank"] == "report" and _codes(got) == ["lifted"]
+    assert got["next"]["needs"][0]["text"] == (
+        "suspension sus-nogates: automatic hold that names no gate. "
+        "It lifts by itself once its gates pass on a fresh run, or a person lifts it")
+
+
 def test_a_pinned_unit_shows_the_pin(tmp_path: Path) -> None:
     c = cfg(overrides=[{"agent": CC, "tier": "LOW", "rank": "report", "reason": "findings only while we look"},
                        {"agent": CC, "repo": "a", "rank": "report", "reason": "release freeze on a"}])
