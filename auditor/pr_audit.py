@@ -127,7 +127,9 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
         elif kind == "result" and row.get("state") == "failed":
             st.failures += (row,)
         elif kind == "answer" and st.answers is not None:
-            st.answers[str(row.get("id") or "")] = row
+            rid = row.get("id")
+            key = "" if rid is None else str(rid)
+            st.answers[key] = row
     return out
 
 
