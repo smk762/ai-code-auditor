@@ -700,6 +700,13 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
 
 # ── merges into dev the merge route didn't make (#546 task 5) ───────────────
 
+def _merge_key(u: dict[str, Any]) -> str:
+    """A flagged merge's alert key: its merge sha, or repo#pr when there is none (a null merge commit is written as
+    "None"), so two unidentified merges don't share a key and hide each other's alert."""
+    sha = str(u.get("merge_sha") or "").strip()
+    return sha[:12] if sha and sha != "None" else f"{u.get('repo')}#{u.get('pr')}"
+
+
 def check_merges(*, report: dict[str, Any] | None = None, now: float | None = None) -> list[Check]:
     """The last merge reconciliation: an out-of-band merge into dev once the merge route is live, or a stale or
     partial reconciliation. Reads the report; never calls GitHub."""
@@ -728,13 +735,13 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
                          "Its credential was used outside the route: rotate AI_AUDIT_MERGE_TOKEN (or the GitHub App's "
                          "private key) and see "
                          "reports/merge_reconciliation.json",
-                         alert_key="identity:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in stolen))))
+                         alert_key="identity:" + ",".join(sorted(_merge_key(u) for u in stolen))))
     if other:
         out.append(Check("merges:outside_route", "warn",
                          f"{len(other)} merge(s) into dev by neither the merge identity nor the owner: {names(other)}",
                          "They bypassed the merge route: restrict dev (docs/deployment.md) and see "
                          "reports/merge_reconciliation.json",
-                         alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
+                         alert_key="other:" + ",".join(sorted(_merge_key(u) for u in other))))
     out += [Check(f"merges:unproven:{u.get('repo')}#{u.get('pr')}", "warn",
                   f"{u.get('repo')}#{u.get('pr')} was merged into dev, but {merge_enforcement.UNPROVEN_WHY}",
                   merge_enforcement.UNPROVEN_FIX, alert_key=f"unproven:{u.get('repo')}#{u.get('pr')}")
