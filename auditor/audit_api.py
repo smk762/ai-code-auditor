@@ -497,6 +497,7 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/tag-grants"),
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
     ("POST", "/audit/chancellor/defer"),
+    ("POST", "/audit/chancellor/reject"),
 })
 app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
