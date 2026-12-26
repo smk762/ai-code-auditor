@@ -33,13 +33,14 @@ import json
 import logging
 import posixpath
 import re
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import (agents_config, pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger,
+from auditor import (agents_config, github_schema, pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger,
                      standing_agents, suspension, untrusted, yamlio)
 from auditor.fsutil import atomic_write_text
 
@@ -50,11 +51,15 @@ LANE = "issues_audit"  # its spend-ledger lane
 REPO = "ai-code-auditor"
 STATE = "issues_audit.json"  # in pack_loop/: when it last ran, and each issue's last verdict
 LABEL = "closable"
+STALE_LABEL = "stale"
+DEFAULT_STALE_DAYS = 30
 SKIP_LABELS = frozenset({"parked"})
 MARK = "<!-- issues_audit_bot -->"
 REF = "origin/dev"
 CLOSABLE = ("fixed", "stale")
 VERDICTS = (*CLOSABLE, "partly", "open")
+CLOSURE_CATEGORIES: tuple[str, ...] = ("complete", "deprecated", "partly_done", "stale", "active")
+CLOSABLE_CATEGORIES: tuple[str, ...] = ("complete", "deprecated")
 SAYS = {"fixed": "**This looks fixed.**", "stale": "**This looks stale.**", "partly": "**Part of this is done.**"}
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")  # whose comments the model reads: anyone can comment on a public repo
 
@@ -71,10 +76,15 @@ _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|ya?ml|md|sh|t
 _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
 # ``git grep -n -z``: rev:path NUL line NUL text, or its line about a file it takes for binary
 _HIT = re.compile(r"[0-9a-f]{40,64}:([^\0]+)\0(\d+)\0[^\n]*(?:\n|\Z)|Binary file [0-9a-f]{40,64}:(.+) matches\n")
-_BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\]", re.MULTILINE)
+_BOX_LINE = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\](.*)$", re.MULTILINE)
+_ISSUE_REF = re.compile(r"(?<![\w/])#([1-9]\d*)(?!\d)")
+_FENCE_OPEN = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_NONE_TOKENS = frozenset({"", "none", "no", "n/a", "-", "—"})
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
 Ask = Callable[[str], tuple[dict[str, Any], float]]  # prompt -> (the model's answer, USD)
+IssueStateLookup = Callable[[int], str | None]  # issue number -> "open" | "closed" | None
 
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["verdict", "evidence", "summary"],
@@ -119,6 +129,7 @@ class Settings:
     min_merged_prs: int
     recheck: timedelta
     run_usd: float
+    stale_days: int = DEFAULT_STALE_DAYS
 
 
 def _settings_from_entry(entry: Any, source: str) -> Settings:
@@ -128,11 +139,17 @@ def _settings_from_entry(entry: Any, source: str) -> Settings:
         raise ValueError(f"{NAME}: {source} must have a mapping for {NAME}")
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
+    stale_days = entry.get("stale_days", DEFAULT_STALE_DAYS)
+    if stale_days is None:
+        stale_days = DEFAULT_STALE_DAYS
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
         raise ValueError(f"{NAME}: model must be one with a price in config/models.yaml")
     if not isinstance(comment, bool) or type(least) is not int or least < 0 or type(days) is not int or days < 1:
         raise ValueError(f"{NAME}: comment must be true or false, min_merged_prs a whole number from 0, recheck_days from 1")
-    return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0)
+    if type(stale_days) is not int or stale_days < 1:
+        raise ValueError(f"{NAME}: stale_days must be a whole number from 1")
+    return Settings(model, comment, least, timedelta(days=days), limits.usd("spend.issues_audit_run_usd") or 0.0,
+                    stale_days=stale_days)
 
 
 def _settings_from_agents_cfg(cfg_path: Path) -> Settings:
@@ -150,6 +167,7 @@ def _settings_from_agents_cfg(cfg_path: Path) -> Settings:
             "comment": rt.comment,
             "min_merged_prs": rt.min_merged_prs,
             "recheck_days": rt.recheck_days,
+            "stale_days": getattr(rt, "stale_days", None),
         },
         cfg_path.name,
     )
@@ -393,6 +411,52 @@ def _around(text: str, names: list[str], lines: int = 12) -> str:
 
 # ── one issue ────────────────────────────────────────────────────────────────
 
+@dataclass(frozen=True)
+class EpicProgress:
+    """Child sub-issue and task progress for an epic issue."""
+    is_epic: bool
+    children: tuple[int, ...] = ()
+    open_children: tuple[int, ...] = ()
+    closed_children: tuple[int, ...] = ()
+    unknown_children: tuple[int, ...] = ()
+    boxes_total: int = 0
+    boxes_done: int = 0
+    non_child_boxes_open: int = 0
+    sub_issues_total: int = 0
+    sub_issues_done: int = 0
+    summary: str = ""
+
+    @property
+    def has_open_children(self) -> bool:
+        return bool(self.open_children)
+
+    @property
+    def all_children_closed(self) -> bool:
+        return bool(self.children) and not self.open_children and not self.unknown_children
+
+    @property
+    def has_unfinished_work(self) -> bool:
+        if not self.is_epic:
+            return False
+        sub_left = max(0, self.sub_issues_total - self.sub_issues_done)
+        if self.children:
+            return bool(self.open_children or self.unknown_children or self.non_child_boxes_open or sub_left)
+        boxes_open = self.boxes_total - self.boxes_done
+        if boxes_open > 0 or sub_left > 0:
+            return True
+        return not (self.boxes_total or self.sub_issues_total)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total": len(self.children),
+            "closed": len(self.closed_children),
+            "open": list(self.open_children),
+            "closed_issues": list(self.closed_children),
+            "unknown": list(self.unknown_children),
+            "summary": self.summary,
+        }
+
+
 @dataclass
 class Case:
     """One issue and everything its verdict may rest on."""
@@ -404,10 +468,343 @@ class Case:
     gone: list[str] = field(default_factory=list)
     cut: bool = False  # its text is too long to show whole
     prompt: str = ""
+    parsed: github_schema.ParsedIssue | None = None
+    epic: EpicProgress | None = None
+    comments: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def number(self) -> int:
         return int(self.issue["number"])
+
+
+def _strip_fences_and_comments(text: str) -> str:
+    """Strip CommonMark fenced code blocks and HTML comments before parsing checklist items or issue refs."""
+    out: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence_char:
+            stripped = line.lstrip(" ")
+            body = stripped.rstrip(" \t")
+            indent = len(line) - len(stripped)
+            if not line.startswith("\t") and indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
+                fence_char = ""
+                fence_len = 0
+            continue
+        m = _FENCE_OPEN.match(line)
+        if m:
+            tok = m.group(1)
+            if tok[0] != "`" or "`" not in line[m.end():]:
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+        out.append(line)
+    return _HTML_COMMENT.sub("", "\n".join(out))
+
+
+def is_epic_issue(issue: dict[str, Any], parsed: github_schema.ParsedIssue | None = None) -> bool:
+    """Whether *issue* is an epic by label, title prefix, or structured ``<!-- issue-schema:v1 -->`` Type."""
+    if "epic" in {lb.lower() for lb in _labels(issue)}:
+        return True
+    if str(issue.get("title") or "").strip().lower().startswith("epic"):
+        return True
+    parsed = parsed or github_schema.parse_issue_body(str(issue.get("body") or ""))
+    if parsed.fields.get("Type", "").strip().strip("`").lower() == "epic":
+        return True
+    form_type = parsed.sections.get("Type") or []
+    return bool(form_type and form_type[0].strip().strip("`").lower() == "epic")
+
+
+def child_issue_numbers(issue: dict[str, Any], parsed: github_schema.ParsedIssue | None = None) -> tuple[int, ...]:
+    """Same-repo ``#NNNN`` child sub-issue numbers referenced in an epic's checklist or ``Linked`` schema field."""
+    body = str(issue.get("body") or "")
+    parsed = parsed or github_schema.parse_issue_body(body)
+    self_num = int(issue.get("number") or 0)
+    found: list[int] = []
+
+    def add_refs(text: str) -> None:
+        for match in _ISSUE_REF.finditer(text):
+            num = int(match.group(1))
+            if num != self_num and num not in found:
+                found.append(num)
+
+    linked_raw = parsed.fields.get("Linked", "")
+    if linked_raw and linked_raw.strip().strip("`").lower() not in _NONE_TOKENS:
+        add_refs(linked_raw)
+    visible = _strip_fences_and_comments(body)
+    for match in _BOX_LINE.finditer(visible):
+        add_refs(match.group(2))
+    return tuple(found)
+
+
+def gh_issue_state_lookup(slug: str) -> IssueStateLookup:
+    """Optional live ``gh issue view`` lookup for linked child issues outside the open list (cached per number)."""
+    cache: dict[int, str | None] = {}
+
+    def lookup(number: int) -> str | None:
+        if number in cache:
+            return cache[number]
+        try:
+            done = proc.run(
+                ["gh", "issue", "view", str(number), "--repo", slug, "--json", "state", "-q", ".state"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            logger.debug("%s: gh issue view #%s failed: %s", NAME, number, exc)
+            cache[number] = None
+            return None
+        state = str(done.stdout or "").strip().lower()
+        cache[number] = state if done.returncode == 0 and state in ("open", "closed") else None
+        return cache[number]
+
+    return lookup
+
+
+def _api_issue_state(call: Call, slug: str, fallback: IssueStateLookup | None = None) -> IssueStateLookup:
+    """Resolve an issue's state via GitHub REST (and optional *fallback* lookup), cached per number."""
+    cache: dict[int, str | None] = {}
+
+    def lookup(number: int) -> str | None:
+        if number in cache:
+            return cache[number]
+        state: str | None = None
+        try:
+            got = call("GET", f"/repos/{slug}/issues/{number}")
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.debug("%s: could not look up linked issue #%s: %s", NAME, number, exc)
+            got = None
+        if isinstance(got, dict) and got.get("state"):
+            raw = str(got["state"]).strip().lower()
+            if raw in ("open", "closed"):
+                state = raw
+        if state is None and fallback is not None:
+            state = fallback(number)
+        cache[number] = state
+        return state
+
+    return lookup
+
+
+def epic_progress(
+    issue: dict[str, Any],
+    *,
+    issues_by_number: Mapping[int, dict[str, Any]] | None = None,
+    lookup_issue: IssueStateLookup | None = None,
+    parsed: github_schema.ParsedIssue | None = None,
+) -> EpicProgress:
+    """Compute child sub-issue and checklist progress for *issue* (non-epics return ``is_epic=False``)."""
+    body = str(issue.get("body") or "")
+    parsed = parsed or github_schema.parse_issue_body(body)
+    if not is_epic_issue(issue, parsed):
+        return EpicProgress(is_epic=False)
+
+    self_num = int(issue.get("number") or 0)
+    visible = _strip_fences_and_comments(body)
+    boxes_total = 0
+    boxes_done = 0
+    non_child_boxes_open = 0
+    box_checked_for_child: dict[int, bool] = {}
+
+    for match in _BOX_LINE.finditer(visible):
+        boxes_total += 1
+        checked = match.group(1) != " "
+        if checked:
+            boxes_done += 1
+        line_refs = [int(m.group(1)) for m in _ISSUE_REF.finditer(match.group(2)) if int(m.group(1)) != self_num]
+        if not line_refs:
+            if not checked:
+                non_child_boxes_open += 1
+        else:
+            for ref in line_refs:
+                box_checked_for_child[ref] = box_checked_for_child.get(ref, False) or checked
+
+    children = child_issue_numbers(issue, parsed)
+    open_children: list[int] = []
+    closed_children: list[int] = []
+    unknown_children: list[int] = []
+
+    for cid in children:
+        state: str | None = None
+        if issues_by_number is not None and cid in issues_by_number:
+            raw_state = str(issues_by_number[cid].get("state") or "open").strip().lower()
+            state = "closed" if raw_state == "closed" else "open"
+        elif lookup_issue is not None:
+            got = lookup_issue(cid)
+            if got is not None:
+                norm = got.strip().lower()
+                state = norm if norm in ("open", "closed") else None
+        elif box_checked_for_child.get(cid) is False:
+            state = "open"
+
+        if state == "open":
+            open_children.append(cid)
+        elif state == "closed":
+            closed_children.append(cid)
+        else:
+            unknown_children.append(cid)
+
+    subs = issue.get("sub_issues_summary") or {}
+    sub_total = int(subs.get("total") or 0)
+    sub_done = int(subs.get("completed") or 0)
+    sub_left = max(0, sub_total - sub_done)
+
+    if children:
+        parts = [f"Epic progress: {len(closed_children)}/{len(children)} child sub-issues closed"]
+        if open_children:
+            parts.append("still open: " + ", ".join(f"#{c}" for c in open_children))
+        if unknown_children:
+            parts.append("unverified: " + ", ".join(f"#{c}" for c in unknown_children))
+        if non_child_boxes_open:
+            parts.append(f"{non_child_boxes_open} unticked task(s)")
+        if sub_left:
+            parts.append(f"{sub_left} open sub-issue(s)")
+        summary = "; ".join(parts)
+    else:
+        left = (boxes_total - boxes_done) + sub_left
+        if left:
+            summary = f"{left} of this epic's {boxes_total + sub_total} tasks aren't ticked or closed"
+        elif boxes_total or sub_total:
+            summary = f"Epic progress: {boxes_total + sub_total}/{boxes_total + sub_total} tasks completed"
+        else:
+            summary = "this epic lists no tasks, so nothing shows that they are done"
+
+    return EpicProgress(
+        is_epic=True,
+        children=children,
+        open_children=tuple(open_children),
+        closed_children=tuple(closed_children),
+        unknown_children=tuple(unknown_children),
+        boxes_total=boxes_total,
+        boxes_done=boxes_done,
+        non_child_boxes_open=non_child_boxes_open,
+        sub_issues_total=sub_total,
+        sub_issues_done=sub_done,
+        summary=summary,
+    )
+
+
+def _parse_timestamp(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def last_activity_at(
+    issue: dict[str, Any],
+    comments: Sequence[dict[str, Any]] = (),
+    prs: Mapping[str, dict[str, Any]] | Sequence[dict[str, Any]] = (),
+) -> datetime | None:
+    """Most recent activity timestamp across *issue* metadata, trusted comments, and merged PRs mentioning it."""
+    stamps: list[datetime] = []
+    for key in ("created_at", "updated_at"):
+        ts = _parse_timestamp(issue.get(key))
+        if ts is not None:
+            stamps.append(ts)
+    for c in _people(list(comments)):
+        ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
+        if ts is not None:
+            stamps.append(ts)
+    pr_rows: Iterable[dict[str, Any]]
+    if isinstance(prs, Mapping):
+        pr_rows = prs.values()
+    else:
+        num = int(issue.get("number") or 0)
+        pr_rows = [p for p in prs if _mentions(p, num)]
+    for p in pr_rows:
+        ts = _parse_timestamp(p.get("merged_at"))
+        if ts is not None:
+            stamps.append(ts)
+    return max(stamps) if stamps else None
+
+
+def is_stale_activity(
+    issue: dict[str, Any],
+    *,
+    now: datetime | None,
+    stale_days: int = DEFAULT_STALE_DAYS,
+    comments: Sequence[dict[str, Any]] = (),
+    prs: Mapping[str, dict[str, Any]] | Sequence[dict[str, Any]] = (),
+    is_epic: bool = False,
+) -> bool:
+    """Whether an active non-epic issue has had no updates or merged-PR activity for ``>= stale_days``."""
+    if is_epic or now is None:
+        return False
+    ref_now = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    last = last_activity_at(issue, comments=comments, prs=prs)
+    if last is None:
+        return False
+    return (ref_now - last) >= timedelta(days=stale_days)
+
+
+def _match_label(candidates: Sequence[str], allow_map: Mapping[str, str] | None) -> str | None:
+    if allow_map is None:
+        return candidates[0] if candidates else None
+    for cand in candidates:
+        hit = allow_map.get(cand.lower())
+        if hit is not None:
+            return hit
+    return None
+
+
+def recommend_labels(
+    issue: dict[str, Any],
+    *,
+    closure_category: str,
+    stale: bool = False,
+    available_labels: Collection[str] | None = None,
+    parsed: github_schema.ParsedIssue | None = None,
+) -> list[str]:
+    """Advisory repo-validated label recommendations for *issue*.
+
+    Filtered strictly against *available_labels* when provided. Only ``closable`` is ever applied automatically
+    (when ``comment: true``); all other suggestions remain advisory in ``issues_audit.json`` per ``ask_first``.
+    """
+    allow_map = (
+        {str(lb).strip().lower(): str(lb).strip() for lb in available_labels if str(lb).strip()}
+        if available_labels is not None
+        else None
+    )
+    current = {lb.lower() for lb in _labels(issue)}
+    parsed = parsed or github_schema.parse_issue_body(str(issue.get("body") or ""))
+    suggested: list[str] = []
+
+    def add(candidates: Sequence[str], *, keep_if_present: bool = False) -> None:
+        chosen = _match_label(candidates, allow_map)
+        if chosen is None:
+            return
+        if not keep_if_present and chosen.lower() in current:
+            return
+        if chosen not in suggested:
+            suggested.append(chosen)
+
+    if closure_category in CLOSABLE_CATEGORIES:
+        add((LABEL,), keep_if_present=True)
+    if stale or closure_category == "stale":
+        add((STALE_LABEL,), keep_if_present=True)
+
+    itype = parsed.fields.get("Type", "").strip().strip("`").lower()
+    if itype in github_schema.ISSUE_TYPES:
+        add((f"type:{itype}", itype))
+
+    prio = parsed.fields.get("Priority", "").strip().strip("`").upper()
+    if prio in github_schema.ISSUE_PRIORITIES:
+        add((f"priority:{prio}", f"priority:{prio.lower()}", prio, prio.lower()))
+
+    areas_raw = parsed.fields.get("Area", "").strip()
+    if areas_raw and areas_raw.strip("`").lower() not in _NONE_TOKENS:
+        for part in re.split(r"[,;]+", areas_raw):
+            tok = part.strip().strip("`").strip().lower()
+            if not tok or tok in _NONE_TOKENS:
+                continue
+            bare = tok.removeprefix("area:")
+            if bare:
+                add((f"area:{bare}", bare))
+
+    return suggested
 
 
 def _people(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -434,10 +831,20 @@ def text_sha(issue: dict[str, Any], comments: list[dict[str, Any]]) -> str:
     return hashlib.sha256("\0".join(said).encode()).hexdigest()[:16]
 
 
-def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[str, Any]], dev: Dev) -> Case:
+def build(
+    issue: dict[str, Any],
+    comments: list[dict[str, Any]],
+    prs: list[dict[str, Any]],
+    dev: Dev,
+    *,
+    issues_by_number: Mapping[int, dict[str, Any]] | None = None,
+    lookup_issue: IssueStateLookup | None = None,
+) -> Case:
     opened = _when(issue["created_at"])
     said = "\n\n".join(str(c.get("body") or "") for c in _people(comments))
-    case = Case(issue, text_sha(issue, comments))
+    parsed = github_schema.parse_issue_body(str(issue.get("body") or ""))
+    epic = epic_progress(issue, issues_by_number=issues_by_number, lookup_issue=lookup_issue, parsed=parsed)
+    case = Case(issue, text_sha(issue, comments), parsed=parsed, epic=epic, comments=list(comments))
     case.cut = len(str(issue.get("body") or "")) > MAX_ISSUE or len(said) > MAX_COMMENTS
     # screened before anything is cut to a length or picked from it: a part of a credential doesn't look like one
     title, issue_text, said = (secret_screen.screen_text(t).text for t in
@@ -453,14 +860,18 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
                           for ref, p in case.prs.items())
     commits = "\n".join(f"{sha} {subject}" for sha, subject in case.commits.items())
     part = " (cut: not all of it fits)" if case.cut else ""
-    sections = (
+    sections: list[tuple[str, str]] = [
         (f"Issue #{case.number}, opened {opened.date()}{part}", f"{title}\n\n{issue_text[:MAX_ISSUE]}"),
         ("Comments by this repo's people, oldest first", said[-MAX_COMMENTS:]),
         ("Merged PRs that mention it", pr_text),
         ("Commits on dev since it was opened, to the files it names or mentioning it", commits),
         ("Files it names that went from dev since it was opened", "\n".join(case.gone)),
         ("The code it names, on dev now", dev.code(case.paths, identifiers(text))),
-    )
+    ]
+    if epic.is_epic and epic.children:
+        closed_refs = ", ".join(f"#{c}" for c in epic.closed_children)
+        epic_detail = epic.summary + (f"\nClosed child sub-issues: {closed_refs}" if closed_refs else "")
+        sections.append(("Epic child sub-issue states", epic_detail))
     case.prompt = PROMPT.format(note=untrusted.NOTE) + "".join(
         # whole sections too: PR titles and file paths are in them as they came
         f"\n## {head}\n{untrusted.block(secret_screen.screen_text(body).text) if body.strip() else '(none)'}\n"
@@ -468,17 +879,17 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
     return case
 
 
-def unfinished(issue: dict[str, Any]) -> str:
+def unfinished(
+    issue: dict[str, Any],
+    *,
+    issues_by_number: Mapping[int, dict[str, Any]] | None = None,
+    lookup_issue: IssueStateLookup | None = None,
+) -> str:
     """Why an epic isn't read yet, or ``""``. One that lists no task never is: nothing shows that they are done."""
-    if "epic" not in _labels(issue) and not str(issue.get("title") or "").lower().startswith("epic"):
+    prog = epic_progress(issue, issues_by_number=issues_by_number, lookup_issue=lookup_issue)
+    if not prog.is_epic:
         return ""
-    boxes = _BOX.findall(str(issue.get("body") or ""))
-    subs = issue.get("sub_issues_summary") or {}
-    total, done = int(subs.get("total") or 0), int(subs.get("completed") or 0)
-    left = boxes.count(" ") + total - done
-    if left:
-        return f"{left} of this epic's {len(boxes) + total} tasks aren't ticked or closed"
-    return "" if boxes or total else "this epic lists no tasks, so nothing shows that they are done"
+    return prog.summary if prog.has_unfinished_work else ""
 
 
 def plain(text: str, limit: int = 700) -> str:
@@ -494,20 +905,96 @@ def plain(text: str, limit: int = 700) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def settle(case: Case, answer: dict[str, Any]) -> dict[str, Any]:
-    """The verdict that stands: the model's, unless its evidence isn't among what it was shown."""
-    verdict, why = str(answer.get("verdict")), ""
+def settle(
+    case: Case,
+    answer: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    stale_days: int = DEFAULT_STALE_DAYS,
+    available_labels: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """The verdict that stands: the model's, unless its evidence isn't among what it was shown or an epic guard clamps it."""
+    parsed = case.parsed or github_schema.parse_issue_body(str(case.issue.get("body") or ""))
+    prog = case.epic if case.epic is not None else epic_progress(case.issue, parsed=parsed)
+    raw_verdict = str(answer.get("verdict") or "").strip().lower()
+    verdict = "stale" if raw_verdict == "deprecated" else raw_verdict
+    why = ""
     given = [str(e).strip() for e in answer.get("evidence") or []]
     known = [*case.prs, *case.commits]
+    if prog.is_epic and prog.all_children_closed:
+        known.extend(f"#{c}" for c in prog.closed_children)
     refs = [r for r in dict.fromkeys(given) if r in known or (verdict == "stale" and r in case.gone)]
     if verdict not in VERDICTS:
         verdict, why = "open", "the answer had no known verdict"
     elif verdict != "open" and not refs:
-        verdict, why = "open", f"it answered {verdict}, but named no PR, commit or file it was shown"
+        verdict, why = "open", f"it answered {raw_verdict}, but named no PR, commit or file it was shown"
     elif verdict in CLOSABLE and case.cut:
-        verdict, why = "open", f"it answered {verdict}, but the issue is too long to have been shown whole"
-    return {"verdict": verdict, "evidence": refs if verdict != "open" else [], "summary": plain(str(answer.get("summary") or "")),
-            "overruled": why}
+        verdict, why = "open", f"it answered {raw_verdict}, but the issue is too long to have been shown whole"
+
+    summary = plain(str(answer.get("summary") or ""))
+    # Hard invariant: an Epic with any open or unverified child sub-issue (or unfinished tasks) is NEVER closable.
+    if prog.is_epic and prog.has_unfinished_work:
+        if verdict in CLOSABLE:
+            verdict = "partly" if refs else "open"
+            why = f"epic cannot be closable while unfinished: {prog.summary}"
+        if prog.summary and prog.summary not in summary:
+            summary = plain(f"{prog.summary}. {summary}" if summary else prog.summary)
+    elif prog.is_epic and prog.all_children_closed and verdict == "fixed" and prog.summary and prog.summary not in summary:
+        summary = plain(f"{prog.summary}. {summary}" if summary else prog.summary)
+
+    stale_activity = is_stale_activity(
+        case.issue, now=now, stale_days=stale_days, comments=case.comments, prs=case.prs, is_epic=prog.is_epic
+    )
+    if verdict == "fixed":
+        closure_category = "complete"
+        stale = False
+        evidence_note = f"Complete — fixed by {', '.join(refs)}"
+        if prog.is_epic and prog.all_children_closed:
+            evidence_note = f"{evidence_note} ({prog.summary})"
+    elif verdict == "stale":
+        closure_category = "deprecated"
+        stale = False
+        evidence_note = f"Deprecated / superseded — shown by {', '.join(refs)}"
+    elif verdict == "partly":
+        closure_category = "partly_done"
+        stale = False
+        evidence_note = f"Partly done — {', '.join(refs)}"
+    elif prog.is_epic and prog.has_unfinished_work and (prog.closed_children or prog.boxes_done or prog.sub_issues_done):
+        closure_category = "partly_done"
+        stale = False
+        evidence_note = prog.summary
+    elif stale_activity:
+        closure_category = "stale"
+        stale = True
+        evidence_note = f"No updates or merged PR activity for >= {stale_days} days"
+    else:
+        closure_category = "active"
+        stale = False
+        evidence_note = prog.summary if prog.is_epic and prog.summary else ""
+
+    suggested = recommend_labels(
+        case.issue,
+        closure_category=closure_category,
+        stale=stale,
+        available_labels=available_labels,
+        parsed=parsed,
+    )
+    if prog.is_epic and prog.has_unfinished_work:
+        suggested = [lb for lb in suggested if lb.lower() != LABEL]
+
+    result: dict[str, Any] = {
+        "verdict": verdict,
+        "evidence": refs if verdict != "open" else [],
+        "summary": summary,
+        "overruled": why,
+        "closure_category": closure_category,
+        "stale": stale,
+        "evidence_note": evidence_note,
+        "suggested_labels": suggested,
+    }
+    if prog.is_epic:
+        result["epic_progress"] = prog.to_dict()
+    return result
 
 
 def comment(case: Case, row: dict[str, Any]) -> str:
@@ -597,7 +1084,10 @@ def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], comments: l
         return
     if row["verdict"] != "open" and _news(row, comments):
         call("POST", f"{at}/comments", {"body": comment(case, row)})
-        row["said"] = {"verdict": row["verdict"], "shown": [*case.prs, *case.commits, *case.gone]}
+        shown = [*case.prs, *case.commits, *case.gone]
+        if case.epic is not None and case.epic.all_children_closed:
+            shown.extend(f"#{c}" for c in case.epic.closed_children)
+        row["said"] = {"verdict": row["verdict"], "shown": shown}
     if closable and not on:
         call("POST", f"{at}/labels", {"labels": [LABEL]})
         row.update(labelled=case.sha, ours=True)
@@ -635,10 +1125,13 @@ def _news(row: dict[str, Any], comments: list[dict[str, Any]]) -> bool:
     return not same  # no record of a comment, yet there may be one: the state was lost, or the run died right after it
 
 
-def _ensure_label(call: Call, slug: str) -> None:
-    if LABEL not in {str(x.get("name")) for x in _paged(call, f"/repos/{slug}/labels")}:
+def _fetch_repo_labels(call: Call, slug: str, *, ensure_closable: bool) -> set[str]:
+    existing = {str(x.get("name")) for x in _paged(call, f"/repos/{slug}/labels") if x.get("name")}
+    if ensure_closable and LABEL not in existing:
         call("POST", f"/repos/{slug}/labels", {"name": LABEL, "color": "c2e0c6",
                                                "description": "Looks fixed or stale: a person can close it"})
+        existing.add(LABEL)
+    return existing
 
 
 def _read_state(out: Path) -> dict[str, Any]:
@@ -657,7 +1150,9 @@ def _write_state(out: Path, state: dict[str, Any]) -> None:
 
 def run(output_dir: str | Path, who: pr_scanner.Bot, cfg: Settings, *, slug: str, call: Call, dev: Dev, ask: Ask | None = None,
         dry_run: bool = False, list_only: bool = False, now: datetime | None = None,
-        month: Callable[[], float] | None = None) -> Report:
+        month: Callable[[], float] | None = None,
+        available_labels: Collection[str] | None = None,
+        lookup_issue: IssueStateLookup | None = None) -> Report:
     """One run. *dry_run* prices it: no model, no comment, nothing written. *list_only* asks the model, and posts nothing."""
     from auditor.profile import refuse
 
@@ -668,7 +1163,8 @@ def run(output_dir: str | Path, who: pr_scanner.Bot, cfg: Settings, *, slug: str
     with pr_lease.locked(out / pack_loop.REPORT_DIR / STATE):  # a run by hand beside the timer's would say things twice
         try:
             _run(out, rep, who, cfg, slug=slug, call=call, dev=dev, ask=ask or asker(cfg.model), dry_run=dry_run, now=now,
-                 month=month or (lambda: spend_ledger.get_ledger().remaining(LANE)))
+                 month=month or (lambda: spend_ledger.get_ledger().remaining(LANE)),
+                 available_labels=available_labels, lookup_issue=lookup_issue)
             # an unposted run may have no error: posting skipped or deferred, rather than a raised failure
             last = next(reversed(rep.errors.values()), "no error recorded")
             if rep.errors and not rep.rows:
@@ -700,7 +1196,9 @@ def _record(out: Path, rep: Report, who: pr_scanner.Bot, *, now: datetime) -> No
 
 
 def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: str, call: Call, dev: Dev, ask: Ask,
-         dry_run: bool, now: datetime, month: Callable[[], float]) -> None:
+         dry_run: bool, now: datetime, month: Callable[[], float],
+         available_labels: Collection[str] | None = None,
+         lookup_issue: IssueStateLookup | None = None) -> None:
     if not who.enabled:
         rep.stopped = f"{NAME} is off in config/cleanup_crew.yaml"
         return
@@ -727,9 +1225,16 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
 
     was_all: dict[str, dict[str, Any]] = state["issues"]
     every = open_issues(call, slug)
+    open_map = {int(i["number"]): i for i in every}
+    child_lookup = _api_issue_state(call, slug, fallback=lookup_issue)
     parked = {int(i["number"]) for i in every if _labels(i) & SKIP_LABELS}
     rep.open = len(every) - len(parked)
-    rep.epics = {int(i["number"]): why for i in every if int(i["number"]) not in parked and (why := unfinished(i))}
+    rep.epics = {
+        int(i["number"]): why
+        for i in every
+        if int(i["number"]) not in parked
+        and (why := unfinished(i, issues_by_number=open_map, lookup_issue=child_lookup))
+    }
     if rep.posting:
         for i in every:  # its label goes from one that is no longer read: an epic with a new task, a parked issue
             was = was_all.get(str(i["number"])) or {}
@@ -742,8 +1247,13 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
         rep.stopped = "no open issue to read"
         return
     prs = merged_prs(call, slug, min(_when(i["created_at"]) for i in issues))
-    if rep.posting:
-        _ensure_label(call, slug)
+    label_allowlist: set[str] | None = None
+    if available_labels is not None:
+        label_allowlist = set(available_labels)
+        if rep.posting:
+            _fetch_repo_labels(call, slug, ensure_closable=True)
+    elif not dry_run:
+        label_allowlist = _fetch_repo_labels(call, slug, ensure_closable=rep.posting)
     room = min(cfg.run_usd, month(), agent.spend_cap_usd - st.spent_usd)
     for issue in sorted(issues, key=lambda i: str((was_all.get(str(i["number"])) or {}).get("at") or "")):
         n = int(issue["number"])
@@ -752,7 +1262,7 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
             comments = _paged(call, f"/repos/{slug}/issues/{n}/comments") if issue.get("comments") else []
             if not _due(issue, text_sha(issue, comments), was, prs, dev, cfg, now, rep.posting):
                 continue
-            case = build(issue, comments, prs, dev)
+            case = build(issue, comments, prs, dev, issues_by_number=open_map, lookup_issue=child_lookup)
             most = price(cfg.model, case.prompt)
             if rep.cost_usd + (rep.most_usd if dry_run else 0) + most > room:
                 rep.later.append(n)
@@ -768,7 +1278,8 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
             if answer.get("error"):
                 rep.errors[n] = str(answer["error"])
                 continue
-            row |= {**settle(case, answer), "sha": case.sha, "dev": dev.tip, "at": now.isoformat(timespec="seconds"),
+            row |= {**settle(case, answer, now=now, stale_days=cfg.stale_days, available_labels=label_allowlist),
+                    "sha": case.sha, "dev": dev.tip, "at": now.isoformat(timespec="seconds"),
                     "paths": case.paths, "posted": False, "labelled": was.get("labelled") or "",
                     "ours": bool(was.get("ours")), "said": was.get("said") or {}}
             rep.rows.append(row)
@@ -813,9 +1324,14 @@ def render(rep: Report, *, dry_run: bool = False) -> str:
         lines.append(f"  read {len(rep.rows)}, {len(rep.closable)} closable, ${rep.cost_usd:.2f}"
                      + ("" if rep.posting else "; listed only, nothing posted"))
         for r in sorted(rep.rows, key=lambda r: VERDICTS.index(r["verdict"])):
-            lines.append(f"  {r['verdict']:<6} #{r['number']} {r['title'][:90]}")
+            cat = f" [{r['closure_category']}]" if r.get("closure_category") else ""
+            lines.append(f"  {r['verdict']:<6} #{r['number']}{cat} {r['title'][:90]}")
             if r["verdict"] != "open":
                 lines.append(f"         {', '.join(r['evidence'])}: {r['summary']}")
+            elif r.get("stale") and r.get("evidence_note"):
+                lines.append(f"         {r['evidence_note']}")
+            if r.get("suggested_labels"):
+                lines.append(f"         suggested labels: {', '.join(r['suggested_labels'])}")
             lines += [f"         {r[k]}" for k in ("overruled", "note") if r.get(k)]
     lines += [f"  not read #{n}: {why}" for n, why in rep.epics.items()]
     if rep.later:
