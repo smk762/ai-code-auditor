@@ -29,8 +29,9 @@ import yaml
 from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
-from auditor import pr_labels, secret_screen, untrusted, yamlio
+from auditor import pr_labels, pr_lease, secret_screen, untrusted, yamlio
 from auditor.fsutil import atomic_write_text
+from auditor.profile import config_path as profile_config_path
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,10 @@ MAX_DIFF_CHARS = 8_000
 MAX_DETAIL_CHARS = 4_000
 SENIOR_MAX_TOKENS = 1024
 SENIOR_SPEND_LANE = "pr_scanner"
+
+ROUTING_CONFIG_ENV = "AI_AUDIT_ROUTING_CONFIG"
+DEFAULT_ROUTING_CONFIG_PATH = "config/routing.yaml"
+PRS_FILE = "prs.json"
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
@@ -124,15 +129,18 @@ def same_agent_or_model(candidate: str, excluded: str) -> bool:
     return bool(c_norm and e_norm and c_norm == e_norm)
 
 
+def _default_routing_config_path() -> Path:
+    override = os.getenv(ROUTING_CONFIG_ENV, "").strip()
+    return Path(override) if override else Path(profile_config_path("routing.yaml", DEFAULT_ROUTING_CONFIG_PATH))
+
+
 def _read_raw_routing_mapping(routing_cfg: Any = None) -> Mapping[str, Any] | None:
-    """Read raw routing mapping from a Mapping, path, or ``config/routing.yaml`` without requiring strict schema."""
+    """Read raw routing mapping from a Mapping, path, or ``config/routing.yaml`` without importing ``task_routing``."""
     if isinstance(routing_cfg, Mapping):
         return routing_cfg
     if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)):
         return None
-    from auditor import task_routing
-
-    path = task_routing.default_config_path() if routing_cfg is None else Path(routing_cfg)
+    path = _default_routing_config_path() if routing_cfg is None else Path(routing_cfg)
     try:
         loaded = yamlio.safe_load(read_text_lenient(path))
     except (OSError, yaml.YAMLError) as exc:
@@ -143,24 +151,20 @@ def _read_raw_routing_mapping(routing_cfg: Any = None) -> Mapping[str, Any] | No
 
 def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
     """Normalized frontier model tokens derived from ``HIGH`` ``regular_share`` + ``standby`` pools across tasks."""
-    from auditor import task_routing
-
     tokens: set[str] = set()
-    if isinstance(routing_cfg, task_routing.RoutingConfig):
-        for tiers in routing_cfg.tasks.values():
+    cfg_tasks = getattr(routing_cfg, "tasks", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
+    if isinstance(cfg_tasks, Mapping):
+        for tiers in cfg_tasks.values():
+            if not isinstance(tiers, Mapping):
+                continue
             cell = tiers.get("HIGH")
             if cell is None:
                 continue
-            for share_arm in cell.regular_share:
-                if t := normalize_model_token(share_arm.model):
-                    tokens.add(t)
-                if t := normalize_model_token(share_arm.agent):
-                    tokens.add(t)
-            for standby_arm in cell.standby:
-                if t := normalize_model_token(standby_arm.model):
-                    tokens.add(t)
-                if t := normalize_model_token(standby_arm.agent):
-                    tokens.add(t)
+            for pool_attr in ("regular_share", "standby"):
+                for arm in getattr(cell, pool_attr, ()) or ():
+                    for field_attr in ("model", "agent"):
+                        if t := normalize_model_token(str(getattr(arm, field_attr, "") or "")):
+                            tokens.add(t)
         return frozenset(tokens)
 
     raw = _read_raw_routing_mapping(routing_cfg)
@@ -317,14 +321,16 @@ def get_consult(output_dir: str | Path | None, pr_url: str) -> SeniorConsult | N
 
 
 def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorConsult:
-    """Atomically persist *consult* in ``<output_dir>/pack_escalations.json``."""
+    """Atomically persist *consult* in ``<output_dir>/pack_escalations.json`` with redacted diagnosis/hint."""
     path = _store_path(output_dir)
+    safe_diagnosis = secret_screen.redact(consult.diagnosis, where=f"senior diagnosis {consult.pr_url}")
+    safe_hint = secret_screen.redact(consult.fix_hint, where=f"senior fix_hint {consult.pr_url}") if consult.fix_hint else ""
     stamped = SeniorConsult(
         pr_url=consult.pr_url,
         head=consult.head,
         verdict=consult.verdict,
-        diagnosis=consult.diagnosis,
-        fix_hint=consult.fix_hint,
+        diagnosis=safe_diagnosis,
+        fix_hint=safe_hint,
         model=consult.model,
         cost_usd=round(float(consult.cost_usd), 6),
         at=consult.at or utc_now_iso(),
@@ -336,6 +342,47 @@ def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorCons
         store["consults"][stamped.pr_url] = payload
         _write_store_unlocked(path, store)
     return stamped
+
+
+def read_tracked_pr(output_dir: str | Path | None, pr_url: str) -> dict[str, Any] | None:
+    """Read one PR's entry from ``<output_dir>/pack_loop/prs.json`` without importing ``pack_loop``."""
+    if output_dir is None or not pr_url:
+        return None
+    prs_path = Path(output_dir) / pr_lease.REPORT_DIR / PRS_FILE
+    if not prs_path.exists():
+        return None
+    try:
+        loaded = json.loads(read_text_lenient(prs_path))
+    except (OSError, ValueError) as exc:
+        logger.debug("pre-escalation: could not read %s: %s", prs_path, exc)
+        return None
+    if not isinstance(loaded, Mapping):
+        return None
+    entry = loaded.get(pr_url)
+    return dict(entry) if isinstance(entry, Mapping) else None
+
+
+def mark_pr_closed_in_store(output_dir: str | Path, pr_url: str) -> bool:
+    """Mark *pr_url* ``state = "closed"`` in ``<output_dir>/pack_loop/prs.json`` under lock if tracked."""
+    if not pr_url:
+        return False
+    prs_path = Path(output_dir) / pr_lease.REPORT_DIR / PRS_FILE
+    if not prs_path.exists():
+        return False
+    try:
+        with pr_lease.locked(prs_path):
+            loaded = json.loads(read_text_lenient(prs_path))
+            if not isinstance(loaded, dict):
+                return False
+            entry = loaded.get(pr_url)
+            if not isinstance(entry, dict):
+                return False
+            entry["state"] = "closed"
+            atomic_write_text(prs_path, json.dumps(loaded, indent=1, sort_keys=True))
+            return True
+    except (OSError, ValueError) as exc:
+        logger.warning("pre-escalation: could not mark %s closed in %s: %s", pr_url, prs_path, exc)
+        return False
 
 
 def has_retry_grant(output_dir: str | Path | None, pr_url: str) -> bool:
@@ -435,6 +482,7 @@ def execute_tier_up(
     if not close_pr_fn(body):
         logger.warning("pre-escalation: Option A could not close %s; falling back", pr_url)
         return None
+    mark_pr_closed_in_store(output_dir, pr_url)
     escalated_at = utc_now_iso()
     note = f"Escalated to HIGH tier after {author or model} exhausted retries on {pr_url}"
     recorded: list[PackEscalation] = []
@@ -460,12 +508,14 @@ def execute_tier_up(
 
 def pinned_senior_model(routing_cfg: Any = None) -> tuple[str, str]:
     """Resolve ``(model, effort)`` from ``config/routing.yaml`` ``pinned.chancellor`` (default Opus 5.6)."""
-    from auditor import task_routing
-
-    if isinstance(routing_cfg, task_routing.RoutingConfig):
-        pin = routing_cfg.pinned.get("chancellor")
-        if pin is not None:
-            return pin.model, pin.effort or DEFAULT_SENIOR_EFFORT
+    cfg_pinned = getattr(routing_cfg, "pinned", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
+    if isinstance(cfg_pinned, Mapping):
+        pin = cfg_pinned.get("chancellor")
+        if pin is not None and str(getattr(pin, "model", "") or "").strip():
+            return (
+                str(getattr(pin, "model")).strip(),
+                str(getattr(pin, "effort", "") or DEFAULT_SENIOR_EFFORT).strip(),
+            )
         return DEFAULT_SENIOR_MODEL, DEFAULT_SENIOR_EFFORT
     raw = _read_raw_routing_mapping(routing_cfg)
     if isinstance(raw, Mapping) and isinstance(raw.get("pinned"), Mapping):

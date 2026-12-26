@@ -238,7 +238,13 @@ def _comment(o: Outcome, *, hold_lifted: bool = False, draft: bool = True, on_ho
            "no_patch": "this PR's diff couldn't be validated",
            "rejected": "the audit API refused the validation request",
            "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
-    diag_block = f"\n\n**Senior diagnosis:** {senior_diagnosis}" if senior_diagnosis else ""
+    from auditor import secret_screen
+
+    safe_diag = (
+        secret_screen.redact(senior_diagnosis, where=f"awaiting-evidence senior diagnosis {o.url}")
+        if senior_diagnosis else ""
+    )
+    diag_block = f"\n\n**Senior diagnosis:** {safe_diag}" if safe_diag else ""
     if not to_person:
         held = f" `{NEEDS_HUMAN}` was already on, and a person takes it off." if on_hold else ""
         return (f"{SWEEP_FAILED}: {why}, so the nightly sweeper (`ai-audit awaiting-evidence`) has labelled this PR "
@@ -283,37 +289,43 @@ def labels_hold(pr: dict[str, Any]) -> Held:
 
 
 def _pr_author_and_model(pr: Mapping[str, Any], output_dir: Path | None) -> tuple[str, str]:
-    """Identify ``(author, model)`` for *pr* from PR fields, ``pack_loop/prs.json``, or commit trailers."""
-    from auditor import pack_loop, trailers
-    from auditor.textio import read_text_lenient
+    """Identify ``(author, model)`` for *pr* from ``pack_loop/prs.json``, explicit PR fields, or commit trailers.
 
-    author = str(pr.get("author") or "").strip()
+    When not tracked in ``prs.json``, only attributes a PR to a hosted agent from commit trailers when the opening
+    commit (``messages[0]``) itself carries a hosted-agent trailer and every commit in ``messages`` agrees, so a
+    human-opened PR with a follow-up agent commit is never misattributed and closed by Option A.
+    """
+    from auditor import trailers
+
     model = str(pr.get("model") or "").strip()
-    if output_dir is not None and (not author or not model):
-        prs_path = output_dir / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
-        entry: Any = None
-        if prs_path.exists():
+    tracked = pre_escalation.read_tracked_pr(output_dir, str(pr.get("url") or ""))
+    if tracked is not None:
+        author = str(tracked.get("author") or "").strip()
+        model = model or str(tracked.get("model") or "").strip()
+        if not author and model:
             try:
-                loaded = json.loads(read_text_lenient(prs_path))
-                if isinstance(loaded, Mapping):
-                    entry = loaded.get(str(pr.get("url") or ""))
-            except (OSError, ValueError):
-                entry = None
-        if isinstance(entry, Mapping):
-            author = author or str(entry.get("author") or "").strip()
-            model = model or str(entry.get("model") or "").strip()
-            if not author and model:
-                try:
-                    author = trailers.session_agent(model)
-                except ValueError:
-                    author = ""
-    if not author:
-        for msg in pr.get("messages") or []:
-            found = trailers.agents(str(msg or ""))
-            if found:
-                author = found[0]
-                break
-    return author, model
+                author = trailers.session_agent(model)
+            except ValueError:
+                author = ""
+        if author or model:
+            return author, model
+
+    explicit_author = str(pr.get("author") or "").strip()
+    if explicit_author:
+        return explicit_author, model
+
+    messages = [str(m or "") for m in (pr.get("messages") or [])]
+    if not messages:
+        return "", model
+    opening_hosted = [a for a in trailers.agents(messages[0]) if pre_escalation.is_hosted_agent(a)]
+    if not opening_hosted:
+        return "", model
+    opening_agent = opening_hosted[0]
+    for msg in messages[1:]:
+        commit_agents = trailers.agents(msg)
+        if opening_agent not in commit_agents:
+            return "", model
+    return opening_agent, model
 
 
 def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +11,13 @@ import pytest
 from auditor import (
     agent_pack,
     awaiting_evidence as ae,
+    fix_loop,
     pack_loop,
     pr_labels,
+    pr_scanner,
     pre_escalation,
     task_routing,
+    unblock,
     untrusted,
 )
 
@@ -646,3 +649,463 @@ def test_awaiting_evidence_option_b_frontier_retry_in_family_and_escalate_human(
     assert hub2.label_calls == [(22, [ae.NEEDS_HUMAN, pr_labels.TEST_FAILING, ae.SWEEP_FAILED], [])]
     assert len(hub2.comments) == 1
     assert "Schema migration conflicts with production column constraint." in hub2.comments[0][1]
+
+
+# ── 6. B1: awaiting_evidence retry_in_family -> green-CI Draft: evidence PR picked up ─
+
+
+def test_b1_test_failing_green_ci_draft_evidence_pr_selected_by_unblock_pack_loop_and_red_ci_bot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    pr_url = _url(31)
+
+    # 1. awaiting_evidence grants retry_in_family on a frontier Draft: evidence PR -> applies test-failing, NO needs-human.
+    ae_pr = _ae_pr(31, author="claude-code:claude-opus-5.6", pack_id=PACK_LOW)
+    hub = _ClosableHub([ae_pr])
+    outcome = ae.process(
+        ae_pr,
+        hub,
+        lambda _b: {"passed": False, "patch_applied": True, "failure_summary": ["FAILED tests/test_cursor.py::test_edge"]},
+        {},
+        output_dir=out,
+        routing_cfg=_routing_cfg(),
+        senior_llm_fn=lambda _m, _p: {
+            "verdict": "retry_in_family",
+            "diagnosis": "Cursor test misses empty-page boundary.",
+            "fix_hint": "Assert cursor is None when items is empty.",
+        },
+    )
+    assert outcome.result == "retry_in_family"
+    assert hub.label_calls == [(31, [pr_labels.TEST_FAILING], [])]
+
+    # Record awaiting_evidence.json outcome and prs.json entry as the real pipeline does.
+    (out / "awaiting_evidence.json").write_text(
+        json.dumps({"outcomes": [{"url": pr_url, "result": "retry_in_family", "detail": "FAILED tests/test_cursor.py::test_edge"}]}),
+        encoding="utf-8",
+    )
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            pr_url: {
+                "pack_id": PACK_LOW,
+                "repo": "demo",
+                "checkout": str(tmp_path),
+                "branch": "fix/pack-loop-31",
+                "model": "claude-opus-5-6",
+                "author": "claude-code:claude-opus-5.6",
+                "fixes": 0,
+                "state": "draft",
+                "needs_human": False,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    # All GitHub CI checks are GREEN, PR is Draft: evidence, carrying needs-evidence + test-failing (NO needs-human).
+    green_draft_view: dict[str, Any] = {
+        "state": "OPEN",
+        "headRefName": "fix/pack-loop-31",
+        "headRefOid": HEAD_SHA,
+        "isDraft": True,
+        "body": "Draft: evidence",
+        "labels": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_FAILING}],
+        "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }
+
+    # 2. Both unblock.state_of and pack_loop.pr_state classify it as "red" (NOT "draft" or "green").
+    assert unblock.state_of(green_draft_view) == "red"
+    assert pack_loop.pr_state(out, pr_url, green_draft_view) == "red"
+
+    # Non-evidence draft (e.g., Draft: sensitive) or needs-human stays excluded (not "red").
+    sensitive_draft = {**green_draft_view, "body": "Draft: sensitive"}
+    assert unblock.state_of(sensitive_draft) == "draft"
+    assert pack_loop.pr_state(out, pr_url, sensitive_draft) == "green"
+    human_view = {**green_draft_view, "labels": [*green_draft_view["labels"], {"name": pr_labels.NEEDS_HUMAN}]}
+    assert unblock.state_of(human_view) == "needs_human"
+    assert pack_loop.pr_state(out, pr_url, human_view) == "green"
+
+    # 3. red_ci_bot (pr_scanner.scan) selects this PR and invokes ci_pass with it!
+    dispatched_urls: list[str] = []
+
+    def fake_ci(_out: Path, **kw: Any) -> list[pack_loop.CiResult]:
+        dispatched_urls.extend(kw.get("urls") or [])
+        return [pack_loop.CiResult(url=u, pack_id=PACK_LOW, repo="demo", state="red", action="fix") for u in (kw.get("urls") or [])]
+
+    monkeypatch.setattr(pr_scanner, "write_status", lambda *_a, **_k: None)
+    monkeypatch.setattr(pr_scanner, "record_pass", lambda *_a, **_k: None)
+    bot = pr_scanner.Bot(name="red_ci_bot", state="red", enabled=True, retry=timedelta(0), max_sessions=2)
+    rep = pr_scanner.scan(
+        out,
+        bot,
+        binary="claude",
+        day_usd=10.0,
+        per_session_usd=3.0,
+        view=lambda _u: green_draft_view,
+        ci=fake_ci,
+        spent=lambda _now: 0.0,
+        month=lambda: 50.0,
+        preflight=lambda _b: "",
+    )
+    assert rep.todo == [pr_url]
+    assert dispatched_urls == [pr_url]
+
+
+# ── 7. B2: Escalation honored by default routing, select(), and prs.json ─────
+
+
+def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_attempts(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    repo_dir = tmp_path / "demo"
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+
+    # Seed a LOW pack with 3 pre-escalation failed validate_patch attempts by the lower-tier agent.
+    packs_dir = out / "agent_packs"
+    packs_dir.mkdir(parents=True, exist_ok=True)
+    pack = agent_pack.AgentCodingPack.from_dict(
+        {
+            "id": PACK_LOW,
+            "repo": {"name": "demo"},
+            "kind": "nightly",
+            "status": "open",
+            "severity": "LOW",
+            "narrative": {"title": "Off-by-one in pagination cursor"},
+            "verification": {
+                "attempts": [
+                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T10:00:00Z"},
+                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T11:00:00Z"},
+                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T12:00:00Z"},
+                ]
+            },
+        },
+        fallback_id=PACK_LOW,
+    )
+    agent_pack.write_pack(pack, out)
+    (packs_dir / "INDEX.json").write_text(
+        json.dumps({"packs": [{"id": PACK_LOW, "repo": "demo", "kind": "nightly", "status": "open", "severity": "LOW"}]}),
+        encoding="utf-8",
+    )
+
+    # Before escalation: dropped by severities=["HIGH"] AND dropped by MAX_FAILED_ATTEMPTS.
+    picks_before, _ = pack_loop.select(
+        out,
+        severities=["HIGH"],
+        checkout_map={"demo": repo_dir},
+        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+    )
+    assert picks_before == []
+
+    # After Option A tier-up escalation recorded at 2026-12-26T00:00:00Z:
+    pre_escalation.record_pack_escalation(
+        out,
+        pre_escalation.PackEscalation(
+            pack_id=PACK_LOW,
+            escalated_from_agent="fix-loop:gpt-5.6-luna",
+            escalated_from_model="openrouter/openai/gpt-5.6-luna",
+            closed_pr_url=_url(40),
+            reason="still red after 3 fix attempts",
+            min_severity="HIGH",
+            escalated_at="2026-12-26T00:00:00Z",
+        ),
+    )
+
+    picks_after, skipped_after = pack_loop.select(
+        out,
+        severities=["HIGH"],
+        checkout_map={"demo": repo_dir},
+        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+    )
+    assert len(picks_after) == 1
+    assert picks_after[0].id == PACK_LOW
+    assert picks_after[0].severity == "HIGH"
+    assert skipped_after == []
+
+    # Once post-escalation frontier attempts ALSO reach MAX_FAILED_ATTEMPTS, select() drops the pack again.
+    pack_post = agent_pack.AgentCodingPack.from_dict(
+        {
+            "id": PACK_LOW,
+            "repo": {"name": "demo"},
+            "kind": "nightly",
+            "status": "open",
+            "severity": "LOW",
+            "narrative": {"title": "Off-by-one in pagination cursor"},
+            "verification": {
+                "attempts": [
+                    {"outcome": "failed", "agent": "claude-code:claude-opus-5.6", "at": f"2026-12-26T0{i}:00:00Z"}
+                    for i in range(1, pack_loop.MAX_FAILED_ATTEMPTS + 1)
+                ]
+            },
+        },
+        fallback_id=PACK_LOW,
+    )
+    agent_pack.write_pack(pack_post, out)
+    picks_exhausted, skipped_exhausted = pack_loop.select(
+        out,
+        severities=["HIGH"],
+        checkout_map={"demo": repo_dir},
+        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+    )
+    assert picks_exhausted == []
+    assert any(s["id"] == PACK_LOW for s in skipped_exhausted)
+
+
+def test_b2_awaiting_evidence_option_a_marks_prs_json_closed_and_exclusive_first_threads_output_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    pr_url = _url(41)
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            pr_url: {
+                "pack_id": PACK_LOW,
+                "repo": "demo",
+                "checkout": str(tmp_path),
+                "branch": "fix/pack-loop-41",
+                "model": "openrouter/openai/gpt-5.6-luna",
+                "author": "fix-loop:gpt-5.6-luna",
+                "fixes": 0,
+                "state": "draft",
+                "needs_human": False,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    pr = _ae_pr(41, author="fix-loop:gpt-5.6-luna", pack_id=PACK_LOW)
+    hub = _ClosableHub([pr])
+    res = ae.process(
+        pr,
+        hub,
+        lambda _b: {"passed": False, "patch_applied": True, "failure_summary": ["FAILED test"]},
+        {},
+        output_dir=out,
+        routing_cfg=_routing_cfg(),
+    )
+    assert res.result == "tier_up"
+    saved_prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert saved_prs[pr_url]["state"] == "closed"
+
+    # Verify exclusive_first passes output_dir into route() for escalated packs even under default comparisons routing.
+    seen_output_dirs: list[Any] = []
+    real_route = pack_loop.route
+
+    def spy_route(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Route:
+        seen_output_dirs.append((pick.id, kw.get("output_dir")))
+        return real_route(pick, **kw)
+
+    monkeypatch.setattr(pack_loop, "route", spy_route)
+    pick = pack_loop.Pick(
+        id=PACK_LOW,
+        repo="demo",
+        severity="LOW",
+        score=0.5,
+        status="open",
+        checkout=str(tmp_path),
+        title="Escalated pack",
+        kind="nightly",
+    )
+    pack_loop.exclusive_first([pick], output_dir=out)
+    assert (PACK_LOW, out) in seen_output_dirs
+
+
+# ── 8. B3: Real failure details to senior counsel & fenced counsel in fix_pr ─
+
+
+def test_b3_ci_pass_sends_real_failure_detail_to_senior_and_fix_pr_injects_counsel_for_claude_and_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    pr_url = _url(50)
+
+    (out / "awaiting_evidence.json").write_text(
+        json.dumps({"outcomes": [{"url": pr_url, "result": "failed", "detail": "AssertionError: expected page_size=20 got 19"}]}),
+        encoding="utf-8",
+    )
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            pr_url: {
+                "pack_id": PACK_LOW,
+                "repo": "demo",
+                "checkout": str(tmp_path),
+                "branch": "fix/pack-loop-50",
+                "model": "claude-opus-5-6",
+                "author": "claude-code:claude-opus-5.6",
+                "fixes": pack_loop.MAX_CI_FIXES,
+                "state": "red",
+                "needs_human": False,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    captured_prompts: list[str] = []
+
+    def capture_senior(_model: str, prompt: str) -> dict[str, str]:
+        captured_prompts.append(prompt)
+        return {
+            "verdict": "retry_in_family",
+            "diagnosis": "Off-by-one slice in paginate() leaks secret sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "fix_hint": "Use slice[:limit] instead of slice[:limit - 1].",
+        }
+
+    green_test_failing_view = {
+        "state": "OPEN",
+        "headRefName": "fix/pack-loop-50",
+        "headRefOid": HEAD_SHA,
+        "isDraft": True,
+        "body": "Draft: evidence",
+        "labels": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_FAILING}],
+        "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }
+
+    pack_loop.ci_pass(
+        out,
+        binary="claude",
+        per_pack_usd=3.0,
+        budget_left=lambda *_a: 10.0,
+        view=lambda _u: green_test_failing_view,
+        fixer=lambda r, *_a, **_k: r,
+        post_comment=lambda *_a: True,
+        senior_llm_fn=capture_senior,
+        routing_cfg=_routing_cfg(),
+        sync=lambda _r: "",
+    )
+    assert len(captured_prompts) == 1
+    assert "AssertionError: expected page_size=20 got 19" in captured_prompts[0]
+
+    # Now exercise pack_loop.fix_pr for BOTH Claude (not outside) and outside (fix_loop.run_ci_fix).
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
+    claude_prompts: list[str] = []
+    outside_details: list[str] = []
+
+    def fake_claude_run(binary: str, prompt: str, cwd: Path, **kw: Any) -> dict[str, Any]:
+        claude_prompts.append(prompt)
+        return {"result": "RESULT: pushed fixed", "total_cost_usd": 0.1}
+
+    def fake_outside_ci(**kw: Any) -> dict[str, Any]:
+        outside_details.append(str(kw.get("detail") or ""))
+        return {"result": "RESULT: pushed fixed", "total_cost_usd": 0.1}
+
+    monkeypatch.setattr(pack_loop, "run_session", fake_claude_run)
+    monkeypatch.setattr(fix_loop, "run_ci_fix", fake_outside_ci)
+
+    base_entry = {
+        "pack_id": PACK_LOW,
+        "repo": "demo",
+        "checkout": str(tmp_path),
+        "branch": "fix/pack-loop-50",
+        "fixes": 1,
+    }
+    r_claude = pack_loop.CiResult(url=pr_url, pack_id=PACK_LOW, repo="demo", state="red")
+    pack_loop.fix_pr(
+        r_claude,
+        base_entry,
+        green_test_failing_view,
+        binary="claude",
+        budget_usd=2.0,
+        model="claude-opus-5-6",
+        max_fixes=3,
+        output_dir=out,
+    )
+    assert len(claude_prompts) == 1
+    assert "AssertionError: expected page_size=20 got 19" in claude_prompts[0]
+    assert "Use slice[:limit] instead of slice[:limit - 1]." in claude_prompts[0]
+    assert "```untrusted-repo-data" in claude_prompts[0]
+    assert "sk-ant-api03-" not in claude_prompts[0]
+
+    r_outside = pack_loop.CiResult(url=pr_url, pack_id=PACK_LOW, repo="demo", state="red")
+    pack_loop.fix_pr(
+        r_outside,
+        base_entry,
+        green_test_failing_view,
+        binary="claude",
+        budget_usd=2.0,
+        model="gemini/gemini-4-carbon",
+        max_fixes=3,
+        output_dir=out,
+    )
+    assert len(outside_details) == 1
+    assert "AssertionError: expected page_size=20 got 19" in outside_details[0]
+    assert "Use slice[:limit] instead of slice[:limit - 1]." in outside_details[0]
+    assert "sk-ant-api03-" not in outside_details[0]
+
+
+# ── 9. B4: Secret redaction in senior consult store & awaiting_evidence comments ─
+
+
+def test_b4_senior_diagnosis_and_fix_hint_are_redacted_in_store_and_comments(tmp_path: Path) -> None:
+    secret_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"
+    pr = _ae_pr(60, author="claude-code:claude-opus-5.6", pack_id=PACK_LOW)
+    hub = _ClosableHub([pr])
+
+    res = ae.process(
+        pr,
+        hub,
+        lambda _b: {"passed": False, "patch_applied": True, "failure_summary": ["Auth test failed"]},
+        {},
+        output_dir=tmp_path,
+        routing_cfg=_routing_cfg(),
+        senior_llm_fn=lambda _m, _p: {
+            "verdict": "escalate_human",
+            "diagnosis": f"Token {secret_token} is expired.",
+            "fix_hint": f"Rotate {secret_token}.",
+        },
+    )
+    assert res.result == "failed"
+    assert len(hub.comments) == 1
+    assert secret_token not in hub.comments[0][1]
+    assert "<secret:" in hub.comments[0][1]
+
+    saved_consult = pre_escalation.get_consult(tmp_path, _url(60))
+    assert saved_consult is not None
+    assert secret_token not in saved_consult.diagnosis
+    assert secret_token not in saved_consult.fix_hint
+    raw_file = (tmp_path / pre_escalation.ESCALATION_FILE).read_text(encoding="utf-8")
+    assert secret_token not in raw_file
+
+
+# ── 10. B5: Human-opened PR with follow-up agent commit is NEVER closed by Option A ─
+
+
+def test_b5_human_opened_pr_with_followup_agent_commit_is_never_closed_by_option_a(tmp_path: Path) -> None:
+    _seed_pack(tmp_path, PACK_LOW, status="in_progress")
+    human_pr = {
+        "url": _url(70),
+        "number": 70,
+        "node_id": "PR_70",
+        "draft": True,
+        "body": "Draft: evidence",
+        "head": HEAD_SHA,
+        "base_branch": "dev",
+        "repo": "demo",
+        "slug": SLUG,
+        "labels": [ae.LABEL],
+        "messages": [
+            # Opening commit by a human (no Agent: or Co-Authored-By: hosted-agent trailer).
+            f"Human initial fix for cursor\n\nPack: {PACK_LOW}\n",
+            # Follow-up commit co-authored by a lower-tier agent.
+            "Add quick lint tweak\n\nCo-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>\n",
+        ],
+    }
+    hub = _ClosableHub([human_pr])
+    res = ae.process(
+        human_pr,
+        hub,
+        lambda _b: {"passed": False, "patch_applied": True, "failure_summary": ["FAILED tests/test_cursor.py::test_x"]},
+        {},
+        output_dir=tmp_path,
+        routing_cfg=_routing_cfg(),
+        senior_llm_fn=lambda _m, _p: {
+            "verdict": "escalate_human",
+            "diagnosis": "Needs human design input.",
+            "fix_hint": "",
+        },
+    )
+    assert res.result == "failed"
+    assert hub.closed == []  # NEVER closed by Option A!
+    assert pre_escalation.get_pack_escalation(tmp_path, PACK_LOW) is None
+    assert hub.label_calls == [(70, [ae.NEEDS_HUMAN, pr_labels.TEST_FAILING, ae.SWEEP_FAILED], [])]
