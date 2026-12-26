@@ -272,14 +272,21 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
     if not isinstance(units, dict):
         return None
     out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen: dict[str, set[str]] = defaultdict(set)
     for key, u in units.items():
         if not isinstance(u, dict) or not str(key).startswith(unit_key(agent, tier).rsplit("/", 1)[0] + "/"):
             continue
         for pr in u.get("prs") or []:
             if not isinstance(pr, dict) or pr.get("attribution") != VERIFIED:
                 continue
+            identity = str(pr.get("url") or pr.get("number") or "")
             for pid in {*(pr.get("pack_tiers") or {}), *(pr.get("packs") or [])}:
-                out[str(pid)].append(pr)
+                pid = str(pid)
+                if identity and identity in seen[pid]:
+                    continue
+                if identity:
+                    seen[pid].add(identity)
+                out[pid].append(pr)
     return out
 
 
