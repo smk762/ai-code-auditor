@@ -422,9 +422,9 @@ and passes on this PR branch to prove the pack resolves.
 3. Validate the full PR diff against `origin/dev` by calling `POST $AI_AUDIT_PUBLIC_BASE_URL/audit/validate_patch`
    using your own agent token (`-H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN")`), with `"repo": {repo_json}`,
    `"patch"` set to `git diff origin/dev...HEAD`, `"pack_id": {pack_json}` (or `"pack_ids"` for every `Pack:` trailer
-   in the PR commits), and `"pack_tests"` naming your new regression test, saving the output to
-   {out_file} (`--max-time {validate_max_time}`). Confirm `passed` is true and the pack resolves with
-   `repro` evidence.
+   in the PR commits), and `"pack_tests"` naming your new regression test, saving the output to a temp file created
+   with `OUT=$(mktemp)` (`-o "$OUT"` and `--max-time {validate_max_time}`), then read `"$OUT"` and remove it when done.
+   Confirm `passed` is true and the pack resolves with `repro` evidence.
 4. Commit (TZ=UTC) and push to this PR's own head branch {branch_quoted} (`git push origin {push_ref}`). NEVER open a
    second PR, and NEVER force-push or rebase.
 - Never make tests pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
@@ -452,7 +452,6 @@ def test_missing_prompt(*, repo: str, branch: str, pr_url: str, pack_id: str, at
         brief_pack=urllib.parse.quote(safe_pack_id, safe=""),
         repo_json=json.dumps(safe_repo),
         pack_json=json.dumps(safe_pack_id),
-        out_file=shlex.quote(f"/tmp/vp-{safe_pack_id}.json"),
         attempt=int(attempt),
         max_fixes=int(max_fixes),
         validate_max_time=request_timeout_s(),

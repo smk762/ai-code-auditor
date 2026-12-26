@@ -633,6 +633,8 @@ def test_pack_loop_pr_state_and_test_missing_prompt_and_fix_pr(
     assert "/audit/validate_patch" in prompt
     assert "fix/pack-loop-1" in prompt
     assert "NEVER open a" in prompt
+    assert "OUT=$(mktemp)" in prompt
+    assert "vp-pack-1.json" not in prompt
     assert untrusted.NOTE in prompt
 
     # Rejects unsafe shell/path values in branch, repo, pack_id, and pr_url.
