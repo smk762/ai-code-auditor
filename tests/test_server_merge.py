@@ -188,11 +188,24 @@ def test_a_person_on_the_shared_token_is_refused(world) -> None:
 
 
 def test_without_the_merge_identity_nothing_merges_and_the_read_token_is_never_used(world, monkeypatch) -> None:
-    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    # raising=False: the shell may already have no merge identity, and this test means to set that state itself
+    # rather than depend on the world fixture having set it first (monkeypatch.delenv raises when it is absent).
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     seen: list[str] = []
     monkeypatch.setattr(server_merge, "GitHubMergeHub", lambda token: seen.append(token) or world["hub"])
     body = _refused(world, "no_merge_credential")
     assert seen == [] and "AI_AUDIT_MERGE_TOKEN" in body["error"]
+
+
+def test_every_delenv_in_this_module_forgives_a_variable_that_is_already_gone() -> None:
+    """The refusals above remove the merge identity before the route reads it. ``monkeypatch.delenv`` raises on a
+    variable that isn't there, so a delete without ``raising=False`` errors during setup the moment the fixture
+    order or the shell changes: each one here says what to do when it has already gone."""
+    src = Path(__file__).read_text(encoding="utf-8")
+    needle = "delenv" + "("
+    offenders = [f"{n}: {line.strip()}" for n, line in enumerate(src.splitlines(), 1)
+                 if needle in line and "raising=" not in line]
+    assert offenders == [], "delenv without raising=False: " + "; ".join(offenders)
 
 
 def test_a_repo_without_a_github_mirror_is_refused(world) -> None:
@@ -525,7 +538,7 @@ def test_decides_route_answer_refuses_as_the_route_does(world, monkeypatch, brea
         world["draft"] = True
         world["hub"].state["draft"] = True
     elif breaks == "no_credential":
-        monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+        monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     route = _decide(world)["route"]
     assert route["would_merge"] is False and code in route["codes"], route
     assert code in _refused(world, code)["codes"]
@@ -1383,7 +1396,7 @@ def app_world(world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "keys" / "merge-app.pem"
     path.parent.mkdir()
     path.write_bytes(pem)
-    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN")
+    monkeypatch.delenv("AI_AUDIT_MERGE_TOKEN", raising=False)
     monkeypatch.setenv(merge_app.APP_ID_ENV, "12345")
     monkeypatch.setenv(merge_app.APP_KEY_FILE_ENV, str(path))
     fake = FakeAppHub()
@@ -1413,7 +1426,7 @@ def test_both_credentials_or_a_half_set_app_refuse_every_merge(app_world, monkey
     if static:
         monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", MERGE_SECRET)
     else:
-        monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV)
+        monkeypatch.delenv(merge_app.APP_KEY_FILE_ENV, raising=False)
     body = _refused(app_world, "merge_credential_misconfigured")
     assert app_world["sources"] == [] and app_world["app"].calls == []  # nothing minted, no hub built
     assert ("never a mix" if static else merge_app.APP_KEY_FILE_ENV) in body["error"]
