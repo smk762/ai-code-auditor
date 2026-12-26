@@ -714,7 +714,10 @@ def check_ci_type_check(tree: Tree, ctx: Ctx) -> Result:
 
 
 _PYTEST_RE = re.compile(r"\b(pytest|py\.test|tox|nox)\b")
-_TYPECHECK_TEST_NAME = re.compile(r"typ|mypy|pyright", re.IGNORECASE)
+_TYPECHECK_TEST_NAME = re.compile(
+    r"(?<![A-Za-z])(type[-_]?check(?:s|ers?|ing)?|typing|mypy|pyright)(?![A-Za-z])",
+    re.IGNORECASE,
+)
 _TYPECHECK_CALL_RE = re.compile(r"\b(mypy\.api|from\s+mypy\b|import\s+mypy\b|pyright)\b|[\"'](mypy|pyright)[\"']")
 
 
