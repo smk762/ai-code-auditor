@@ -22,3 +22,12 @@ def test_insufficient_precision_is_withheld_and_counts_reconcile() -> None:
         assert precision.get("overall") is None
         assert not by_cause
         assert all(row.get("precision") is None for row in by_cause.values())
+
+
+def test_runtime_waivers_describe_each_item_requirement() -> None:
+    runtime = json.loads(FIXTURE.read_text(encoding="utf-8"))["runtime"]
+
+    for item in runtime["items"]:
+        assert item["waiver"] == (
+            f"The failure needs {item['needs']}, which the check has no way to provide."
+        )
