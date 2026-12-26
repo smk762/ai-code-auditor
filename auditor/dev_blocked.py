@@ -280,7 +280,10 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            if what != "wait":
+            # Only an actionable verdict may remove the parking label.  Keep it on for
+            # anything other than the four values produced by the release policy; an
+            # unknown answer must never accidentally turn a parked PR back into work.
+            if what in ("merge", "clear", "person"):
                 (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
