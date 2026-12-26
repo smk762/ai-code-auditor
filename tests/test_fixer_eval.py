@@ -600,3 +600,29 @@ def test_admit_refuses_pack_id_outside_work_dir(setup, tmp_path):
     with pytest.raises(PathRefused):
         fe.admit(bad, repo, work, tmp_path / "venvs", refs=("dev",))
     assert (victim / "keep.txt").exists()
+
+
+def test_judge_venvs_a_container_leaves_behind_are_removed_through_docker(setup, monkeypatch, capsys):
+    """pack-ai-code-auditor-7bc4859102: rmtree(ignore_errors=True) skipped root-owned files, so the judge's venvs
+    were left behind with no signal. The leftovers go through a throwaway container, and a warning says if any remain."""
+    import shutil
+
+    fr, task, cand, args = _judge_env(setup)
+    venvs = cand.parent.parent / "judge-venvs"
+    real_rmtree = shutil.rmtree
+
+    def rmtree_skips_root_owned(path, *a, **k):  # the host user can't unlink what the container wrote as root
+        if Path(path) != venvs:
+            return real_rmtree(path, *a, **k)
+    monkeypatch.setattr(fr.shutil, "rmtree", rmtree_skips_root_owned)
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fr.judge_in_container(task, cand, args)
+    cleanup = [c for c in seen if c[:2] == ["docker", "run"] and "sh" in c and "judge-venvs" in " ".join(c)]
+    assert cleanup, seen
+    assert "--user" in cleanup[0] and "0:0" in cleanup[0]
+    assert "left behind" in capsys.readouterr().err

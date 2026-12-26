@@ -17,6 +17,7 @@ import json
 import os
 import random
 import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -201,6 +202,20 @@ def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
     return dest
 
 
+def remove_tree(path: Path) -> None:
+    """Delete *path* after a container wrote into it. A file the container made under another uid can't be
+    unlinked by the host user, and rmtree(ignore_errors=True) would skip it with no sign. Such leftovers are
+    removed by a throwaway root container that mounts only their parent, and a warning says if any remain."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not path.exists():
+        return
+    subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network", "none", "--entrypoint", "sh", "-v",
+                    f"{path.parent}:/rm", IMAGE, "-c", f"rm -rf /rm/{shlex.quote(path.name)}"],
+                   capture_output=True, check=False, timeout=600)
+    if path.exists():
+        print(f"warning: could not remove {path}; its files are left behind", file=sys.stderr, flush=True)
+
+
 class ClaudeCodeFixer:
     """Claude Code in a container on the proxy's internal network: no real key (only the proxy's access key),
     no host env, only the base tree."""
@@ -243,7 +258,7 @@ class ClaudeCodeFixer:
             subprocess.run(["docker", "kill", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
             exit_reason = "timeout"
         secs = time.monotonic() - t0
-        shutil.rmtree(work / "venvs", ignore_errors=True)
+        remove_tree(work / "venvs")
         usage = {"usd": final.get("total_cost_usd"), "turns": final.get("num_turns"), "is_error": final.get("is_error"),
                  "tokens": final.get("usage"), "said": str(final.get("result"))[-600:]}
         return FixerResult(diff_trees(base, tree), secs, usage, exit_reason)
@@ -274,7 +289,7 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
         return {"correct": None, "judge_error": "judge timed out after 2400s"}
     finally:
-        shutil.rmtree(venvs, ignore_errors=True)
+        remove_tree(venvs)
     lines = [x for x in r.stdout.splitlines() if x.startswith(tag)]
     try:
         return json.loads(lines[-1][len(tag):])
