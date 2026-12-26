@@ -15,6 +15,12 @@ test("a share of nothing is 0%, and an unknown range is the budget month", () =>
   expect(asRange("1y")).toBe("month");
 });
 
+test("an inherited Object key is not a range, so it reads as the budget month", () => {
+  for (const v of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    expect(asRange(v)).toBe("month");
+  }
+});
+
 test("a calendar day stays that day in any time zone", () => {
   expect(day("2026-11-01")).toMatch(/\b1\b/);
   expect(hourSpan(3)).toBe("03:00–03:59");
