@@ -77,8 +77,11 @@ def dev_tips(out: Path) -> dict[str, tuple[Path, str]]:
         else:
             failed.append(f"{repo}: {base.fetch_error or base.source}")
     if failed:
+        # every failing repo is named: slicing the joined message dropped the tail, so an operator could not tell
+        # which other tag-granted repos also lack a fresh dev tip (each entry is already bounded by its own fetch
+        # error, ``validate_base`` caps that at 300 characters)
         raise RuntimeError("dev couldn't be fetched for a repo with a tag grant, so a revert since the nightly "
-                           f"mirror sync can't be ruled out: {'; '.join(failed)}"[:280])
+                           f"mirror sync can't be ruled out: {'; '.join(failed)}")
     return tips
 
 
