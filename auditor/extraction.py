@@ -288,9 +288,9 @@ def stabilize_ids(candidates: list[dict[str, Any]], output_dir: str | Path,
     last_seen = {cid: now for cid in record}
     cutoff = (datetime.now(UTC) - timedelta(days=IDS_KEEP_DAYS)).isoformat()
     for k, keys in known.items():  # unmatched this run: keep, so a cluster back from a partial run keeps its id
-        if k not in record and seen.get(k, now) >= cutoff:
+        if k not in record and k in seen and seen[k] >= cutoff:
             record[k] = sorted(keys)
-            last_seen[k] = seen.get(k, now)
+            last_seen[k] = seen[k]
     atomic_write_text(ids_path, json.dumps({"updated_at": now, "ids": record, "last_seen": last_seen},
                                            indent=1) + "\n")
     return candidates
