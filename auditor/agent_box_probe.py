@@ -175,7 +175,8 @@ def listening_ports(ip: str) -> list[int]:
         own = socket.inet_aton(ip)
     except OSError:
         return []
-    here = {"0" * 8, "0" * 32, own[::-1].hex().upper()}  # the kernel prints them little-endian
+    # the kernel prints them little-endian, and a listener on the IPv4-mapped form (::ffff:a.b.c.d) only in tcp6
+    here = {"0" * 8, "0" * 32, own[::-1].hex().upper(), "0000000000000000FFFF0000" + own[::-1].hex().upper()}
     ports: set[int] = set()
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
