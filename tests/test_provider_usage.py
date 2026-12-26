@@ -337,6 +337,21 @@ def test_sync_http_error_without_detail_uses_generic_fallback(monkeypatch: pytes
         tally_client.sync()
 
 
+@pytest.mark.parametrize("detail", ["", "   ", []])
+def test_sync_http_error_blank_detail_uses_generic_fallback(
+    monkeypatch: pytest.MonkeyPatch, detail: object,
+) -> None:
+    monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
+    monkeypatch.setattr(
+        tally_client,
+        "open_peer",
+        lambda req, timeout=30.0: (_ for _ in ()).throw(_http_error(503, {"detail": detail})),
+    )
+
+    with pytest.raises(ValueError, match="argus-tally HTTP 503"):
+        tally_client.sync()
+
+
 def test_google_usage_reply_cut_short_returns_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ARGUS_TALLY_URL", BASE)
 
