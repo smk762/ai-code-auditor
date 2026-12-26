@@ -185,6 +185,13 @@ file_lines = st.lists(st.sampled_from(["a", "b", "c", "", "x = 1", "  indented"]
 
 
 @given(old=file_lines, new=file_lines, name=st.sampled_from(["f.py", "src/g.ts", "d/e/h.md"]))
+# pack-ai-code-auditor-06cec8803e: the diff is built with explicit "\n" terminators, so the oracle must split it
+# the same way. str.splitlines() also breaks on \v, \f, \x1c-\x1e, \x85, U+2028 and U+2029, and a fragment after
+# such a break can start with "+" or "-": it counted as an extra body line, so the test failed over its own
+# oracle rather than over parse_diff. These examples pin the characters (file_lines itself draws no such line).
+@example(old=["x", "removed\x0b+extra"], new=["x"], name="f.py")
+@example(old=["keep", "gone\x0c+tail"], new=["keep"], name="f.py")
+@example(old=["keep"], new=["keep", "new\u2028-tail"], name="f.py")
 def test_parse_diff_agrees_with_difflib(old: list[str], new: list[str], name: str) -> None:
     import difflib
 
@@ -193,7 +200,7 @@ def test_parse_diff_agrees_with_difflib(old: list[str], new: list[str], name: st
                                         f"a/{name}", f"b/{name}"))
     files = parse_diff(text)
     assert [f.new_path for f in files] == [name]
-    body = [line for line in text.splitlines() if not line.startswith(("---", "+++", "@@"))]
+    body = [line for line in text.split("\n") if not line.startswith(("---", "+++", "@@"))]
     assert sum(len(h.added_lines) for h in files[0].hunks) == sum(1 for line in body if line.startswith("+"))
     assert sum(len(h.removed_lines) for h in files[0].hunks) == sum(1 for line in body if line.startswith("-"))
     for h in files[0].hunks:
