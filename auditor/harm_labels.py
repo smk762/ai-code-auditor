@@ -115,7 +115,7 @@ def harm_map(output_dir: str | Path | None = None, *, strict: bool = False) -> d
 def _report(output_dir: str | Path | None) -> dict[str, Any]:
     try:
         rep = json.loads((_out(output_dir) / TRUST_REPORT_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError is a ValueError; a deeply nested document is RecursionError
         return {}
     return rep if isinstance(rep, dict) else {}
 
