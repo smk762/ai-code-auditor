@@ -127,7 +127,7 @@ def load_labels(directory: Path | None = None) -> dict[str, dict[str, Any]]:
         except json.JSONDecodeError as exc:
             failed = exc
             logger.warning("%s:%d: skipping unparseable label line", p, n)
-        except KeyError as exc:
+        except (KeyError, TypeError) as exc:
             failed = exc
             logger.warning("%s:%d: skipping label line without an id", p, n)
     if not out and failed is not None:
