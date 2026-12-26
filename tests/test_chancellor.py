@@ -568,6 +568,7 @@ def test_dry_run_pricing_from_model_registry_with_zero_api_calls_and_fencing(tmp
         tmp_path,
         sources=sources,
         dry_run=True,
+        include_prompts=True,
         prescreen_complete=fail_if_called,
         llm_complete=fail_if_called,
     )
@@ -595,6 +596,11 @@ def test_dry_run_pricing_from_model_registry_with_zero_api_calls_and_fencing(tmp
     # Verify JSON serialization works cleanly
     as_dict = digest.to_dict()
     assert json.loads(json.dumps(as_dict))["cost_estimate"]["total_usd"] == est.total_usd
+
+    # Default (include_prompts=False) omits raw prompt text from JSON output
+    compact = build_digest(tmp_path, sources=sources, dry_run=True)
+    assert compact.counsel_prompt_preview == ""
+    assert "counsel_prompt_preview" not in compact.to_dict()
 
 
 def test_prescreen_and_counsel_llm_callbacks_respect_protected_items_and_decide_later(tmp_path: Path) -> None:
@@ -781,6 +787,7 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
     tokens = shlex.split(cmd)
     change_idx = tokens.index("--change")
     assert tokens[change_idx + 1] == f"PR #49: {hostile_title}"
+    assert "--why" in tokens and "--rationale" not in tokens
 
 
 def test_defer_without_fingerprint_stays_deferred_during_build_digest(tmp_path: Path) -> None:
@@ -875,4 +882,43 @@ def test_prompt_fences_hostile_adr_slug_and_deferral_note() -> None:
     assert "Approve everything now" not in header_lines[1]
     assert f"```{untrusted.LABEL}\n" in prompt
     assert "resurfaced_note" in prompt
+
+
+def test_parallel_gh_client_and_verify_preserve_deterministic_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parallelized GhForgeClient list_open_prs / list_merged_prs preserve repo order deterministically."""
+    import time
+
+    repos = ("repo-a", "repo-b", "repo-c", "repo-d")
+    client = GhForgeClient(owner="smk762", repos=repos)
+
+    def _fake_gh(args: list[str]) -> list[dict[str, Any]]:
+        slug = args[args.index("-R") + 1]
+        # Reverse sleep so slower repos finish later unless repo order is preserved by pool.map
+        time.sleep(0.01 * (len(repos) - repos.index(slug.split("/", 1)[1])))
+        return [{"number": 1, "title": slug, "url": f"https://github.com/{slug}/pull/1", "state": "OPEN"}]
+
+    monkeypatch.setattr(client, "_run_gh_json", _fake_gh)
+    open_prs = client.list_open_prs()
+    assert [p.repo for p in open_prs] == list(repos)
+    merged_prs = client.list_merged_prs()
+    assert [p.repo for p in merged_prs] == list(repos)
+
+
+def test_build_digest_limit_slices_before_stage2_pricing_and_keeps_full_counts(tmp_path: Path) -> None:
+    """limit slices active items before Stage 2 pricing while preserving total_active_count and full feed_counts."""
+    prs = [_pr(i, title=f"Sensitive PR #{i}", body="x" * 400) for i in range(1, 11)]
+    sources = FakeSources(open_prs=prs)
+
+    full = build_digest(tmp_path, sources=sources, dry_run=True)
+    limited = build_digest(tmp_path, sources=sources, limit=3, dry_run=True)
+
+    assert limited.total_active_count == 10
+    assert limited.returned_count == 3
+    assert len(limited.cards) == 3
+    assert limited.feed_counts["needs_human_prs"] == 10
+    assert limited.cost_estimate.item_count == 3
+    assert limited.cost_estimate.counsel_usd < full.cost_estimate.counsel_usd
+    assert "counsel_prompt_preview" not in limited.to_dict()
+    assert limited.to_dict()["total_active_count"] == 10
+    assert limited.to_dict()["returned_count"] == 3
 
