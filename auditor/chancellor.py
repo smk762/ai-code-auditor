@@ -1000,7 +1000,8 @@ def _collect_unapplied_harness_commands(
             continue
         combined_text = "\n\n".join([pr.body, *pr.comments])
         commands = extract_harness_commands(combined_text)
-        touched = _touches_harness_paths(pr.changed_files)
+        # Path-heuristic fallback tracks ai-code-auditor's own harness/policy files; other repos only trigger on explicit commands.
+        touched = _touches_harness_paths(pr.changed_files) if pr.repo == "ai-code-auditor" else []
         if not commands and not touched:
             continue
         if _is_harness_pr_recorded(pr, commands, recorded):
