@@ -105,7 +105,7 @@ def settings_from_env() -> AppSettings | None:
     app_id = os.getenv(APP_ID_ENV, "").strip()
     key = os.getenv(APP_KEY_FILE_ENV, "").strip()
     inst = os.getenv(APP_INSTALLATION_ENV, "").strip()
-    if not (app_id or key or inst):
+    if not (app_id or key):
         return None
     return AppSettings(app_id, key, inst)
 
