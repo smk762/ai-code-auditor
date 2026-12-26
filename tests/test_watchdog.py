@@ -655,6 +655,13 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
         "    model: gpt-4o\n"
         "  anthropic:\n"
         "    model: claude-3-5-sonnet\n"
+        "    endpoint: https://localhost.example-proxy.com/v1\n"
+        "  relay:\n"
+        "    model: relay-model\n"
+        "    endpoint: https://api.example.com/127.0.0.1-relay\n"
+        "  local:\n"
+        "    model: local-model\n"
+        "    endpoint: http://127.0.0.1:11434/v1\n"
     )
     monkeypatch.setattr("auditor.profile.REPO_ROOT", tmp_path)
     # config_path looks relative to REPO_ROOT or config subdirectory
@@ -672,6 +679,8 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
     anthropic_entries = [(w, m, u) for w, m, u in configured if "anthropic" in w]
     assert len(anthropic_entries) == 1
     assert anthropic_entries[0] == ("generator.yaml providers.anthropic", "claude-3-5-sonnet", False)
+    assert ("generator.yaml providers.relay", "relay-model", False) in configured
+    assert not any("providers.local" in where for where, _model, _in_use in configured)
 
 
 def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) -> None:
