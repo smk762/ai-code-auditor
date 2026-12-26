@@ -796,6 +796,12 @@ def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> Non
     """INVARIANTS: every level, with a grant only below it (or none), creates nothing and reads nothing."""
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
     for i, level in enumerate(tag_grants.LEVELS):
+        out = world["out"] / f"n-{level}"
+        out.mkdir()
+        (out / autonomy.TRUST_REPORT_NAME).write_text((world["out"] / autonomy.TRUST_REPORT_NAME).read_text())
+        o = server_tag.tag("demo", level, output_dir=out, now=NOW)
+        assert o.codes == ["no_grant"], o.as_dict()
+
         for below in tag_grants.LEVELS[:i]:
             out = world["out"] / f"g-{level}-{below}"
             out.mkdir()
