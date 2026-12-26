@@ -290,7 +290,7 @@ domain_ownership:
     forbidden_in_roles: [ui, worker, tooling, gateway]
 
   - domain: comfyui_runtime
-    description: "ComfyUI process and GPU sidecar control — owned by voluptas"
+    description: "ComfyUI process and GPU sidecar control — owned by voluptas. Carve-out: submitting ComfyUI workflows is not runtime control; argus-studio may do it over its allowed_calls edge to voluptas (\"Studio may submit ComfyUI workflows\")"
     owner: voluptas
     severity: HIGH
     forbidden_in:
