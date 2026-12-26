@@ -1573,7 +1573,9 @@ def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
         at = at if at.tzinfo else at.replace(tzinfo=UTC)
     except ValueError:
         return MergeSignal(False, "the readiness report has no readable generated_at")
-    age_h = ((now or datetime.now(UTC)) - at).total_seconds() / 3600
+    now = now or datetime.now(UTC)
+    now = now if now.tzinfo else now.replace(tzinfo=UTC)
+    age_h = (now - at).total_seconds() / 3600
     if age_h < -MERGE_SIGNAL_FUTURE_SKEW_H:
         return MergeSignal(False, f"the readiness report is {-age_h:.1f}h ahead of now "
                                    f"(over {MERGE_SIGNAL_FUTURE_SKEW_H:g}h of clock skew)")
