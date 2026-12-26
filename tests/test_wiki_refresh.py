@@ -506,6 +506,17 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
         critical.RangeVerdict((2, 2), "cosmetic", (2, 2))]
 
 
+def test_a_dockerfile_inline_hash_is_an_argument_not_a_comment() -> None:
+    # Docker reads "#" as a comment only at the start of a line: "COPY app /app  # newer" copies into "/app"
+    # with "#" and "newer" as extra arguments, so the edit is code, not cosmetic
+    from wiki import critical
+
+    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
+        (verdict,) = critical.classify_file(path, old, noted, [[2, 2]])
+        assert verdict.kind != "cosmetic", path
+
+
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:
     out, repo = eco
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
