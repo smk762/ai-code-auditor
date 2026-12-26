@@ -38,8 +38,9 @@ Until its own record earns a rank, the new agent starts, per tier, one rank belo
 ``sensitive`` classes, path globs (auth, secrets, migrations, SQL, ``.env``, payments) and data-deletion title
 patterns, plus every security pack (``risk.SECURITY_CLASSES``, or a pack title ``risk.SECURITY_TITLE`` matches). A
 profile's ``sensitive`` lists can only add to the suite's. A change to the policy that gates an agent's own merge
-(``POLICY_PATHS``) never reaches ``merge`` either: an agent must not merge under rules its own PR just changed. That
-list lives here, not in the config, so editing the config can't drop it.
+or to the code that judges agents' work (``POLICY_PATHS``, from :mod:`auditor.protected_paths`) never reaches ``merge``
+either: an agent must not merge under rules its own PR just changed, or move its own score. That list lives in code, not
+in the config, so editing the config can't drop it.
 
 **Cost never moves a rank**: nothing here reads spend.
 
@@ -78,7 +79,7 @@ from typing import Any, Literal, TypedDict, TypeGuard, get_args
 
 import yaml
 
-from auditor import risk
+from auditor import protected_paths, risk
 from auditor.fsutil import atomic_write_text
 from auditor.risk import Tier
 
@@ -978,39 +979,12 @@ class Decision:
                 "tiers": dict(self.tiers)}
 
 
-# The rules that decide whether an agent may merge (fnmatch globs, any repo): a PR touching one waits for a person.
-POLICY_PATHS: tuple[str, ...] = (
-    "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
-    "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
-    "auditor/house_rules.md", "auditor/merge_trust.py",
-    # what merge trust reads: who gets a merged PR's credit, the PR as GitHub has it, the trailers' agent ids, the
-    # token's agent
-    "auditor/trust_metrics.py", "auditor/awaiting_evidence.py", "auditor/trailers.py", "auditor/action_log.py",
-    "auditor/diff_parser.py",  # split_lines: the lines merge_trust reads a diff by
-    # the server-side merge (#546 task 5): the route's gate and the grants it honours
-    "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
-    "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
-    # the server-side tags (#608): the tag route's gate and the tag grants it honours
-    "auditor/server_tag.py", "auditor/tag_grants.py",
-    # the recompute the nightly tags wait on (#641): which of its steps stop the tags, and what it reads dev from
-    "auditor/trust_recompute.py",
-    # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
-    "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
-    "auditor/merge_enforcement.py",
-    # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
-    "config/models.yaml", "auditor/model_registry.py",
-    # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
-    "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
-    # a person's harm labels move ranks (#546): the module and its store
-    "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
-    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
-    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
-    "auditor/risk.py", "auditor/audit_api.py",
-)
+# What an agent may never merge (fnmatch globs, any repo): the merge rules, and the code that judges changes.
+POLICY_PATHS: tuple[str, ...] = (*protected_paths.MERGE_POLICY, *protected_paths.JUDGES)
 
 
 def policy_reason(paths: Sequence[str]) -> str:
-    """Why a change touches the merge policy itself (``POLICY_PATHS``), or ""."""
+    """Why a change touches the merge policy or a judge of agents' work (``POLICY_PATHS``), or ""."""
     for p in paths:
         # normalise "./", doubled slashes and "..": fnmatch sees the path as written, so "auditor//reland.py" missed
         p = posixpath.normpath(p.strip())

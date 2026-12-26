@@ -134,7 +134,7 @@ flowchart TD
     tiers --> lowest["Take the lowest of those ranks"]
     lowest --> sensitive{"Sensitive? auth, secrets, migrations, payments, a security class, deletion or security words"}
     sensitive -- yes --> cap1["pr: a person signs it off"]
-    sensitive -- no --> pol{"Changes the merge policy itself?"}
+    sensitive -- no --> pol{"Changes the merge policy, or the code that judges agents' work?"}
     pol -- yes --> cap2["pr: a person merges it"]
     pol -- no --> proof{"validate_patch by this agent's own token matched the diff, and not a draft?"}
     proof -- no --> cap3["pr at most"]
