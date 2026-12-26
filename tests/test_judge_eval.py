@@ -1,6 +1,7 @@
 """The judge check (#634): the eval judge scored apart on known-real and known-false findings."""
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib.util
 import json
@@ -18,6 +19,21 @@ from tests.test_agent_pack import _mk_pack
 
 ROOT = Path(__file__).resolve().parents[1]
 REASON = "Not a bug: the caller already checks the length before this runs, see line 12."
+
+
+def _imports_judge_eval(path: Path) -> bool:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name == "judge_eval" or alias.name.endswith(".judge_eval") for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "judge_eval" or module.endswith(".judge_eval") or any(
+                alias.name == "judge_eval" for alias in node.names
+            ):
+                return True
+    return False
 
 
 def _rows(real: dict[str, int], false: dict[str, int]) -> list[dict]:
@@ -264,11 +280,21 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it() -> None:
     root = ROOT / "auditor"
     # Docstring in secret_screen.py names judge_eval as a caller that screens prompts; no other auditor module may reference it.
     allowed = {"secret_screen"}
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         if path.stem in allowed:
             continue
-        src = path.read_text(encoding="utf-8")
-        assert "judge_eval" not in src, f"{path.name} reads the judge check: it is a report, never evidence"
+        assert not _imports_judge_eval(path), f"{path} reads the judge check: it is a report, never evidence"
+
+
+def test_judge_eval_guard_scans_nested_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nested = tmp_path / "auditor" / "packs"
+    nested.mkdir(parents=True)
+    (nested / "text_only.py").write_text('note = "judge_eval"\n', encoding="utf-8")
+    (nested / "bad.py").write_text("import judge_eval\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    with pytest.raises(AssertionError, match="bad.py"):
+        test_nothing_that_resolves_closes_or_measures_packs_reads_it()
 
 
 def test_latent_is_never_a_free_answer_on_either_set() -> None:
