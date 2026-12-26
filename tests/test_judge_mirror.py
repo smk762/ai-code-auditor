@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -121,16 +122,38 @@ def test_the_default_judge_prompt_is_unchanged_and_tools_name_no_branch(monkeypa
     assert {"evidence", "reason"} <= set(item["required"]) and "evidence" not in str(me.JUDGE_SCHEMA)
 
 
+_BAR = re.compile(r'^- "(?P<verdict>[a-z_]+)":(?P<bar>.*)$', re.M)
+_VERDICTS = ("real", "latent", "false_positive", "unclear")
+
+
+def _bars(text: str) -> dict[str, str]:
+    """The text after each verdict's label: its bar, as the prompt states it."""
+    return {m["verdict"]: m["bar"].strip() for m in _BAR.finditer(text)}
+
+
 def test_the_mirror_prompt_states_the_bar_for_both_verdicts_alike(monkeypatch) -> None:
     """A tool-using judge follows cues in its prompt (arXiv:2611.05662): the first mirror note listed only ways a
     finding could be refuted, and 14 of 40 proven bugs were dismissed. Each verdict's bar is stated, and named
     together with its opposite."""
     me = _load(monkeypatch)
     text = me.MIRROR_INSTRUCTIONS
-    for verdict in ('"real"', '"latent"', '"false_positive"', '"unclear"'):
-        assert f"- {verdict}:" in text
+    bars = _bars(text)
+    assert set(bars) == set(_VERDICTS)
+    for verdict in _VERDICTS:
+        assert len(bars[verdict].split()) >= 12, f"the {verdict} bar is empty or a placeholder: {bars[verdict]!r}"
+    assert len(set(bars.values())) == len(_VERDICTS)  # four bars of their own, not one copied four times
     assert "A guard you did not trace is not a refutation, and a scenario you did" in text
     assert "not trace is not a confirmation" in text
+
+
+def test_a_one_sided_or_empty_bar_is_caught(monkeypatch) -> None:
+    """_bars reports an emptied bar as empty, so the bar check above fails on a prompt that drops one verdict's side."""
+    me = _load(monkeypatch)
+    text = me.MIRROR_INSTRUCTIONS
+    for verdict in _VERDICTS:
+        emptied = re.sub(rf'^- "{verdict}":.*$', f'- "{verdict}":', text, flags=re.M)
+        assert _bars(emptied)[verdict] == "" and emptied != text
+        assert len(_bars(emptied)[verdict].split()) < 12
 
 
 def _finding(verdict: str, *evidence: str) -> dict:
