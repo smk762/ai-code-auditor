@@ -377,6 +377,41 @@ def test_a_note_prompt_quotes_the_file_as_untrusted_data(we, repo, tmp_path: Pat
     assert we.NOTE_PROMPT == NOTE_PROMPT  # the eval measures the prompt the wiki runs
 
 
+def test_a_schema_answer_cut_off_at_max_tokens_is_an_error_not_text(we, set_limits) -> None:
+    """Finding: Truncated structured output is returned as if it were complete."""
+    set_limits({"spend": {"lanes": {"wiki_usd": 10}}})
+
+    def stream_client(stop: str, text: str) -> SimpleNamespace:
+        class _Stream:
+            def __init__(self, **kw) -> None: ...
+
+            def __enter__(self) -> _Stream:
+                return self
+
+            def __exit__(self, *a: object) -> bool:
+                return False
+
+            def get_final_message(self) -> SimpleNamespace:
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text=text)], stop_reason=stop,
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5,
+                                          cache_read_input_tokens=0, cache_creation_input_tokens=0))
+
+        return SimpleNamespace(messages=SimpleNamespace(stream=_Stream))
+
+    # a note answer that hit the token ceiling: valid JSON prefix, but the object is cut off mid-way
+    cut = '{"summary": "what the module does", "role": "r", "key_sym'
+    r = we.call(stream_client("max_tokens", cut), "claude-haiku-5-5", "low",
+                content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert "text" not in r, "a schema answer stopped at max_tokens reached the caller as text to parse"
+    assert "max_tokens" in r["error"]
+
+    ok = '{"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []}'
+    full = we.call(stream_client("end_turn", ok), "claude-haiku-5-5", "low",
+                   content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert json.loads(full["text"])["summary"] == "s" and "error" not in full
+
+
 def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monkeypatch) -> None:
     # Finding: Line count is off by one for files ending in a newline
     root = Path(repo.path)

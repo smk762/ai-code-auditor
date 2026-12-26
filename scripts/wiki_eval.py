@@ -207,12 +207,18 @@ def call(cl: Any, model: str, effort: str, *, system: Any = None,
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
     text = "".join(b.text for b in msg.content if b.type == "text")
     u = msg.usage
-    return {
+    out: dict[str, Any] = {
         "text": text, "stop_reason": msg.stop_reason, "latency_s": round(time.time() - t0, 2),
         "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
         "cache_write": u.cache_creation_input_tokens or 0, "cache_read": u.cache_read_input_tokens or 0,
         "cost": usd,
     }
+    if schema and msg.stop_reason != "end_turn":
+        # a JSON answer that stopped early (max_tokens, refusal, ...) is cut off, not a JSON answer:
+        # callers parse only "text", so drop it and say why (as issues_audit.py does for its own call)
+        del out["text"]
+        out["error"] = f"truncated: stop_reason {msg.stop_reason}"
+    return out
 
 
 def repos_by_name() -> dict[str, Any]:
