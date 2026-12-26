@@ -2,6 +2,7 @@
 directory, every scanner's SARIF lands where the script reads it, not replaced by an empty stub."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "security" / "run-scanners.sh"
 
 # Each fake writes a SARIF with one run to the path its real tool would be given.
+# FAKE is %-formatted with the tool it stands in for (pack-ai-code-auditor-e4777701c0), so the SARIF driver name
+# is that tool, never the literal placeholder: a test reading the driver back must see the real scanner.
 FAKE = """#!/usr/bin/env bash
 out=""
 prev=""
@@ -22,18 +25,33 @@ for a in "$@"; do
   prev="$a"
 done
 [ "$1" = "--version" ] || [ "$1" = "version" ] && { echo "fake 0"; exit 0; }
-[ -n "$out" ] && echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"%s"}},"results":[{"ruleId":"x"}]}]}' > "$out"
+[ -n "$out" ] && echo '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"%(tool)s"}},"results":[{"ruleId":"x"}]}]}' > "$out"
 exit 1
 """
 
 
-def test_a_relative_out_dir_keeps_semgreps_results(tmp_path: Path) -> None:
+def _fake_bin_dir(tmp_path: Path) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for tool in ("semgrep", "gitleaks", "osv-scanner"):
         exe = bin_dir / tool
-        exe.write_text(FAKE % tool)
+        exe.write_text(FAKE % {"tool": tool})
         exe.chmod(0o755)
+    return bin_dir
+
+
+def test_fake_sarifs_name_the_scanner_they_stand_in_for(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-e4777701c0: FAKE was never %-formatted, so every fake scanner emitted the driver name
+    # "%s". Downstream (conductor.scanners.sarif_to_findings) attributes a run by the driver it reads.
+    bin_dir = _fake_bin_dir(tmp_path)
+    for tool in ("semgrep", "gitleaks", "osv-scanner"):
+        out = tmp_path / f"{tool}.sarif"
+        subprocess.run([str(bin_dir / tool), f"--sarif-output={out}"], check=False, capture_output=True, timeout=60)
+        assert json.loads(out.read_text())["runs"][0]["tool"]["driver"]["name"] == tool
+
+
+def test_a_relative_out_dir_keeps_semgreps_results(tmp_path: Path) -> None:
+    bin_dir = _fake_bin_dir(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
     caller = tmp_path / "caller"
