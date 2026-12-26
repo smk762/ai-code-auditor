@@ -298,8 +298,15 @@ def test_an_unreviewed_changed_file_fails_the_audit(forge, monkeypatch: pytest.M
 
 def test_a_pull_request_is_never_fetched_into_the_mirror(forge) -> None:
     base = validate_base.resolve_base(forge.mirror, output_dir=forge.out, fetch=False)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="fetch disabled"):
         validate_base.fetch_pull(base, forge.mirror, 7, forge.out)
+
+    ref = subprocess.run(["git", "-C", str(forge.mirror), "rev-parse", "--verify", "refs/pull/7/head"],
+                        capture_output=True, text=True)
+    obj = subprocess.run(["git", "-C", str(forge.mirror), "cat-file", "-e", f"{forge.head}^{{commit}}"],
+                        capture_output=True, text=True)
+    assert ref.returncode != 0
+    assert obj.returncode != 0
 
 
 # ── the hand-off and its answers ─────────────────────────────────────────────
