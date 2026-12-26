@@ -390,8 +390,9 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                "holds at that moment. Only a person adds or revokes one.",
                        "source": f"auditor/tag_grants.py: live ({tag_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
-                         "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
-                         "source": "auditor/autonomy.py: POLICY_PATHS"},
+                         "rule": "A PR touching the merge policy, or the code that judges agents' work, never reaches "
+                                 "merge: a person merges it.",
+                         "source": "auditor/protected_paths.py: MERGE_POLICY, JUDGES"},
         "merge_caps": [
             {"when": "The PR can't be read from GitHub (treated as sensitive)", "cap": "pr",
              "source": "auditor/autonomy.py: decide_pr"},

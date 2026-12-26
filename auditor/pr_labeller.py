@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from auditor import protected_paths
 from auditor.pr_labels import (
     NEEDS_HUMAN,
     TOUCHES_AUTH,
@@ -50,15 +51,8 @@ CLASS_LABEL = {"secret_exposure": TOUCHES_SECRETS, "fail_open": TOUCHES_AUTH}
 _AUTH_WORD = re.compile(r"^(auth\w*|login|permissions?|privilege\w*|role checks?|csrf|signatures?|replay)$", re.I)
 _SECRET_WORD = re.compile(r"^(password|credential\w*|secrets?|tokens?)$", re.I)
 WORKFLOW_PATHS = (".github/workflows/*", ".github/actions/*")
-# What steers the agents beyond the merge policy (autonomy.POLICY_PATHS, which counts too): prompts, guards, agent
-# instructions and their config. In a suite repo that is its CLAUDE.md, AGENTS.md and rules files. Globs on a diff's
-# paths, matched lowercased: nothing here reads a file.
-HARNESS_PATHS = (
-    "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
-    "config/agent_box.yaml",
-    "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py", "claude.md", "*/claude.md", "agents.md", "*/agents.md",
-    ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
-)
+# What steers the agents, beyond autonomy.POLICY_PATHS, which counts too.
+HARNESS_PATHS = protected_paths.AGENT_TEXT
 
 
 def _hit(path: str, globs: Iterable[str]) -> str:

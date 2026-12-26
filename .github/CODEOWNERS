@@ -5,11 +5,12 @@
 /CLAUDE.md @smk762
 /AGENTS.md @smk762
 /.cursor/rules/ @smk762
-# Merge and tag policy: every path in autonomy.POLICY_PATHS (auditor/autonomy.py, which is one of them), in its order.
+# Merge and tag policy: every path in autonomy.POLICY_PATHS (auditor/protected_paths.py), in its order.
 # tests/test_codeowners.py fails when one is missing. A name with no slash matches in any directory.
 autonomy.yaml @smk762
 guard_seeds.yaml @smk762
 /auditor/autonomy.py @smk762
+/auditor/protected_paths.py @smk762
 /auditor/evidence.py @smk762
 /auditor/reland.py @smk762
 /auditor/suspension.py @smk762
@@ -41,3 +42,17 @@ routing.yaml @smk762
 harm_labels.jsonl @smk762
 /auditor/risk.py @smk762
 /auditor/audit_api.py @smk762
+# The judges: what measures a change, a model or a guard (protected_paths.JUDGES).
+/auditor/harness_changes.py @smk762
+/auditor/harness_metrics.py @smk762
+/auditor/rankings.py @smk762
+/auditor/lifecycle_cost.py @smk762
+/auditor/eval_bot.py @smk762
+/auditor/prompt_gate.py @smk762
+/auditor/prompt_retention.py @smk762
+/auditor/trust_eval.py @smk762
+/auditor/gate_reports.py @smk762
+/auditor/eval_seeded.py @smk762
+/auditor/guard_seeded.py @smk762
+/auditor/class_packs.py @smk762
+/config/finding_classes.yaml @smk762

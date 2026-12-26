@@ -1,0 +1,81 @@
+"""The files an agent may not change on its own say, in one place, and which gate holds each group.
+
+Three gates read these, and they do different things, so a file belongs to the group whose hold it needs:
+
+=====================  ==============================================================================================
+``MERGE_POLICY``       The rules that decide whether an agent may merge.
+``JUDGES``             The code and labels that measure whether a change, a model or a guard was any good. An agent that
+                       could merge a change here could move its own score.
+``AGENT_TEXT``         What steers the agents: prompts, instructions, and the labels a person reads.
+``LOOP_CONTROLS``      What the pack loop runs on: models, billing, spend caps, risk tiers, prompts and seeds.
+=====================  ==============================================================================================
+
+- ``autonomy.POLICY_PATHS`` is ``MERGE_POLICY`` + ``JUDGES``: the server never merges a PR that touches one, under any
+  grant, and the PR needs a pre-merge review.
+- ``pr_labeller`` puts ``touches-harness`` and ``needs-human`` on a PR touching those or ``AGENT_TEXT``.
+- ``person_packs.HARNESS_PATHS`` is ``LOOP_CONTROLS``: the pack loop takes no pack on one, and the fix loop can't write
+  one. The loop may still take a pack on a judge; its PR then waits for a person. A PR that touches a loop control
+  which is in no other group is not held by its path.
+
+A leaf module that holds globs and reads nothing. Globs are matched on lowercased repo-relative paths.
+"""
+from __future__ import annotations
+
+MERGE_POLICY: tuple[str, ...] = (
+    "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
+    "auditor/autonomy.py", "auditor/protected_paths.py", "auditor/evidence.py", "auditor/reland.py",
+    "auditor/suspension.py", "auditor/house_rules.md", "auditor/merge_trust.py",
+    # what merge trust reads: who gets a merged PR's credit, the PR as GitHub has it, the trailers' agent ids, the
+    # token's agent
+    "auditor/trust_metrics.py", "auditor/awaiting_evidence.py", "auditor/trailers.py", "auditor/action_log.py",
+    "auditor/diff_parser.py",  # split_lines: the lines merge_trust reads a diff by
+    # the server-side merge (#546 task 5): the route's gate and the grants it honours
+    "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
+    "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
+    # the server-side tags (#608): the tag route's gate and the tag grants it honours
+    "auditor/server_tag.py", "auditor/tag_grants.py",
+    # the recompute the nightly tags wait on (#641): which of its steps stop the tags, and what it reads dev from
+    "auditor/trust_recompute.py",
+    # and what feeds that gate: the merge signal, the token scopes, the merge credential, the forge reconciliation
+    "auditor/repo_readiness.py", "auditor/agent_tokens.py", "auditor/github_auth.py", "auditor/merge_app.py",
+    "auditor/merge_enforcement.py",
+    # the models that may work packs (agent_tokens.LISTED_MODELS, #1599) and the loader that checks them
+    "config/models.yaml", "auditor/model_registry.py",
+    # centralized agent registry & germline routing policy (#2265, Weismann Barrier) and its loader
+    "agents.yaml", "*/agents.yaml", "routing.yaml", "*/routing.yaml", "auditor/agents_config.py",
+    # a person's harm labels move ranks (#546): the module and its store
+    "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
+    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
+    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
+    "auditor/risk.py", "auditor/audit_api.py",
+)
+
+JUDGES: tuple[str, ...] = (
+    # whether a harness change did what it claimed
+    "auditor/harness_changes.py", "auditor/harness_metrics.py",
+    # which model gets the work, and what eval-bot proposes from that
+    "auditor/rankings.py", "auditor/lifecycle_cost.py", "auditor/eval_bot.py",
+    # whether a prompt replaces the one in use
+    "auditor/prompt_gate.py", "auditor/prompt_retention.py",
+    # the trust gates, the seeded evals they read, whether a guard is proven, and the classes findings are counted by
+    "auditor/trust_eval.py", "auditor/gate_reports.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
+    "auditor/class_packs.py", "config/finding_classes.yaml",
+)
+
+# In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.
+AGENT_TEXT: tuple[str, ...] = (
+    "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
+    "config/agent_box.yaml",
+    "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
+    "claude.md", "*/claude.md", "agents.md", "*/agents.md",
+    ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
+)
+
+LOOP_CONTROLS: tuple[str, ...] = (
+    "config/prompts.yaml", "config/guard_seeds.yaml", "config/autonomy.yaml", "config/limits.yaml",
+    "config/comparisons.yaml", "config/models.yaml", "config/agents.yaml", "config/routing.yaml",
+    "auditor/llm_client.py", "auditor/evidence.py", "auditor/eval_seeded.py", "auditor/guard_seeded.py",
+    "auditor/prompt_gate.py", "auditor/pack_loop.py", "auditor/person_packs.py", "auditor/fix_loop.py",
+    "auditor/providers.py", "auditor/provider_spend.py", "auditor/provider_credit.py", "auditor/spend_ledger.py",
+    "auditor/limits.py", "auditor/risk.py", "auditor/model_registry.py", "auditor/agents_config.py",
+)

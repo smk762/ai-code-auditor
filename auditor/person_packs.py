@@ -5,15 +5,11 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
+from auditor.protected_paths import LOOP_CONTROLS
+
 # Changes that need a person and `ai-audit harness-change add` (CLAUDE.md), whatever repo they are in.
-HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/autonomy.yaml", "*auditor/llm_client.py",
-                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py",
-                 # The loop's own controls: which model runs, the billing lane, spend caps, the risk tiers.
-                 "*auditor/pack_loop.py", "*auditor/person_packs.py", "*auditor/fix_loop.py", "*auditor/providers.py",
-                 "*auditor/provider_spend.py", "*auditor/provider_credit.py", "*auditor/spend_ledger.py",
-                 "*auditor/limits.py", "*auditor/risk.py", "*auditor/model_registry.py",
-                 "*config/limits.yaml", "*config/comparisons.yaml", "*config/models.yaml",
-                 "*config/agents.yaml", "*config/routing.yaml", "*auditor/agents_config.py")
+# A pack's path may be absolute, so each matches at any depth.
+HARNESS_PATHS = tuple(f"*{p}" for p in LOOP_CONTROLS)
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 
