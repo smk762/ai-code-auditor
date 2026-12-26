@@ -135,6 +135,15 @@ def test_a_suite_call_is_allowed_only_when_every_repo_opted_in(repos) -> None:
     assert model_scope.refusal(None, "openai") is None
 
 
+def test_an_empty_repo_name_is_a_suite_call_like_none(repos) -> None:
+    """An empty string names no repo: it is a suite call, not a refusal for "(unnamed repo)"."""
+    assert "suite call" in (model_scope.refusal("", "openai") or "")
+    assert model_scope.refusal("", "openai")
+    repos({OPEN: "true", "argus-other": "true"})
+    assert model_scope.refusal("", "openai") is None
+    assert model_scope.refusal([""], "openai") is None
+
+
 def test_anthropic_and_local_are_always_allowed(repos) -> None:
     for model in ("anthropic", "claude-opus-5-5", "ollama", "ollama/qwen"):
         for scope in (CLOSED, "argus-unknown", "", None, [OPEN, CLOSED]):
