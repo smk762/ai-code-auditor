@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 
 REPRO_KINDS = frozenset({"bug", "security", ""})  # "" = a finding pack from before finding_type was stored
 STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})  # judged by structure.judge (#154)
-FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants"}) | STRUCTURE_KINDS
+FINDING_PACK_EXCLUDE = frozenset({"world_model", "architecture", "extraction", "invariants", "cortex_dedupe"}) | STRUCTURE_KINDS
 MIN_WAIVER_CHARS = 20
 _OUTPUT_LIMIT = 6000
 # What a repro decision keeps of the tests it rested on (#261), so a reader later judges the test the bar ran.

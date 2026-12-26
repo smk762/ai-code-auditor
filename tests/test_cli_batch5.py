@@ -175,6 +175,8 @@ PERSON_ONLY_ARGV = {
 # Chancellor snooze, which an agent may also set over MCP (`chancellor_defer`).
 OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
                 "autonomy": {"suspend", "suspensions"}, "credit": {"show"}, "chancellor": {"digest", "defer", "undefer"}}
+# What an open action can't be typed without.
+OPEN_ARGS = {("chancellor", "defer"): ["eval:ep-1"], ("chancellor", "undefer"): ["eval:ep-1"]}
 # What a person-only action writes: a call to any of these from cli.py must sit in a gated command's handler.
 PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "revoke"): "merge-grant",
                       ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
@@ -253,8 +255,10 @@ def test_every_person_only_action_has_a_refusal_case() -> None:
             if flag_index < len(open_argv) and not open_argv[flag_index].startswith("--"):
                 del open_argv[flag_index]
         elif attr:
-            open_action = next(iter(OPEN_ACTIONS[command]))
-            open_argv = [command, open_action]
+            for action in sorted(OPEN_ACTIONS[command]):
+                opened = parser.parse_args([command, action, *OPEN_ARGS.get((command, action), [])])
+                assert cli._person_only_action(opened) == "", (command, action)
+            continue
         else:
             continue  # whole-command actions have no open form to compare
         assert cli._person_only_action(parser.parse_args(open_argv)) == ""

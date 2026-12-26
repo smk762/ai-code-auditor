@@ -46,10 +46,17 @@ def _gh(cwd: Path, *args: str) -> None:
     subprocess.run(["gh", *args], cwd=cwd, capture_output=True, timeout=60, check=True)
 
 
+def progress_label_for(state: str) -> str | None:
+    """The in-progress label for *state*: ``test_missing`` reuses ``red``'s ``ci-fix-in-progress`` label."""
+    return pr_labels.PROGRESS_FOR.get(state) or (
+        pr_labels.PROGRESS_FOR["red"] if state == "test_missing" else None
+    )
+
+
 def start(url: str, cwd: Path, state: str) -> None:
     """Label PR *url* for the session about to work its *state*, then make it a draft."""
     m = _PR.match(url)
-    label = pr_labels.PROGRESS_FOR.get(state)
+    label = progress_label_for(state)
     if not (m and label):
         return
     lb = pr_labels.LABELS[label]

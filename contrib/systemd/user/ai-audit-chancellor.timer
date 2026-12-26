@@ -1,0 +1,9 @@
+[Unit]
+Description=Governance crew chancellor digest daily at 09:30 (opt-in: install_overnight_timers.sh --governance-crew)
+
+[Timer]
+OnCalendar=*-*-* 09:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

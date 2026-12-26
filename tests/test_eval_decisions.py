@@ -201,3 +201,31 @@ def test_an_agents_token_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     short = client.post("/audit/chancellor/reject", json={**body, "reason": "no"},
                         headers={"X-API-Token": "shared-" + "s" * 30})
     assert short.status_code == 422
+
+
+@pytest.mark.parametrize(("rejected", "summarised", "outcome"), [
+    ([PROMOTE], ["Look at grok"], "messaged"),
+    ([PROMOTE, TRIP], [], "quiet"),
+])
+def test_the_paid_summary_and_the_run_record_leave_rejected_proposals_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected: list[dict[str, Any]], summarised: list[str],
+        outcome: str) -> None:
+    _run(tmp_path, PROMOTE, TRIP)
+    for p in rejected:
+        eval_bot.reject(tmp_path, p["proposal_id"], reason=WHY, recorded_by="cli")
+    monkeypatch.setattr(eval_bot, "run_eval_bot",
+                        lambda out, **k: {**eval_bot.load_proposals(out), "proposal_count": 2})
+    monkeypatch.setattr(governance_surfaces, "check_standing_agent_runnable", lambda *a, **k: (None, None))
+    recorded: list[str] = []
+    monkeypatch.setattr(governance_surfaces, "record_standing_agent_run",
+                        lambda *a, outcome, **k: recorded.append(outcome) or {})
+    prompts: list[str] = []
+
+    governance_surfaces.run_eval_bot_surface(
+        tmp_path, dry_run=False, use_llm=True, record_run=True,
+        narrative_complete=lambda model, prompt: (prompts.append(prompt) or "Brief.", 0.01))
+
+    assert len(prompts) == (1 if summarised else 0)
+    assert all(s in prompts[0] for s in summarised)
+    assert not any(p["summary"] in text for p in rejected for text in prompts)
+    assert recorded == [outcome]

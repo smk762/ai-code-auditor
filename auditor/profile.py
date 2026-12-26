@@ -66,6 +66,7 @@ _STATE_FILES = {
     "AI_AUDIT_EXTRACTION_DECISIONS_PATH": "rules/extraction_decisions.json",
     "AI_AUDIT_STRUCTURE_DECISIONS_PATH": "rules/structure_decisions.json",
     "AI_AUDIT_STRUCTURE_PROPOSALS_PATH": "rules/structure_proposals.json",
+    "AI_AUDIT_PRIVATE_IMPORT_DECISIONS_PATH": "rules/private_import_decisions.json",
     "AI_AUDIT_LLM_CACHE_PATH": "index/llm_review_cache.db",
     "AI_AUDIT_RAG_LEDGER": "reports/rag_ingested.json",
     "AI_AUDIT_EVAL_DIR": "eval",
