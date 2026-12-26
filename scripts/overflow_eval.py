@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -224,6 +225,24 @@ def read_raw(out: Path) -> dict[tuple[str, str], dict]:
     return res
 
 
+def new_run_dir(base: Path) -> Path:
+    """A fresh output directory under *base*, created exclusively.
+
+    The timestamp alone has one-second resolution, and reusing the directory would overwrite the
+    prompts.json and raw.jsonl of a run whose calls were already paid for, so a run started in the
+    same second gets its own directory (a -2, -3 ... suffix) instead.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for n in itertools.count(1):
+        out = base / (f"{stamp}-overflow" if n == 1 else f"{stamp}-overflow-{n}")
+        try:
+            out.mkdir()  # exist_ok=False: a directory that is already there belongs to another run
+        except FileExistsError:
+            continue
+        return out
+
+
 def step_outside(args: argparse.Namespace) -> int:
     models = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else configured_models()
     scope = PublicScope()
@@ -234,8 +253,7 @@ def step_outside(args: argparse.Namespace) -> int:
     approx_in = sum(len(p["prompt"]) for p in prompts.values()) / 3.5
     print(f"{len(prompts)} public units (pool {pool_size}), ~{approx_in / len(prompts):.0f} input tokens each; "
           f"skipped {dict(skipped)}; models {models}")
-    out = OUT_ROOT / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-overflow")
-    out.mkdir(parents=True, exist_ok=True)
+    out = new_run_dir(OUT_ROOT)
     (out / "prompts.json").write_text(json.dumps(prompts, indent=1, default=str))
     if args.dry_run:
         print(f"dry run: prompts written to {out}")
