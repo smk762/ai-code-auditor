@@ -249,6 +249,9 @@ def _spend_query(*, at: datetime, judge_after: datetime, lanes: list[str] | None
     start, end = _when(since, "--spend-since"), _when(until, "--spend-until")
     if usd is not None and not (math.isfinite(usd) and usd >= 0):
         raise HarnessChangeError("--spend-usd must be a number >= 0")
+    if usd is not None and usd > 0 and round(float(usd), 4) == 0:
+        # as in add_spend: the block keeps four decimals, so a cost that rounds to $0 must not be accepted
+        raise HarnessChangeError("--spend-usd must be 0 or at least 0.0001")
     if not lanes and not note_prefix:
         if start or end:
             raise HarnessChangeError("a spend window needs --spend-lane or --spend-note-prefix to read the ledger")
@@ -405,6 +408,9 @@ def add_spend(output_dir: str | Path | None, change_id: str, *, usd: float, note
         raise HarnessChangeError(f"no change {change_id!r}")
     if not (math.isfinite(usd) and usd >= 0):
         raise HarnessChangeError("--usd must be a number >= 0")
+    if usd > 0 and round(float(usd), 4) == 0:
+        # a row keeps four decimals: a cost that rounds to $0 would be recorded as no cost at all
+        raise HarnessChangeError("--usd must be 0 or at least 0.0001")
     if len(note.strip()) < 10:
         raise HarnessChangeError("say what the spend was, in at least 10 characters")
     row = {"type": "spend", "change_id": change_id, "at": (now or datetime.now(UTC)).isoformat(),
