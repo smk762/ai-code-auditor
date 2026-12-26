@@ -28,6 +28,21 @@ def test_a_deeply_nested_state_is_unreadable_not_a_crash(tmp_path: Path) -> None
     # (OSError, ValueError) handler: pages crashed instead of showing an empty state, writers got no StateUnreadable.
     state = tmp_path / "merge_poll_state.json"
     state.write_text("[" * 200_000, encoding="utf-8")
-    assert merge_state.load_state(state) == {"repos": {}, "updated_at": ""}
+    assert merge_state.load_state(state) == {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}
     with pytest.raises(merge_state.StateUnreadable, match="RecursionError"):
         merge_state.load_state(state, strict=True)
+
+
+def test_every_load_state_path_returns_the_same_keys(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-287159f7cc: the empty-state returns (missing file, malformed file) lacked 'pending' and
+    # 'audited', so a writer's state['pending'][repo] = ... raised KeyError on a fresh install.
+    empty_shape = {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}
+    missing = tmp_path / "missing.json"
+    assert merge_state.load_state(missing) == empty_shape
+    assert merge_state.load_state(missing)["pending"] is not merge_state.load_state(missing)["pending"]
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{not json", encoding="utf-8")
+    assert merge_state.load_state(malformed) == empty_shape
+    parsed = tmp_path / "parsed.json"
+    parsed.write_text(json.dumps({"repos": {"r": "abc"}}), encoding="utf-8")
+    assert merge_state.load_state(parsed) == {"repos": {"r": "abc"}, "pending": {}, "audited": {}, "updated_at": ""}
