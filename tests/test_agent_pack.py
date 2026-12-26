@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -1153,3 +1154,18 @@ def test_finding_from_violation_empty_repo_keeps_absolute_path_rejected():
     f = finding_from_violation(v)
     assert f.file_path == ""
     assert f.line == 0
+
+
+@pytest.mark.parametrize("repo", ["---", "/", "日本", "  "])
+def test_stable_pack_id_empty_slug_falls_back_to_repo(repo: str):
+    # a repo name with no [a-z0-9] must not leave an empty slug ('pack--<digest>')
+    pid = stable_pack_id(repo=repo, file_path="a.py", title="t", source="s", run_id="r1")
+    assert re.fullmatch(r"pack-repo-[0-9a-f]{10}", pid), pid
+
+
+@pytest.mark.parametrize("repo", ["---", "/", "日本"])
+def test_architecture_pack_id_empty_slug_falls_back_to_repo(repo: str):
+    from auditor.agent_pack import architecture_pack_id
+
+    pid = architecture_pack_id(repo, "layers", "auditor/x.py")
+    assert re.fullmatch(r"pack-repo-arch-[0-9a-f]{10}", pid), pid
