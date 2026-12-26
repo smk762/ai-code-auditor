@@ -110,6 +110,10 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
     """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it)."""
     if lang in _SLASH_LANGS:
         line, in_block = _slash_code(line, in_block)
+    elif lang == "dockerfile":
+        # Docker reads "#" as a comment only at the start of a line; after an instruction it is an argument
+        if line.lstrip().startswith("#"):
+            line = ""
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block

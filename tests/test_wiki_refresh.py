@@ -491,7 +491,8 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
     # files, so their "#" lines are comments; a dotfile (.bashrc) has no extension: its leading dot is not one
     from wiki import critical
 
-    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    # a full-line comment is the only comment a Dockerfile has: editing one is cosmetic
+    old, noted = "FROM scratch\n# old\nCOPY app /app\n", "FROM scratch\n# newer\nCOPY app /app\n"
     for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
         assert critical.classify_file(path, old, noted, [[2, 2]]) == [
             critical.RangeVerdict((2, 2), "cosmetic", (2, 2))], path
@@ -499,6 +500,17 @@ def test_a_dockerfile_variants_comment_only_edit_is_cosmetic() -> None:
     assert critical.classify_file("home/.bashrc", "alias ll='ls -l'\n# a comment\n",
                                   "alias ll='ls -l'\n# a comment  \n", [[2, 2]]) == [
         critical.RangeVerdict((2, 2), "cosmetic", (2, 2))]
+
+
+def test_a_dockerfile_inline_hash_is_an_argument_not_a_comment() -> None:
+    # Docker reads "#" as a comment only at the start of a line: "COPY app /app  # newer" copies into "/app"
+    # with "#" and "newer" as extra arguments, so the edit is code, not cosmetic
+    from wiki import critical
+
+    old, noted = "FROM scratch\nCOPY app /app\n", "FROM scratch\nCOPY app /app  # newer\n"
+    for path in ("images/Dockerfile.dev", "scripts/app.Dockerfile", "Dockerfile"):
+        (verdict,) = critical.classify_file(path, old, noted, [[2, 2]])
+        assert verdict.kind != "cosmetic", path
 
 
 def test_a_new_env_var_rebuilds_only_the_page_that_documents_it(eco) -> None:
