@@ -9,12 +9,6 @@ import pytest
 import yaml
 
 from auditor import extraction as ex
-from auditor.agent_pack import (
-    AgentCodingPack,
-    list_packs,
-    load_pack,
-    pack_lock,
-)
 
 
 @pytest.fixture(autouse=True)
