@@ -53,6 +53,7 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     from auditor.locks import lock_key
     from auditor.spend_ledger import SpendLedger
 
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
     before = dict(os.environ)
     assert profile.apply_from_env() is None
     assert dict(os.environ) == before
@@ -67,6 +68,12 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Argus suite" in build_ecosystem_overview()
     assert lock_key("repo-audit") == "ai_audit_lock:repo-audit"
     assert SpendLedger.scope() == "" and profile.name() == ""
+
+
+def test_no_profile_check_ignores_an_ambient_profile_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shell or runner that already exports AI_AUDIT_PROFILE_DIR must not change the no-profile check.
+    monkeypatch.setenv(profile.PROFILE_ENV, str(make_profile(tmp_path)))
+    test_without_a_profile_nothing_changes(monkeypatch)
 
 
 # ── every reader goes through the profile ────────────────────────────────────
