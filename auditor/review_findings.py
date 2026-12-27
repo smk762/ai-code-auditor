@@ -89,7 +89,8 @@ def shaped(raw: Any) -> list[dict[str, str]] | None:
         if not isinstance(f, dict):
             return None
         severity = str(f.get("severity") or "").upper()
-        status = {"left": "open"}.get(str(f.get("status") or ""), str(f.get("status") or ""))  # the fix loop's word
+        raw_status = str(f.get("status") or "").strip().lower()
+        status = {"left": "open"}.get(raw_status, raw_status)  # the fix loop's word
         file = _text(f.get("file"), 400)
         if severity not in SEVERITIES or status not in STATUSES or not file:
             return None

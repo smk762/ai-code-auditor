@@ -34,6 +34,10 @@ def _flat(text: str) -> str:
     return " ".join(str(text).split())
 
 
+def _has_merge_command_outside_rule(text: str, rule: str) -> bool:
+    return "gh pr merge" in _flat(text).lower().replace(rule.lower(), "")
+
+
 def _clear_packs_text() -> str:
     """The clear-packs loop (auditor/clear_packs.py) in every variant: the MCP prompt, its route and the work page's
     form serve this one text (test_clear_packs::test_the_route_the_prompt_and_the_page_serve_one_text)."""
@@ -41,6 +45,13 @@ def _clear_packs_text() -> str:
 
     return "\n".join(clear_packs.instructions("http://api", repo=r, severity=s, count=c)["prompt"]
                      for r in ("", "demo") for s in clear_packs.SEVERITY_CHOICES for c in ("", "3"))
+
+
+def test_merge_command_exemption_is_case_insensitive() -> None:
+    from auditor import trailers
+
+    rule = _flat(trailers.NO_OTHER_MERGE)
+    assert not _has_merge_command_outside_rule(rule.lower(), rule)
 
 
 def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path) -> None:
@@ -82,7 +93,7 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
         "decide and merge routes": f"{audit_api.get_autonomy_decide.__doc__} {audit_api.post_autonomy_merge.__doc__}",
         "trust policy": client.get("/audit/trust/policy.json").text,
     }
-    told = [name for name, text in surfaces.items() if "gh pr merge" in _flat(text).replace(rule, "").lower()]
+    told = [name for name, text in surfaces.items() if _has_merge_command_outside_rule(text, rule)]
     assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
 
 

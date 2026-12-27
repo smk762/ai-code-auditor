@@ -128,22 +128,37 @@ def prs_by_pack(prs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return by
 
 
+def _pr_key(pr: dict[str, Any]) -> tuple[str, str] | None:
+    """A PR's identity for dedup: its URL, else repo#number, else its merge sha. ``None`` when the PR
+    carries none of them, so such a PR is never collapsed onto another one."""
+    if url := str(pr.get("url") or ""):
+        return ("url", url)
+    number = pr.get("number")
+    if number not in (None, ""):
+        return ("number", f"{pr.get('repo') or ''}#{number}")
+    if sha := str(pr.get("merge_sha") or ""):
+        return ("sha", sha)
+    return None
+
+
 def prs_for(c: Candidate, named: dict[str, list[dict[str, Any]]], prs: list[dict[str, Any]]) -> list[tuple[str, dict]]:
     """PRs that may hold *c*'s fix: those naming it, then (many batch PRs list fixes without pack
     ids) agent PRs in its repo merged after work on it started, oldest first. ``fix_patch`` drops
     any that don't change the pack's file."""
     out = [("named", pr) for pr in named.get(c.pack_id, [])]
-    seen = {pr.get("url") for _, pr in out}
+    seen = {k for _, pr in out if (k := _pr_key(pr)) is not None}
     since = _ts(c.since)
     for pr in sorted(prs, key=lambda p: p.get("merged_at") or ""):
-        if not (pr.get("repo") == c.repo and pr.get("merge_sha") and pr.get("url") not in seen):
+        key = _pr_key(pr)
+        if not (pr.get("repo") == c.repo and pr.get("merge_sha") and (key is None or key not in seen)):
             continue
         if since is not None:
             merged = _ts(pr.get("merged_at"))
             if merged is None or merged < since:
                 continue
         out.append(("file", pr))
-        seen.add(pr.get("url"))  # the same PR listed twice (overlapping pages) is tried once
+        if key is not None:
+            seen.add(key)  # the same PR listed twice (overlapping pages) is tried once
     return out
 
 

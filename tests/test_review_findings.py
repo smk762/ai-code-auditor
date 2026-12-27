@@ -150,3 +150,12 @@ def test_nothing_that_decides_reads_the_review_record(tmp_path: Path) -> None:
     assert _record(tmp_path, A, [BUG])
     assert pack_loop.ci_pass(tmp_path, binary="c", per_pack_usd=2, budget_left=lambda *_p: 0.0,
                              view=lambda url: looked.append(url) or {}) == [] and not looked
+
+
+def test_a_status_spelled_in_another_case_is_read_as_the_same_status(tmp_path: Path) -> None:
+    # the severity was always upper-cased before the lookup; the status must be normalised the same way, or one
+    # "Open" discards the whole review
+    raw = [{**BUG, "status": "Open"}, {**BUG, "file": "pkg/n.py", "status": " FIXED "},
+           {**BUG, "file": "pkg/o.py", "status": "LEFT"}]
+    assert [f["status"] for f in rf.shaped(raw)] == ["open", "fixed", "open"]
+    assert _record(tmp_path, A, raw)["findings"] is not None

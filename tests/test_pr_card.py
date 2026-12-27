@@ -88,6 +88,18 @@ def test_what_the_author_calls_sensitive_or_held_stays_until_a_person_lifts_it()
     assert pr_card.new_body(pr_card.new_body(theirs, labelled), labelled) == pr_card.new_body(theirs, labelled)
 
 
+def test_sensitive_entries_are_deduplicated_case_insensitively_in_order() -> None:
+    theirs = github_schema.render_pr_body(github_schema.PrDocument(
+        summary="x", sensitive=("Foo", "foo", "guard", "Guard")))
+    got = _fields(pr_card.new_body(theirs, pr_card.Facts()))
+    assert got["Sensitive"] == "yes (Foo, guard)"
+    labelled = pr_card.Facts(labels=(pr_labels.TOUCHES_AUTH,))
+    theirs = github_schema.render_pr_body(github_schema.PrDocument(
+        summary="x", sensitive=("Touches-Auth", "touches-auth", "guard")))
+    got = _fields(pr_card.new_body(theirs, labelled))
+    assert got["Sensitive"] == "yes (touches-auth, guard)"
+
+
 def test_a_lifted_hold_is_still_sensitive_and_waits_on_nothing() -> None:
     labels = (pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.HOLD_LIFTED)
     got = _fields(pr_card.new_body("x", pr_card.Facts(labels=labels)))

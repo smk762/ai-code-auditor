@@ -26,6 +26,18 @@ from auditor.llm_client import LLMClient
 
 MODEL = "qwen2.5-coder:32b"
 LOCAL = "http://ollama:11434/api/generate"
+# gpu-tenant.yaml's kinds carry their target as ollama:<model> (gpu_lease.ollama_lease builds it the same way).
+OLLAMA_TARGET_PREFIX = "ollama:"
+
+
+def _lease_model(target: str) -> str:
+    """The model a manifest target names. A target without the ``ollama:`` prefix is a config error (another
+    provider, or a typo such as ``ollma:``), never a model name: ``removeprefix`` alone returns the whole string
+    unchanged, which then reaches vram_mb/model_mb as if it were one and the manifest test still passes."""
+    assert target.startswith(OLLAMA_TARGET_PREFIX), (
+        f"lease target {target!r} doesn't start with {OLLAMA_TARGET_PREFIX!r}: gpu-tenant.yaml must name an "
+        f"ollama model, as gpu_lease.ollama_lease asks for")
+    return target.removeprefix(OLLAMA_TARGET_PREFIX)
 
 
 class FakeCoordinator:
@@ -422,13 +434,28 @@ def test_tenant_manifest_validates_and_matches_the_code() -> None:
     kinds = {k.kind: k for k in manifest.kinds}
     assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL, gpu_lease.KIND_EMBED}
     for k in kinds.values():
-        model = k.target.removeprefix("ollama:")
+        model = _lease_model(k.target)
         assert (k.vram_mb, k.model_mb, k.priority) == (gpu_lease.vram_mb(model), gpu_lease.model_mb(model),
                                                        gpu_lease.PRIORITY)
     generator = yaml.safe_load(Path("config/generator.yaml").read_text(encoding="utf-8"))
-    assert kinds[gpu_lease.KIND_REPO].target == f"ollama:{generator['providers']['ollama']['model']}"
+    default_model = f"ollama:{generator['providers']['ollama']['model']}"
+    # gpu-tenant.yaml: "Each kind's target names the default model (config/generator.yaml; embed:
+    # config/embedder.yaml)". Both the nightly pass and any other Ollama call (KIND_CALL, taken by
+    # LLMClient.generate when no repo scope is open, auditor/llm_client.py:412) read that provider block.
+    assert kinds[gpu_lease.KIND_REPO].target == default_model
+    assert kinds[gpu_lease.KIND_CALL].target == default_model
     embedder = yaml.safe_load(Path("config/embedder.yaml").read_text(encoding="utf-8"))
     assert kinds[gpu_lease.KIND_EMBED].target == f"ollama:{embedder['providers']['ollama']['model']}"
+
+
+def test_a_manifest_target_without_the_ollama_prefix_is_refused() -> None:
+    """pack-ai-code-auditor-d65171d898: ``str.removeprefix`` returns its input unchanged when the prefix is
+    missing, so a target naming another provider (or a typo such as ``ollma:``) was read as a model name and
+    reached vram_mb/model_mb, whose defaults happen to match any unlisted model's manifest figures."""
+    assert _lease_model("ollama:qwen2.5-coder:32b") == "qwen2.5-coder:32b"
+    for bad in ["gpt-4o", "ollma:qwen2.5-coder:32b", ""]:
+        with pytest.raises(AssertionError, match="doesn't start with 'ollama:'"):
+            _lease_model(bad)
 
 
 def test_an_unforeseen_error_taking_the_lease_neither_escapes_nor_leaves_the_scope_silently_unleased(monkeypatch) -> None:
