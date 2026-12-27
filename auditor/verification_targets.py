@@ -223,7 +223,7 @@ _DEFS = {
                       r"(?:\[[^\]\n]*\]\s*)?(?P<paren>\()", re.MULTILINE),),
     # indented too, after an access specifier: a C++ method inside its class or namespace
     "c": (re.compile(r"^[ \t]*(?:(?:public|private|protected)[ \t]*:[ \t]*)?(?:[A-Za-z_][\w:<>,~]*[ \t*&]+)+"
-                     r"(?P<name>[A-Za-z_]\w*(?:::~?\w+)?)[ \t]*(?P<paren>\()", re.MULTILINE),),
+                     r"(?P<name>[A-Za-z_]\w*(?:::~?\w+)*)[ \t]*(?P<paren>\()", re.MULTILINE),),
 }
 _DEFS["javascript"] = _DEFS["typescript"]
 _DEFS["cpp"] = _DEFS["c"]
