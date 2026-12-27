@@ -117,6 +117,14 @@ def test_canonical_constants() -> None:
     assert lc.POOLS == ("trial", "standby", "regular_share", "pinned")
 
 
+def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
+    records = lc.join_lifecycle_records(
+        [_loop_row("pack-existing")],
+        [_ci_row(pack_id="pack-missing", started_at="2026-12-25T02:00:00+00:00")],
+    )
+    assert [record.pack_id for record in records] == ["pack-existing"]
+
+
 @pytest.mark.parametrize(
     ("kind", "finding_class", "expected"),
     [
