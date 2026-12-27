@@ -36,7 +36,12 @@ def test_bad_taxonomy_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown label"):
         fc.load_taxonomy(p)
     p.write_text("classes:\n  - {id: a, title: [x]}\n  - {id: b, title: [y]}\nfamilies:\n  f: [a]\n  g: [a, b]\n")
-    with pytest.raises(ValueError, match="two families"):
+    with pytest.raises(ValueError, match=r"two families: 'f' and 'g'"):
+        fc.load_taxonomy(p)
+    # The same label twice in one family is not a cross-family conflict: say so, or the message
+    # sends the reader looking for a second family that isn't there.
+    p.write_text("classes:\n  - {id: a, title: [x]}\nfamilies:\n  f: [a, a]\n")
+    with pytest.raises(ValueError, match=r"listed twice in family 'f'"):
         fc.load_taxonomy(p)
 
 
