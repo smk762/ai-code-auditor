@@ -335,6 +335,23 @@ def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path:
     assert not (work / "AGENTS.md").exists()
 
 
+def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-8c12b74ba1: the clone's AGENTS.md holds one invalid byte, so write_text raised
+    UnicodeDecodeError and took the whole migration run down mid-PR. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor" / "rules").mkdir(parents=True)
+    (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
+                                    pa.MARKER_END.encode() + b"\n")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    before = (work / "AGENTS.md").read_bytes()
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be read" in why, why
+    assert (work / "AGENTS.md").read_bytes() == before  # nothing overwrote text nobody could read
+    assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
+
+
 def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
     """pack-ai-code-auditor-feb2bf4d4b: a misspelled or retired --repo matched nothing, so the loop
     never ran and main returned 0, which a caller reads as "the migration succeeded"."""
