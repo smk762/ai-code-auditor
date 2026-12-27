@@ -61,7 +61,7 @@
     "failed": 1,
     "skipped": 0
    },
-   "median_s": 940,
+   "median_s": 961,
    "stats": {
     "summary": "31 re-checked, 1 regressed",
     "link": "/ui/trust",
@@ -521,7 +521,7 @@
     "failed": 0,
     "skipped": 1
    },
-   "median_s": 6,
+   "median_s": 111,
    "stats": {}
   },
   {
@@ -582,7 +582,7 @@
     "failed": 0,
     "skipped": 0
    },
-   "median_s": 5400,
+   "median_s": 5414,
    "stats": {
     "summary": "6 missions, 4 findings",
     "link": "/ui/night",
@@ -647,7 +647,7 @@
     "failed": 0,
     "skipped": 0
    },
-   "median_s": 2700,
+   "median_s": 2714,
    "stats": {
     "summary": "5 repos",
     "link": "//elsewhere.example/x"
@@ -715,7 +715,7 @@
     "failed": 0,
     "skipped": 0
    },
-   "median_s": 3600,
+   "median_s": 3607,
    "stats": {}
   },
   {
