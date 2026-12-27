@@ -280,13 +280,26 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             # Keep a stale/optimistic verdict from releasing a still-red PR.  In
             # particular, a forge can change between the verdict's reads; the
             # label is the safety barrier against paying for that PR again.
-            if what in ("merge", "clear"):
+            if what in ("merge", "clear") and label == pr_labels.BLOCKED_BY_DEV:
                 # Recheck before removing the safety label.  The forge can
                 # change while the first verdict is being assembled; never
                 # release a PR whose current checks are still red on dev.
+                # A waiting-for-pr release has a different cause and must not
+                # be reclassified as dev-blocked merely because the same
+                # check is red on the branch.
                 still_external = red_on_dev(url, head, api=forge)
                 if still_external:
                     what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
+                # Keep the parking label whenever the current red checks still
+                # have a matching failure on dev.  This second, direct guard
+                # also covers a forge whose check ordering changes between the
+                # verdict and the recheck above.
+                current_red = set(red_checks(m.group(1), head, forge))
+                broken = _broken_on_dev(m.group(1), forge)
+                if current_red & broken:
+                    names = ", ".join(sorted(current_red & broken))
+                    what, why = "wait", f"{names} still fails on dev"
             if what == "clear" and red_checks(m.group(1), head, forge):
                 what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
