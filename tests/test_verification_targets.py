@@ -243,6 +243,18 @@ def test_c_and_cpp_files_are_read() -> None:
                                                                                    "CBMC")]
 
 
+def test_a_rust_raw_string_closes_only_with_its_own_hash_count() -> None:
+    # r#"a " // b"# is one string: the inner quote must not end it early, so the // is not a comment and
+    # the code after it stays code.
+    src = 'let a = r#"a " // b"#; let c = 1;\n'
+    code, bare = vt.views(src, "rust")
+    assert "let c = 1;" in code and 'r#"a " // b"#' in code
+    assert "let c = 1;" in bare
+    # a raw string with no hashes still ends at its first quote
+    code, bare = vt.views('let a = r"x"; let d = 2;\n', "rust")
+    assert "let d = 2;" in bare
+
+
 # ── the mirror: origin/dev through git, never the working tree, never a write ─
 
 def _git(cwd: Path, *a: str) -> str:
