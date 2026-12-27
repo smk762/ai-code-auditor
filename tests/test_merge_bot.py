@@ -313,7 +313,7 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
         out: Path, monkeypatch) -> None:
     from auditor import dev_moved, pack_loop, unblock
 
-    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED, "h3": MERGED})
     _validated(out)
     _follow(out, (1, "a"))
     at = {"head": "h1"}
@@ -336,8 +336,10 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
                                       "agent": GROK}
     assert "validated" in rep.left[_url(1, "a")] and len(server.asked) == 1
     assert _url(1, "a") not in dev_moved.load(out)  # one try: a later push isn't validated as the author
-    merge_bot.run(out, WHO, ask=Server({1: YES}), view=view, now=NOW + timedelta(hours=3))
-    assert len(server.validations) == 1
+    at["head"] = "h3"
+    later = MovedServer()
+    merge_bot.run(out, WHO, ask=later, view=view, now=NOW + timedelta(hours=3))
+    assert later.validations == []
 
 
 @pytest.mark.parametrize(("new", "runs", "why"), [
