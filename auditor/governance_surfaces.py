@@ -1211,8 +1211,32 @@ def get_deferrals(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return _fallback_read_deferrals(Path(output_dir))
 
 
+def _canonical_fingerprint_value(value: Any) -> Any:
+    """JSON-stable form of a fingerprint value.
+
+    Sets and frozensets become sorted lists so the digest does not follow hash-seed
+    iteration order. Anything ``json.dumps`` cannot encode raises ``TypeError`` instead
+    of being passed through ``default=str``, which would embed ``<Foo object at 0x...>``
+    or other run-specific text.
+    """
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        return {key: _canonical_fingerprint_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_fingerprint_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_fingerprint_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+    raise TypeError(f"fingerprint value of type {type(value).__name__} has no stable JSON form")
+
+
 def _fingerprint_digest(fingerprint: Mapping[str, Any]) -> str:
-    payload = json.dumps(dict(fingerprint), sort_keys=True, separators=(",", ":"), default=str)
+    payload = json.dumps(
+        _canonical_fingerprint_value(dict(fingerprint)),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return sha256_hex(payload.encode("utf-8"))
 
 
@@ -1288,11 +1312,12 @@ def apply_chancellor_deferral(
 
     cid = _validate_item_id(item_id)
     dur = _validate_duration(duration)
-    resolved_fp: dict[str, Any] = (
-        dict(fingerprint)
-        if fingerprint is not None
-        else _snapshot_card_fingerprint(output_dir, cid)
-    )
+    raw_fp = dict(fingerprint) if fingerprint is not None else _snapshot_card_fingerprint(output_dir, cid)
+    # Canonicalise before hashing and storing. The fallback writer uses json.dumps
+    # with no default, and the digest must not fall back to default=str either.
+    resolved_fp = _canonical_fingerprint_value(raw_fp)
+    if not isinstance(resolved_fp, dict):
+        raise TypeError("fingerprint must be a JSON object")
     defer_fn = getattr(mod, "defer_item", None) if mod is not None else None
     if callable(defer_fn):
         record_dict = _to_plain_dict(

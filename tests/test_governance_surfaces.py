@@ -1313,3 +1313,57 @@ def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     updated = json.loads(prs_file.read_text(encoding="utf-8"))
     assert updated[released_url]["dev_red"] == []
     assert updated[waiting_url]["dev_red"] == ["ruff"]
+
+
+def _defer_hash(tmp_path: Path, fingerprint: dict[str, Any]) -> str:
+    result = governance_surfaces.apply_chancellor_deferral(
+        tmp_path,
+        item_id="pr:repo#41",
+        duration="until-change",
+        fingerprint=fingerprint,
+    )
+    return str(result["record"]["fingerprint_hash"])
+
+
+def test_standalone_deferral_set_fingerprint_digest_matches_sorted_list(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    """A set (or frozenset) must hash like its sorted list, not str(set), which follows hash seed."""
+    raw = {
+        "labels": {"touches-auth", "needs-human"},
+        "also": frozenset({"z", "a"}),
+        "nested": [{"tags": {"b", "a"}}],
+        "empty": set(),
+    }
+    canonical = {
+        "labels": ["needs-human", "touches-auth"],
+        "also": ["a", "z"],
+        "nested": [{"tags": ["a", "b"]}],
+        "empty": [],
+    }
+    flipped = {
+        "labels": {"needs-human", "touches-auth"},
+        "also": frozenset({"a", "z"}),
+        "nested": [{"tags": {"a", "b"}}],
+        "empty": frozenset(),
+    }
+    assert _defer_hash(tmp_path / "raw", raw) == _defer_hash(tmp_path / "list", canonical)
+    assert _defer_hash(tmp_path / "flipped", flipped) == _defer_hash(tmp_path / "list2", canonical)
+
+
+def test_standalone_deferral_rejects_run_specific_fingerprint_object(
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    """default=str would hash '<Bare object at 0x...>', which changes every run."""
+
+    class Bare:
+        pass
+
+    with pytest.raises(TypeError, match="no stable JSON form"):
+        governance_surfaces.apply_chancellor_deferral(
+            tmp_path,
+            item_id="pr:repo#42",
+            fingerprint={"marker": Bare()},
+        )
