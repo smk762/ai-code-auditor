@@ -144,6 +144,29 @@ def test_a_saved_status_never_outlives_the_decision(tmp_path: Path) -> None:
         eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="cli")
 
 
+def test_undoing_a_saved_rejection_restores_the_status_the_proposal_had(tmp_path: Path) -> None:
+    """A run that saves what it read overwrites status; undoing the rejection must put the earlier one back."""
+    had = {**PROMOTE, "status": "closed"}
+    other = {**TRIP, "status": "open"}
+    _run(tmp_path, had, other)
+    eval_bot.reject(tmp_path, had["proposal_id"], reason=WHY, recorded_by="cli")
+    saved = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert saved[0]["status"] == "rejected" and saved[0]["base_status"] == "closed"
+    assert saved[1]["status"] == "open" and "decision" not in saved[1] and "base_status" not in saved[1]
+    _run(tmp_path, *saved)  # the original status now lives only in base_status
+    assert _status(tmp_path)[had["proposal_id"]] == "rejected"
+
+    eval_bot.reopen(tmp_path, had["proposal_id"], recorded_by="cli")
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed", "ep-bbbbbbbbbbbb": "open"}
+    assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
+
+    eval_bot.reject(tmp_path, had["proposal_id"], reason=WHY, recorded_by="cli")
+    _run(tmp_path, *eval_bot.load_proposals(tmp_path)["proposals"])
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()  # decision gone: nothing rejected now
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed", "ep-bbbbbbbbbbbb": "open"}
+    assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
+
+
 @pytest.mark.parametrize(("item", "reason", "says"), [
     ("ep-aaaaaaaaaaaa", "no", "at least 20"),
     ("ep-dddddddddddd", WHY, "no proposal"),
