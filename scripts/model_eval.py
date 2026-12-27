@@ -386,7 +386,11 @@ def _call_batch(client: Any, phase: str, jobs: list[Job]) -> dict[str, dict]:
     for job in jobs:
         params = request_params(job.arm, job.content, job.max_tokens, job.schema)
         # the phase is hashed too: the prefix is cut at 40 characters, and a rerun must stay a fresh sample
-        cid = request_id(f"{RUN_TAG}-{phase}", {"phase": phase, "job": job.key, "params": params})
+        # ``request_id`` keeps only the first 40 characters of its prefix.  Put the
+        # run hash at the front as well as at the end of RUN_TAG, otherwise two
+        # long tags would share a cache key despite their different run dirs.
+        run_prefix = f"{RUN_TAG[-13:]}-{RUN_TAG}-{phase}"
+        cid = request_id(run_prefix, {"phase": phase, "job": job.key, "params": params})
         ids[job.key] = cid
         requests.append(Request(cid, params, estimate_usd(params, job.out_tokens), f"{RUN_NOTE} {job.arm.name}"))
     USED_IDS.extend(ids.values())
