@@ -519,6 +519,11 @@ def test_cpp_nested_scope_qualifiers_do_not_make_a_read_only_switch_stateful() -
            "    default: break;\n"
            "    }\n"
            "}\n")
+    parsed = vt.units(src, "cpp")
+    assert parsed is not None
+    unit = next(u for u in parsed[0] if u.name == "step")
+    # All enclosing scopes belong to the qualified method name, not to its return type.
+    assert vt._return_type(unit, "cpp").strip() == "int"
     assert vt.file_candidates("core/foo.cpp", src) == []
 
 
