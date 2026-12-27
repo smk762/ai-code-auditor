@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from auditor import hash_deal
+from auditor import hash_deal, pre_escalation
 from auditor.providers import provider_of
 from auditor.task_routing import (
     CIRCUIT_STATE_NAME,
@@ -688,3 +688,64 @@ def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cel
     # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
     with pytest.raises(RoutingConfigError, match="unknown tier"):
         route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")
+
+
+def _record_floor(output_dir: Path, pack_id: str, min_severity: str) -> None:
+    pre_escalation.record_pack_escalation(
+        output_dir,
+        pre_escalation.PackEscalation(
+            pack_id=pack_id,
+            escalated_from_agent="fix-loop:gpt-5.6-luna",
+            escalated_from_model="openrouter/openai/gpt-5.6-luna",
+            closed_pr_url="https://example.test/pr/1",
+            reason="still red after fix attempts",
+            min_severity=min_severity,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("item_id", "tier", "raw_severity", "floor", "expected"),
+    [
+        # A lower floor must not pull a higher request into the cheaper LOW trial cell.
+        ("pack-trial-001", "HIGH", "HIGH", "LOW", "HIGH"),
+        ("pack-trial-001", "MEDIUM", "MEDIUM", "LOW", "MEDIUM"),
+        ("pack-trial-001", "HIGH", "HIGH", "MEDIUM", "HIGH"),
+        # Same floor applied from raw_severity when the caller does not pass an explicit tier.
+        ("pack-raw-high", "", "HIGH", "LOW", "HIGH"),
+        # The floor still raises a lower request, and never lowers CRITICAL.
+        ("pack-raise-low", "LOW", "LOW", "HIGH", "HIGH"),
+        ("pack-crit-floor", "HIGH", "CRITICAL", "LOW", "CRITICAL"),
+    ],
+)
+def test_escalation_min_severity_is_a_floor_and_does_not_downgrade_requested_tier(
+    tmp_path: Path,
+    item_id: str,
+    tier: str,
+    raw_severity: str,
+    floor: str,
+    expected: str,
+) -> None:
+    """Escalation min_severity raises the routed tier and must not replace a higher one.
+
+    ``pack-trial-001`` is in the active LOW trial sample. Downgrading HIGH/MEDIUM to that
+    floor would deal the LOW trial instead of the requested cell.
+    """
+    cfg = parse_routing_config(_base_config())
+    _record_floor(tmp_path, item_id, floor)
+    route = route_task(
+        cfg,
+        item_id=item_id,
+        task_type="bug_security",
+        tier=tier,
+        raw_severity=raw_severity,
+        output_dir=tmp_path,
+        today=date(2026, 12, 26),
+    )
+    assert route.tier == expected
+    assert route.deal["requested_tier"] == expected
+    assert route.deal["tier"] == expected
+    assert route.deal["escalated_min_severity"] == floor
+    if expected != "LOW":
+        assert route.pool != "trial"
+        assert route.model != "claude-haiku-5-5"
