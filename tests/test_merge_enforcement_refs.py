@@ -64,6 +64,29 @@ def test_double_star_ruleset_covers_nested_refs(monkeypatch) -> None:
     assert merge_enforcement.ref_matches("~ALL", "refs/heads/feature/x")
 
 
+def test_negated_class_starting_with_dash_is_not_a_range(monkeypatch) -> None:
+    """``[!-z]`` excludes only ``-`` and ``z``, not every character from ``/`` up to ``z``.
+
+    A negated body is emitted with the ``/`` the class must never match in front of it, so a body starting with
+    ``-`` used to read as the range ``/-z`` and the pattern matched almost nothing: a ruleset whose include names
+    such a class was read as not covering the tag, and the tag gate called the tag unprotected.
+    """
+    assert merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/a")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/z")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/-")
+    assert not merge_enforcement.ref_matches("refs/tags/[!-z]", "refs/tags/")
+    # a leading '-' in a plain class is literal too
+    assert merge_enforcement.ref_matches("refs/tags/[-z]", "refs/tags/-")
+    assert not merge_enforcement.ref_matches("refs/tags/[-z]", "refs/tags/a")
+    # through the gate: the include covers both tag samples, so nothing is reported missing
+    monkeypatch.setattr(merge_enforcement, "TAG_SAMPLES", {
+        "nightly-*": ("a",),
+        "v*": ("b",),
+    })
+    covered = merge_enforcement.check_tags("demo", "owner/demo", _hub(("refs/tags/[!-z]",)))
+    assert covered["status"] == "restricted", covered
+
+
 def test_github_read_hub_refuses_oversized_response(monkeypatch) -> None:
     import io
 

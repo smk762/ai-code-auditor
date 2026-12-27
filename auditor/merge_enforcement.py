@@ -299,8 +299,14 @@ def ref_matches(pattern: str, ref: str) -> bool:
         elif pattern[i] == "[" and (j := pattern.find("]", i + 2)) != -1:
             body = pattern[i + 1:j]
             neg = body[:1] in ("!", "^")
-            body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))
-            parts.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
+            body = body[1:] if neg else body
+            # ``-`` only means a range between two characters (``[0-9]``): escape a leading or trailing one, or the
+            # ``/`` the emitted class must never match and a leading ``-`` form the range ``/-z`` (``[!-z]`` is just
+            # ``-`` and ``z``), which excludes nearly everything and reports a covered tag as unprotected.
+            body = "".join("\\" + c if c in "\\[]^" or (c == "-" and k in (0, len(body) - 1)) else c
+                           for k, c in enumerate(body))
+            # ``/`` goes last so a user-supplied ``-`` never sits against it
+            parts.append(f"[^{body}/]" if neg else f"(?!/)[{body}]")
             i = j + 1
         elif pattern[i] == "*":
             parts.append("[^/]*")
