@@ -12,7 +12,7 @@
      "assigned_open_by_repo": {"forge": 9}, "assigned_share": 0.5, "held": {"claimed": 2, "resolved": 33},
      "attempted": 44, "sessions": 47, "forced_not_counted": {"packs": 0, "sessions": 0}, "resolved": 33,
      "resolve_rate": 0.75, "resolve_interval": [0.62, 0.85], "by_evidence": {"repro": 29, "tests": 4},
-     "outcomes": {"resolved": 33, "resolved_not_credited": 1, "wontfix": 2, "unverified": 3, "error": 1, "no_verdict": 4},
+     "outcomes": {"resolved": 33, "resolved_not_credited": 1, "wontfix": 2, "unverified": 3, "error": 1, "no_verdict": 0},
      "errors": {"timed out": 1}, "skipped": {}, "skipped_for_budget": 0,
      "later": {"known": true, "why": null, "prs": 11, "mature": 7, "reverted": 0, "harm_labelled": 1, "harm_pending_label": 1, "came_back": 2, "signal": "linked_undisputed", "packs_without_pr": 1},
      "cost": {"usd": 12.5, "priced_packs": 44, "ci_fix_sessions": 1, "usd_per_resolved": 0.3788, "usd_per_resolved_interval": [0.2, 0.6], "tokens": 4000000, "tokens_per_resolved": 121212, "plan_sessions": 0, "plan_estimate_usd": null}
