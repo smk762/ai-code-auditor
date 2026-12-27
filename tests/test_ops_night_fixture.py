@@ -1,0 +1,25 @@
+"""The nightly ops fixture's headline matches the work recorded in the session."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+FIXTURE = Path(__file__).parents[1] / "web/fixtures/ops/night.json"
+
+
+def _headline(session: dict) -> str:
+    fixes = len(session.get("draft_prs") or [])
+    held = len(session.get("autonomy_held") or [])
+    numbers = {0: "Zero", 1: "One", 2: "Two"}
+    fix_word = "fix" if fixes == 1 else "fixes"
+    question_word = "question" if held == 1 else "questions"
+    return f"{numbers[fixes]} {fix_word} ready, {numbers[held].lower()} {question_word} about time zones"
+
+
+def test_night_headline_uses_draft_pr_and_autonomy_held_counts() -> None:
+    body = json.loads(FIXTURE.read_text())
+
+    for session in [body["session"], *body["history"]]:
+        if session["run_id"] == "rest-20261120-0031":
+            assert session["headline"] == _headline(session)
