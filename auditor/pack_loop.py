@@ -194,6 +194,7 @@ from auditor import (
     effort_trial,
     dev_moved,
     error_signatures,
+    followup_heads,
     http_open,
     job_models,
     limits,
@@ -238,6 +239,7 @@ from auditor.trailers import (  # pack_loop.agent_for and session_agent are what
     CLAUDE_CODE_TOOL,
     agent_for,
     harness_for,
+    parse_agent,
     session_agent,
 )
 from auditor.validate_client import request_timeout_s
@@ -3210,6 +3212,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 with progress(url, Path(str(p.get("checkout"))), state, v, view):
                                     r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
                                                           max_fixes=max_fixes, **kw)
+                                _note_followup(out, r, v, author, view)
                             except Exception as exc:  # one PR's crash must not end the pass for the others
                                 logger.exception("pack-loop: CI fix session for %s failed", url)
                                 r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
@@ -3270,6 +3273,23 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     if n := past_deadline(results):
         logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
+
+
+def _note_followup(out: Path, r: CiResult, before: dict[str, Any], author: str,
+                   view: Callable[[str], dict[str, Any]]) -> None:
+    """Note the head session *r* left its PR at, for the merge bot to validate as *author*
+    (:mod:`auditor.followup_heads`). Called while the session's lease is held, so no other agent's push is read as its
+    own. Only the author's own sessions, and only one that says it pushed or reviewed. Never raises."""
+    from auditor import unblock  # it imports this module
+
+    try:
+        if (r.error or not r.result_line.startswith(("RESULT: pushed", "RESULT: reviewed"))
+                or not unblock.may_push_commits(r.agent or session_agent(r.model), author)):
+            return
+        followup_heads.mark(out, r.url, start=str(before.get("headRefOid") or ""),
+                            head=str(view(r.url).get("headRefOid") or ""), agent=parse_agent(author))
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't note the head %s was left at: %s", r.url, exc)
 
 
 def _read_leases(out: Path) -> tuple[dict[str, dict[str, Any]], str]:

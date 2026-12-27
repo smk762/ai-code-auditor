@@ -18,8 +18,10 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
   again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
 * **A PR refused because dev changed the lines next to it** is marked for the conflict bot, which merges dev in
   (:mod:`auditor.dev_moved`). Its new head is then sent to ``validate_patch`` once, as its author, before the merge is
-  asked for, but only where the new diff changes exactly the lines its author's run validated: the only call here
-  that isn't a question. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
+  asked for, but only where the new diff changes exactly the lines its author's run validated.
+* **A PR its author's own later session pushed to** (a CI fix, review fixes) is validated the same way at its new head,
+  once, as its author (:mod:`auditor.followup_heads`): that session validates nothing, and a diff no agent's token
+  validated credits nobody. These validations are the only calls here that aren't questions. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
 
 It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
 """
@@ -41,7 +43,7 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, dev_moved, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from auditor import (action_log, agent_tokens, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -256,6 +258,56 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
                      f"(left for its author): {'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
 
 
+def _validate_followup(rep: pr_scanner.Pass, item: dict[str, Any], since: str, *, ask: Api, out: Path) -> None:
+    """Send the PR's diff at its head, which its author's own sessions pushed, to validate_patch once as that author,
+    where the author's run validated the diff at *since*, the head they started on (:mod:`auditor.followup_heads`)."""
+    from auditor import merge_trust
+
+    url, head, repo = item["url"], str(item.get("head") or ""), item["repo"]
+    author = parse_agent(str(item["author"]))
+
+    def again(error: str) -> str:
+        return "; tried again next pass" if followup_heads.failed(out, url, head, error) else "; left for a person"
+
+    slug = merge_trust.github_slug(repo)
+    if not slug:
+        followup_heads.tried(out, url, head)
+        rep.left[url] = "its author's session pushed to it, but it can't be validated here (no GitHub mirror)"
+        return
+    try:
+        packs = merge_trust.author_packs(out, repo, gh_compare(slug, since)[1], author)
+        base, new = gh_compare(slug, head)
+    except (Unanswered, merge_trust.DiffError) as exc:
+        rep.left[url] = f"its author's session pushed to it, but GitHub's diff couldn't be read ({exc}){again(str(exc))}"
+        return
+    if not (packs and new.strip()):
+        followup_heads.tried(out, url, head)
+        rep.left[url] = (f"its author's session pushed to it, but no passing run of {author} covers the diff that "
+                         "session started on, so the new one isn't validated as its author")
+        return
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author,
+            **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
+    try:
+        got = ask("POST", "/audit/validate_patch", body, author)
+    except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:  # the author's token: unsent
+        rep.left[url] = (f"its author's session pushed to it, but its author's token couldn't be had "
+                         f"({type(exc).__name__}){again(type(exc).__name__)}")
+        return
+    except Unanswered as exc:
+        if "Timeout" in str(exc):  # the server has it and goes on with it
+            followup_heads.tried(out, url, head)
+            rep.left[url] = f"validate_patch is running on what its author's session pushed ({exc}); asked later"
+        elif str(exc).endswith("answered 429"):  # every slot is taken: says nothing of the PR, so no try is counted
+            rep.left[url] = "what its author's session pushed waits for a free validation slot; tried again next pass"
+        else:
+            rep.left[url] = f"validate_patch gave no answer on what its author's session pushed ({exc}){again(str(exc))}"
+        return
+    followup_heads.tried(out, url, head)
+    rep.left[url] = ("what its author's session pushed is validated: the merge is asked for next pass"
+                     if got.get("passed") else "what its author's session pushed didn't pass validate_patch: "
+                     f"{'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
+
+
 def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> bool:
     """Ask about one PR, and for its merge where the server says it would. Whether that moved the repo's dev, or may
     have (a dry run: would have)."""
@@ -266,6 +318,12 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
             _revalidate(rep, item, refused, ask=ask, out=out)
         else:
             rep.left[url] = "its head moved since dev moved next to it: would validate the new diff"
+        return False
+    if author and (since := followup_heads.due(out, url, str(item.get("head") or ""), author)):
+        if not dry_run:
+            _validate_followup(rep, item, since, ask=ask, out=out)
+        else:
+            rep.left[url] = "its author's session pushed to it: would validate the new diff"
         return False
     route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
                 "").get("route")
@@ -353,6 +411,8 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
         rep.requested_by = pr_scanner.take_request(out, who.name)
 
     followed = pack_loop._load_prs(out)
+    if not dry_run:
+        followup_heads.prune(out, {u for u, p in followed.items() if p.get("state") not in ("merged", "closed")})
     green = unblock.selection(out, view=view, now=now, states=(who.state,), with_head=True)
     rep.looked_at = len(green)
     rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}

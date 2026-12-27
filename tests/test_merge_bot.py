@@ -553,3 +553,80 @@ def test_gh_pr_files_parses_renames_and_fails_safe_on_errors_or_truncation(monke
 
     monkeypatch.setattr(merge_bot.subprocess, "run", _boom)
     assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+
+# ── a PR its author's own later session pushed to (auditor/followup_heads.py) ───────────────────────────────────
+
+OPENED, FIXED = _diff("a = 0", "x = 1"), _diff("a = 0", "x = 1", "y = 2")  # a CI fix changed the PR's own lines
+
+
+class NoCredit(MovedServer):
+    """Decide credits no agent until validate_patch has run; its merge is never asked for here."""
+
+    def __call__(self, method: str, path: str, body: dict | None, agent: str) -> dict:
+        assert path == "/audit/validate_patch" or method == "GET"
+        return super().__call__(method, path, body, agent)
+
+
+def _at(head: str):
+    return lambda _u: {**GREEN, "headRefOid": head}
+
+
+def test_what_the_authors_own_sessions_pushed_is_validated_once_as_the_author(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads
+
+    asked = _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h2", agent=GROK, now=NOW)
+    followup_heads.mark(out, url, start="h2", head="h3", agent=GROK, now=NOW)  # a second fix goes on from the first
+    server = NoCredit()
+    rep = merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW)
+    assert server.validations == [({"repo": "a", "patch": FIXED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h3",
+                                    "agent": GROK}, GROK)]
+    assert asked == ["h1", "h3"] and "is validated" in rep.left[url]
+    # once a head, whatever it answered
+    merge_bot.run(out, WHO, ask=Server({1: {"would_merge": False}}), view=_at("h3"), now=NOW + timedelta(hours=1))
+    assert followup_heads.due(out, url, "h3", GROK) == ""
+    # and a later session's push still leads back to the diff the author validated
+    followup_heads.mark(out, url, start="h3", head="h4", agent=GROK, now=NOW)
+    assert followup_heads.due(out, url, "h4", GROK) == "h1"
+
+
+@pytest.mark.parametrize(("start", "head", "ran"), [
+    ("h1", "other", GROK),  # someone pushed after the session: the head isn't the one it left
+    ("other", "h3", GROK),  # someone pushed before it: the author never validated what it started on
+    ("h1", "h3", "claude-code:claude-opus-5.5"),  # the opening diff was validated by another agent
+])
+def test_a_diff_anyone_else_had_a_hand_in_is_never_validated_as_the_author(
+        out: Path, monkeypatch, start: str, head: str, ran: str) -> None:
+    from auditor import followup_heads
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED, "other": _diff("a = 0", "z = 9")})
+    _validated(out, OPENED, agent=ran)
+    _follow(out, (1, "a"))
+    followup_heads.mark(out, _url(1, "a"), start=start, head="h3", agent=GROK, now=NOW)
+    server = NoCredit()
+    server.routes = {1: {"would_merge": False}}
+    merge_bot.run(out, WHO, ask=server, view=_at(head), now=NOW)
+    assert server.validations == []
+
+
+def test_a_full_validator_costs_no_try_and_other_failures_end_after_a_few(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h3", agent=GROK, now=NOW)
+    busy = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch answered 429"))
+    for n in range(5):
+        merge_bot.run(out, WHO, ask=busy, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert len(busy.validations) == 5 and followup_heads.due(out, url, "h3", GROK)
+    down = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch: ConnectionRefusedError"))
+    down.routes = {1: {"would_merge": False}}
+    for n in range(5, 10):
+        merge_bot.run(out, WHO, ask=down, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert len(down.validations) == followup_heads.TRIES

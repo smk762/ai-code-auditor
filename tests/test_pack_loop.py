@@ -672,6 +672,31 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
                       view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
 
 
+@pytest.mark.parametrize(("line", "agent", "noted"), [
+    ("RESULT: pushed fixed the lint", "fix-loop:grok-4.7", True),
+    ("RESULT: reviewed 1 findings: 1 fixed, 0 LOW left", "fix-loop:grok-4.7", True),
+    ("RESULT: pushed fixed the lint", "claude-code:claude-opus-5.6", False),  # not the PR's author
+    ("RESULT: blocked_by_dev x", "fix-loop:grok-4.7", False),
+])
+def test_the_head_an_authors_session_pushed_is_noted_for_validation(
+        outside_keys, tmp_path, monkeypatch, line, agent, noted):
+    from auditor import followup_heads
+
+    monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda *_a, **_k: False)
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", agent, line
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.due(out, "u/1", "h2", "fix-loop:grok-4.7")
+    assert got == ("h1" if noted else "")
+
+
 def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
