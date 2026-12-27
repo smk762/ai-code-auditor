@@ -899,6 +899,51 @@ def _parse_harness_cmd_args(cmd: str) -> tuple[str, str]:
     return metric, change
 
 
+# The only flags a PR's own command may carry into an executable action; PRs often call ``--why`` ``--rationale``.
+_ACTION_FLAGS = {
+    "--component": "component", "--change": "change", "--why": "why", "--rationale": "why",
+    "--metric": "metric", "--expect": "expect", "--better": "better",
+}
+_ACTION_CHOICES = {
+    "component": harness_changes.COMPONENTS, "expect": harness_changes.EXPECTS, "better": ("up", "down"),
+}
+_METRIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
+
+
+def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
+    """Rebuild a PR's ``ai-audit harness-change add`` with every value checked and quoted, or ``""`` to refuse it.
+
+    The command is text anyone who can write a PR body or comment chose, so none of it is passed on as shell: any
+    other command, unknown flag, stray word (``;``, ``&&``, a pipe) or bad value leaves nothing to execute.
+    """
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return ""
+    if tokens[:3] != ["ai-audit", "harness-change", "add"]:
+        return ""
+    values: dict[str, str] = {}
+    rest = iter(tokens[3:])
+    for tok in rest:
+        flag, eq, value = tok.partition("=")
+        name = _ACTION_FLAGS.get(flag)
+        if name is None or name in values:
+            return ""
+        value = (value if eq else next(rest, "")).strip()
+        if not value or value.startswith("-") or not value.isprintable():
+            return ""
+        if name in _ACTION_CHOICES and value not in _ACTION_CHOICES[name]:
+            return ""
+        values[name] = value
+    if not {"component", "change", "metric"} <= values.keys() or not _METRIC_RE.fullmatch(values["metric"]):
+        return ""
+    values.setdefault("why", f"Record merged harness change from {repo}#{pr_number}")
+    order = ("component", "change", "why", "metric", "expect", "better")
+    return "ai-audit harness-change add " + " ".join(
+        f"--{name} {shlex.quote(values[name])}" for name in order if name in values
+    )
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -1064,7 +1109,7 @@ def _collect_unapplied_harness_commands(
                 repo=pr.repo,
                 title=f"Unapplied harness command from merged PR #{pr.number}: {pr.title}",
                 url=pr.url,
-                summary=f"Command ready to run: {primary_cmd}",
+                summary=f"Post-merge command to review: {primary_cmd}",
                 fingerprint={
                     "pr_number": pr.number,
                     "commands_count": len(commands),
@@ -1556,24 +1601,39 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             decide_later,
         )
     elif item.feed == "unapplied_harness_commands":
-        primary_cmd = str(item.metadata.get("primary_command") or "")
         pr_num = item.metadata.get("pr_number")
+        action = str(item.metadata.get("primary_command") or "")
+        if item.metadata.get("command_extracted", True):
+            action = _safe_harness_action(action, repo=item.repo, pr_number=pr_num)
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
             "that has not been recorded in harness_changes.jsonl."
         )
-        counsel = (
-            "Run the extracted command now so the nightly observation window and baseline start cleanly "
-            "before later changes confound the metric."
-        )
-        options = (
-            DecisionOption(
+        if action:
+            counsel = (
+                "Check the command's values against the PR, then run it now so the nightly observation window and "
+                "baseline start cleanly before later changes confound the metric."
+            )
+            primary_option = DecisionOption(
                 id="run_command",
-                label="Run extracted harness command now",
+                label="Record the harness change now",
                 tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
                 recommended=True,
-                action=primary_cmd,
-            ),
+                action=action,
+            )
+        else:
+            counsel = (
+                "The PR's command is not a plain `ai-audit harness-change add`, so it is shown for review only "
+                "(`primary_command`). Read it in the PR before running anything by hand."
+            )
+            primary_option = DecisionOption(
+                id="review_command",
+                label="Review the PR's command by hand",
+                tradeoffs="Takes a read of the PR; its text is unverified, so there is nothing to run from here.",
+                recommended=True,
+            )
+        options = (
+            primary_option,
             DecisionOption(
                 id="skip_non_behavioral",
                 label="Skip if refactor-only (no behavioral harness change)",
@@ -1793,7 +1853,8 @@ def _merge_llm_counsel(
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
             # The command that records a rejection, never the model's wording of it.
             opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
-        if not opts:
+        if not opts or card.feed == "unapplied_harness_commands":
+            # The model read the PR's text, so its options could carry the raw command back in as an action.
             opts = list(card.options)
         elif not any(o.id == "decide_later" for o in opts):
             opts.append(_decide_later_option(card.item_id))
