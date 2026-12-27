@@ -170,6 +170,9 @@ def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str
             why = "; ".join(f"{p.get('id')}: {_unproven(p)}" for p in rows
                             if isinstance(p, dict) and p.get("id") in missing)
             return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
+        if not evidence:
+            # nothing was asked for, or nothing came back: a pass on nothing proves nothing
+            return "weak", "validate_patch passed but collected no evidence: nothing was verified", {}
         return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
     errors = " ".join(str(e) for e in body.get("errors") or [])
     skipped = str(body.get("skipped_reason") or "")

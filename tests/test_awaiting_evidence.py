@@ -480,6 +480,14 @@ def test_a_readiness_pack_is_proven_by_its_check_on_the_patch(tmp_path):
     assert result == "weak" and "counterexample" in detail and "is pass" not in detail
 
 
+def test_a_pass_with_no_evidence_proves_nothing():
+    """A passed=true answer that collected no evidence is weak: nothing was verified, so nothing is proven."""
+    empty = {"passed": True, "patch_applied": True, "packs": []}
+    assert ae.classify(empty, []) == ("weak", "validate_patch passed but collected no evidence: "
+                                      "nothing was verified", {})
+    assert ae.classify(empty, [PACK])[0] == "weak"  # a pack asked for and never answered
+
+
 def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):
     hub, sent = FakeHub([_pr()]), []
     rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK), dry_run=True)
