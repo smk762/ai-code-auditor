@@ -364,6 +364,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         elif o == "error":
             errors[_error_cause(rs[-1])] += 1
     n, k = len(by_pack), len(resolved)
+    assert sum(outcomes.values()) == n, "comparison outcome categories must partition attempted packs"
 
     # cost: API-billed sessions and the CI fixes of their PRs, on the arm's model; plan-billed apart
     api_rows = [r for r in rows if (r.get("billing") or "api") == "api"]

@@ -601,6 +601,14 @@ def test_an_estimate_of_its_own_sessions_is_never_over_the_session_cap(set_limit
     assert comparison_report.session_estimate(pack_loop.SONNET, under)["usd"] == 0.8  # a mean under the cap is kept
 
 
+def test_checked_in_comparison_fixture_outcomes_partition_attempted_packs():
+    fixture = Path(__file__).parents[1] / "web" / "fixtures" / "trust" / "comparisons.json"
+    report = json.loads(fixture.read_text(encoding="utf-8"))
+    for comparison in report["comparisons"]:
+        for arm in comparison["arms"]:
+            assert sum(arm["outcomes"].values()) == arm["attempted"]
+
+
 def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,
                                                                                  monkeypatch):
 
