@@ -1120,6 +1120,43 @@ def test_dependency_sweeper_deterministic_pass_and_module_cli(
     assert cli_out["waiting_for_pr_parked"] == ["https://github.com/smk762/repo/pull/12"]
 
 
+def test_dependency_sweeper_preserves_sweep_error_when_failure_recording_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import dev_blocked, governance_surfaces, unblock, waiting_pr
+
+    monkeypatch.setattr(governance_surfaces, "check_standing_agent_runnable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        unblock,
+        "selection",
+        lambda *args, **kwargs: [{"url": "https://github.com/org/repo/pull/1", "head": "abc123"}],
+    )
+    original_error = ValueError("sweep failed")
+    monkeypatch.setattr(dev_blocked, "release", lambda *args, **kwargs: (_ for _ in ()).throw(original_error))
+    monkeypatch.setattr(waiting_pr, "release", lambda *args, **kwargs: {})
+
+    def fail_recording(*args: Any, **kwargs: Any) -> None:
+        raise OSError("recording unavailable")
+
+    monkeypatch.setattr(governance_surfaces, "record_standing_agent_run", fail_recording)
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(ValueError, match="sweep failed") as raised:
+            governance_surfaces.run_dependency_sweeper(
+                tmp_path,
+                record_run=True,
+                now=datetime(2026, 6, 1, 10, 10, tzinfo=UTC),
+            )
+
+    assert raised.value is original_error
+    assert "failed to record dependency sweep failure" in caplog.text
+    assert "recording unavailable" in caplog.text
+
+
 def test_chancellor_records_failed_and_stage1_cost_on_direct_exception_api_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -1854,15 +1854,19 @@ def run_dependency_sweeper(
         )
     except Exception as exc:
         if record_run and not dry_run:
-            record_standing_agent_run(
-                DEPENDENCY_SWEEPER_AGENT_ID,
-                out_dir,
-                outcome="failed",
-                note=f"{type(exc).__name__}: {exc}",
-                cost_usd=0.0,
-                now=at,
-                config_path=standing_config_path,
-            )
+            try:
+                record_standing_agent_run(
+                    DEPENDENCY_SWEEPER_AGENT_ID,
+                    out_dir,
+                    outcome="failed",
+                    note=f"{type(exc).__name__}: {exc}",
+                    cost_usd=0.0,
+                    now=at,
+                    config_path=standing_config_path,
+                )
+            except Exception as record_exc:
+                logger.warning("governance_surfaces: failed to record dependency sweep failure: %s", record_exc,
+                               exc_info=True)
         raise
 
     released = [
