@@ -1256,6 +1256,130 @@ def test_chancellor_stage1_spend_exhausting_cap_records_cost_and_stops_agent(
     assert st.status == "stopped"
 
 
+def test_chancellor_injected_completion_callbacks_are_metered_against_spend_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Public prescreen_complete/llm_complete overrides must still reduce the standing-agent cap.
+
+    Without metering, actual_cost_usd and the failure-path record stay 0, so a later live run is
+    allowed past the budget.
+    """
+    from datetime import UTC, datetime
+
+    from auditor import standing_agents
+    from auditor.spend_ledger import cost_usd
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    pins = governance_surfaces.resolve_pinned_models()
+    pre_model = pins["chancellor_prescreen"].model
+    counsel_model = pins["chancellor"].model
+    prompt = "prescreen prompt"
+    counsel_prompt = "counsel prompt"
+    counsel_text = "counsel answer"
+    blob = "p" * 100_000
+    pre_usd = round(
+        cost_usd(
+            pre_model,
+            max(1, (len(prompt) + 3) // 4),
+            max(1, (len(blob) + 3) // 4),
+        ),
+        6,
+    )
+    counsel_usd = round(
+        cost_usd(
+            counsel_model,
+            max(1, (len(counsel_prompt) + 3) // 4),
+            max(1, (len(counsel_text) + 3) // 4),
+        ),
+        6,
+    )
+    assert pre_usd > 0.001
+
+    cfg_ok = _write_standing_agents_cfg(tmp_path / "agents_ok.yaml", chancellor_cap=25.0)
+    calls: list[str] = []
+
+    def prescreen(model: str, prompt_text: str) -> str:
+        calls.append(model)
+        return blob
+
+    def counsel(model: str, prompt_text: str) -> str:
+        calls.append(model)
+        return "counsel answer"
+
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        pre_text = kwargs["prescreen_complete"](kwargs["prescreen_model"], prompt)
+        got_counsel = kwargs["llm_complete"](kwargs["counsel_model"], counsel_prompt)
+        assert pre_text == blob
+        assert got_counsel == counsel_text
+        return {"cards": [{"item_id": "eval:ep-1", "deferred": False}], "deferred_count": 0}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    digest = governance_surfaces.get_chancellor_digest(
+        tmp_path / "ok",
+        llm=True,
+        dry_run=False,
+        record_run=True,
+        now=now,
+        standing_config_path=cfg_ok,
+        prescreen_complete=prescreen,
+        llm_complete=counsel,
+    )
+    assert calls == [pre_model, counsel_model]
+    assert digest["llm_used"] is True
+    assert digest["actual_cost_usd"] > 0.0
+    assert digest["actual_cost_usd"] == pytest.approx(round(pre_usd + counsel_usd, 6), abs=1e-6)
+    assert digest["standing_agent_record"]["cost_usd"] == pytest.approx(digest["actual_cost_usd"], abs=1e-6)
+
+    # Stage 1 of an injected callback that spends through the remaining cap must stop Stage 2 and
+    # record that spend on the failure path, so the next run is refused.
+    cfg_cap = _write_standing_agents_cfg(tmp_path / "agents_cap.yaml", chancellor_cap=0.001)
+    counsel_calls: list[str] = []
+
+    def capped_prescreen(model: str, prompt_text: str) -> str:
+        return blob
+
+    def capped_counsel(model: str, prompt_text: str) -> str:
+        counsel_calls.append(model)
+        return "should not run"
+
+    out_cap = tmp_path / "cap"
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="counsel refused"):
+        governance_surfaces.get_chancellor_digest(
+            out_cap,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=capped_prescreen,
+            llm_complete=capped_counsel,
+        )
+    assert counsel_calls == []
+    agent = standing_agents.get("chancellor", cfg_cap)
+    rows = standing_agents.runs(agent, out_cap)
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "failed"
+    assert rows[0]["cost_usd"] > 0.001
+    assert rows[0]["cost_usd"] == pytest.approx(pre_usd, abs=1e-5)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="cap"):
+        governance_surfaces.get_chancellor_digest(
+            out_cap,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=capped_prescreen,
+            llm_complete=capped_counsel,
+        )
+
+
 def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
