@@ -2,7 +2,7 @@
 import { useSearchParams } from "next/navigation";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { int, plural, when } from "@/lib/format";
-import { prsUrl, repoUrl } from "@/lib/links";
+import { prsUrlFromParams, repoUrl } from "@/lib/links";
 import type { Pr } from "./prs";
 import "./prs.css";
 
@@ -22,8 +22,8 @@ export function Why({ kinds }: { kinds: string[] }) {
 
 /** Refs such as `forge#12`: one that is open here leads to its own entry, over the list as it is filtered now. */
 export function Refs({ refs, open }: { refs: string[]; open: ReadonlySet<string> }) {
-  const here = Object.fromEntries(useSearchParams());
-  return <>{refs.map((r, i) => <span key={`${r}:${i}`}>{i > 0 && ", "}{open.has(r) ? <AppLink href={prsUrl({ ...here, open: r })}>{r}</AppLink> : r}</span>)}</>;
+  const here = useSearchParams();
+  return <>{refs.map((r, i) => <span key={`${r}:${i}`}>{i > 0 && ", "}{open.has(r) ? <AppLink href={prsUrlFromParams(new URLSearchParams(here), r)}>{r}</AppLink> : r}</span>)}</>;
 }
 
 export function PrDetail({ p, open }: { p: Pr; open: ReadonlySet<string> }) {
