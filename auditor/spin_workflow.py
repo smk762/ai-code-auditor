@@ -378,9 +378,16 @@ def solve_cycle_cut(
     ) and all(
         (b, a) in have for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
     ):
-        chosen: tuple[tuple[str, str], ...] | None = tuple(
-            (b, a) for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
-        )
+        # For a two-node complete SCC, either direction is a minimum cut, so
+        # retain the normal metadata preference (in particular, explicit over
+        # implicit).  Larger complete SCCs use the closed-form reverse half.
+        if len(complete_nodes) == 2:
+            a, b = complete_nodes
+            chosen = min(((a, b),), ((b, a),), key=lambda c: _cut_rank(c, meta, out_deg))
+        else:
+            chosen = tuple(
+                (b, a) for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+            )
     else:
         # 1. Search all single-edge cuts first (minimal cardinality = 1).
         one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
@@ -417,6 +424,9 @@ def solve_cycle_cut(
                 candidates = [c for c in (suggested_valid, greedy) if c]
                 chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
 
+    # Every cyclic graph has a cut: the complete-SCC shortcut, a searched cut,
+    # or the greedy fallback above must have selected one before proposal assembly.
+    assert chosen is not None
     has_concrete = any(bool(meta[e]["concrete_names"]) for e in chosen)
     leaf = _choose_leaf_module(chosen, all_nodes) if has_concrete else ""
     add_pairs: list[tuple[str, str]] = []
