@@ -529,7 +529,7 @@ def _return_type(u: Unit, lang: str) -> str:
     if paren < 0 or "{" in b[:paren]:
         return ""
     if lang in ("c", "cpp"):  # the type comes before the name
-        return re.sub(rf"(?:\w+::)?~?{re.escape(u.name)}\s*$", "", b[:paren])
+        return re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
     after, body = _skip_group(b, paren), _body_open(b, paren)
     return b[after:body] if after is not None and body is not None else ""
 

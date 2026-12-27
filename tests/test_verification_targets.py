@@ -512,6 +512,16 @@ def test_review_every_postgres_advisory_lock_counts(fn: str) -> None:
     assert "lease_or_idempotency" in _signals("db/migrate.py", src, "migrate")
 
 
+def test_cpp_nested_scope_qualifiers_do_not_make_a_read_only_switch_stateful() -> None:
+    src = ("int State::Foo::step() {\n"
+           "    switch (state) {\n"
+           "    case IDLE: break;\n"
+           "    default: break;\n"
+           "    }\n"
+           "}\n")
+    assert vt.file_candidates("core/foo.cpp", src) == []
+
+
 def test_review_a_cpp_method_inside_a_class_is_read() -> None:
     src = ("class Conn {\npublic:\n    void fire(int ev) {\n        switch (state) {\n"
            "        case 0: state = OPEN; break;\n        default: state = CLOSED;\n        }\n    }\n"
