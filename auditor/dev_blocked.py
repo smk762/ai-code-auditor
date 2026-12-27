@@ -188,7 +188,12 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
+        # An unreadable or incomplete event history cannot prove that the label has
+        # been on the PR for WAIT.  Keep it parked rather than handing it to a
+        # person prematurely; a later pass can establish the age from the forge.
+        if since is None:
+            return "wait", f"{why}, but when it was parked is unknown"
+        if now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
     return what, why
 
