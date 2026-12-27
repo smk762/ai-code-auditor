@@ -255,7 +255,7 @@ def test_a_pack_is_exclusive_by_the_rules_for_who_may_work_it(night, monkeypatch
     assert alone(_pick("x", "CRITICAL")) and alone(replace(_pick(high, "HIGH"), title="Token check skipped"))
     assert not alone(_pick(high, "HIGH")) and not alone(_pick(neon, "HIGH")) and not alone(_pick(grok))
     assert alone(_pick(neon, "HIGH", outside_failed=1))  # an outside model failed it: only Claude is left
-    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     assert alone(_pick(high, "HIGH")) and not alone(_pick(grok))  # MEDIUM still has Grok
     monkeypatch.setattr(model_scope, "opted_in", lambda _repo, **_kw: False)
     assert alone(_pick(grok))
