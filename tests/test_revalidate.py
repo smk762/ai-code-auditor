@@ -330,6 +330,23 @@ def test_a_pr_listed_twice_is_tried_once() -> None:
     assert rv.prs_for(c, {}, [pr, dict(pr)]) == [("file", pr)]
 
 
+def test_url_less_prs_are_not_deduplicated_into_one() -> None:
+    # pack-ai-code-auditor-09ac91f508: a PR with no url gave the dedup key None, so every later
+    # url-less PR was dropped as a repeat of the first
+    prs = [{"repo": "r", "merge_sha": "a" * 40, "merged_at": "2026-11-18T00:00:00+00:00", "pack_ids": []},
+           {"repo": "r", "merge_sha": "b" * 40, "merged_at": "2026-11-18T01:00:00+00:00", "pack_ids": []}]
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver", since="2026-11-17T08:00:00+00:00")
+    assert [pr["merge_sha"] for _, pr in rv.prs_for(c, {}, prs)] == ["a" * 40, "b" * 40]
+    # a url-less named PR must not swallow the url-less file-matched ones either
+    assert [pr["merge_sha"] for _, pr in rv.prs_for(c, {"pack-a": [prs[0]]}, prs)] == ["a" * 40, "b" * 40]
+
+
+def test_a_url_less_pr_listed_twice_is_still_tried_once() -> None:
+    pr = {"repo": "r", "number": 12, "merge_sha": "a" * 40, "merged_at": "2026-11-18T00:00:00+00:00", "pack_ids": []}
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver", since="2026-11-17T08:00:00+00:00")
+    assert rv.prs_for(c, {}, [pr, dict(pr)]) == [("file", pr)]
+
+
 def test_api_poster_refuses_a_non_http_base(monkeypatch) -> None:
     # a file:// API base would read a local file instead of calling the audit API
     monkeypatch.setattr(rv.urllib.request, "urlopen", lambda *a, **k: pytest.fail("no request to a file: URL"))
