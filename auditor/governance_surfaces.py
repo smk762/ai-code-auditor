@@ -263,9 +263,15 @@ def check_standing_agent_runnable(
 
     A ``waiting`` agent (``started`` in the future, e.g. ``2027-01-01`` in ``config/agents.yaml``) is
     permitted to run manually without failing; recording skips cleanly until ``started`` arrives.
+    An unregistered agent has no spend cap to check: refused with *require_llm_budget*, else ``(None, None)``.
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
     if agent is None or st is None:
+        if require_llm_budget:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} is not registered, so it has no spend cap; "
+                "paid LLM calls are forbidden"
+            )
         return None, None
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
