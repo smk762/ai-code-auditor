@@ -24,8 +24,9 @@ the harm labels:
 * **handed over**: the arm's packs another model worked because the arm's was down for the night (``handed`` on the
   session's line). They count for no arm, and a later session of the arm on such a pack isn't counted either.
 * **after an outside model failed**: the arm's packs a fix-loop session had already failed when the arm first got them
-  (``outside_failed`` on the session's pick). An outside arm never gets such a pack, so in a Claude arm's rate they
-  would weigh as hard packs. They are shown with their own count and result, and are in no other figure of the arm.
+  (``outside_failed`` on the session's pick). An outside arm gets one only as a LOW pack's second try
+  (``pack_loop.outside_spent``), so in a Claude arm's rate they would weigh as hard packs. They are shown
+  with their own count and result, and are in no other figure of the arm.
 * **resolved (verified)**: an attempted pack that validate_patch resolved on a run the server credits to the arm's
   agent (its own token, ``merge_trust.record``): the rule ranks earn by. A pack resolved any other way (another
   agent, the shared token) is shown as ``resolved_not_credited`` and never counted. By evidence kind from the pack.
@@ -588,8 +589,8 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
             "handed_over": "The arm's packs another model of the tier worked because the arm's was down for the night "
                            "(credit, key, or its provider failing). They count for no arm, nor does a later session of the arm "
                            "on one of them.",
-            "after_outside_failed": "The arm's packs an outside model had already failed. Only a Claude arm gets them, and "
-                                    "they are harder, so they are in no other figure of the arm.",
+            "after_outside_failed": "The arm's packs an outside model had already failed. Claude's arms get most of them "
+                                    "(an outside one only a LOW pack's second try), and they are harder, so they are in no other figure of the arm.",
             "resolve_rate": "Resolved with a validate_patch run credited to the arm's agent, over packs attempted "
                             "by the arm's sessions under this comparison.",
             "interval": "90% two-sided (Newcombe, from each rate's Clopper-Pearson bounds).",

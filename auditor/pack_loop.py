@@ -59,7 +59,8 @@ model, side by side (:func:`run`'s *assign*).
 
 **Outside models** (an arm whose model is xAI's or Google's, :func:`arm_hold`): held for the next comparison (and so
 for Claude) in a repo that hasn't set ``allow_outside_models``, when the provider's key or night budget is missing,
-the fix loop has no endpoint for it, or a fix-loop session already had the pack. An outside model has no Claude
+the fix loop has no endpoint for it, or a fix-loop session already had the pack. A LOW pack gets one more
+(:func:`outside_spent`): a second outside model may try it once, where the deal gives it one. An outside model has no Claude
 Code: its session is the fix loop (:mod:`auditor.fix_loop`), a chat with file tools and no shell, in which the loop
 itself validates, commits and opens the PR. It signs as ``fix-loop:<model>``, an agent that starts at autonomy's
 ``default`` like any other. Each provider has its own night budget (``spend.pack_loop_night_usd``) and its own count
@@ -84,7 +85,7 @@ logged as a config error) and misses for any other reason leave the packs waitin
 
 :func:`next_model` picks who takes a pack: a hash of its id between the models of its tier (:func:`comparisons.tier_mix`)
 by their relative shares, leaving out those that are down or may not have it. The taker passes every check it would for a
-pack of its own (the repo's opt-in, one fix-loop session a pack, its night and month budget, its per-severity cap or the
+pack of its own (the repo's opt-in, :func:`outside_spent`, its night and month budget, its per-severity cap or the
 room below), else the next one is asked, each once. With nobody left the pack waits. Every model does its own packs first:
 handed-over HIGH packs come after the run's own CRITICAL and HIGH ones and all its security packs, the rest after all.
 
@@ -301,6 +302,9 @@ OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in compariso
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 URGENT = risk.SEVERITIES["HIGH"]  # CRITICAL and HIGH: worked before anything else
+# A pack of these that one outside model failed may go to one other (:func:`outside_spent`). On 2026-12-27, 31 of 39
+# such LOW packs resolved on a second cheap model, started afresh, for $0.51. Nothing is known of MEDIUM yet.
+OUTSIDE_RETRY_SEVERITIES = LOW_SEVERITIES
 BELOW_HIGH = ("MEDIUM", "LOW")  # what spend.pack_loop_below_high_night_usd may pay for
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
@@ -508,6 +512,7 @@ class Pick:
     # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
     # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
     outside_failed: int = 0
+    outside_agents: tuple[str, ...] = ()  # whose they were, each agent once (outside_spent)
     # attempts of anyone on the pack: the ones it records and the loop's sessions, paid or not. Never handed over then
     worked: int = 0
     was_handed: bool = False  # another model had a session on it while its own was down (Outcome.handed)
@@ -536,11 +541,24 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
 HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
+def outside_spent(model: str, pick: Pick) -> str:
+    """Why the outside *model* may not have *pick* after the fix-loop sessions it already had, or "". One is all a pack
+    gets, but a pack of :data:`OUTSIDE_RETRY_SEVERITIES` may go to one other model, never to the one that failed it. One
+    whose failing agent isn't known gets no second."""
+    if not pick.outside_failed:
+        return ""
+    if pick.severity not in OUTSIDE_RETRY_SEVERITIES or not pick.outside_agents:
+        return "a fix-loop session already failed to resolve it"
+    if agent_for(model, OUTSIDE_TOOL) in pick.outside_agents:
+        return "this model already failed to resolve it"
+    return "two outside models already failed to resolve it" if len(pick.outside_agents) > 1 else ""
+
+
 def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str, str]:
     """Why *pick* may not go to the comparison arm on *model*, as a :data:`HOLD_CODES` code and the words, or
     ("", ""): an outside model's session needs the repo's opt-in (``auditor/model_scope.py``; a public repo for
-    a provider in ``model_scope.PUBLIC_ONLY``), the provider's key and night budget and a fix-loop endpoint, and gets one
-    session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
+    a provider in ``model_scope.PUBLIC_ONLY``), the provider's key and night budget and a fix-loop endpoint, and a
+    pack has only so many (:func:`outside_spent`), whether they ended on failed validations or without one. A held pick
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
@@ -550,8 +568,8 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
     from auditor.providers import key_set
 
     provider = provider_of(model)
-    if runtime and pick.outside_failed:
-        return "failed", "a fix-loop session already failed to resolve it"
+    if runtime and (why := outside_spent(model, pick)):
+        return "failed", why
     if provider not in fix_loop.ENDPOINTS:
         return "endpoint", f"the fix loop has no endpoint for {provider}"
     if is_free_variant(model):
@@ -737,7 +755,7 @@ def route_with_task_policy(
             or pre_escalation.same_agent_or_model(model, esc.escalated_from_agent)
         ):
             return False
-        if pick.outside_failed and is_outside(model):
+        if is_outside(model) and outside_spent(model, pick):
             return False
         if hold is not None and hold(model, pick)[1]:
             return False
@@ -976,7 +994,7 @@ def _task_routing_cell_models(
             continue
         if not allow_outside and is_outside(model):
             continue
-        if pick.outside_failed and is_outside(model):
+        if is_outside(model) and outside_spent(model, pick):
             continue
         if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
             continue
@@ -1022,10 +1040,10 @@ def exclusive_first(
     """*picks* with each provider's :func:`exclusive` packs of a severity before its shared ones, both in the order they
     were in; below HIGH, ``limits.shared_share_below_high_pct`` of the places, spread evenly, are the shared ones'. They
     trade only the places that provider had at that severity: nothing else moves."""
-    known: dict[tuple[str, str, bool], tuple[str, str]] = {}
+    known: dict[tuple[Any, ...], tuple[str, str]] = {}
 
     def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
-        key = (model, pick.repo, bool(pick.outside_failed))
+        key = (model, pick.repo, outside_spent(model, pick))
         if key not in known:
             known[key] = arm_hold_code(model, pick)
         return known[key]
@@ -1194,6 +1212,7 @@ class _Tried:
     failed: int = 0   # by anyone but the fix loop
     outside: int = 0  # failed by the fix loop
     total: int = 0
+    outside_agents: frozenset[str] = frozenset()
 
 
 _TRIED: dict[str, tuple[tuple[int, int, int], _Tried]] = {}  # pack file -> (its identity, what it said)
@@ -1216,7 +1235,8 @@ def _tried(output_dir: Path, pack_id: str) -> _Tried:
             return kept[1]
     pack = load_pack(output_dir, pack_id)  # read after the stat: a write in between is read again next time
     data = pack or {}
-    got = _Tried(_attempts_failed(data, outside=False), _attempts_failed(data, outside=True), _attempts(data))
+    got = _Tried(_attempts_failed(data, outside=False), _attempts_failed(data, outside=True), _attempts(data),
+                 _outside_agents(data))
     if key and pack is not None:
         _TRIED[str(path)] = (key, got)
     return got
@@ -1224,6 +1244,13 @@ def _tried(output_dir: Path, pack_id: str) -> _Tried:
 
 def _failed_attempts(output_dir: Path, pack_id: str) -> int:
     return _tried(output_dir, pack_id).failed
+
+
+def _outside_agents(pack: dict[str, Any]) -> frozenset[str]:
+    """The agents of the validation runs :func:`_attempts_failed` counts as the fix loop's."""
+    attempts = (pack.get("verification") or {}).get("attempts") or []
+    return frozenset(a for x in attempts if isinstance(x, dict) and x.get("outcome") != "resolved"
+                     and (a := str(x.get("agent") or "")).startswith(f"{OUTSIDE_TOOL}:"))
 
 
 def _attempts(pack: dict[str, Any]) -> int:
@@ -1248,6 +1275,7 @@ class _History:
     # the fix loop's paid sessions: one that cost nothing (the provider refused the first turn, the claim was taken)
     # isn't counted
     outside: Counter[str] = field(default_factory=Counter)
+    outside_agents: dict[str, set[str]] = field(default_factory=dict)  # and whose they were
     # anyone's sessions, one that cost nothing (a plan session that timed out) too, unless it was turned away before any
     # work (:func:`_no_attempt`)
     worked: Counter[str] = field(default_factory=Counter)
@@ -1310,6 +1338,7 @@ def _history(out: Path) -> _History:
                 got.handed.add(pid)
             if is_outside(str(row.get("model") or MODEL)):
                 got.outside[pid] += 1
+                got.outside_agents.setdefault(pid, set()).add(agent_for(str(row["model"]), OUTSIDE_TOOL))
     return got
 
 
@@ -1434,11 +1463,12 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                 continue
         tried = _tried(out, pid)
         outside_failed = 0 if (esc is not None and post_esc_fails == 0) else (tried.outside or history.outside[pid])
+        outside_agents = tried.outside_agents | history.outside_agents.get(pid, set()) if outside_failed else ()
         picks.append(Pick(id=pid, repo=repo, severity=effective_sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
-                          outside_failed=outside_failed,
+                          outside_failed=outside_failed, outside_agents=tuple(sorted(outside_agents)),
                           worked=history.worked[pid] + tried.total, was_handed=pid in history.handed))
         order[pid] = work.work_order({**e, "severity": effective_sev} if effective_sev != sev else e)
     picks.sort(key=lambda p: order[p.id])

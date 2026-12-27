@@ -211,7 +211,7 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
                 why = ""
             elif mine and r.comparison != name:
                 why = "its arm is held: " + mine.split("held: ", 1)[-1]  # e.g. the provider's key isn't in this env
-                # one fix-loop session a pack: that arm can't have it again; a stopped arm takes nothing new
+                # its fix-loop sessions are used up (pack_loop.outside_spent): that arm can't have it; a stopped arm takes nothing new
                 never = "already failed" in why or "the arm stopped on" in why
             elif r.tier == "opus":
                 # the tiers rule, which no comparison can override: sensitive work goes to Opus
