@@ -60,7 +60,7 @@ def _never(*_a, **_k):
 
 def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scanner.Pass:
     return merge_bot.run(out, kw.pop("who", WHO), ask=ask, view=lambda u: (views or {}).get(u, GREEN),
-                         **{"now": NOW, **kw})
+                         **{"now": NOW, "files_fn": lambda _u: None, **kw})
 
 
 def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
@@ -441,3 +441,115 @@ def test_an_author_token_that_cant_be_had_counts_as_a_failed_try(out: Path, monk
         rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=n))
         assert "token couldn't be had" in rep.left[_url(1, "a")]
     assert _url(1, "a") not in dev_moved.load(out) and len(server.validations) == dev_moved.TRIES
+
+
+# ── disjoint-file batching (up to MAX_DISJOINT_MERGES_PER_REPO per repo per pass) ───────────────────────────────
+
+
+def test_disjoint_prs_in_same_repo_all_merge_in_one_pass(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {_url(1, "a"): {"a.py"}, _url(2, "a"): {"b.py"}, _url(3, "a"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a"), _url(2, "a"), _url(3, "a")]
+    assert [n for _, n, _ in server.asked] == [1, 2, 3]
+    assert rep.later == {}
+
+
+def test_overlapping_pr_is_deferred_while_disjoint_sibling_still_merges(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {
+        _url(1, "a"): {"shared.py", "a.py"},
+        _url(2, "a"): {"shared.py", "b.py"},
+        _url(3, "a"): {"c.py"},
+    }
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a"), _url(3, "a")]
+    assert [n for _, n, _ in server.asked] == [1, 3]
+    assert "overlaps" in rep.later[_url(2, "a")]
+
+
+def test_disjoint_batch_respects_max_per_repo_cap(out: Path) -> None:
+    assert merge_bot.MAX_DISJOINT_MERGES_PER_REPO == 5
+    _follow(out, *((n, "a") for n in range(1, 7)))
+    files = {_url(n, "a"): {f"mod_{n}.py"} for n in range(1, 7)}
+    server = Server(dict.fromkeys(range(1, 7), YES))
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(n, "a") for n in range(1, 6)]
+    assert [n for _, n, _ in server.asked] == [1, 2, 3, 4, 5]
+    assert "reached 5 disjoint merges" in rep.later[_url(6, "a")]
+
+    with pytest.raises(ValueError, match="max_per_repo"):
+        _run(out, _never, max_per_repo=0)
+
+
+@pytest.mark.parametrize("bad_files", [None, set()])
+def test_unknown_or_empty_changed_files_fails_safe_to_one_merge_per_repo(out: Path, bad_files) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {_url(1, "a"): bad_files, _url(2, "a"): {"b.py"}, _url(3, "a"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a")]
+    assert _url(2, "a") in rep.later and _url(3, "a") in rep.later
+
+    # Also fail safe when a later candidate's own file set is unknown, while a third disjoint PR still merges
+    out2 = out / "cand_unknown"
+    (out2 / "pack_loop").mkdir(parents=True)
+    _follow(out2, (1, "a"), (2, "a"), (3, "a"))
+    files2 = {_url(1, "a"): {"a.py"}, _url(2, "a"): bad_files, _url(3, "a"): {"c.py"}}
+    server2 = Server({1: YES, 2: YES, 3: YES})
+    rep2 = _run(out2, server2, files_fn=files2.get)
+    assert rep2.merged == [_url(1, "a"), _url(3, "a")]
+    assert "changed files unknown" in rep2.later[_url(2, "a")]
+
+
+def test_uncertain_merge_halts_further_merges_in_same_repo_even_with_disjoint_files(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "b"))
+    files = {_url(1, "a"): {"a.py"}, _url(2, "a"): {"b.py"}, _url(3, "b"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+
+    def flaky(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "POST" and body and body["pr"] == 1:
+            raise merge_bot.Unanswered("timed out after POST")
+        return server(method, path, body, agent)
+
+    rep = _run(out, flaky, files_fn=files.get)
+    assert rep.merged == [_url(3, "b")]
+    assert "timed out" in rep.left[_url(1, "a")]
+    assert "just moved" in rep.later[_url(2, "a")]
+
+
+def test_gh_pr_files_parses_renames_and_fails_safe_on_errors_or_truncation(monkeypatch) -> None:
+    import subprocess
+
+    assert merge_bot.gh_pr_files("https://evil.example/acme/a/pull/1") is None
+    assert merge_bot.gh_pr_files("not-a-url") is None
+
+    def _run_returning(rc: int, stdout: str, stderr: str = ""):
+        def fake(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+            assert cmd == ["gh", "api", "repos/acme/a/pulls/7/files?per_page=100"]
+            return subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+        monkeypatch.setattr(merge_bot.subprocess, "run", fake)
+
+    # Normal files + rename (previous_filename included)
+    _run_returning(0, json.dumps([
+        {"filename": "auditor/new.py", "previous_filename": "auditor/old.py"},
+        {"filename": "tests/test_new.py"},
+    ]))
+    assert merge_bot.gh_pr_files(_url(7, "a")) == {"auditor/new.py", "auditor/old.py", "tests/test_new.py"}
+
+    # Truncated (>= 100 files) -> None
+    _run_returning(0, json.dumps([{"filename": f"f{i}.py"} for i in range(100)]))
+    assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+    # Empty, non-zero exit, invalid JSON, subprocess error -> None
+    for rc, out_text in [(0, "[]"), (1, ""), (0, "{not-json"), (0, '[{"filename": ""}]')]:
+        _run_returning(rc, out_text, "err")
+        assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+    def _boom(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="gh", timeout=60)
+
+    monkeypatch.setattr(merge_bot.subprocess, "run", _boom)
+    assert merge_bot.gh_pr_files(_url(7, "a")) is None
