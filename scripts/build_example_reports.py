@@ -12,6 +12,7 @@ from PyPI. Every report is copied as written, apart from a note under the title 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -197,26 +198,40 @@ def publish(ws: Path, text: str, name: str) -> None:
     (OUT / name).write_text(f"{title}\n\n{NOTE}\n{body.rstrip()}\n", encoding="utf-8")
 
 
+@contextlib.contextmanager
+def scoped_process(env: dict[str, str], cwd: Path):
+    """Set env vars and the cwd for a block, then put back the env and cwd the host process had."""
+    saved_env, saved_cwd = dict(os.environ), os.getcwd()
+    os.environ.update(env)
+    os.chdir(cwd)
+    try:
+        yield
+    finally:
+        os.chdir(saved_cwd)
+        os.environ.clear()
+        os.environ.update(saved_env)
+
+
 def run(ws: Path) -> None:
     build_workspace(ws)
-    os.chdir(ws)
-    os.environ.update({"AI_AUDIT_LLM_CACHE_ONLY": "1", "AI_AUDIT_PACK_RAG_INGEST": "0",
-                       "AI_AUDIT_TEST_ENV_CHECK": "0", "AI_AUDIT_TRUST_EVAL": "0",
-                       "DATABASE_URL": f"sqlite:///{ws}/audit.db", "REDIS_LOCK_REQUIRED": "0",
-                       "AI_AUDIT_API_TOKEN": "", "AI_AUDIT_OUTPUT_DIR": "reports"})
-    sys.path.insert(0, str(ROOT))
-    from pipelines import ecosystem_audit, nightly_repo_audit
+    env = {"AI_AUDIT_LLM_CACHE_ONLY": "1", "AI_AUDIT_PACK_RAG_INGEST": "0",
+           "AI_AUDIT_TEST_ENV_CHECK": "0", "AI_AUDIT_TRUST_EVAL": "0",
+           "DATABASE_URL": f"sqlite:///{ws}/audit.db", "REDIS_LOCK_REQUIRED": "0",
+           "AI_AUDIT_API_TOKEN": "", "AI_AUDIT_OUTPUT_DIR": "reports"}
+    with scoped_process(env, ws):
+        sys.path.insert(0, str(ROOT))
+        from pipelines import ecosystem_audit, nightly_repo_audit
 
-    nightly_repo_audit.run()
-    ecosystem_audit.run()
-    reports = ws / "reports"
-    OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("*.example.md"):  # only what this script writes: a README or note beside them stays
-        old.unlink()
-    for name in ("nightly_repo_report", "security_report", "architecture_violations", "extraction_candidates"):
-        publish(ws, (reports / f"{name}.md").read_text(encoding="utf-8"), f"{name}.example.md")
-    publish(ws, brief("orders-api", "health.py"), "agent_brief.example.md")
-    publish(ws, validate(ws), "patch_validation.example.md")
+        nightly_repo_audit.run()
+        ecosystem_audit.run()
+        reports = ws / "reports"
+        OUT.mkdir(parents=True, exist_ok=True)
+        for old in OUT.glob("*.example.md"):  # only what this script writes: a README or note beside them stays
+            old.unlink()
+        for name in ("nightly_repo_report", "security_report", "architecture_violations", "extraction_candidates"):
+            publish(ws, (reports / f"{name}.md").read_text(encoding="utf-8"), f"{name}.example.md")
+        publish(ws, brief("orders-api", "health.py"), "agent_brief.example.md")
+        publish(ws, validate(ws), "patch_validation.example.md")
 
 
 def main() -> int:
