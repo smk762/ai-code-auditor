@@ -98,8 +98,9 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
     """(single-shot mean tokens, earlier loop task costs, earlier judge call costs) from the ledger, read-only."""
     if not db.is_file():
         return None, [], []
-    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    con = None
     try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
         n, i, o = con.execute("SELECT COUNT(*), AVG(input_tokens), AVG(output_tokens) FROM spend "
                               "WHERE lane = 'conductor' AND substr(note, 1, 8) = 'bughunt:'").fetchone()
         single = {"n": n, "input_tokens": i, "output_tokens": o} if n else None
@@ -113,7 +114,8 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
         print(f"ledger unreadable ({exc}): pricing from assumptions", file=sys.stderr)
         return None, [], []
     finally:
-        con.close()
+        if con is not None:
+            con.close()
     return single, loop, judge
 
 
