@@ -111,6 +111,13 @@ def _ci_row(
 
 # ── Constants & classifiers ──────────────────────────────────────────────────
 
+
+@pytest.mark.parametrize("started_at", [float("nan"), float("inf"), float("-inf"), 10**100, True, False])
+def test_lifecycle_join_ignores_invalid_numeric_timestamps(started_at: Any) -> None:
+    row = _loop_row("pack-invalid-timestamp", started_at=started_at)
+    assert len(lc.join_lifecycle_records([row], [])) == 1
+
+
 def test_canonical_constants() -> None:
     assert lc.TASK_TYPES == ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
     assert lc.SEVERITY_TIERS == ("LOW", "MEDIUM", "HIGH")
