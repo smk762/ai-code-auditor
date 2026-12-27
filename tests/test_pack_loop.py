@@ -2269,6 +2269,8 @@ def test_a_security_pack_an_outside_model_failed_still_goes_to_opus(outside):
 
 def test_the_two_models_are_counted_over_validations_and_paid_sessions_alike(tmp_path, outside):
     """One that failed validations (on the pack) and one that ended on its cap (in the run log) are two."""
+    from auditor.agent_pack import pack_file_path
+
     out = tmp_path / "out"
     _index(out, [_e(pid, title=PLAIN, severity="LOW") for pid in "ab"])
     log = out / "pack_loop"
@@ -2277,13 +2279,9 @@ def test_the_two_models_are_counted_over_validations_and_paid_sessions_alike(tmp
         {"pick": {"id": pid}, "model": GROK, "cost_usd": 0.98, "subtype": "error_turns"}) + "\n" for pid in "aab"))
     tries = [{"outcome": "failed", "agent": "fix-loop:gemini-4-neon"}, {"outcome": "resolved", "agent": "fix-loop:x"},
              {"outcome": "failed", "agent": "claude-code:claude-haiku-5.5"}]
-    assert pack_loop._outside_agents({"verification": {"attempts": tries}}) == {
-        "fix-loop:gemini-4-neon"}
-    real = pack_loop._tried
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(pack_loop, "_tried", lambda o, pid: pack_loop._Tried(0, 1, 1, frozenset({"fix-loop:gemini-4-neon"}))
-                   if pid == "a" else real(o, pid))
-        picks = {p.id: p for p in _select(out, _checkout(tmp_path))[0]}
+    # JSON is YAML
+    pack_file_path(out, "a").write_text(json.dumps({"id": "a", "repo": "r", "verification": {"attempts": tries}}))
+    picks = {p.id: p for p in _select(out, _checkout(tmp_path))[0]}
     assert picks["a"].outside_agents == ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")
     assert picks["b"].outside_agents == ("fix-loop:grok-4.7",)  # its two sessions would still be one model
     assert "two outside models" in pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["a"])
