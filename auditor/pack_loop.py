@@ -3280,11 +3280,9 @@ def _note_followup(out: Path, r: CiResult, before: dict[str, Any], author: str,
     """Note the head session *r* left its PR at, for the merge bot to validate as *author*
     (:mod:`auditor.followup_heads`). Called while the session's lease is held, so no other agent's push is read as its
     own. Only the author's own sessions, and only one that says it pushed or reviewed. Never raises."""
-    from auditor import unblock  # it imports this module
-
     try:
         if (r.error or not r.result_line.startswith(("RESULT: pushed", "RESULT: reviewed"))
-                or not unblock.may_push_commits(r.agent or session_agent(r.model), author)):
+                or parse_agent(r.agent or session_agent(r.model)) != parse_agent(author)):
             return
         followup_heads.mark(out, r.url, start=str(before.get("headRefOid") or ""),
                             head=str(view(r.url).get("headRefOid") or ""), agent=parse_agent(author))

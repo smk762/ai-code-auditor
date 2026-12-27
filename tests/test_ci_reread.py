@@ -94,9 +94,9 @@ def test_a_pr_labelled_since_the_first_reading_is_left(loop, label) -> None:
 
 def test_a_moved_head_that_is_still_red_is_worked_on_its_new_failures(loop) -> None:
     moved = _view(head="h2", check="lint")
-    r = loop([RED, moved])
+    r = loop([RED, moved, _view(head="h3")])
     assert loop.worked == [moved] and r.action == "fix" and loop.saved["fixes"] == 1
-    assert loop.reads == 2  # one more than the pass's own
+    assert loop.reads == 3  # the pass's own, the one before the session, and the head it pushed (followup_heads)
 
 
 def test_a_failed_second_reading_leaves_the_pr_to_the_next_pass(loop) -> None:
