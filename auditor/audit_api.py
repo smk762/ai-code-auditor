@@ -2704,6 +2704,9 @@ class _ValidatePatchRequest(BaseModel):
     # re-check a fix that was resolved on a waiver or left unverified (``ai-audit revalidate``):
     # stronger evidence is recorded on the pack, anything else leaves it exactly as it was
     revalidate: bool = False
+    # a PR's diff sent again without the waiver or pack_tests its agent sent (the merge bot, auditor/merge_bot.py): it
+    # may resolve a pack, but falling short never undoes the status the pack has, as for the host's own jobs
+    replay: bool = False
     # who made the patch, as ``<tool>[:<model>]`` (the ``Agent:`` trailer's form): kept on each pack's
     # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
     # display only: merge trust takes the token's agent (auditor/merge_trust.py), never this. None: ``unknown``.
@@ -2973,9 +2976,9 @@ def _judge_evidence(
         status = "in_progress"
         note = f"{note}; readiness stays in progress until its check passes on dev"
     had = pack.get("status")
-    if action_log.caller().startswith("job:"):
-        # The nightly sweeper replays a PR's diff without the waiver or pack_tests its agent sent: less evidence than
-        # the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
+    if request.replay or action_log.caller().startswith("job:"):
+        # The nightly sweeper and the merge bot replay a PR's diff without the waiver or pack_tests its agent sent:
+        # less evidence than the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
         # extraction pack (in_progress here): those resolve on what dev holds, which an open PR says nothing about.
         stays = "resolved on the evidence it has" if had == "resolved" and (
             status == "in_progress" or (status == "unverified" and not relands)) else ""

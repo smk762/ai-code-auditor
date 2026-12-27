@@ -285,7 +285,7 @@ def _validate_followup(rep: pr_scanner.Pass, item: dict[str, Any], since: str, *
         rep.left[url] = (f"its author's session pushed to it, but no passing run of {author} covers the diff that "
                          "session started on, so the new one isn't validated as its author")
         return
-    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author,
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author, "replay": True,
             **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
     try:
         got = ask("POST", "/audit/validate_patch", body, author)

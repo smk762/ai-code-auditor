@@ -584,7 +584,7 @@ def test_what_the_authors_own_sessions_pushed_is_validated_once_as_the_author(ou
     server = NoCredit()
     rep = merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW)
     assert server.validations == [({"repo": "a", "patch": FIXED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h3",
-                                    "agent": GROK}, GROK)]
+                                    "agent": GROK, "replay": True}, GROK)]
     assert asked == ["h1", "h3"] and "is validated" in rep.left[url]
     # once a head, whatever it answered
     merge_bot.run(out, WHO, ask=Server({1: {"would_merge": False}}), view=_at("h3"), now=NOW + timedelta(hours=1))

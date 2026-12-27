@@ -1018,6 +1018,10 @@ def test_a_job_replaying_a_pr_never_undoes_a_resolve_it_has_less_evidence_for(mo
         body = _post(patch=FIX, pack_id=mono["pack"])
     assert body["passed"] and not body["pack"]["updated"] and "status" not in body["pack"], body["pack"]
     assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
+    # the merge bot replays one with the author's own token, and says so
+    body = _post(patch=FIX, pack_id=mono["pack"], replay=True)
+    assert body["passed"] and body["pack"]["stays"] == "resolved", body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
     assert _post(patch=FIX, pack_id=mono["pack"])["pack"]["status"] == "unverified"  # an agent's own run still may
 
 

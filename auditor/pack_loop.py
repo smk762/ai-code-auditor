@@ -1200,6 +1200,8 @@ class CiResult:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
+    start_head: str = ""  # the commit its clone or worktree was at when the session started, "" when it wasn't read
+    left_head: str = ""  # and when it ended
 
     @property
     def untried(self) -> bool:
@@ -3279,13 +3281,17 @@ def _note_followup(out: Path, r: CiResult, before: dict[str, Any], author: str,
                    view: Callable[[str], dict[str, Any]]) -> None:
     """Note the head session *r* left its PR at, for the merge bot to validate as *author*
     (:mod:`auditor.followup_heads`). Called while the session's lease is held, so no other agent's push is read as its
-    own. Only the author's own sessions, and only one that says it pushed or reviewed. Never raises."""
+    own. A person takes no lease, so where the session's own clone was read, the heads are the clone's: a push beside
+    the session is then no head it left. Only the author's own sessions, and only one that says it pushed or
+    reviewed. Never raises."""
     try:
         if (r.error or not r.result_line.startswith(("RESULT: pushed", "RESULT: reviewed"))
                 or parse_agent(r.agent or session_agent(r.model)) != parse_agent(author)):
             return
-        followup_heads.mark(out, r.url, start=str(before.get("headRefOid") or ""),
-                            head=str(view(r.url).get("headRefOid") or ""), agent=parse_agent(author))
+        start, head = r.start_head, r.left_head  # an end that couldn't be read marks nothing
+        if not start:
+            start, head = str(before.get("headRefOid") or ""), str(view(r.url).get("headRefOid") or "")
+        followup_heads.mark(out, r.url, start=start, head=head, agent=parse_agent(author))
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         logger.warning("pack-loop: couldn't note the head %s was left at: %s", r.url, exc)
 
@@ -3347,6 +3353,29 @@ def _boxable(model: str, pack_id: str) -> bool:
     return harness_for(model) != OUTSIDE_TOOL and billing_for(pack_id) == "api"
 
 
+def _worktree_head(wt: Path) -> str:
+    """The commit *wt* is at, "" when it can't be read. Never for a box's clone once its session ran: git would obey
+    the config the session left there (:func:`boxed_head`)."""
+    try:
+        return _git(wt, "rev-parse", "HEAD").strip()
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def boxed_head(wt: Path, branch: str) -> str:
+    """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
+    commit id. No symlink is followed, and a pipe doesn't block."""
+    try:
+        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            got = os.read(fd, 100).strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return ""
+    return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
+
+
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
            max_fixes: int, output_dir: Path | None = None) -> CiResult:
     """One session on the PR's branch to clear its red CI or conflict, or to review it: Claude Code for a Claude model,
@@ -3389,10 +3418,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if r.state == "review":
             r.action = "review"
             # the commit the reviewer starts on, read before the session: afterwards a boxed clone is the session's
-            try:
-                reviewed_head = _git(wt, "rev-parse", "HEAD").strip()
-            except (subprocess.SubprocessError, OSError):
-                reviewed_head = ""  # no row is recorded without it
+            reviewed_head = _worktree_head(wt)  # "": no row is recorded without it
             prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
@@ -3455,6 +3481,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
+        r.start_head = boxed_head(wt, branch) if box is not None else _worktree_head(wt)
         # as the PR's own session was dealt, not dealt again: a PR from before the trial, or a registered one
         # (auditor/pr_scanner.py), was dealt none. With the trial ended, every session is at the default.
         if outside and r.state != "review" and REGISTRY.fix_loop_effort:
@@ -3498,6 +3525,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             ran = False
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
+        r.left_head = boxed_head(wt, branch) if box is not None else _worktree_head(wt)
         r.session_id = str(res.get("session_id") or "")
         if r.state == "review" and not outside and r.result_line.startswith("RESULT: reviewed"):
             # the fix loop records its own (fix_loop.run_review); information only, and it never raises
