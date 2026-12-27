@@ -28,3 +28,13 @@ def test_runs_recent_duration_ms_matches_timestamps() -> None:
         if run.get("duration_ms") != expected:
             mismatches.append((run["run_id"], run.get("duration_ms"), expected))
     assert not mismatches, mismatches
+
+
+def test_failed_runs_have_failure_details() -> None:
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    failed = [run for run in body["runs"] if run["status"] == "failed"]
+
+    assert failed
+    for run in failed:
+        assert run["errors"]
+        assert "failed" in run["stage_status"].values()
