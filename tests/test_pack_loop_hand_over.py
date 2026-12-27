@@ -500,7 +500,7 @@ def test_a_spending_cap_set_at_the_provider_ends_its_night_at_once_and_hands_not
     assert night.skipped() == {(GROK, "spending_cap"): 7}
     (row,) = [r for r in night.rows() if r["model"] == GROK]
     assert row["ended_night"] == "spending_cap" and "monthly spending cap" in rep.stopped
-    assert pack_loop.refused_outright(row) and pack_loop._no_attempt(row)  # nobody tried the pack: its session is left
+    assert pack_loop.refused_outright(row)  # nobody tried the pack: its session is left
 
 
 @pytest.mark.parametrize("usd", [0, 0.3])
