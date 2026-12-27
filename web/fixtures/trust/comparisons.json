@@ -10,7 +10,7 @@
     {
      "agent": "claude-code:opus-demo", "model": "opus-demo", "share_pct": 50.0, "assigned": 60, "assigned_open": 9,
      "assigned_open_by_repo": {"forge": 9}, "assigned_share": 0.5, "held": {"claimed": 2, "resolved": 33},
-     "attempted": 44, "sessions": 47, "forced_not_counted": {"packs": 0, "sessions": 0}, "resolved": 33,
+     "attempted": 40, "sessions": 47, "forced_not_counted": {"packs": 0, "sessions": 0}, "resolved": 33,
      "resolve_rate": 0.75, "resolve_interval": [0.62, 0.85], "by_evidence": {"repro": 29, "tests": 4},
      "outcomes": {"resolved": 33, "resolved_not_credited": 1, "wontfix": 2, "unverified": 3, "error": 1, "no_verdict": 0},
      "errors": {"timed out": 1}, "skipped": {}, "skipped_for_budget": 0,
