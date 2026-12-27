@@ -688,3 +688,58 @@ def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cel
     # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
     with pytest.raises(RoutingConfigError, match="unknown tier"):
         route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")
+
+
+CARBON, FABLE = "gemini/gemini-4-carbon", "claude-fable-5-2"
+LAST_RESORT = [{"agent": "fix-loop:gemini-4-carbon", "model": CARBON},
+               {"agent": "claude-code:claude-fable-5.2", "model": FABLE}]
+
+
+def _failed_by_luna(out: Path, pack: str) -> None:
+    from auditor import pre_escalation
+
+    pre_escalation.record_pack_escalation(out, pre_escalation.PackEscalation(
+        pack_id=pack, escalated_from_agent="fix-loop:gpt-5.6-luna", escalated_from_model="openrouter/openai/gpt-5.6-luna",
+        closed_pr_url="https://github.com/a/b/pull/1", reason="still red", min_severity="HIGH"))
+
+
+def test_a_last_resort_model_works_high_and_is_last_in_line_for_what_a_lower_model_failed(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+
+    def models(tier: str, *, failed: bool, down: frozenset[str] = frozenset()) -> set[str]:
+        got = set()
+        for n in range(60):
+            pack = f"pack-{tier}-{failed}-{n}"
+            if failed:
+                _failed_by_luna(tmp_path, pack)
+            got.add(route_task(cfg, item_id=pack, task_type="bug_security", tier=tier, raw_severity=tier,
+                               provider_usable=lambda m: m not in down, circuit_store=tmp_path).model)
+        return got
+
+    opus, neon = "claude-opus-5-6", "gemini/gemini-4-neon"
+    assert CARBON in models("HIGH", failed=False)  # its share of HIGH stands
+    # a failed pack arrives raised to HIGH: the others first, then Carbon, then Fable
+    assert models("HIGH", failed=True) == {opus, neon}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon})) == {CARBON}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon, CARBON})) == {FABLE}
+    # a LOW pack nobody failed never climbs to either, whatever is down
+    everyone_low = {a["model"] for pool in ("regular_share", "standby")
+                    for a in _base_config()["tasks"]["bug_security"]["LOW"][pool]}
+    assert models("LOW", failed=False, down=frozenset(everyone_low | {opus})).isdisjoint({CARBON, FABLE})
+
+
+@pytest.mark.parametrize("tier", ["LOW", "MEDIUM"])
+@pytest.mark.parametrize("pool", ["regular_share", "standby"])
+def test_a_last_resort_model_may_not_be_dealt_low_or_medium(tier: str, pool: str) -> None:
+    raw = {**_base_config(), "last_resort": LAST_RESORT}
+    raw["tasks"]["bug_security"][tier][pool][0]["model"] = CARBON
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        parse_routing_config(raw)
+
+
+def test_the_checked_in_config_keeps_carbon_and_fable_to_high() -> None:
+    from auditor import agents_config, pack_loop
+
+    path = Path(__file__).resolve().parents[1] / "config" / "routing.yaml"
+    assert [a.model for a in pack_loop._load_task_routing_config(path).last_resort] == [CARBON, FABLE]
+    assert [a.model for a in agents_config.load_routing_config(path).last_resort] == [CARBON, FABLE]

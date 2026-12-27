@@ -64,6 +64,9 @@ PoolName = Literal["trial", "standby", "regular_share", "pinned"]
 CircuitStatus = Literal["closed", "tripped"]
 
 
+BELOW_HIGH_TIERS = ("MEDIUM", "LOW")
+
+
 class RoutingConfigError(ValueError):
     """``config/routing.yaml`` (or a routing mapping) failed schema validation."""
 
@@ -161,6 +164,8 @@ class RoutingConfig:
     trials: tuple[TrialSpec, ...] = ()
     pinned: dict[str, PinnedTarget] = field(default_factory=dict)
     source: str = CONFIG_PATH
+    # HIGH work only, and the packs a lower model failed once no other model of their cell may have them, in this order
+    last_resort: tuple[ShareArm, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -478,6 +483,19 @@ def _parse_pinned(raw: Any, source: str) -> dict[str, PinnedTarget]:
     return out
 
 
+def _parse_last_resort(raw: Any, source: str) -> tuple[ShareArm, ...]:
+    """``last_resort``: a list of ``{agent, model}``, first choice first."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise RoutingConfigError(f"{source}: last_resort must be a list")
+    arms = tuple(ShareArm(a.agent, a.model, 0.0, a.stop) for a in (
+        _parse_trial_arm(item, f"{source}: last_resort[{i}]") for i, item in enumerate(raw)))
+    if len({a.model for a in arms}) != len(arms):
+        raise RoutingConfigError(f"{source}: last_resort names a model twice")
+    return arms
+
+
 def parse_routing_config(
     raw: Mapping[str, Any],
     *,
@@ -487,7 +505,7 @@ def parse_routing_config(
     """Validate and parse a canonical routing mapping into a :class:`RoutingConfig`."""
     if not isinstance(raw, Mapping):
         raise RoutingConfigError(f"{source}: top-level document must be a mapping")
-    allowed = {"version", "defaults", "tasks", "trials", "pinned"}
+    allowed = {"version", "defaults", "tasks", "trials", "pinned", "last_resort"}
     if extra := set(raw) - allowed:
         raise RoutingConfigError(f"{source}: unknown top-level key(s): {', '.join(sorted(map(str, extra)))}")
     version = _parse_int(raw.get("version"), f"{source}: version", lo=1)
@@ -522,6 +540,13 @@ def parse_routing_config(
         raise RoutingConfigError(f"{source}: duplicate trial name(s): {', '.join(dups)}")
 
     pinned = _parse_pinned(raw.get("pinned"), source)
+    last_resort = _parse_last_resort(raw.get("last_resort"), source)
+    top = {a.model for a in last_resort}
+    arms = [(f"tasks.{t}.{c.tier}", m) for t, cells in tasks.items() for c in cells.values()
+            if c.tier in BELOW_HIGH_TIERS for m in [*(r.model for r in c.regular_share), *(b.model for b in c.standby)]]
+    arms += [(f"trial {t.name}", a.model) for t in trials if t.tier in BELOW_HIGH_TIERS for a in t.arms]
+    if bad := [f"{model} in {where}" for where, model in arms if model in top]:
+        raise RoutingConfigError(f"{source}: last_resort models work HIGH packs only: {', '.join(bad)}")
     return RoutingConfig(
         version=version,
         default_standby_pct=default_standby_pct,
@@ -530,6 +555,7 @@ def parse_routing_config(
         trials=trials,
         pinned=pinned,
         source=source,
+        last_resort=last_resort,
     )
 
 
@@ -1045,6 +1071,17 @@ def route_task(
 
         effective_provider_usable = _excluding_escalated
 
+    # The last-resort models are kept from a pack below HIGH, and from one a lower model failed (which comes here raised
+    # to HIGH, its own severity too) until no other model of its cell may have it.
+    kept = escalation is not None or requested_tier in BELOW_HIGH_TIERS
+    last_models = {a.model for a in cfg.last_resort} if kept else set()
+    may_have = effective_provider_usable
+    if last_models:
+        def _not_last_resort(cand_model: str) -> bool:
+            return cand_model not in last_models and (may_have is None or bool(may_have(cand_model)))
+
+        effective_provider_usable = _not_last_resort
+
     is_critical = raw_sev == "CRITICAL" or requested_tier == "CRITICAL"
     guarded = is_critical or bool(sensitive)
     cell = _resolve_cell(cfg, resolved_task_type, requested_tier)
@@ -1237,6 +1274,21 @@ def route_task(
 
     # All regular_share models in this cell were ineligible -> climb to highest-tier approved non-PUBLIC_ONLY model.
     primary_model = primary_arm.model if primary_arm is not None else cell.regular_share[0].model
+    if last_models and escalation is not None:
+        # before a lower tier's model, whose like already failed it
+        for last in cfg.last_resort:
+            if _ineligibility_reason(
+                agent=last.agent, model=last.model, stopped=last.stopped(day), task_type=resolved_task_type,
+                tiers_to_check=tiers_to_check, public_repo=public_repo, allow_outside_models=allow_outside_models,
+                disallow_public_only=False, provider_usable=may_have, circuit_store=store,
+            ):
+                continue
+            deal_meta["last_resort"] = True
+            return TaskRoute(
+                agent=last.agent, model=last.model, pool="regular_share", task_type=resolved_task_type,
+                tier=cell.tier, why=f"last resort, no other model may have it: {last.agent}",
+                fallback_from=primary_model, deal=deal_meta,
+            )
     fallback = _fallback_approved_model(
         cfg,
         requested_task_type=resolved_task_type,
