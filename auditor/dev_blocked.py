@@ -189,19 +189,17 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
-    """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
-    failed would otherwise be handed over at the next pass, however soon dev is fixed."""
-    what, why = verdict(slug, head, api, now)
-    if what == "person":
-        since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        # An unreadable or incomplete event history cannot prove that the wait has
-        # elapsed.  Keep the PR parked rather than handing it to a person (and
-        # removing the only guard against a paid session) prematurely.
-        if not since or now - since < WAIT:
-            detail = (f", but parked only since {since.isoformat(timespec='minutes')}"
-                      if since else ", but its parking time is unknown")
-            return "wait", f"{why}{detail}"
-    return what, why
+    """:func:`verdict` for a parked PR.
+
+    The wait is measured from the first failure that is still blocking the PR,
+    which is what :func:`verdict` already does.  Do not require a second,
+    unrelated issue-events lookup here: event history is paginated and may be
+    unavailable (and older API callers do not provide it at all).  Treating a
+    missing label event as proof that the PR was just parked would leave an
+    already overdue PR parked forever and, more importantly, would prevent the
+    person hand-off that keeps it from being retried.
+    """
+    return verdict(slug, head, api, now)
 
 
 def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
