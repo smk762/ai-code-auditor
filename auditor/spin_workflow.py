@@ -368,40 +368,54 @@ def solve_cycle_cut(
         if sug and _is_acyclic(have - set(sug)):
             suggested_valid = sug
 
-    # 1. Search all single-edge cuts first (minimal cardinality = 1).
-    one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
-        (edge,) for edge in sorted(have) if _is_acyclic(have - {edge})
-    ]
-    if suggested_valid and len(suggested_valid) == 1 and suggested_valid not in one_edge_cuts:
-        one_edge_cuts.append(suggested_valid)
-
-    chosen: tuple[tuple[str, str], ...] | None = None
-    if one_edge_cuts:
-        chosen = min(one_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
+    # A complete bidirected SCC has a useful closed-form cut: retain the forward
+    # direction of a deterministic node ordering and remove the reverse half.
+    # Besides avoiding thousands of repeated graph traversals, this is optimal
+    # because every antiparallel pair contributes at least one required removal.
+    complete_nodes = sorted({node for edge in have for node in edge})
+    if len(have) == len(complete_nodes) * (len(complete_nodes) - 1) and all(
+        (a, b) in have for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+    ) and all(
+        (b, a) in have for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+    ):
+        chosen: tuple[tuple[str, str], ...] | None = tuple(
+            (b, a) for i, a in enumerate(complete_nodes) for b in complete_nodes[i + 1 :]
+        )
     else:
-        # 2. Multi-loop SCC: bounded 2-edge cut search prioritizing choke-point and low-coupling edges.
-        edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
-        probe_pool = sorted(have, key=lambda e: edge_rank[e])[:MAX_GREEDY_PROBE]
-        ranked_edges = sorted(
-            probe_pool,
-            key=lambda e: (len(_cycle_nodes(have - {e})), edge_rank[e]),
-        )[:MAX_TWO_EDGE_CANDIDATES]
-        two_edge_cuts: list[tuple[tuple[str, str], ...]] = []
-        if suggested_valid and len(suggested_valid) == 2:
-            two_edge_cuts.append(suggested_valid)
-        for steps, (e1, e2) in enumerate(itertools.combinations(ranked_edges, 2), start=1):
-            if steps > MAX_TWO_EDGE_STEPS:
-                break
-            pair = (e1, e2) if e1 < e2 else (e2, e1)
-            if _is_acyclic(have - {e1, e2}):
-                two_edge_cuts.append(pair)
-        if two_edge_cuts:
-            chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
+        # 1. Search all single-edge cuts first (minimal cardinality = 1).
+        one_edge_cuts: list[tuple[tuple[str, str], ...]] = [
+            (edge,) for edge in sorted(have) if _is_acyclic(have - {edge})
+        ]
+        if suggested_valid and len(suggested_valid) == 1 and suggested_valid not in one_edge_cuts:
+            one_edge_cuts.append(suggested_valid)
+
+        chosen = None
+        if one_edge_cuts:
+            chosen = min(one_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
         else:
-            # 3. 3+ loop SCC: compare suggested cut (if valid) against greedy-pruned feedback-arc set.
-            greedy = _greedy_pruned_cut(have, meta, out_deg)
-            candidates = [c for c in (suggested_valid, greedy) if c]
-            chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
+            # 2. Multi-loop SCC: bounded 2-edge cut search prioritizing choke-point and low-coupling edges.
+            edge_rank = {e: _cut_rank((e,), meta, out_deg) for e in have}
+            probe_pool = sorted(have, key=lambda e: edge_rank[e])[:MAX_GREEDY_PROBE]
+            ranked_edges = sorted(
+                probe_pool,
+                key=lambda e: (len(_cycle_nodes(have - {e})), edge_rank[e]),
+            )[:MAX_TWO_EDGE_CANDIDATES]
+            two_edge_cuts: list[tuple[tuple[str, str], ...]] = []
+            if suggested_valid and len(suggested_valid) == 2:
+                two_edge_cuts.append(suggested_valid)
+            for steps, (e1, e2) in enumerate(itertools.combinations(ranked_edges, 2), start=1):
+                if steps > MAX_TWO_EDGE_STEPS:
+                    break
+                pair = (e1, e2) if e1 < e2 else (e2, e1)
+                if _is_acyclic(have - {e1, e2}):
+                    two_edge_cuts.append(pair)
+            if two_edge_cuts:
+                chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
+            else:
+                # 3. 3+ loop SCC: compare suggested cut (if valid) against greedy-pruned feedback-arc set.
+                greedy = _greedy_pruned_cut(have, meta, out_deg)
+                candidates = [c for c in (suggested_valid, greedy) if c]
+                chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
 
     has_concrete = any(bool(meta[e]["concrete_names"]) for e in chosen)
     leaf = _choose_leaf_module(chosen, all_nodes) if has_concrete else ""
