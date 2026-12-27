@@ -457,7 +457,9 @@ test.describe("by lane and by model", () => {
     api.answer("/audit/usage/models.json", { json: { ...m, providers: m.providers.map((p) => (p.id === "gemini" ? { ...p, cap: 0, month: { ...p.month, cost: 0 } } : p)) } });
     await page.goto("/ui/usage/models");
     const gemini = page.locator("main section.card").filter({ has: page.getByRole("button", { name: /^Google Gemini/ }) });
+    await expect(gemini).toContainText("$0.00 of the $0.00 cap this month");
     await expect(gemini).not.toContainText("at the cap");
+    await expect(gemini.locator(".status.critical")).toHaveCount(0);
     await expect(gemini.getByRole("img", { name: "Google Gemini: $0.00 of the $0.00 cap spent this budget month" })).toBeVisible();
   });
 });
