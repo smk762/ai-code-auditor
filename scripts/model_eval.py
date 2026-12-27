@@ -52,6 +52,7 @@ matched again, and an arm retains an issue matched in either run. Writes ``reten
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import logging
@@ -258,7 +259,16 @@ def resume_hint() -> str:
 
 def _set_run(tag: str, out: Path, *, resuming: bool) -> None:
     global RUN_TAG, RUN_DIR, RESUMING
-    RUN_TAG = re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:32]  # custom_ids allow [A-Za-z0-9_-]
+    sanitised = re.sub(r"[^A-Za-z0-9_-]", "_", tag)
+    if not sanitised:
+        raise ValueError("run tag is empty after sanitisation")
+    # A resumed run already has the effective tag in run.json; changing it would lose its replies.
+    if resuming:
+        RUN_TAG = sanitised
+    else:
+        # Keep the readable tag while making truncation and sanitisation collisions impossible.
+        suffix = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:12]
+        RUN_TAG = f"{sanitised}-{suffix}"  # custom_ids allow [A-Za-z0-9_-]
     RUN_DIR, RESUMING = out, resuming
 
 
@@ -290,8 +300,8 @@ def open_run(runs_dir: Path, prefix: str, resume: str, run_args: dict[str, Any])
         except FileExistsError:
             continue
     tag = f"{prefix}-{out.name}"
-    (out / RUN_FILE).write_text(json.dumps({"tag": tag, "args": run_args}, indent=1), encoding="utf-8")
     _set_run(tag, out, resuming=False)
+    (out / RUN_FILE).write_text(json.dumps({"tag": RUN_TAG, "args": run_args}, indent=1), encoding="utf-8")
     return out
 
 

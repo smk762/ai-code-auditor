@@ -361,12 +361,25 @@ def test_a_long_run_tag_still_keeps_phases_apart(tmp_path: Path, monkeypatch) ->
 
     me = _batch_setup(tmp_path, monkeypatch)
     me._set_run("me-" + "x" * 60 + ".v3", tmp_path, resuming=False)
-    assert len(me.RUN_TAG) <= 32 and "." not in me.RUN_TAG
+    assert "." not in me.RUN_TAG and me.RUN_TAG.startswith("me-" + "x" * 60 + "_v3-")
     arm = me.Arm("haiku-low", "claude-haiku-5-5", "low")
     client = FakeClient(reply=lambda p: "[]")
     me.call_many(client, "ret1-review", [me.Job("a::u1", arm, "p", 8192)])
     me.call_many(client, "ret2-review", [me.Job("a::u1", arm, "p", 8192)])
     assert len(client.batches_created) == 2
+
+
+def test_run_tags_remain_distinct_after_sanitisation_and_long_prefixes(tmp_path: Path, monkeypatch) -> None:
+    me = _load(monkeypatch)
+    prefix = "me-" + "x" * 60
+    me._set_run(prefix + ".v3", tmp_path, resuming=False)
+    first = me.RUN_TAG
+    me._set_run(prefix + ".v4", tmp_path, resuming=False)
+    assert me.RUN_TAG != first
+    me._set_run(prefix + "/v3", tmp_path, resuming=False)
+    assert me.RUN_TAG != first
+    with pytest.raises(ValueError, match="empty"):
+        me._set_run("", tmp_path, resuming=False)
 
 
 def test_a_malformed_reviewer_finding_does_not_abort_the_judge_prompt(monkeypatch) -> None:
