@@ -53,6 +53,7 @@ import json
 import logging
 import os
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -155,6 +156,23 @@ def _unproven(row: dict[str, Any]) -> str:
     return str(row.get("reason") or "not resolved")
 
 
+def _evidence_bar_on() -> bool:
+    """Whether the audit API this response came from judges evidence (``auditor.evidence.enabled``).
+
+    Asked of the API's own module where it is importable, so a bar turned off for the night
+    (``AI_AUDIT_EVIDENCE_BAR=0``, whose rule is "any pass resolves") keeps this sweeper agreeing with it. A
+    standalone sweeper without that module reads its own environment.
+    """
+    mod = sys.modules.get("auditor.evidence")
+    enabled = getattr(mod, "enabled", None)
+    if callable(enabled):
+        try:
+            return bool(enabled())
+        except Exception:
+            logger.warning("awaiting-evidence: evidence bar unreadable", exc_info=True)
+    return os.getenv("AI_AUDIT_EVIDENCE_BAR", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
 def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str, str]]:
     """``(result, detail, {pack: evidence})`` for one validate_patch response."""
     rows = body.get("packs") or ([body["pack"]] if body.get("pack") else [])
@@ -171,7 +189,14 @@ def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str
                             if isinstance(p, dict) and p.get("id") in missing)
             return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
         if not any(e.strip() for e in evidence.values()):
-            # nothing was asked for, or nothing came back: a pass on nothing proves nothing
+            # A pass on nothing proves nothing. Only where the API credited the pack without a bar
+            # (AI_AUDIT_EVIDENCE_BAR=0, whose rule is "any pass resolves") does a bare resolve still say
+            # what was verified: an id on its own is never evidence.
+            rows_resolved = [str(p.get("id")) for p in rows
+                             if isinstance(p, dict) and p.get("id") and p.get("status") == "resolved"]
+            if not _evidence_bar_on() and rows_resolved:
+                return "proven", "; ".join(f"{p}: resolved" for p in rows_resolved), {
+                    p: "resolved" for p in rows_resolved}
             return "weak", "validate_patch passed but collected no evidence: nothing was verified", {}
         return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
     errors = " ".join(str(e) for e in body.get("errors") or [])
