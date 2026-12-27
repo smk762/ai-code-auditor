@@ -486,6 +486,8 @@ def test_a_pass_with_no_evidence_proves_nothing():
     assert ae.classify(empty, []) == ("weak", "validate_patch passed but collected no evidence: "
                                       "nothing was verified", {})
     assert ae.classify(empty, [PACK])[0] == "weak"  # a pack asked for and never answered
+    blank = {"passed": True, "patch_applied": True, "packs": [{"id": PACK, "status": "resolved", "evidence": ""}]}
+    assert ae.classify(blank, [PACK])[0] == "weak"  # a row saying nothing was verified is no evidence
 
 
 def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):
