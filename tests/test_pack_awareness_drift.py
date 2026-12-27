@@ -473,3 +473,10 @@ def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     req = urllib.request.Request(check.repo_url("o/r"))
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")
+
+
+def test_survey_waivers_require_human_review() -> None:
+    rule = (FIX / "argus-survey" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert '"evidence_waiver":"<why>"' in rule
+    assert "human reviewer signs off on the reason" in rule
+    assert "leave the pack `unverified` and ask for that review" in rule
