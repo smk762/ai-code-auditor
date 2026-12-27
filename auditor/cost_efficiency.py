@@ -778,6 +778,15 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
     return out
 
 
+def lane_types_needing_measures(lane_types: dict[str, str] | None = None) -> set[str]:
+    """Every action type a ledger lane is typed as, but the pack loop's own (``action_record.SESSION_LANES``, whose
+    lanes carry a session's outcomes and are measured here): these are the lanes whose spend has no outcome measure,
+    so each must say in :data:`LANE_MEASURES` what could serve. The excluded type is read from ``LANE_TYPES`` so
+    retyping a session lane cannot leave its type out of ``LANE_MEASURES`` unnoticed."""
+    table = action_record.LANE_TYPES if lane_types is None else lane_types
+    return set(table.values()) - {table[lane] for lane in action_record.SESSION_LANES if lane in table}
+
+
 def lanes_without_outcome(recs: list[ActionRecord]) -> list[dict[str, Any]]:
     """Every ledger action type that spends with no outcome measure here: its spend, models and what could serve."""
     lanes: dict[str, list[str]] = defaultdict(list)
