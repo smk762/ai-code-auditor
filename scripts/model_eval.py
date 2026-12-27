@@ -389,7 +389,10 @@ def _call_batch(client: Any, phase: str, jobs: list[Job]) -> dict[str, dict]:
         # ``request_id`` keeps only the first 40 characters of its prefix.  Put the
         # run hash at the front as well as at the end of RUN_TAG, otherwise two
         # long tags would share a cache key despite their different run dirs.
-        run_prefix = f"{RUN_TAG[-13:]}-{RUN_TAG}-{phase}"
+        # RUN_TAG ends in ``-<12 hex chars>``.  Use the hash without its separator at
+        # the front: result filenames must start alphanumerically, while the full tag
+        # remains in the prefix to keep phases and runs distinct.
+        run_prefix = f"{RUN_TAG[-12:]}-{RUN_TAG}-{phase}"
         cid = request_id(run_prefix, {"phase": phase, "job": job.key, "params": params})
         ids[job.key] = cid
         requests.append(Request(cid, params, estimate_usd(params, job.out_tokens), f"{RUN_NOTE} {job.arm.name}"))
