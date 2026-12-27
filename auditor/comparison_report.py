@@ -70,6 +70,7 @@ SKIP_TEXT = {
     "severity_cap": "the provider worked its per-severity packs that night",
     "provider_failing": "the provider's sessions kept ending without a decision",
     "no_credit": "the provider's credit was spent, and no other model could take them",
+    "spending_cap": "the monthly spending cap set at the provider was reached",
     "offline": "the provider refused its key, and no other model could take them",
     "model_failing": "the model's sessions kept ending on server errors, and no other model could take them",
     "model_undecided": "the model's sessions kept ending without a decision",
