@@ -814,6 +814,19 @@ def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> Non
     assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
 
 
+def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Extremely large JSON integer costs must not crash the public rankings entry point."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-24.jsonl",
+        [_session_row("overflow", agent="agent", model="model", cost_usd=int("9" * 400))],
+    )
+
+    report = rankings.compute_rankings(tmp_path)
+
+    assert report["summary"]["total_lifecycle_usd"] == pytest.approx(0.0)
+
+
 def test_structured_first_classify_task_type_ignores_title_substrings() -> None:
     """Free-text title words like 'lifecycle' or 'extraction' must not override structured classification."""
     assert (
