@@ -1776,18 +1776,21 @@ def _merge_llm_counsel(
         why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
+        allowed_actions = {o.id: o.action for o in card.options}
         opts: list[DecisionOption] = []
         if isinstance(raw_opts, list) and raw_opts:
             for idx, ro in enumerate(raw_opts):
                 if not isinstance(ro, Mapping) or not ro.get("label"):
                     continue
+                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
                 opts.append(
                     DecisionOption(
-                        id=str(ro.get("id") or f"opt_{idx + 1}"),
+                        id=opt_id,
                         label=str(ro["label"]),
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=bool(ro.get("recommended", False)),
-                        action=str(ro.get("action") or ""),
+                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
+                        action=allowed_actions.get(opt_id, ""),
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
