@@ -389,7 +389,7 @@ The most used:
 | [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |
-| [docs/statecharts.md](docs/statecharts.md) | The pack lifecycle and the merge and tag decisions as diagrams, generated from the code |
+| [docs/statecharts.md](docs/statecharts.md) | Which model does which job, the pack lifecycle and the merge and tag decisions as diagrams, generated from the code and config |
 
 ## Development
 
