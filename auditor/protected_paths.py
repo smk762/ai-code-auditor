@@ -63,6 +63,7 @@ JUDGES: tuple[str, ...] = (
     "auditor/binomial.py",  # the intervals the gates and rankings are read with
     # the rule proofs behind the `arch.contracts` and `rules.fixtures` gates, which suspend merging when one fails
     "ecosystem/arch_contracts.py", "auditor/suite_rules.py",
+    "config/architecture_rules.yaml",  # the rules `arch.contracts` proves: one taken out can't fail
 )
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.
