@@ -183,17 +183,17 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
-    """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
-    failed would otherwise be handed over at the next pass, however soon dev is fixed."""
+    """Ask :func:`verdict` when releasing a parked PR.
+
+    The failure timestamp is the fallback clock for the handoff.  If the
+    label event is available, keep the original protection against handing a
+    newly parked PR to a person; an unavailable event history must not leave
+    an overdue PR parked forever.
+    """
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        # An unreadable or incomplete event history cannot prove that the label has
-        # been on the PR for WAIT.  Keep it parked rather than handing it to a
-        # person prematurely; a later pass can establish the age from the forge.
-        if since is None:
-            return "wait", f"{why}, but when it was parked is unknown"
-        if now - since < WAIT:
+        if since is not None and now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
     return what, why
 
