@@ -368,6 +368,10 @@ def solve_cycle_cut(
         if sug and _is_acyclic(have - set(sug)):
             suggested_valid = sug
 
+    # The solver considers cuts of different cardinalities, so keep the chosen
+    # cut's variable-length tuple type explicit for type checkers.
+    chosen: tuple[tuple[str, str], ...] | None = None
+
     # A complete bidirected SCC has a useful closed-form cut: retain the forward
     # direction of a deterministic node ordering and remove the reverse half.
     # Besides avoiding thousands of repeated graph traversals, this is optimal
