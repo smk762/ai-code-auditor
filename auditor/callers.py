@@ -158,7 +158,14 @@ _NAMES_ONLY = re.compile(r"^[\w$\s,]*(?:(?:#|//).*)?$")
 # The line that opens one: ``from x import (``, ``import {``, ``import type {``, ``export {``, not yet closed.
 _IMPORT_OPEN = re.compile(r"^\s*(?:from\b[^#]*\bimport\s*\([^)]*$"
                           r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
+# A trailing comment on that line: a paren or brace in it doesn't close the import.
+_COMMENT_TAIL = re.compile(r"(?:#|//).*$")
 IMPORT_LOOKBACK = 200  # lines searched upwards for the opening line
+
+
+def _import_open(line: str) -> bool:
+    """Whether *line* opens a multi-line import: the comment's own brackets are not part of the import's."""
+    return bool(_IMPORT_OPEN.match(_COMMENT_TAIL.sub("", line)))
 
 
 def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str, list[str]]) -> bool:
@@ -173,7 +180,7 @@ def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str,
             files[path] = []
     lines = files[path]
     for i in range(min(num - 2, len(lines) - 1), max(-1, num - 2 - IMPORT_LOOKBACK), -1):
-        if _IMPORT_OPEN.match(lines[i]):
+        if _import_open(lines[i]):
             return True
         if not _NAMES_ONLY.match(lines[i]):
             return False
