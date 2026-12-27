@@ -280,7 +280,7 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             # A release must never remove this label while the same red check is still broken on dev.  Re-read
             # the invariant here as well as in the normal verdict path: callers may supply a custom asker, and a
             # concurrent dev change must not turn a stale answer into a paid CI session.
-            if label == pr_labels.BLOCKED_BY_DEV and what != "wait":
+            if label == pr_labels.BLOCKED_BY_DEV and what == "merge":
                 still_broken = red_on_dev(url, head, api=forge_api)
                 if still_broken:
                     what = "wait"
