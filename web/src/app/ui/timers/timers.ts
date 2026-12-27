@@ -28,7 +28,7 @@ export const nextUnit = (units: Unit[], now = Date.now()): Unit | undefined =>
   units.filter((u) => u.next_run && new Date(u.next_run).getTime() > now).sort((a, b) => a.next_run.localeCompare(b.next_run))[0];
 
 /** A job's own "more" link: a path on this site, never an address from outside it. */
-export const sitePath = (link: string | null | undefined): string | null => (/^\/[a-z]/.test(link ?? "") ? link ?? null : null);
+export const sitePath = (link: string | null | undefined): string | null => (/^\/(?!\/)/.test(link ?? "") ? link ?? null : null);
 
 /** A job has no page of its own: its address is the list with it open. */
 export const jobUrl = (unit: string) => `/ui/timers?open=${encodeURIComponent(unit)}`;
