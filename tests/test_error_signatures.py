@@ -616,9 +616,10 @@ def test_the_nights_table_counts_per_provider_and_signature(out: Path, tree: Pat
 
 def test_a_jsonl_row_with_a_unicode_line_separator_in_a_string_is_read_whole(tmp_path: Path) -> None:
     # json.dumps(ensure_ascii=False) writes U+2028 raw inside a string; str.splitlines() would cut the row in two.
-    row = {"night": "2026-12-22", "provider": "xai", "signature": "a b c\x1dd", "count": 1}
+    row = {"night": "2026-12-22", "provider": "xai", "signature": "a\u2028b", "count": 1}
     rows = [row, {"night": "2026-12-23", "provider": "gemini", "signature": "plain", "count": 2}]
     log = tmp_path / es.REPORT_DIR / es.LOG_NAME
     log.parent.mkdir(parents=True)
     log.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    assert "\u2028" in log.read_text(encoding="utf-8")
     assert es.read(tmp_path) == rows
