@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
@@ -1065,6 +1066,8 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     # "tag" (…/test_the_tag_config_is_validated0/a.yaml) and a bare match="tag" passes on any ValueError that quotes
     # the path - a parse error, an empty file - with the tag section never looked at.
     hours = "tag.trust_max_age_hours: must be a number above 0"
+    large_hours = "tag: {trust_max_age_hours: 1.0e+12}"
+    assert isinstance(yaml.safe_load(large_hours)["tag"]["trust_max_age_hours"], float)
     for bad, why in (("tag: {rc_age_nights: 0}", "tag.rc_age_nights: must be a positive integer"),
                      ("tag: {next_version: {demo: v1.2.3}}", "tag.next_version.demo: 'v1.2.3' must be a version X.Y.Z"),
                      ("tag: {next_version: {demo: 1.2}}", "tag.next_version.demo: 1.2 must be a version X.Y.Z"),
@@ -1074,7 +1077,7 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
                      ("tag: {trust_max_age_hours: 0}", hours),
                      ("tag: {trust_max_age_hours: -1}", hours),
                      ("tag: {trust_max_age_hours: 25}", hours),
-                     ("tag: {trust_max_age_hours: 1.0e12}", hours),
+                     ("tag: {trust_max_age_hours: 1.0e+12}", hours),
                      ("tag: {trust_max_age_hours: .nan}", hours),
                      ("tag: {trust_max_age_hours: .inf}", hours),
                      ("tag: {trust_max_age_hours: true}", hours),
