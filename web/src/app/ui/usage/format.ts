@@ -10,6 +10,8 @@ export function left(x: number | null | undefined, word = "over"): string {
 export const share = (part: number, total: number) => `${total ? ((part / total) * 100).toFixed(0) : 0}%`;
 
 /** A whole percent of a cap. Below the cap it stops at 99, so 100% always means the cap is reached; a cap of $0 always is. */
+export const atCap = (cap: number | null, cost: number) => cap != null && (cap > 0 ? cost >= cap : cost > 0);
+
 export function ofCap(spent: number, cap: number): string {
   if (spent >= cap) return `${cap > 0 ? Math.round((spent / cap) * 100) : 100}%`;
   return `${Math.min(Math.round((spent / cap) * 100), 99)}%`;

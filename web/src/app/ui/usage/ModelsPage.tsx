@@ -11,7 +11,7 @@ import { type ChartSpec, cut } from "@/lib/charts";
 import { int, money } from "@/lib/format";
 import { token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
-import { day, laneLabel, modelLabel, modelToken, ofCap, RANGES, share } from "./format";
+import { atCap, day, laneLabel, modelLabel, modelToken, ofCap, RANGES, share } from "./format";
 import { MeterRow } from "@/components/marks";
 import { RangeHead, useRange } from "./parts";
 
@@ -104,7 +104,7 @@ const MODEL: Column<Model>[] = [
 
 function Provider({ p, span, range }: { p: Panel; span: 6 | 12; range: string }) {
   const lanes = Object.keys(p.lanes);
-  const over = p.cap != null && p.month.cost >= p.cap;
+  const over = atCap(p.cap, p.month.cost);
   return (
     <FoldCard panel={`provider-${p.id}`} span={span} title={
       <span className="provider-head">{p.label}

@@ -451,6 +451,15 @@ test.describe("by lane and by model", () => {
     await expect(gemini).toContainText("at the cap · 100% of $0.00");
     await expect(gemini.getByRole("img", { name: "Google Gemini: $9.07 of the $0.00 cap spent this budget month" }).locator("i")).toHaveAttribute("style", /width: 100%/);
   });
+
+  test("by model: a zero cap with no spend is not shown at the cap", async ({ page, api }) => {
+    const m = fixture<{ providers: { id: string; cap: number | null; month: { cost: number } }[] }>("spend/models.json");
+    api.answer("/audit/usage/models.json", { json: { ...m, providers: m.providers.map((p) => (p.id === "gemini" ? { ...p, cap: 0, month: { ...p.month, cost: 0 } } : p)) } });
+    await page.goto("/ui/usage/models");
+    const gemini = page.locator("main section.card").filter({ has: page.getByRole("button", { name: /^Google Gemini/ }) });
+    await expect(gemini).not.toContainText("at the cap");
+    await expect(gemini.getByRole("img", { name: "Google Gemini: $0.00 of the $0.00 cap spent this budget month" })).toBeVisible();
+  });
 });
 
 test.describe("by agent", () => {
