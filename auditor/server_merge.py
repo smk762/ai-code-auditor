@@ -209,7 +209,11 @@ class GitHubRest:
                 raise
             logger.info("merge route: GitHub answered 401 to a cached App token; minting once more")
             self._source.invalidate(tok)
-            return fn(self._source.get())
+            try:
+                return fn(self._source.get())
+            except urllib.error.HTTPError as retry_exc:
+                retry_exc.close()
+                raise
 
     def _call(self, method: str, path: str, body: Any = None, *, accept: str = "application/vnd.github+json") -> Any:
         return self._authed(lambda tok: self._send(tok, method, path, body, accept))
