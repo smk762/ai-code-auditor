@@ -737,9 +737,18 @@ def test_a_last_resort_model_may_not_be_dealt_low_or_medium(tier: str, pool: str
         parse_routing_config(raw)
 
 
-def test_the_checked_in_config_keeps_carbon_and_fable_to_high() -> None:
+def test_the_checked_in_config_keeps_carbon_and_fable_to_high(tmp_path: Path) -> None:
     from auditor import agents_config, pack_loop
 
     path = Path(__file__).resolve().parents[1] / "config" / "routing.yaml"
-    assert [a.model for a in pack_loop._load_task_routing_config(path).last_resort] == [CARBON, FABLE]
     assert [a.model for a in agents_config.load_routing_config(path).last_resort] == [CARBON, FABLE]
+    # the router reads the same file, and refuses one that deals either of them a LOW or MEDIUM pack
+    raw = path.read_text(encoding="utf-8")
+    pick = pack_loop.Pick(id="pack-x", repo="demo", severity="LOW", score=0.3, status="open", checkout="/x",
+                          title="Off by one in the page count", kind="diff_audit")
+    assert pack_loop.route(pick, routing_cfg=path).model not in {CARBON, FABLE}
+    (tmp_path / "samples").symlink_to(path.parent / "samples")
+    bad = tmp_path / "routing.yaml"
+    bad.write_text(raw.replace("gemini/gemini-4-hydrogen", CARBON), encoding="utf-8")
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        pack_loop.route(pick, routing_cfg=bad)
