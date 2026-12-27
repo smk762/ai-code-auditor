@@ -1275,6 +1275,18 @@ def route_task(
     # All regular_share models in this cell were ineligible -> climb to highest-tier approved non-PUBLIC_ONLY model.
     primary_model = primary_arm.model if primary_arm is not None else cell.regular_share[0].model
     if last_models and escalation is not None:
+        # the cell's standby models are others that may have it, also outside their slice
+        if eligible_standby and effective_standby_pct > 0.0:
+            standby_point = hash_deal.point(f"{cell.salt}:standby", item_id)
+            chosen_idx = _pick_weighted_index([a.weight for a in eligible_standby], standby_point)
+            chosen_standby = eligible_standby[chosen_idx]
+            deal_meta["standby_point"] = standby_point
+            deal_meta["standby_arm_index"] = chosen_idx
+            return TaskRoute(
+                agent=chosen_standby.agent, model=chosen_standby.model, pool="standby", task_type=resolved_task_type,
+                tier=cell.tier, why=f"standby before the last resort: {chosen_standby.agent}",
+                fallback_from=primary_model, deal=deal_meta,
+            )
         # before a lower tier's model, whose like already failed it
         for last in cfg.last_resort:
             if _ineligibility_reason(

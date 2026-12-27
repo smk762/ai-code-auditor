@@ -728,6 +728,15 @@ def test_a_last_resort_model_works_high_and_is_last_in_line_for_what_a_lower_mod
     assert models("LOW", failed=False, down=frozenset(everyone_low | {opus})).isdisjoint({CARBON, FABLE})
 
 
+def test_a_failed_pack_goes_to_a_standby_model_before_the_last_resort(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+    for n in range(60):  # most of them outside the 10% standby slice
+        _failed_by_luna(tmp_path, f"pack-{n}")
+        got = route_task(cfg, item_id=f"pack-{n}", task_type="bug_security", tier="HIGH", raw_severity="HIGH",
+                         provider_usable=lambda m: m != "claude-opus-5-6", circuit_store=tmp_path)
+        assert (got.model, got.pool) == ("gemini/gemini-4-neon", "standby")
+
+
 @pytest.mark.parametrize("tier", ["LOW", "MEDIUM"])
 @pytest.mark.parametrize("pool", ["regular_share", "standby"])
 def test_a_last_resort_model_may_not_be_dealt_low_or_medium(tier: str, pool: str) -> None:
