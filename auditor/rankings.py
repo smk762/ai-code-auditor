@@ -594,6 +594,7 @@ def _lookup_autonomy(
 
     candidates = [agent, model]
     if severity:
+        severity = severity.upper()
         for ident in candidates:
             if not ident:
                 continue
