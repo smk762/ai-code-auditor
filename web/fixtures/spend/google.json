@@ -12,7 +12,7 @@
   {
    "id": "monitoring",
    "label": "Live API usage (Cloud Monitoring)",
-   "status": "ok",
+   "status": "error",
    "detail": "no Gemini quotas for demo-tools: PermissionDenied: 403",
    "tried_at": "2026-11-20T14:00:00Z",
    "ok_at": "2026-11-20T14:00:00Z"
