@@ -85,7 +85,14 @@ def test_the_routes_are_in_the_api_docstring() -> None:
 def test_the_labels_are_merge_policy() -> None:
     from auditor import autonomy
 
-    assert autonomy.policy_reason(["auditor/harm_labels.py"]) and autonomy.policy_reason(["reports/harm_labels.jsonl"])
+    # the exact reason a change to the labels' module and its store is stopped by the merge policy, not just "some string"
+    assert autonomy.policy_reason(["auditor/harm_labels.py"]) == "auditor/harm_labels.py matches auditor/harm_labels.py"
+    assert (autonomy.policy_reason(["reports/harm_labels.jsonl"])
+            == "reports/harm_labels.jsonl matches */harm_labels.jsonl")
+    # and a path no glob covers is left alone, so a function that always said something would fail this test
+    assert autonomy.policy_reason(["docs/notes.md"]) == ""
+    assert autonomy.policy_reason(["docs/notes.md", "auditor/harm_labels.py"]) == (
+        "auditor/harm_labels.py matches auditor/harm_labels.py")
 
 
 def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
