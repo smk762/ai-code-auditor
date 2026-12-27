@@ -379,12 +379,16 @@ def _files_in(item: Item, heads: dict[str, str]) -> list[str]:
     out = []
     for rel in item.files:
         inside: list[str] = []
+        git_failed = False
         if rel.endswith("/"):
             try:
                 inside = [f for f in _untracked_in(Path(item.path), rel) if str(Path(item.path) / f) not in heads]
             except (subprocess.SubprocessError, OSError, ValueError):
-                pass  # git can't say: the directory stands for itself
-        out += inside or [rel]
+                git_failed = True
+                # git can't say: the directory stands for itself
+            out += inside or ([rel] if git_failed else [])
+        else:
+            out.append(rel)
     return out
 
 
