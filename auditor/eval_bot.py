@@ -842,17 +842,23 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     out: list[dict[str, Any]] = []
     for p in proposals:
         row = dict(p)
-        if row.pop("decision", None) is not None:  # put on by an earlier read and saved: worked out again here
+        had_decision = row.pop("decision", None) is not None
+        had_return = row.pop("returned_because", None) is not None
+        row.pop("prior_decision", None)
+        if had_decision or had_return:  # put on by an earlier read and saved: worked out again here
             row.pop("status", None)
-        row.pop("returned_because", None)
         d = last.get(str(row.get("proposal_id") or ""))
         if d is not None and d.get("decision") == "rejected":
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
-            row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
-            row["status"] = "pending" if why else "rejected"
+            decided = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             if why:
+                row["status"] = "pending"
                 row["returned_because"] = why
+                row["prior_decision"] = decided
+            else:
+                row["decision"] = decided
+                row["status"] = "rejected"
         out.append(row)
     return out
 
@@ -862,7 +868,8 @@ def returned_note(proposal: Mapping[str, Any]) -> str:
     back = proposal.get("returned_because")
     if not back:
         return ""
-    was = (proposal.get("decision") or {}).get("reason") or "no reason kept"
+    prior = proposal.get("prior_decision") or proposal.get("decision") or {}
+    was = (prior.get("reason") if isinstance(prior, Mapping) else None) or "no reason kept"
     return f" It was rejected before ({was}) and is back because {back}."
 
 
