@@ -356,6 +356,18 @@ class ChancellorSources(Protocol):
 LlmComplete = Callable[[str, str], str]
 
 
+def _parse_iso_utc(iso_ts: str) -> datetime | None:
+    if not iso_ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 class GhForgeClient:
     """Production :class:`ForgeClient` backed by the ``gh`` CLI."""
 
@@ -459,13 +471,29 @@ class GhForgeClient:
         return self._to_record(slug, raw)
 
     def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
-        cutoff = (datetime.now(UTC) - timedelta(days=since_days)).isoformat()
+        cutoff_dt = datetime.now(UTC) - timedelta(days=since_days)
+        search_date = cutoff_dt.date().isoformat()
         fields = "number,title,url,state,labels,body,headRefOid,mergedAt,files,comments"
         repos = self._target_repos(repo)
 
         def _fetch(name: str) -> list[PullRequestRecord]:
             slug = f"{self.owner}/{name}" if "/" not in name else name
-            rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "50", "--json", fields])
+            rows = self._run_gh_json(
+                [
+                    "pr",
+                    "list",
+                    "-R",
+                    slug,
+                    "--state",
+                    "merged",
+                    "--search",
+                    f"merged:>={search_date}",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    fields,
+                ]
+            )
             if not isinstance(rows, list):
                 return []
             batch: list[PullRequestRecord] = []
@@ -473,7 +501,8 @@ class GhForgeClient:
                 if not isinstance(r, Mapping):
                     continue
                 rec = self._to_record(slug, r)
-                if not rec.merged_at or rec.merged_at >= cutoff:
+                merged_dt = _parse_iso_utc(rec.merged_at)
+                if merged_dt is not None and merged_dt >= cutoff_dt:
                     batch.append(rec)
             return batch
 
@@ -1087,15 +1116,10 @@ def _collect_unapplied_harness_commands(
 
 
 def _age_days(iso_ts: str, now: datetime) -> int | None:
-    if not iso_ts:
+    dt = _parse_iso_utc(iso_ts)
+    if dt is None:
         return None
-    try:
-        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return max(0, int((now - dt.astimezone(UTC)).total_seconds() // 86400))
+    return max(0, int((now - dt).total_seconds() // 86400))
 
 
 def _matching_open_packs(
