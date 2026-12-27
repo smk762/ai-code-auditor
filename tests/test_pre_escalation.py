@@ -1174,3 +1174,147 @@ def test_ci_pass_swaps_test_failing_to_evidence_stale_after_push(tmp_path: Path)
     }
     assert unblock.state_of(after_swap_view) != "red"
     assert pack_loop.pr_state(out, pr_url, after_swap_view) != "red"
+
+
+# ── 12. Senior counsel prompt contract & hardened JSON response parsing ──────
+
+
+def test_parse_senior_response_handles_bare_fenced_and_prose_wrapped_json() -> None:
+    # 1. Bare valid JSON
+    bare = json.dumps({
+        "verdict": "retry_in_family",
+        "diagnosis": "Fixture clock is naive UTC.",
+        "fix_hint": "Pass tzinfo=UTC in test_clock.py.",
+    })
+    assert pre_escalation.parse_senior_response(bare) == (
+        "retry_in_family",
+        "Fixture clock is naive UTC.",
+        "Pass tzinfo=UTC in test_clock.py.",
+    )
+
+    # 2. Markdown ```json ... ``` fenced JSON (including multiple fences where earlier fence is code)
+    fenced_multi = (
+        "Looking at the failing helper:\n"
+        "```python\n"
+        "cfg = {'k': 1}\n"
+        "```\n"
+        "Here is my verdict:\n"
+        "```json\n"
+        '{"verdict": "retry_in_family", "diagnosis": "Key mismatch.", "fix_hint": "Rename key to id."}\n'
+        "```\n"
+    )
+    assert pre_escalation.parse_senior_response(fenced_multi) == (
+        "retry_in_family",
+        "Key mismatch.",
+        "Rename key to id.",
+    )
+
+    # Plain ``` ... ``` fence without language tag
+    plain_fenced = '```\n{"verdict": "escalate_human", "diagnosis": "Needs API key.", "fix_hint": ""}\n```'
+    assert pre_escalation.parse_senior_response(plain_fenced) == (
+        "escalate_human",
+        "Needs API key.",
+        "",
+    )
+
+    # 3. Balanced JSON object embedded inside leading/trailing prose with unrelated {braces}
+    prose_wrapped = (
+        "After checking `{foo}` and `{\"unrelated\": 1}` in the diff, here is the assessment:\n\n"
+        '{"verdict": "retry_in_family", "diagnosis": "Missing mock return value for `{bar}`.", '
+        '"fix_hint": "Return empty list from stub."}\n\n'
+        "Let me know if `{baz}` also needs review."
+    )
+    assert pre_escalation.parse_senior_response(prose_wrapped) == (
+        "retry_in_family",
+        "Missing mock return value for `{bar}`.",
+        "Return empty list from stub.",
+    )
+
+
+def test_parse_senior_response_normalizes_verdict_and_fix_hint() -> None:
+    # Case/whitespace normalization on verdict + null fix_hint
+    raw_null_hint = json.dumps({
+        "verdict": "  RETRY_IN_FAMILY \n",
+        "diagnosis": "  Off-by-one in page limit.  ",
+        "fix_hint": None,
+    })
+    assert pre_escalation.parse_senior_response(raw_null_hint) == (
+        "retry_in_family",
+        "Off-by-one in page limit.",
+        "",
+    )
+
+    # Escalate_Human case normalization strips any fix_hint
+    raw_escalate = json.dumps({
+        "verdict": " Escalate_Human ",
+        "diagnosis": "Requires org secret rotation.",
+        "fix_hint": "Ignored on escalate_human",
+    })
+    assert pre_escalation.parse_senior_response(raw_escalate) == (
+        "escalate_human",
+        "Requires org secret rotation.",
+        "",
+    )
+
+    # List/non-string fix_hint normalized cleanly
+    raw_list_hint = {
+        "verdict": "retry_in_family",
+        "diagnosis": "Two assertions use stale schema.",
+        "fix_hint": ["Update fixture A", "Update fixture B"],
+    }
+    assert pre_escalation.parse_senior_response(raw_list_hint) == (
+        "retry_in_family",
+        "Two assertions use stale schema.",
+        "Update fixture A\nUpdate fixture B",
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_raw",
+    [
+        "",
+        "   ",
+        None,
+        "I think this should retry in family, no JSON here.",
+        '{"verdict": "retry_in_family", "diagnosis": "Truncated JSON',
+        '{"verdict": "maybe", "diagnosis": "Invalid verdict value", "fix_hint": ""}',
+        '{"verdict": "retry_in_family", "diagnosis": "   ", "fix_hint": "Fix it"}',
+        '{"verdict": "retry_in_family", "diagnosis": null, "fix_hint": "Fix it"}',
+        '["not", "an", "object"]',
+    ],
+)
+def test_parse_senior_response_invalid_or_truncated_returns_none_and_fails_safe(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, bad_raw: Any
+) -> None:
+    assert pre_escalation.parse_senior_response(bad_raw) is None
+
+    # End-to-end: malformed response fails safe to escalate_human without crashing and logs a short reason.
+    with caplog.at_level("WARNING", logger="auditor.pre_escalation"):
+        decision = pre_escalation.evaluate_pre_escalation(
+            tmp_path,
+            pr_url=_url(91),
+            head=HEAD_SHA,
+            state="red",
+            reason="still red after 3 fix attempts",
+            author="claude-code:claude-opus-5.6",
+            model="claude-opus-5-6",
+            pack_ids=[PACK_LOW],
+            routing_cfg=_routing_cfg(),
+            senior_llm_fn=lambda _m, _p: bad_raw,
+        )
+    assert decision.action == "escalate_human"
+    assert pre_escalation.get_consult(tmp_path, _url(91)) is None
+    assert any("could not be parsed:" in rec.message for rec in caplog.records)
+
+
+def test_build_senior_prompt_contract_and_token_headroom() -> None:
+    assert pre_escalation.SENIOR_MAX_TOKENS >= 600
+    prompt = pre_escalation.build_senior_prompt(
+        pr_url=_url(92),
+        state="red",
+        reason="still red after 3 fix attempts",
+        pack_ids=[PACK_LOW],
+    )
+    assert "```json" in prompt
+    assert '"verdict"' in prompt and '"diagnosis"' in prompt and '"fix_hint"' in prompt
+    assert "NO extra prose" in prompt
