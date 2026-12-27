@@ -204,6 +204,7 @@ class GitHubRest:
         try:
             return fn(tok)
         except urllib.error.HTTPError as exc:
+            exc.close()
             if exc.code != 401 or not self._source.refreshable:
                 raise
             logger.info("merge route: GitHub answered 401 to a cached App token; minting once more")
