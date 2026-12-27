@@ -283,7 +283,7 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             # external cause until dev has passed it (or the branch has caught up with dev).
             # Check both answers here, rather than relying only on the normal ``verdict``
             # implementation; callers are allowed to provide ``ask`` functions of their own.
-            if what in ("clear", "merge"):
+            if what in ("clear", "merge") and label == pr_labels.BLOCKED_BY_DEV:
                 blocked = red_on_dev(url, head, api=forge_api)
                 if blocked:
                     comparison = forge_api(
