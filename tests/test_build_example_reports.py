@@ -94,8 +94,10 @@ def test_run_leaves_process_environment_and_cwd_unchanged(tmp_path: Path, monkey
     monkeypatch.setattr(m, "OUT", tmp_path / "out")
     monkeypatch.chdir(tmp_path)
     env_before, cwd_before = dict(os.environ), os.getcwd()
+    sys_path_before = list(sys.path)
 
     m.run(ws)
 
     assert dict(os.environ) == env_before
     assert os.getcwd() == cwd_before
+    assert sys.path == sys_path_before
