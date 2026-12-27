@@ -240,6 +240,9 @@ USED_IDS: list[str] = []  # custom_ids this run read, forgotten from the Runner'
 RUN_FILE = "run.json"  # the run's batch tag and the flags that drew its sample, read back by --resume
 RUN_DIR: Path | None = None
 RESUMING = False
+# Runs made before the hashed tag format used the old ``<tag>-<phase>`` request prefix.
+# Keep that format when resuming one, or its in-flight/replied requests would be invisible.
+LEGACY_RUN_IDS = False
 
 
 class BatchStopped(RuntimeError):
@@ -258,14 +261,19 @@ def resume_hint() -> str:
 
 
 def _set_run(tag: str, out: Path, *, resuming: bool) -> None:
-    global RUN_TAG, RUN_DIR, RESUMING
+    global RUN_TAG, RUN_DIR, RESUMING, LEGACY_RUN_IDS
     sanitised = re.sub(r"[^A-Za-z0-9_-]", "_", tag)
     if not sanitised:
         raise ValueError("run tag is empty after sanitisation")
     # A resumed run already has the effective tag in run.json; changing it would lose its replies.
     if resuming:
         RUN_TAG = sanitised
+        # Before the hash suffix was introduced, request ids started with the
+        # (possibly truncated) tag directly.  Resuming such a run must use the
+        # old prefix so Runner can find its stored replies.
+        LEGACY_RUN_IDS = not re.search(r"-[0-9a-f]{12}$", sanitised)
     else:
+        LEGACY_RUN_IDS = False
         # Keep the readable tag while making truncation and sanitisation collisions impossible.
         suffix = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:12]
         RUN_TAG = f"{sanitised}-{suffix}"  # custom_ids allow [A-Za-z0-9_-]
@@ -389,10 +397,15 @@ def _call_batch(client: Any, phase: str, jobs: list[Job]) -> dict[str, dict]:
         # ``request_id`` keeps only the first 40 characters of its prefix.  Put the
         # run hash at the front as well as at the end of RUN_TAG, otherwise two
         # long tags would share a cache key despite their different run dirs.
-        # RUN_TAG ends in ``-<12 hex chars>``.  Use the hash without its separator at
-        # the front: result filenames must start alphanumerically, while the full tag
-        # remains in the prefix to keep phases and runs distinct.
-        run_prefix = f"{RUN_TAG[-12:]}-{RUN_TAG}-{phase}"
+        # Legacy runs must retain their original prefix so --resume can harvest
+        # requests submitted before the hash suffix was introduced.
+        if LEGACY_RUN_IDS:
+            run_prefix = f"{RUN_TAG}-{phase}"
+        else:
+            # RUN_TAG ends in ``-<12 hex chars>``.  Use the hash without its
+            # separator at the front: result filenames must start alphanumerically,
+            # while the full tag remains in the prefix to keep phases distinct.
+            run_prefix = f"{RUN_TAG[-12:]}-{RUN_TAG}-{phase}"
         cid = request_id(run_prefix, {"phase": phase, "job": job.key, "params": params})
         ids[job.key] = cid
         requests.append(Request(cid, params, estimate_usd(params, job.out_tokens), f"{RUN_NOTE} {job.arm.name}"))
