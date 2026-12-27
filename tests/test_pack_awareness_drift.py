@@ -10,6 +10,7 @@ import importlib.util
 import io
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -410,7 +411,23 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     assert seen[-1][1] is None
 
 
-@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+def test_github_token_is_not_copied_by_the_redirect_handler(monkeypatch) -> None:
+    """A cross-host 302 must not forward the API token to the raw-content host."""
+    check = _script()
+    req = urllib.request.Request(check.repo_url("o/r"))
+    req.add_unredirected_header("Authorization", "Bearer t0k")
+
+    redirected = check._GuardRedirects().redirect_request(
+        req, object(), 302, "Found", {}, check.copy_url("o/r", "dev", "AGENTS.md")
+    )
+
+    assert redirected is not None
+    assert redirected.host == "raw.githubusercontent.com"
+    assert redirected.unredirected_hdrs.get("Authorization") is None
+    assert redirected.headers.get("Authorization") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd", 
                                  "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
 def test_get_opens_only_https(check, monkeypatch, url) -> None:
     """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
