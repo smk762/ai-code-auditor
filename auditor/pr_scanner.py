@@ -467,9 +467,12 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            left_usd = min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            return left_usd if left_usd >= pack_loop.CLAUDE_MIN_FIX_USD else 0.0
 
         with _hold(out, batch[0], fits) as here:
+            if batch is not label_only and here < pack_loop.CLAUDE_MIN_FIX_USD:
+                continue
 
             def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
                 return here
