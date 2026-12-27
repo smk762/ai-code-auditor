@@ -2235,6 +2235,59 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
+    assert {p.id: p.outside_agents for p in picks} == {"a": ("fix-loop:grok-4.7",), "b": (), "c": (), "d": ()}
+
+
+def _low_dealt(model: str) -> str:
+    return next(f"pack-{i}" for i in range(500)
+                if pack_loop.route(_p(f"pack-{i}", severity="LOW", title=PLAIN)).model == model)
+
+
+@pytest.mark.parametrize("severity, agents, ok", [
+    ("LOW", ("fix-loop:gemini-4-neon",), True),  # another outside model failed it: one more try
+    ("INFO", ("fix-loop:gemini-4-neon",), True),
+    ("LOW", ("fix-loop:grok-4.7",), False),  # never the model that failed it
+    ("LOW", ("fix-loop:gemini-4-neon", "fix-loop:gpt-5.6-luna"), False),  # two are all it gets
+    ("LOW", (), False),  # nobody knows whose the failed one was
+    ("MEDIUM", ("fix-loop:gemini-4-neon",), False),
+    ("HIGH", ("fix-loop:gemini-4-neon",), False)])
+def test_a_low_pack_one_outside_model_failed_may_go_to_one_other(outside, severity, agents, ok):
+    pick = _p("p", severity=severity, title=PLAIN, outside_failed=3, outside_agents=agents)
+    code, why = pack_loop.arm_hold_code(GROK, pick)
+    assert (code == "") is ok and (ok or code == "failed" and "already failed" in why)
+    assert pack_loop.arm_hold_code(pack_loop.HAIKU, pick) == ("", "")
+    if severity == "LOW":
+        r = pack_loop.route(_p(_low_dealt(GROK), severity="LOW", title=PLAIN, outside_failed=1, outside_agents=agents))
+        assert (r.model == GROK) is ok
+
+
+def test_a_security_pack_an_outside_model_failed_still_goes_to_opus(outside):
+    r = pack_loop.route(_p("p", severity="LOW", title="Token check skipped", outside_failed=1,
+                           outside_agents=("fix-loop:gemini-4-neon",)))
+    assert (r.model, r.tier) == (pack_loop.MODEL, "opus")
+
+
+def test_the_two_models_are_counted_over_validations_and_paid_sessions_alike(tmp_path, outside):
+    """One that failed validations (on the pack) and one that ended on its cap (in the run log) are two."""
+    out = tmp_path / "out"
+    _index(out, [_e(pid, title=PLAIN, severity="LOW") for pid in "ab"])
+    log = out / "pack_loop"
+    log.mkdir(parents=True)
+    (log / "2026-12-04.jsonl").write_text("".join(json.dumps(
+        {"pick": {"id": pid}, "model": GROK, "cost_usd": 0.98, "subtype": "error_turns"}) + "\n" for pid in "aab"))
+    tries = [{"outcome": "failed", "agent": "fix-loop:gemini-4-neon"}, {"outcome": "resolved", "agent": "fix-loop:x"},
+             {"outcome": "failed", "agent": "claude-code:claude-haiku-5.5"}]
+    assert pack_loop._outside_agents({"verification": {"attempts": tries}}) == {
+        "fix-loop:gemini-4-neon"}
+    real = pack_loop._tried
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pack_loop, "_tried", lambda o, pid: pack_loop._Tried(0, 1, 1, frozenset({"fix-loop:gemini-4-neon"}))
+                   if pid == "a" else real(o, pid))
+        picks = {p.id: p for p in _select(out, _checkout(tmp_path))[0]}
+    assert picks["a"].outside_agents == ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")
+    assert picks["b"].outside_agents == ("fix-loop:grok-4.7",)  # its two sessions would still be one model
+    assert "two outside models" in pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["a"])
+    assert pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["b"]) == ""
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):
