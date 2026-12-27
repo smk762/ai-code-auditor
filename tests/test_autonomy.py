@@ -244,12 +244,25 @@ def test_effectiveness_promotes_on_the_upper_bound_and_demotes_on_the_lower(
 def test_effectiveness_counts_each_pack_in_its_own_tier_over_the_last_window() -> None:
     c = cfg(effectiveness={"window": 2, "min_sample": 1, "tolerance": 0.5})
     back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
-    prs = [_pr(1, days_ago=60, tiers=("LOW", "MEDIUM"), came_back=({"pack": "p1.1", **back},)),
-           _pr(2, days_ago=50, tiers=("MEDIUM",)), _pr(3, days_ago=40, tiers=("MEDIUM",))]
+    # the came_back is on PR 3, inside both windows, so a tier that failed to count it would show 0
+    prs = [_pr(1, days_ago=60, tiers=("LOW", "MEDIUM")), _pr(2, days_ago=50, tiers=("MEDIUM",)),
+           _pr(3, days_ago=40, tiers=("LOW", "MEDIUM"),
+               came_back=({"pack": "p3", **back}, {"pack": "p3.1", **back}))]
     got = au.compute(_units(prs, tier="MEDIUM"), c, NOW)
-    assert got[f"{CC}/MEDIUM"]["effectiveness"]["packs"] == 2  # the window: the last 2 MEDIUM packs
-    assert got[f"{CC}/MEDIUM"]["effectiveness"]["came_back"] == 0
-    assert got[f"{CC}/LOW"]["effectiveness"]["packs"] == 1  # the LOW pack of a MEDIUM PR counts in LOW
+    med, low = got[f"{CC}/MEDIUM"]["effectiveness"], got[f"{CC}/LOW"]["effectiveness"]
+    assert med["packs"] == 2  # the window: the last 2 MEDIUM packs
+    assert med["came_back"] == 1  # PR 3's MEDIUM pack came back inside it
+    assert low["packs"] == 2  # the LOW packs of a MEDIUM PR count in LOW: PR 1's and PR 3's
+    assert low["came_back"] == 1  # PR 3's LOW pack came back inside its own window
+
+
+def test_a_came_back_outside_the_window_is_not_counted() -> None:
+    c = cfg(effectiveness={"window": 2, "min_sample": 1, "tolerance": 0.5})
+    back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
+    prs = [_pr(1, days_ago=60, tiers=("MEDIUM",), came_back=({"pack": "p1", **back},)),
+           _pr(2, days_ago=50, tiers=("MEDIUM",)), _pr(3, days_ago=40, tiers=("MEDIUM",))]
+    e = au.compute(_units(prs, tier="MEDIUM"), c, NOW)[f"{CC}/MEDIUM"]["effectiveness"]
+    assert (e["packs"], e["came_back"]) == (2, 0)  # PR 1's came_back is 60 days old: outside the 2-pack window
 
 
 # ── the prior: shown, never added in ─────────────────────────────────────────
