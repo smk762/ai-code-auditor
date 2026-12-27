@@ -190,6 +190,44 @@ def _is_acyclic(edges: Collection[tuple[str, str]]) -> bool:
     return visited == len(indeg)
 
 
+def _ordering_cut(have: set[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """Feedback-arc set for an SCC too dense for the per-edge searches: lay the nodes out with the
+    Eades-Lin-Smyth heuristic, cut every backward edge, then drop the needless ones."""
+    out_adj: dict[str, set[str]] = defaultdict(set)
+    in_adj: dict[str, set[str]] = defaultdict(set)
+    for a, b in have:
+        out_adj[a].add(b)
+        in_adj[b].add(a)
+    remaining = {n for a, b in have for n in (a, b)}
+    head: list[str] = []
+    tail: list[str] = []
+    while remaining:
+        sinks = [n for n in remaining if not (out_adj[n] & remaining)]
+        if sinks:
+            node = min(sinks)
+            remaining.discard(node)
+            tail.append(node)
+            continue
+        sources = [n for n in remaining if not (in_adj[n] & remaining)]
+        if sources:
+            node = min(sources)
+            remaining.discard(node)
+            head.append(node)
+            continue
+        node = min(
+            remaining,
+            key=lambda n: (len(in_adj[n] & remaining) - len(out_adj[n] & remaining), n),
+        )
+        remaining.discard(node)
+        head.append(node)
+    order = {n: i for i, n in enumerate(head + tail[::-1])}
+    removed = {e for e in have if order[e[0]] > order[e[1]]}
+    for edge in sorted(removed):
+        if _is_acyclic(have - (removed - {edge})):
+            removed.discard(edge)
+    return tuple(sorted(removed))
+
+
 def _greedy_pruned_cut(
     have: set[tuple[str, str]],
     meta: Mapping[tuple[str, str], Mapping[str, Any]],
@@ -399,7 +437,11 @@ def solve_cycle_cut(
             chosen = min(two_edge_cuts, key=lambda c: _cut_rank(c, meta, out_deg))
         else:
             # 3. 3+ loop SCC: compare suggested cut (if valid) against greedy-pruned feedback-arc set.
-            greedy = _greedy_pruned_cut(have, meta, out_deg)
+            greedy = (
+                _greedy_pruned_cut(have, meta, out_deg)
+                if len(have) <= MAX_GREEDY_PROBE * 4
+                else _ordering_cut(have)
+            )
             candidates = [c for c in (suggested_valid, greedy) if c]
             chosen = min(candidates, key=lambda c: _cut_rank(c, meta, out_deg))
 
