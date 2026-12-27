@@ -184,8 +184,8 @@ class CircuitState:
     tripped: bool
     tripped_at: str = ""
     reason: str = ""
-    metrics: dict[str, Any] = field(default_factory=dict)
-    reset_history: tuple[dict[str, Any], ...] = ()
+    metrics: dict[str, Any] = field(default_factory=dict, hash=False)
+    reset_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
 
 # ── Canonical task & scope classification ────────────────────────────────────

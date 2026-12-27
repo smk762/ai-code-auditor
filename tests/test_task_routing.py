@@ -18,6 +18,7 @@ from auditor.task_routing import (
     ROUTING_TIERS,
     TASK_TYPES,
     CircuitBreakerStore,
+    CircuitState,
     CircuitThresholds,
     NoEligibleModelError,
     RoutingConfigError,
@@ -688,3 +689,21 @@ def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cel
     # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
     with pytest.raises(RoutingConfigError, match="unknown tier"):
         route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")
+
+
+def test_circuit_state_is_hashable_with_mutable_diagnostic_fields() -> None:
+    state = CircuitState(
+        task_type="bug_security",
+        tier="LOW",
+        agent="fix-loop:test",
+        status="closed",
+        tripped=False,
+        metrics={"consecutive_failures": 0},
+        reset_history=({"actor": "human"},),
+    )
+
+    initial_hash = hash(state)
+    state.metrics["n_completed"] = 1
+
+    assert hash(state) == initial_hash
+    assert {state} == {state}
