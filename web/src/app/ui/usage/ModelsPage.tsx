@@ -108,7 +108,7 @@ function Provider({ p, span, range }: { p: Panel; span: 6 | 12; range: string })
   return (
     <FoldCard panel={`provider-${p.id}`} span={span} title={
       <span className="provider-head">{p.label}
-        <span className="meta">{money(p.month.cost)}{p.cap == null ? " · no cap" : ` of ${money(p.cap)} cap`} this month · {int(p.month.calls)} calls</span>
+        <span className="meta">{money(p.month.cost)}{p.cap == null ? " · no cap" : ` of the ${money(p.cap)} cap`} this month · {int(p.month.calls)} calls</span>
         {p.free_tier && <Badge>free tier</Badge>}
         {!p.key_set && <span className="status warn">{p.key_env} not set</span>}
         {p.key_source === "shared" && p.own_key_env && <span className="status warn" title="Other suite services bill the same key">shared key: set {p.own_key_env}</span>}
