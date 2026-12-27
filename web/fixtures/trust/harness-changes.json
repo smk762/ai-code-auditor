@@ -1495,25 +1495,25 @@
   }
  ],
  "counts": {
-  "waiting": 11,
-  "as_expected": 6,
-  "no_change": 5,
-  "contrary": 5,
-  "insufficient": 5
+  "waiting": 9,
+  "as_expected": 4,
+  "no_change": 4,
+  "contrary": 4,
+  "insufficient": 4
  },
  "by_gulf": {
   "unset": {
-   "waiting": 11,
-   "as_expected": 6,
-   "no_change": 5,
-   "contrary": 5,
-   "insufficient": 5
+   "waiting": 9,
+   "as_expected": 4,
+   "no_change": 4,
+   "contrary": 4,
+   "insufficient": 4
   }
  },
  "spend": {
-  "usd": 56.25,
-  "changes_priced": 24,
-  "changes_unknown": 8
+  "usd": 46.25,
+  "changes_priced": 19,
+  "changes_unknown": 6
  },
- "total": 32
+ "total": 25
 }

@@ -64,6 +64,27 @@ def test_the_counts_and_the_spend_cover_the_same_changes() -> None:
         assert counted == priced, f"{name}: counts sum to {counted}, but the spend prices {priced} changes"
 
 
+def test_the_aggregates_are_those_of_the_changes_listed() -> None:
+    """The route derives ``counts``, ``by_gulf``, ``total`` and ``spend`` from every change it holds, so a fixture's
+    aggregates must be the sums of the ``changes`` it lists, not numbers copied from elsewhere."""
+    name = "trust/harness-changes.json"
+    body = _body(name)
+    listed = body["changes"]
+    states: dict[str, int] = {}
+    for c in listed:
+        states[c["state"]] = states.get(c["state"], 0) + 1
+    for state, n in body["counts"].items():
+        assert n == states.get(state, 0), f"{name}: counts say {n} {state}, the changes list {states.get(state, 0)}"
+    assert body["total"] == len(listed), f"{name}: total {body['total']} is not the {len(listed)} changes listed"
+    priced = [c["spend"]["usd"] for c in listed if c["spend"]["usd"] is not None]
+    spend = body["spend"]
+    assert spend["changes_priced"] == len(priced), f"{name}: changes_priced {spend['changes_priced']} != {len(priced)}"
+    assert spend["changes_unknown"] == len(listed) - len(priced), f"{name}: changes_unknown is wrong"
+    assert round(spend["usd"], 4) == round(sum(priced), 4), (
+        f"{name}: spend.usd {spend['usd']} is not the {round(sum(priced), 4)} the changes list spends"
+    )
+
+
 def test_total_is_how_many_the_filter_leaves() -> None:
     for name, path in _pages().items():
         body = _body(name)
