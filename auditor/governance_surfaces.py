@@ -1229,7 +1229,16 @@ def _card_fingerprint(card: Mapping[str, Any]) -> dict[str, Any]:
     if "blocks_count" in card:
         snap["blocks_count"] = card["blocks_count"]
     if "rethink_suggested" in card:
-        snap["rethink_suggested"] = bool(card["rethink_suggested"])
+        rethink_suggested = card["rethink_suggested"]
+        if isinstance(rethink_suggested, str):
+            normalized = {"true": True, "false": False, "1": True, "0": False}.get(
+                rethink_suggested.strip().lower()
+            )
+            snap["rethink_suggested"] = (
+                normalized if normalized is not None else rethink_suggested
+            )
+        else:
+            snap["rethink_suggested"] = rethink_suggested
     if isinstance(meta, Mapping):
         for key in ("head_sha", "labels", "reverts", "drift_commits", "open_packs", "status", "state", "proposal_id"):
             if key in meta and meta[key] is not None:
