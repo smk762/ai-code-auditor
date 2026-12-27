@@ -80,7 +80,8 @@ its packs wait, because our own network failing looks the same. **The lost case:
 Nothing else hands anything over: with every provider up, the run is the same whatever the size of the backlog. Our own
 night, month and per-severity limits, a suspension, a provider this run has no budget for, a rate limit (three in a row end
 the provider's night, like any three misses), a refusal of one request (403), a model name the provider doesn't know (404,
-logged as a config error) and misses for any other reason leave the packs waiting for their model.
+logged as a config error), a monthly spending cap the owner set at the provider (which ends its night on the first refusal,
+as asking again can't help) and misses for any other reason leave the packs waiting for their model.
 
 :func:`next_model` picks who takes a pack: a hash of its id between the models of its tier (:func:`comparisons.tier_mix`)
 by their relative shares, leaving out those that are down or may not have it. The taker passes every check it would for a
@@ -844,7 +845,8 @@ def route(
 
 # Why a provider runs no more sessions tonight, in our own words: its answer may quote a key.
 AT_ONCE_WHY = {model_outage.NO_CREDIT: ("no_credit", "the provider says its credit is spent"),
-               model_outage.KEY: ("offline", "the provider refused the key, or none is set")}
+               model_outage.KEY: ("offline", "the provider refused the key, or none is set"),
+               model_outage.SPENDING_CAP: ("spending_cap", model_outage.SPENDING_CAP_WHY)}
 
 
 def session_outage(res: dict[str, Any], billing: str) -> str:
@@ -1277,7 +1279,7 @@ def refused_outright(row: dict[str, Any]) -> bool:
     did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
         return False
-    if row.get("outage") == model_outage.NO_CREDIT or row.get("outage") == model_outage.KEY and row.get("refused"):
+    if row.get("outage") in (model_outage.NO_CREDIT, model_outage.SPENDING_CAP) or row.get("outage") == model_outage.KEY and row.get("refused"):
         return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
     said = _ANSWERED.match(error := str(row.get("error") or ""))
     return said is not None and model_outage.account_refused(int(said.group(1)), error)
@@ -4435,7 +4437,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 code, why = AT_ONCE_WHY[o.outage]
                 # in a billing trial the plan's half goes on: its sessions need no API credit or key
                 key = API_BILLED if provider == ANTHROPIC and billing_mode() == "trial" else provider
-                return key, _No(code, f"{o.model}: {why}", o.outage)
+                # a cap its owner set is a limit of ours, not an outage: its packs wait for it
+                return key, _No(code, f"{o.model}: {why}", o.outage if o.outage in model_outage.AT_ONCE else "")
             # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
             # every other's
             if o.decided:

@@ -71,7 +71,7 @@ from argus_cortex.fs import PathRefused, safe_name
 from auditor import (action_log, agent_tokens, http_credential, http_open, lost_tests, model_scope, pack_feedback,
                      review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
-from auditor.model_outage import NoKey, dead_key, session_error
+from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, session_end, session_error
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, is_free_variant, key_var, provider_of
 from auditor.retry import with_retries
@@ -602,7 +602,9 @@ def _transient(exc: Exception) -> bool:
     if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
         return True
     if isinstance(exc, requests.HTTPError) and exc.response is not None:
-        return exc.response.status_code >= 500 or exc.response.status_code == 429
+        status = exc.response.status_code
+        # a reached spending cap is a 429 too, but waiting a few seconds doesn't lift it
+        return status >= 500 or status == 429 and session_end(status, exc.response.text) != SPENDING_CAP
     return False
 
 
@@ -885,7 +887,9 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
             return End("budget", str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 — a provider error ends this session, never the loop's run
             chat.outage = session_error(exc)
-            return End("error", f"{type(exc).__name__}: {exc}"[:300])
+            # in our own words: the provider's answer may quote a key
+            why = f" ({SPENDING_CAP_WHY})" if chat.outage == SPENDING_CAP else ""
+            return End("error", f"{type(exc).__name__}: {exc}"[:300 - len(why)] + why)
         calls = msg.get("tool_calls") or []
         if not calls:
             nudges += 1
