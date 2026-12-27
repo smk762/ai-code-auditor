@@ -219,6 +219,49 @@ def test_http_rankings_standalone_grouping_and_filters(
     assert r_bad.status_code == 422
 
 
+def test_http_rankings_does_not_classify_substrings_as_special_tasks(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    _seed_pack_loop(tmp_path)
+    with (tmp_path / "pack_loop" / "2026-12-24.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "pack_id": "pack-recycle",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "recycle cache keys",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+        stream.write(json.dumps({
+            "pack_id": "pack-lifecycle",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "lifecycle hook leak",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+        stream.write(json.dumps({
+            "pack_id": "pack-extraction",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "data extraction timeout",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+
+    response = open_client.get("/audit/rankings", params={"by": "task", "severity": "LOW"})
+    assert response.status_code == 200, response.text
+    assert {group["key"] for group in response.json()["groups"]} == {"bug_security", "cortex_dedupe"}
+
+
 def test_http_eval_proposals_standalone_read(
     open_client: TestClient,
     tmp_path: Path,
