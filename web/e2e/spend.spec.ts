@@ -458,8 +458,10 @@ test.describe("by lane and by model", () => {
     await page.goto("/ui/usage/models");
     const gemini = page.locator("main section.card").filter({ has: page.getByRole("button", { name: /^Google Gemini/ }) });
     await expect(gemini).toContainText("$0.00 of the $0.00 cap this month");
+    // A zero allowance is a real cap once there is spend, but an untouched one is not an alert.
     await expect(gemini).not.toContainText("at the cap");
     await expect(gemini.locator(".status.critical")).toHaveCount(0);
+    await expect(gemini.getByText("100% of $0.00")).toBeVisible();
     await expect(gemini.getByRole("img", { name: "Google Gemini: $0.00 of the $0.00 cap spent this budget month" })).toBeVisible();
   });
 });
