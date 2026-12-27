@@ -583,3 +583,57 @@ def test_parallel_eval_calls_cannot_overshoot_the_total_cap(tmp_path: Path, monk
     from auditor import spend_ledger
 
     assert spend_ledger.get_ledger().spent("eval") <= est * 1.5
+
+
+def test_parallel_judge_turns_cannot_overshoot_the_total_cap(tmp_path: Path, monkeypatch, set_limits) -> None:
+    """``call_with_mirror`` checked the cap and recorded each turn only after its reply, so judges in flight together
+    each passed the check. A turn now reserves its estimated cost before it is sent, as ``call`` does. The one sent
+    turn is held until the other threads have been refused, so the assertion doesn't depend on timing."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from wiki.batch import estimate_usd
+
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    me = _load(monkeypatch)
+    arm = me.Arm("opus-medium", "claude-opus-5-5", "medium")
+    est = estimate_usd({"model": arm.model, "max_tokens": 1000, "messages": [{"role": "user", "content": "judge"}]},
+                       1000, batch=False)
+    set_limits({"spend.total_usd": est * 1.5})  # room for one turn in flight, not two
+    usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_creation_input_tokens=0,
+                            cache_read_input_tokens=0, cache_creation=None)
+    calls = []
+    lock = threading.Lock()
+    release = threading.Event()
+
+    def create(**kw):
+        with lock:
+            calls.append(kw)
+        release.wait(10)  # in flight until the other judges have been refused
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="{}")], stop_reason="end_turn", usage=usage)
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    reader = SimpleNamespace(sibling_names=())
+    results: list[dict] = []
+    results_lock = threading.Lock()
+
+    def run() -> None:
+        r = me.call_with_mirror(client, arm, "judge", reader, max_tokens=1000, schema={"type": "object"}, max_turns=1)
+        with results_lock:
+            results.append(r)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for t in threads:
+        t.start()
+    deadline = time.time() + 10
+    while len(results) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    release.set()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1, f"{len(calls)} judge turns were sent under a cap that fits one"
+    assert sum("BudgetExceeded" in r.get("error", "") for r in results) == 3
+    from auditor import spend_ledger
+
+    assert spend_ledger.get_ledger().spent("eval") <= est * 1.5
