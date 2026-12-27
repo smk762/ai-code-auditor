@@ -220,6 +220,32 @@ def test_each_failure_is_its_own_repos_and_the_watchdog_says_so(memdb, tmp_path:
     assert str(tmp_path) not in " ".join(c.detail for c in seen)  # the report is served without login
 
 
+def test_an_unread_repos_notice_keeps_its_key_when_the_wording_changes(memdb, tmp_path: Path) -> None:
+    """A GitHub run that failed with no finding is one notice per repo. The reason's wording is not the key, so a
+    later night that says the same thing differently is not sent again."""
+    mirror = _named(tmp_path, "odd")
+
+    def runner(reason: str):
+        def run(repo: str, timeout_s: float):
+            return {"skipped": [{"repo": repo, "workflow": WF, "reason": reason}]}
+        return run
+
+    bombadil_nightly.run_quietly(tmp_path, mirrors=[mirror], runner=runner(f"{WF} failed with no trace"))
+    [seen] = [c for c in watchdog.check_bombadil(output_dir=tmp_path) if c.name == "bombadil:odd"]
+    assert seen.status == "warn" and seen.alert_key == "unread:odd"
+    assert f"{WF} failed with no trace" in seen.detail and seen.alert_key not in seen.detail
+    sent: list[dict] = []
+    assert watchdog.alert([seen], tmp_path, notify=sent.append, now=1.0)["notices"] == ["bombadil:odd"]
+
+    bombadil_nightly.run_quietly(tmp_path, mirrors=[mirror],
+                                 runner=runner(f"{WF} failed: exit 1, the log was rotated"))
+    [again] = [c for c in watchdog.check_bombadil(output_dir=tmp_path) if c.name == "bombadil:odd"]
+    assert again.alert_key == seen.alert_key == f"unread:{mirror.repo}"
+    assert "the log was rotated" in again.detail and again.detail != seen.detail
+    assert watchdog.alert([again], tmp_path, notify=sent.append, now=2.0)["notices"] == []
+    assert len(sent) == 1
+
+
 def test_the_step_stops_when_its_time_is_spent(memdb, tmp_path: Path) -> None:
     mirrors = [_named(tmp_path, n) for n in ("a", "b", "c")]
     now = [0.0]

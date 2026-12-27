@@ -195,7 +195,7 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
                         "next_step": "Tonight's run tries again; to see the error now",
                         "commands": [f"ai-audit bombadil --dry-run --repo {r['repo']}"]})
         elif r["status"] == "unread":
-            out.append({"name": f"bombadil:{r['repo']}", "status": "warn", "alert_key": r["detail"],
+            out.append({"name": f"bombadil:{r['repo']}", "status": "warn", "alert_key": f"unread:{r['repo']}",
                         "detail": f"{r['repo']}'s nightly Bombadil run gave no finding, and did not pass: {r['detail']}",
                         "next_step": "Read that run on GitHub: its failure is in no pack"})
     if report.get("carry_error"):
