@@ -153,11 +153,16 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
 
-def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+def test_every_evidence_kind_has_needs(policy: dict) -> None:
     assert set(trailers.EVIDENCE_NEEDS) == set(trailers.EVIDENCE_KINDS)
     shown = policy["defines"]["evidence_kinds"]
     assert [e["kind"] for e in shown] == list(trailers.EVIDENCE_KINDS)
     assert all(e["needs"] for e in shown)
+
+
+def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+    """Keep the historical test id while the assertion is named for its field."""
+    test_every_evidence_kind_has_needs(policy)
 
 
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
