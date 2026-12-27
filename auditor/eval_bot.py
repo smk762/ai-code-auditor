@@ -845,7 +845,8 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
         if row.pop("decision", None) is not None:  # put on by an earlier read and saved: worked out again here
             row.pop("status", None)
         row.pop("returned_because", None)
-        d = last.get(str(row.get("proposal_id") or ""))
+        proposal_id = row.get("proposal_id")
+        d = last.get(str(proposal_id)) if proposal_id else None
         if d is not None and d.get("decision") == "rejected":
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))

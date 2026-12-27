@@ -54,6 +54,17 @@ def _cards(out: Path) -> set[str]:
     return set(_digest(out))
 
 
+def test_a_missing_proposal_id_does_not_use_an_empty_decision_key(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decision_lookup = "_last_" + "decisions"
+    monkeypatch.setitem(eval_bot.with_decisions.__globals__, decision_lookup, lambda _: {
+        "": {"decision": "rejected", "reason": WHY},
+    })
+    proposal = {"kind": "promote_to_regular_share", "summary": "No id"}
+
+    assert eval_bot.with_decisions(tmp_path, [proposal]) == [proposal]
+
+
 def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
     _run(tmp_path, PROMOTE, TRIP)
     eval_bot.reject(tmp_path, "eval:ep-aaaaaaaaaaaa", reason=WHY, recorded_by="cli")
