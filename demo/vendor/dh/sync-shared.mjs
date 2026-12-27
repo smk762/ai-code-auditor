@@ -19,7 +19,7 @@
 //   add --allow-outdated to report a newer upstream as a warning instead of a failure.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync, statSync, unlinkSync, rmdirSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -95,6 +95,12 @@ function buildManifest(version) {
   return { name: "dh-shared", version, checksum: setHash(files), files };
 }
 const readJSON = (p) => JSON.parse(readFileSync(p, "utf8"));
+// base/rel as an absolute path, or null if rel is absolute, empty or climbs out of base.
+const inside = (base, rel) => {
+  if (typeof rel !== "string" || !rel || isAbsolute(rel)) return null;
+  const p = resolve(base, rel), r = relative(base, p);
+  return r && r.split(/[\\/]/)[0] !== ".." && !isAbsolute(r) ? p : null;
+};
 
 // Copies the landing page serves from public/ must equal their shared/ originals.
 const LANDING_COPIES = {
@@ -215,7 +221,19 @@ async function main() {
   const repo = resolve(target);
   if (repo === resolve(SRC, "..")) die("refusing to vendor into dragonhound-site itself");
   const dest = opt("--dest", "vendor/dh");
-  const out = join(repo, dest);
+  const out = inside(repo, dest);
+  if (!out) die(`--dest ${dest} must be a folder inside ${target}`);
+  // The previous sync's files, by absolute path. The lock comes from the target repo, so every path in it must
+  // stay inside its dest, and the dest inside the repo, before anything is deleted.
+  const oldLockPath = join(repo, ".dh-shared.json");
+  const old = existsSync(oldLockPath) ? readJSON(oldLockPath) : null;
+  const oldRoot = old && inside(repo, old.dest);
+  if (old && !oldRoot) die(`${oldLockPath}: dest ${JSON.stringify(old.dest)} is outside the repo; fix or delete the lock`);
+  const oldFiles = Object.keys(old?.files || {}).map((f) => {
+    const p = inside(oldRoot, f);
+    if (!p) die(`${oldLockPath}: ${JSON.stringify(f)} is outside ${old.dest}; fix or delete the lock`);
+    return [f, p];
+  });
   // The lab's favicons are Dragonhound's own icons: product sites (the Argus apps use argus-cortex brand/) must
   // not ship them by accident, so they are vendored only with --with-favicons.
   // Locked single-theme sites may leave out dh-theme.js with --no-theme-script (it only drives the toggle and cookie).
@@ -227,19 +245,17 @@ async function main() {
     mkdirSync(dirname(join(out, f)), { recursive: true });
     copyFileSync(join(SRC, f), join(out, f));
   }
-  // Remove files a previous sync vendored that are no longer in the set (e.g. favicons/ from v1.1.0).
-  const oldLockPath = join(repo, ".dh-shared.json");
+  // Remove what a previous sync vendored and this one does not write: files dropped from the set (e.g. favicons/
+  // from v1.1.0), and the whole old copy, helpers included, when --dest moved.
+  const keep = new Set([...Object.keys(files), ...HELPERS].map((f) => join(out, f)));
   const removed = [];
-  if (existsSync(oldLockPath)) {
-    const old = readJSON(oldLockPath);
-    for (const f of Object.keys(old.files || {})) {
-      if (HELPERS.includes(f) || f in files || !existsSync(join(repo, old.dest, f))) continue;
-      unlinkSync(join(repo, old.dest, f));
-      removed.push(f);
-      const dir = dirname(join(repo, old.dest, f));
-      if (dir !== join(repo, old.dest) && readdirSync(dir).length === 0) rmdirSync(dir);
-    }
+  for (const [f, p] of oldFiles) {
+    if (keep.has(p) || !existsSync(p)) continue;
+    unlinkSync(p);
+    removed.push(oldRoot === out ? f : `${old.dest}/${f}`);
+    for (let dir = dirname(p); dir !== oldRoot && readdirSync(dir).length === 0; dir = dirname(dir)) rmdirSync(dir);
   }
+  if (oldRoot && oldRoot !== out && existsSync(oldRoot) && readdirSync(oldRoot).length === 0) rmdirSync(oldRoot);
   copyFileSync(join(SRC, MANIFEST), join(out, MANIFEST));
   files[MANIFEST] = fileHash(join(out, MANIFEST));
   copyFileSync(fileURLToPath(import.meta.url), join(out, "sync-shared.mjs"));
