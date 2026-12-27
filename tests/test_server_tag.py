@@ -1045,6 +1045,23 @@ def test_a_grant_is_recorded_in_the_authenticated_persons_name_never_the_bodys(w
     assert (r.status_code, r.json()["recorded_by"]) == (200, "token"), "the shared token names nobody: its by stands"
 
 
+def test_a_malformed_tag_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path) -> None:
+    """pack-ai-code-auditor-87691788d8: a later row with a valid grant's id but no level is not a grant, so it must
+    leave the earlier one standing instead of taking its id and then being dropped."""
+    import json
+
+    from auditor import merge_grants
+
+    now = datetime.now(UTC)
+    g = tag_grants.add(repo="demo", level="nightly", reason="tagging levels, said the owner", by="owner",
+                       expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g, "level": "not-a-level"}
+    with (tmp_path / tag_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in tag_grants.live(tmp_path, now=now)] == [g["id"]]
+    assert merge_grants.live(tmp_path, now=now) == []
+
+
 def test_merge_grants_are_untouched_by_tag_grants(world) -> None:
     from auditor import merge_grants
 

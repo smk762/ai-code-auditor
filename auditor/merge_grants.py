@@ -187,28 +187,31 @@ def in_window(g: Mapping[str, Any], now: datetime) -> bool:
     return not (at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS))
 
 
+def whole_grant(row: Mapping[str, Any], now: datetime) -> bool:
+    """Whether *row* reads as a whole grant at *now*: readable dates inside the window, at least one repo (and never
+    ``*``), and a tier ceiling naming a known tier when it names one. A row that isn't whole grants nothing, and must
+    not take an id from a row that is (tag grants ask the same of theirs)."""
+    if not in_window(row, now):
+        return False
+    repos = row.get("repos")
+    if not isinstance(repos, list) or not repos or ANY in repos:
+        return False
+    tier = row.get("tier_ceiling")
+    return tier is None or risk.is_tier(tier)
+
+
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """Grants not revoked and not expired, oldest first. A line that doesn't read as a whole grant (no id, no
-    readable expiry, no repos) grants nothing."""
+    readable expiry, no repos) grants nothing: it neither stands nor cancels an earlier grant with its id."""
     now = now or datetime.now(UTC)
     grants: dict[str, dict[str, Any]] = {}
     for row in _read(output_dir):
         if row.get("action") == "grant" and row.get("id"):
-            grants[str(row["id"])] = row
+            if whole_grant(row, now):  # only a whole grant takes the id; a malformed row leaves the earlier one be
+                grants[str(row["id"])] = row
         elif row.get("action") == "revoke":
             grants.pop(str(row.get("grant")), None)
-    out = []
-    for g in grants.values():
-        repos = g.get("repos")
-        if not in_window(g, now):
-            continue
-        if not isinstance(repos, list) or not repos or ANY in repos:
-            continue
-        tier = g.get("tier_ceiling")
-        if tier is not None and not risk.is_tier(tier):
-            continue
-        out.append(g)
-    return out
+    return list(grants.values())
 
 
 def covering(agent: str, repo: str, tier: str, *, output_dir: str | Path | None = None,
