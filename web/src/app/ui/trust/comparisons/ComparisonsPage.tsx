@@ -176,6 +176,13 @@ function CostPerResolved({ arms }: { arms: readonly Arm[] }) {
 
 function Comparison({ of: c }: { of: Report }) {
   const measured = c.arms.filter((a) => a.attempted);
+  // Pair rates carry the denominator used to compute the comparison. It can differ from
+  // the arm's outcome count when packs are excluded from the outcome breakdown (for
+  // example, a priced or fixed sample). Keep the chart's "of N" tied to that rate.
+  const rateSample = (agent: string, fallback: number) => {
+    const pair = c.pairs.find((p) => p.a === agent || p.b === agent);
+    return pair ? (pair.a === agent ? pair.n_a : pair.n_b) : fallback;
+  };
   return (
     <Card title={<>{c.name} <Tag>{c.tier}</Tag>{!c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
       hint={<>{c.rule}{c.start && `, from ${c.start}`}. {int(c.eligible_in_tier)} eligible {c.tier} packs in all. <Source>{c.source}</Source></>}>
@@ -185,8 +192,8 @@ function Comparison({ of: c }: { of: Report }) {
         <div className="split even">
           <div>
             <h3>Resolve rate per arm<InfoTip term="resolve_rate" /></h3>
-            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(a.attempted)}`).join(", ")}. Every figure is in the table behind “View data”.`}
-              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: a.attempted })) })} />
+            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(rateSample(a.agent, a.attempted))}`).join(", ")}. Every figure is in the table behind “View data”.`}
+              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: rateSample(a.agent, a.attempted) })) })} />
           </div>
           <div>
             <h3>How the attempted packs ended</h3>
