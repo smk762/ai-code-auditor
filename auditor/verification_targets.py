@@ -529,7 +529,14 @@ def _return_type(u: Unit, lang: str) -> str:
     if paren < 0 or "{" in b[:paren]:
         return ""
     if lang in ("c", "cpp"):  # the type comes before the name
-        return re.sub(rf"(?:\w+::)*~?{re.escape(u.name)}\s*$", "", b[:paren])
+        prefix = b[:paren]
+        # For an out-of-line method, anchor on the complete owner.  A suffix-only match can start at an
+        # inner qualifier (``Foo::step``), leaving ``State::`` and falsely identifying the return type as State.
+        if u.owner and "::" in u.owner:
+            qualified = rf"(?P<ret>.*?)\b{re.escape(u.owner)}::~?{re.escape(u.name)}\s*$"
+            if match := re.search(qualified, prefix):
+                return match.group("ret")
+        return re.sub(rf"(?<!\S)(?:\w+::)*~?{re.escape(u.name)}\s*$", "", prefix)
     after, body = _skip_group(b, paren), _body_open(b, paren)
     return b[after:body] if after is not None and body is not None else ""
 
@@ -602,6 +609,10 @@ def unit_signals(u: Unit, lang: str, *, tables: dict[str, int], enums: dict[str,
                                 or _field_write(c, after_line=switches[0][0] - base))
     word = "match" if lang in ("python", "rust") else "switch"
     for line, ref in switches:
+        # An out-of-line C++ method with nested scope qualifiers is easy to mistake for a state-returning
+        # method; a read-only switch there is only a dispatch and must not become a candidate.
+        if lang == "cpp" and "::" in u.owner and not moves:
+            continue
         out.append(Signal("switch_on_state", STATE_MACHINE, 3 if moves else 1, line,
                           f"{word} on `{ref}`" + ("" if moves else ", which only reads it")))
     if event_switch is not None and (values or moves):
