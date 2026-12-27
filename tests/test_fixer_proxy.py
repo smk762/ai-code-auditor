@@ -186,9 +186,24 @@ def test_the_proxy_never_serves_without_an_access_key(monkeypatch, tmp_path, met
         _served_on(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="FIXER_PROXY_KEY"):
         _served_on(monkeypatch, tmp_path, FIXER_PROXY_KEY="  ")
-    for empty in ("", None):
-        with pytest.raises((ValueError, TypeError)):
-            fp.handler(meter, MODEL, "sk-real", None, empty)
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_the_handler_refuses_an_empty_access_key_before_it_can_forward(meter, empty):
+    # pack-ai-code-auditor-4e027cd385: the empty-key guard is the handler's own ValueError, nothing else,
+    # and no request may leave for upstream carrying the real key. A bare (ValueError, TypeError) here would
+    # still pass with the guard gone (a None access_key dies later on ``access_key.encode()``).
+    sent: list[tuple] = []
+
+    class _Upstream:
+        def stream(self, method, url, **kw):
+            sent.append((method, url, kw.get("headers")))
+            raise AssertionError("the real key must never be sent")
+
+    with pytest.raises(ValueError, match="FIXER_PROXY_KEY"):
+        fp.handler(meter, MODEL, "sk-real", _Upstream(), empty)
+    assert sent == [], "a request went upstream with the real key"
+    assert meter._open == {} and meter.ledger.rows_since(0) == []
 
 
 def test_a_request_without_the_access_key_is_refused_unread(meter):

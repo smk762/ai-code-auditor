@@ -44,7 +44,9 @@
    "code_units": 1800,
    "findings": 0,
    "violations": 1,
-   "errors": [],
+   "errors": [
+    "reports: failed to write the run report"
+   ],
    "duration_ms": 300000,
    "current_stage": "reports",
    "repos_total": 2,
@@ -55,7 +57,7 @@
    },
    "stage_status": {
     "scan": "success",
-    "reports": "success"
+    "reports": "failed"
    },
    "extra": {},
    "findings_stored": 12

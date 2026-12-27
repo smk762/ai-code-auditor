@@ -247,7 +247,7 @@ def run_blind(rows: list[dict[str, Any]], *, directory: Path | None = None, limi
     tax = taxonomy()
     choices = _choices(tax)
     queue = blind_queue(rows, load_reviews(directory))
-    if limit:
+    if limit is not None:
         queue = queue[:limit]
     out(f"{len(queue)} findings to label. Answer with a number or class id; u = unclear, "
         "m = show the classes again, s = skip, q = quit (progress is saved).")

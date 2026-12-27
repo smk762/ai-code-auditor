@@ -271,6 +271,13 @@ def _bad_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield "the checked-in example, in place", ROOT / "contrib" / "profiles" / "example"
 
 
+def test_sqlite_database_inside_repo_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.setenv("PROFILE_DB", f"sqlite:///{ROOT / 'reports' / 'audit.db'}")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
+
+
 def test_a_bad_profile_is_an_error_never_the_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from auditor.config import load_ecosystem_config
 

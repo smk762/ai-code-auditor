@@ -70,8 +70,29 @@ def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient) -> 
     assert api.get("/audit/agents/tokens.json", headers={"X-API-Token": admin}).status_code == 200
 
 
+ADMIN_FORBIDDEN = ("a grant", "a harm label", "issuing, revoking or rotating a token", "a credit reading",
+                   "a timeout circuit clear", "an extraction decision")
+
+
+def _admin_scope_says_never(text: str) -> None:
+    # The forbidden actions must sit in the clause after "never", which ends the text; none may appear before it,
+    # where a permit would read. Keyword presence alone is not enough: a permit with the same words would pass.
+    head, sep, forbidden = text.partition("never ")
+    assert sep, text
+    assert forbidden.rstrip().endswith("."), text
+    for what in ADMIN_FORBIDDEN:
+        assert what in forbidden, what
+        assert what not in head, what
+
+
 def test_the_scope_text_says_admin_never_takes_a_persons_action() -> None:
-    text = agent_tokens.SCOPE_PERMITS["admin"]
-    for what in ("grant", "harm label", "issuing, revoking or rotating a token", "credit reading",
-                 "circuit clear", "extraction decision"):
-        assert what in text
+    _admin_scope_says_never(agent_tokens.SCOPE_PERMITS["admin"])
+
+
+def test_the_admin_scope_check_fails_when_the_text_permits_those_actions(monkeypatch) -> None:
+    # Every forbidden phrase is present, but the text permits them rather than saying "never": the check must refuse.
+    monkeypatch.setitem(agent_tokens.SCOPE_PERMITS, "admin",
+                        "Every route but a person's: admin may grant a token, a harm label, issuing, revoking or "
+                        "rotating a token, a credit reading, a timeout circuit clear or an extraction decision.")
+    with pytest.raises(AssertionError):
+        test_the_scope_text_says_admin_never_takes_a_persons_action()

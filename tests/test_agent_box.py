@@ -232,7 +232,9 @@ class FakeDocker:
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
             if self.proxy and ".NetworkSettings.Networks" in a[a.index("-f") + 1]:
-                out = " ".join([out, *self.proxy_networks])
+                # Running, restarting, the egress label (an empty field when it is missing), then the networks:
+                # whitespace between the fields, as docker prints whatever separator the template asks for.
+                out = "\n".join([*out.split(" ", 2), *self.proxy_networks])
         elif a[0] == "rm":
             self.proxy = ""
         elif a[0] == "run":  # the proxy: up, with the digest it was labelled with, on its --network only
@@ -383,6 +385,17 @@ def test_a_proxy_no_session_can_be_using_is_still_replaced(tmp_path, proxy, netw
     agent_box.ensure_infra(dataclasses.replace(CFG, root=str(tmp_path)), ["github.com"], run=d, unattended=unattended)
     assert d.proxy.startswith("true false ") and "stale" not in d.proxy
     assert d.proxy_networks == ["bridge", CFG.network]
+
+
+def test_a_proxy_missing_its_egress_label_is_still_on_the_box_network(tmp_path):
+    """`docker inspect` prints the egress label as an empty field: it must not shift the network names up and hide
+    the box network, or a healthy proxy used by a running session would be removed under it."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=NET, proxy="true false ", sessions="c1\n")  # an older proxy: no egress label
+    d.proxy_networks = [CFG.network, "bridge"]  # docker lists a container's networks in no fixed order
+    with pytest.raises(agent_box.BoxRefused, match="older allowlist"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d, unattended=True)
+    assert not [c for c in d.calls if c[0] in ("rm", "run")]  # the proxy the session uses is left alone
 
 
 def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):

@@ -491,12 +491,20 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
     from conductor.hunter_tools import ToolError
 
     me = _load(monkeypatch)
+    home_paths: list = []
+
+    def has_file(p):
+        # records every path the reviewed repo is asked about, so a non-string that gets past
+        # SuiteReader.has_file's guard is seen, not hidden by the stub's own False
+        home_paths.append(p)
+        return p == "ok.py"
+
     home = SimpleNamespace(
         root=tmp_path,
         sha="0" * 40,
         ref="HEAD",
         call=lambda name, args: f"{name}:{args}",
-        has_file=lambda p: p == "ok.py",
+        has_file=has_file,
     )
     sr = me.SuiteReader("home-repo", home, {"sib": tmp_path / "sib"})
     for bad_repo in (["sib"], {"name": "sib"}, 42, True):
@@ -504,7 +512,9 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
             sr.call("list_dir", {"repo": bad_repo})
     for bad_path in (["ok.py"], {"path": "ok.py"}, None, 123):
         assert sr.has_file(bad_path) is False
+    assert home_paths == []  # refused before the reviewed repo's has_file ever sees it
     assert sr.has_file("ok.py") is True
+    assert home_paths == ["ok.py"]
 
 
 

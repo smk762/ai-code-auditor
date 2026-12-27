@@ -683,7 +683,9 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
         costs[_price_key(str(r.get("model") or ""))].append(float(r["cost_usd"]))
     own = costs.get(_price_key(model), [])
     if len(own) >= cost_efficiency.MIN_ESTIMATE_N:
-        return {"usd": round(statistics.fmean(own), 4), "basis": f"mean of its {len(own)} API sessions",
+        # The cap bounds the estimate whichever branch computes it: a cap lowered after these sessions ran, or one
+        # session over it, must not make ``usd`` say more than ``cap_usd`` (the most it can cost).
+        return {"usd": round(min(statistics.fmean(own), cap), 4), "basis": f"mean of its {len(own)} API sessions",
                 "cap_usd": cap}
     mine = cost_efficiency.input_price(_price_key(model))
     refs = sorted(((m, xs) for m, xs in costs.items() if len(xs) >= cost_efficiency.MIN_ESTIMATE_N
