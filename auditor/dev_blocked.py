@@ -284,7 +284,7 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             if what in ("merge", "clear") and red_on_dev(url, head, api=forge_api):
                 what, why = "wait", "the same red check is still failing on dev"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
-*** End Patch                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
+                dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
             # Only an actionable verdict may remove the parking label.  Keep it on for
