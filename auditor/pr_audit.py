@@ -411,9 +411,10 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
         return f"The pre-merge audit of PR {name} is still running. Fetch this again in a few minutes."
     if status == "failed":
         # the reason can quote a path of the repo
+        last = st.failures[-1] if st.failures else {}
         return (f"The pre-merge audit of PR {name} failed. It holds nothing up. Registering the PR again retries it, "
                 f"up to {MAX_TRIES} times in all.\n\n{untrusted.NOTE}\n\n"
-                + untrusted.block(str(st.failures[-1].get("reason") or "no reason kept")))
+                + untrusted.block(str(last.get("reason") or "no reason kept")))
     if status == "unknown":
         return (f"No pre-merge audit of PR {name} is recorded or running. If you opened the PR, register it "
                 "(POST /audit/prs/opened); if you already did, registering it again starts the audit.")
