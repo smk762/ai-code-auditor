@@ -47,7 +47,7 @@ IN_FAMILY_RETRYABLE_STATES: frozenset[str] = frozenset({"red", "conflict", "test
 
 MAX_DIFF_CHARS = 8_000
 MAX_DETAIL_CHARS = 4_000
-SENIOR_MAX_TOKENS = 1024
+SENIOR_MAX_TOKENS = 1536
 SENIOR_SPEND_LANE = "pr_scanner"
 
 ROUTING_CONFIG_ENV = "AI_AUDIT_ROUTING_CONFIG"
@@ -556,45 +556,141 @@ def build_senior_prompt(
         "concrete technical hint (`retry_in_family`), OR whether the issue requires human judgment/access "
         "(`escalate_human`, e.g., missing secrets/credentials, external infra outage, ambiguous product decision, "
         "harness/policy change, or fundamental architectural mismatch).\n\n"
-        "Respond with ONLY a single JSON object (no surrounding prose):\n"
-        '{"verdict": "retry_in_family" | "escalate_human", '
-        '"diagnosis": "<concise root cause in 1-3 sentences>", '
-        '"fix_hint": "<concrete in-family fix steps if retry_in_family, else empty string>"}\n\n'
+        "Output format contract:\n"
+        "- Respond with ONLY a single ```json fenced code block containing one JSON object, with NO extra prose "
+        "before or after it.\n"
+        "- Required keys: `verdict`, `diagnosis`, `fix_hint`.\n"
+        '- `verdict` MUST be exactly `"retry_in_family"` or `"escalate_human"`.\n'
+        "- `diagnosis` MUST be a concise non-empty string (1-3 sentences describing the root cause).\n"
+        '- `fix_hint` MUST be concrete in-family fix steps when `verdict` is `"retry_in_family"`, '
+        'or `""` when `"escalate_human"`.\n\n'
+        "```json\n"
+        "{\n"
+        '  "verdict": "retry_in_family",\n'
+        '  "diagnosis": "<concise root cause in 1-3 sentences>",\n'
+        '  "fix_hint": "<concrete in-family fix steps, or empty string>"\n'
+        "}\n"
+        "```\n\n"
         f"{untrusted.NOTE}\n\n"
         f"{fenced}\n"
     )
 
 
+def _extract_json_mapping(text: str) -> Mapping[str, Any] | None:
+    """Extract a JSON object from bare JSON, fenced blocks, or surrounding prose via ``raw_decode``.
+
+    Prefers an object containing the ``"verdict"`` key when multiple JSON objects appear.
+    """
+    cleaned = _THINK_RE.sub("", text).strip()
+    if not cleaned:
+        return None
+
+    # 1. Pure JSON object.
+    try:
+        direct = json.loads(cleaned)
+    except ValueError:
+        direct = None
+    if isinstance(direct, Mapping):
+        return direct
+
+    # 2. Markdown fenced code blocks (prefer a block whose JSON object contains "verdict").
+    fallback_mapping: Mapping[str, Any] | None = None
+    for match in _FENCE_RE.finditer(cleaned):
+        candidate = match.group(1).strip()
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, Mapping):
+            if "verdict" in parsed:
+                return parsed
+            if fallback_mapping is None:
+                fallback_mapping = parsed
+
+    # 3. Balanced JSON object embedded inside surrounding prose via JSONDecoder.raw_decode.
+    decoder = json.JSONDecoder()
+    pos = 0
+    while (idx := cleaned.find("{", pos)) != -1:
+        try:
+            parsed, _end = decoder.raw_decode(cleaned, idx)
+        except ValueError:
+            pos = idx + 1
+            continue
+        if isinstance(parsed, Mapping):
+            if "verdict" in parsed:
+                return parsed
+            if fallback_mapping is None:
+                fallback_mapping = parsed
+        pos = idx + 1
+
+    return fallback_mapping
+
+
+def _normalize_fix_hint(raw_hint: Any) -> str:
+    """Normalize ``fix_hint`` from string, null, list, or scalar into a bounded string."""
+    if raw_hint is None:
+        return ""
+    if isinstance(raw_hint, str):
+        return raw_hint.strip()[:1500]
+    if isinstance(raw_hint, Sequence) and not isinstance(raw_hint, (bytes, bytearray)):
+        parts = [str(item).strip() for item in raw_hint if item is not None and str(item).strip()]
+        return "\n".join(parts)[:1500]
+    return str(raw_hint).strip()[:1500]
+
+
+def _parse_failure_reason(raw: Any) -> str:
+    """Describe why *raw* failed :func:`parse_senior_response` without leaking response text."""
+    if raw is None:
+        return "empty (None)"
+    if isinstance(raw, Mapping):
+        obj: Mapping[str, Any] | None = raw
+        meta = f"mapping keys={sorted(str(k) for k in raw)[:8]}"
+    elif isinstance(raw, str):
+        meta = f"str len={len(raw)}"
+        if not raw.strip():
+            return f"empty string ({meta})"
+        obj = _extract_json_mapping(raw)
+        if obj is None:
+            return f"no balanced JSON object found ({meta})"
+    else:
+        return f"unsupported type {type(raw).__name__}"
+    if obj is None:
+        return f"no balanced JSON object found ({meta})"
+    raw_verdict = obj.get("verdict")
+    verdict_str = raw_verdict.strip().lower() if isinstance(raw_verdict, str) else ""
+    if verdict_str not in ("retry_in_family", "escalate_human"):
+        return f"missing or invalid verdict ({meta})"
+    raw_diag = obj.get("diagnosis")
+    if not isinstance(raw_diag, str) or not raw_diag.strip():
+        return f"missing or non-string diagnosis ({meta})"
+    return f"malformed response ({meta})"
+
+
 def parse_senior_response(raw: Any) -> tuple[SeniorVerdict, str, str] | None:
     """Parse ``(verdict, diagnosis, fix_hint)`` from a dict or JSON string; ``None`` when malformed."""
-    obj: Any = None
+    obj: Mapping[str, Any] | None = None
     if isinstance(raw, Mapping):
         obj = raw
     elif isinstance(raw, str):
-        text = _THINK_RE.sub("", raw).strip()
-        if m := _FENCE_RE.search(text):
-            text = m.group(1).strip()
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            start, end = text.find("{"), text.rfind("}")
-            if start >= 0 and end > start:
-                try:
-                    obj = json.loads(text[start : end + 1])
-                except ValueError:
-                    return None
-            else:
-                return None
+        obj = _extract_json_mapping(raw)
     if not isinstance(obj, Mapping):
         return None
-    raw_verdict = str(obj.get("verdict") or "").strip().lower()
-    if raw_verdict not in ("retry_in_family", "escalate_human"):
+    raw_verdict = obj.get("verdict")
+    if not isinstance(raw_verdict, str):
         return None
-    verdict: SeniorVerdict = "retry_in_family" if raw_verdict == "retry_in_family" else "escalate_human"
-    diagnosis = str(obj.get("diagnosis") or "").strip()[:1000]
+    verdict_norm = raw_verdict.strip().lower()
+    if verdict_norm not in ("retry_in_family", "escalate_human"):
+        return None
+    verdict: SeniorVerdict = "retry_in_family" if verdict_norm == "retry_in_family" else "escalate_human"
+    raw_diag = obj.get("diagnosis")
+    if not isinstance(raw_diag, str):
+        return None
+    diagnosis = raw_diag.strip()[:1000]
     if not diagnosis:
         return None
-    fix_hint = str(obj.get("fix_hint") or "").strip()[:1500] if verdict == "retry_in_family" else ""
+    fix_hint = _normalize_fix_hint(obj.get("fix_hint")) if verdict == "retry_in_family" else ""
     return verdict, diagnosis, fix_hint
 
 
@@ -697,7 +793,11 @@ def consult_senior(
 
     parsed = parse_senior_response(raw_reply)
     if parsed is None:
-        logger.warning("pre-escalation: senior response for %s could not be parsed", pr_url)
+        logger.warning(
+            "pre-escalation: senior response for %s could not be parsed: %s",
+            pr_url,
+            _parse_failure_reason(raw_reply),
+        )
         return None
     verdict, diagnosis, fix_hint = parsed
     if state not in IN_FAMILY_RETRYABLE_STATES:
