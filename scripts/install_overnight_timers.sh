@@ -140,8 +140,8 @@ if [[ "$CREW" == 1 ]]; then
     loginctl enable-linger "$USER" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep -E 'ai-audit-(conflict-resolution|red-ci|review|merge|issues-audit)-bot' || true
   else
-    echo "Installed the governance crew's timers, not enabled:"
-    echo "  systemctl --user enable --now ai-audit-eval-bot.timer ai-audit-chancellor.timer ai-audit-dependency-sweeper.timer"
+    echo "Installed the cleanup crew's timers, not enabled:"
+    echo "  systemctl --user enable --now ai-audit-conflict-resolution-bot.timer ai-audit-red-ci-bot.timer ai-audit-review-bot.timer ai-audit-merge-bot.timer ai-audit-issues-audit-bot.timer"
   fi
   exit 0
 fi
@@ -153,7 +153,9 @@ if [[ "$GOV_CREW" == 1 ]]; then
   cp -f "$ROOT/contrib/systemd/user/ai-audit-chancellor.timer" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.service" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.timer" "$UNIT_DIR/"
-  rewrite_home ai-audit-eval-bot.service ai-audit-chancellor.service ai-audit-dependency-sweeper.service
+  rewrite_home ai-audit-eval-bot.service
+  rewrite_home ai-audit-chancellor.service
+  rewrite_home ai-audit-dependency-sweeper.service
   systemctl --user daemon-reload
   if [[ "$ENABLE" == 1 ]]; then
     systemctl --user enable --now ai-audit-eval-bot.timer
