@@ -39,6 +39,18 @@ def test_spec_for_replay_normalizes_workdir_and_spec_paths() -> None:
     assert Workflow(filename="b.yml", workdir="bombadil/", spec="bombadil/spec.ts").spec_for_replay == "spec.ts"
     assert Workflow(filename="b.yml", workdir="./bombadil", spec="./bombadil/spec.ts").spec_for_replay == "spec.ts"
     assert Workflow(filename="b.yml", workdir="./", spec="./bombadil/spec.ts").spec_for_replay == "bombadil/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web/app", spec="web/e2e/spec.ts").spec_for_replay == "../e2e/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web", spec="web").spec_for_replay == "."
+
+
+def test_a_spec_outside_the_working_directory_is_replayed_from_it() -> None:
+    workflow = json.dumps({"on": {"schedule": [{"cron": "1 1 * * *"}]}, "jobs": {"walk": {
+        "defaults": {"run": {"working-directory": "web"}},
+        "steps": [{"uses": "antithesishq/bombadil-action@v1", "with": {"specification": "../bombadil/spec.ts"}}],
+    }}})
+    wf = parse_workflow(workflow, "bombadil-nightly.yml")
+    assert wf is not None and wf.workdir == "web"
+    assert replay_command(wf).endswith(" ../bombadil/spec.ts")
 
 
 NIGHTLY = """\
