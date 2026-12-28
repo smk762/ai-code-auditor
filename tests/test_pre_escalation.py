@@ -148,7 +148,9 @@ def test_is_frontier_agent_classifies_high_vs_lower_tiers() -> None:
         "gemini/gemini-4-neon",
     ):
         assert pre_escalation.is_frontier_agent(ident, cfg), ident
-        # Also works directly against repo config/routing.yaml
+
+    # Also works directly against repo config/routing.yaml
+    for ident in ("claude-code:claude-opus-5.6", "claude-opus-5-5", "gemini/gemini-4-carbon", "claude-fable-5-2"):
         assert pre_escalation.is_frontier_agent(ident), ident
 
     # Lower-tier models
@@ -176,6 +178,24 @@ def test_is_frontier_agent_classifies_high_vs_lower_tiers() -> None:
     assert pre_escalation.is_frontier_agent("claude-opus-5-6", missing)
     assert pre_escalation.is_frontier_agent("gemini/gemini-4-carbon", missing)
     assert not pre_escalation.is_frontier_agent("claude-haiku-5-5", missing)
+
+
+def test_a_model_on_trial_at_high_is_not_frontier() -> None:
+    """Holding a small HIGH share beside its MEDIUM one must not stop a pack it fails from going one tier up."""
+    raw = _routing_cfg()
+    grok = {"agent": "fix-loop:grok-4.7", "model": "xai/grok-4.7"}
+    cells = raw["tasks"]["bug_security"]
+    cells["HIGH"]["regular_share"] = [
+        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 90}, {**grok, "share_pct": 10}]
+    cells["MEDIUM"]["regular_share"] = [
+        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 90}, {**grok, "share_pct": 10}]
+    for cfg in (raw, task_routing.parse_routing_config(raw)):
+        assert not pre_escalation.is_frontier_agent("fix-loop:grok-4.7", cfg)
+    cells["HIGH"]["regular_share"][0]["share_pct"], cells["HIGH"]["regular_share"][1]["share_pct"] = 89, 11
+    cells["MEDIUM"]["regular_share"][0]["share_pct"] = 88
+    for cfg in (raw, task_routing.parse_routing_config(raw)):
+        assert pre_escalation.is_frontier_agent("fix-loop:grok-4.7", cfg)
+        assert pre_escalation.is_frontier_agent("claude-opus-5-6", cfg)
 
 
 def test_senior_prompt_fences_untrusted_data_and_caps_lengths() -> None:
@@ -1347,7 +1367,7 @@ def _raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits: Any, **
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
     monkeypatch.setattr(model_scope, "public", lambda _repo: True)
     monkeypatch.setattr(model_scope, "opted_in", lambda _repo: True)
-    set_limits({"spend.pack_loop_night_usd.gemini": 50})
+    set_limits({"spend.pack_loop_night_usd.gemini": 50, "spend.pack_loop_night_usd.xai": 50})
     for key in ("GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.setenv(key, "test")
 
@@ -1373,7 +1393,7 @@ def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, 
         order.append(pack_loop.session_agent(pack_loop.route(picks[0], output_dir=out).model))
         failed(*order)
     assert sorted(order[:3]) == ["claude-code:claude-opus-5.5", "claude-code:claude-opus-5.6",
-                                 "fix-loop:gemini-4-neon"]
+                                 "fix-loop:grok-4.7"]
     assert order[3:] == ["fix-loop:gemini-4-carbon", "claude-code:claude-fable-5.2"]
     assert "no model is left" in skipped[0]["why"]
 
@@ -1417,7 +1437,7 @@ def test_a_raised_security_pack_stays_with_opus_and_its_two_tries(tmp_path, monk
 
 def test_a_model_never_starts_a_second_try_at_a_raised_pack(tmp_path, monkeypatch, set_limits):
     out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
-    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:gemini-4-neon",
+    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:grok-4.7",
            "claude-code:claude-fable-5.2")
     [pick] = chosen()[0]
     monkeypatch.delenv("GEMINI_API_KEY")  # Carbon was left when it was picked, and can't start now
