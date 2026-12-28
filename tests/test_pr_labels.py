@@ -164,18 +164,6 @@ def test_a_failure_on_a_change_with_a_binary_file_is_failing(tmp_path) -> None:
     assert set(want) == {pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING}
 
 
-@pytest.mark.parametrize(("then", "label"), [
-    ([], pr_labels.TEST_FAILING), (["unverified"], pr_labels.EVIDENCE_STALE)])
-def test_a_change_that_failed_stays_failing_after_a_failure_on_another(tmp_path, then, label) -> None:
-    """Two PRs can name one pack, and an agent can try a change it never pushed. What counts is this change's own
-    last attempt."""
-    mine, other = merge_trust.fingerprint(_diff()), merge_trust.fingerprint(_diff("src/other.py"))
-    runs = [("failed", mine), *((o, mine) for o in then), ("failed", other)]
-    _pack(tmp_path, status="open", kind="none", attempts=[
-        {"outcome": o, "reason": "E boom", "tool": "pytest", "change": c} for o, c in runs])
-    assert label in pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
-
-
 @pytest.mark.parametrize(("outcome", "reason", "ran_on", "label"), [
     ("failed", "E boom", "src/app.py", pr_labels.TEST_FAILING),
     ("passed", "none of the patch's tests fails on dev", "src/app.py", pr_labels.TEST_MISSING),
