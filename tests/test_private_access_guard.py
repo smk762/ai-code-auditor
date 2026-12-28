@@ -216,6 +216,14 @@ class _AccessVisitor(ast.NodeVisitor):
     def _bind(self, name: str, target: str = "") -> None:
         self.scopes[-1][1][name] = target
 
+    def _bind_walrus(self, name: str) -> None:
+        """A walrus target skips comprehension scopes: Python binds it in the enclosing function or module scope
+        (PEP 572), so ``[x for x in xs if (m := mod())]`` then ``m._y`` outside still resolves."""
+        for i in range(len(self.scopes) - 1, -1, -1):
+            if self.scopes[i][0] != "comp":
+                self.scopes[i][1][name] = ""
+                return
+
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level == 0 and self._ours(node.module):
             if sym := _private_prefix(node.module or "", self.packages):
@@ -296,7 +304,7 @@ class _AccessVisitor(ast.NodeVisitor):
     def _visit_comp(self, generators: list[ast.comprehension], *exprs: ast.AST) -> None:
         if generators:
             self.visit(generators[0].iter)
-        self.scopes.append(("func", {}))
+        self.scopes.append(("comp", {}))
         try:
             for idx, gen in enumerate(generators):
                 if idx > 0:
@@ -339,7 +347,7 @@ class _AccessVisitor(ast.NodeVisitor):
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
-        self._bind(node.target.id, "")
+        self._bind_walrus(node.target.id)
 
     def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
         self.visit(node.iter)
@@ -563,6 +571,21 @@ def test_scoped_aliases_and_shadowing_are_resolved_per_scope() -> None:
     assert accesses(class_source, {"auditor"}) == [
         ("read", "auditor.alpha._hidden"),
     ]
+
+
+def test_a_walrus_target_in_a_comprehension_rebinds_the_enclosing_scope() -> None:
+    # PEP 572: a walrus inside a comprehension binds in the enclosing function or module scope, not the
+    # comprehension's, so the later line's name is that rebinding and not the module imported above.
+    source = (
+        "import auditor.alpha as m\n"
+        "def f(xs):\n"
+        "    [x for x in xs if (m := object())]\n"
+        "    return m._nope\n"
+        "def g(xs):\n"
+        "    [x for x in xs if (p := object())]\n"
+        "    return p._nope\n"
+    )
+    assert accesses(source, {"auditor"}) == []
 
 
 def lower() -> int:

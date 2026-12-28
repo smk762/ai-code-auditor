@@ -680,6 +680,34 @@ def test_the_to_day_is_the_inclusive_end_day(nights: Nights) -> None:
     assert nights.report(end=date(2027, 1, 2))["to"].startswith("2027-01-02T")
 
 
+def test_parsed_findings_are_attributed_to_the_unit_that_replied(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached reply is parsed against the unit that produced it, not a shared placeholder."""
+    keys = nights.deal(OPUS, 2)
+    reply = json.dumps([{"title": "t", "severity": "HIGH", "line": 2}])
+    with sqlite3.connect(nights.path) as db:
+        db.executemany("UPDATE reviews SET response = ? WHERE key = ?", [(reply, key) for key in keys])
+
+    seen: list[finder_report.Unit] = []
+    original_arm = finder_report.arm
+
+    def capture_arm(model: str, share_pct: float, units: list[finder_report.Unit], packs: list[Any],
+                    taken_packs: list[Any], usd: float | None, now: float, checked: dict[str, Any]) -> dict[str, Any]:
+        seen.extend(units)
+        return original_arm(model, share_pct, units, packs, taken_packs, usd, now, checked)
+
+    monkeypatch.setattr(finder_report, "arm", capture_arm)
+    nights.report()
+    findings = []
+    for key in keys:
+        unit = next(u for u in seen if u.key == key)
+        finding = unit.findings[0]
+        assert finding.repo == unit.repo
+        assert finding.id == f"llm:{unit.unit}:0"
+        findings.append(finding)
+    assert findings[0].id != findings[1].id
+    assert {f.repo for f in findings} == {"repo0", "repo1"}
+
+
 def test_report_retains_finding_details_for_consumers(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
     """The report's unit records retain parsed findings, not just their severity labels."""
     [key] = nights.deal(OPUS, 1)

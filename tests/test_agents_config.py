@@ -85,6 +85,7 @@ def test_checked_in_agents_yaml_loads_and_resolves_aliases() -> None:
         "pack-loop": "pack_worker",
         "eval-bot": "meta_agent",
         "chancellor": "meta_agent",
+        "dragonhound-seo": "meta_agent",
     }
     assert set(expected_archetypes) <= set(cfg.agents)
     for aid, want_archetype in expected_archetypes.items():

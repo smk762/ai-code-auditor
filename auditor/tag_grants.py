@@ -24,6 +24,7 @@ merge policy (``autonomy.POLICY_PATHS``).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -81,25 +82,29 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     return row
 
 
+def _whole(row: Mapping[str, Any], now: datetime) -> bool:
+    """Whether *row* reads as a whole tag grant at *now*: readable dates inside the window
+    (:func:`merge_grants.whole_grant`) and one real repo at a known level. A row that isn't whole grants nothing, and
+    must not take an id from a row that is."""
+    if not merge_grants.in_window(row, now):
+        return False
+    repo = row.get("repo")
+    return isinstance(repo, str) and bool(repo) and repo != merge_grants.ANY and is_level(row.get("level"))
+
+
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """Tag grants not revoked and live by their dates (:func:`merge_grants.in_window`: not expired, at most
     ``MAX_DAYS`` long, and not dated ahead of this host's clock), oldest first. A line without an id, one repo or a
-    known level grants nothing."""
+    known level grants nothing, and neither stands nor cancels an earlier grant with its id."""
     now = now or datetime.now(UTC)
     grants: dict[str, dict[str, Any]] = {}
     for row in merge_grants._read(output_dir, LOG_NAME):
         if row.get("action") == "grant" and row.get("id"):
-            grants[str(row["id"])] = row
+            if _whole(row, now):  # only a whole grant takes the id; a malformed row leaves the earlier one be
+                grants[str(row["id"])] = row
         elif row.get("action") == "revoke":
             grants.pop(str(row.get("grant")), None)
-    out = []
-    for g in grants.values():
-        if not merge_grants.in_window(g, now):
-            continue
-        repo = g.get("repo")
-        if not isinstance(repo, str) or not repo or repo == merge_grants.ANY or not is_level(g.get("level")):
-            continue
-        out.append(g)
+    out = list(grants.values())
     # Insertion order is the first time an id was seen, not its `at`: a re-recorded id keeps its old slot, and a
     # log written out of order was never checked. Oldest first is by the grant's own date.
     def _at(g: dict[str, Any]) -> datetime:
