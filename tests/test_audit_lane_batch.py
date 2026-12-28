@@ -193,6 +193,11 @@ def test_a_batch_the_api_refused_leaves_the_files_unreviewed_and_the_retry_sync(
     retry.analyze_code(_unit(), "/m/r")
     assert sdk.batches_sent == []  # never a second batch, even with batches working
     assert len(sdk.sent) == 1
+    # The one sync call carries the unit the refused batch left behind, and its review lands in the cache,
+    # so the file is no longer unreviewed.
+    assert "/m/r/a.py" in str(sdk.sent[0]["messages"])
+    assert retry.cache is not None and retry.cache.get(retry.cache_key(_unit())) == "[]"
+    assert not retry.unreviewed_files
 
 
 def test_no_batch_without_a_cache_or_for_another_provider(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

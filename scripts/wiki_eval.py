@@ -38,6 +38,7 @@ import random
 import re
 import sys
 import time
+import tokenize
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -520,7 +521,7 @@ def check_citations(md: str, repo) -> dict:
                     text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
                     units_cache[path] = [(u.start_line, u.end_line)
                                          for u in extract_code_units(repo.name, f)]
-                except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError):
+                except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError, tokenize.TokenError):
                     text_cache[path], units_cache[path] = None, []
         lines = text_cache[path]
         if lines is None or not (1 <= a <= b <= len(lines)):

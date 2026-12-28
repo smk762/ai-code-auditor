@@ -1,5 +1,6 @@
-"""pip reads short options with optparse, so ``-r`` can sit inside a group (``-qr f``, ``-Ur f``, ``-qrf``): the
-CI requirement lookup must read the file those name, not skip it."""
+"""pip reads short options with optparse, so ``-r`` can sit inside a group (``-qr f``, ``-Ur f``, ``-qrf``), and
+long options resolve by unambiguous prefix (``--requirem f``, ``--requiremen=f``): the CI requirement lookup must read
+the files those name, and CI tool dependency lookup must skip their values."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -35,4 +36,39 @@ def test_a_grouped_short_r_names_its_requirement_file(tmp_path: Path) -> None:
     })
     assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
         (repo / rel).resolve() for rel in (
-            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt")]
+            "scripts/requirements.txt", "scripts/other.txt", "scripts/third.txt", "scripts/fourth.txt")]
+
+
+def test_abbreviated_long_requirement_option_names_its_requirement_file(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo, {
+        ".git/HEAD": "",
+        ".github/workflows/ci.yml": (
+            "jobs:\n  t:\n    steps:\n"
+            "      - run: pip install --requirem scripts/first.txt\n"
+            "      - run: pip install --requireme scripts/second.txt\n"
+            "      - run: pip install --requiremen=scripts/third.txt\n"
+            # ambiguous prefixes (--requir / --require match --require-hashes / --require-virtualenv / --requirement)
+            # and values of other value-taking options (-c, --constr) must not be read as requirement files
+            "      - run: pip install --requir scripts/ambiguous.txt\n"
+            "      - run: pip install --require scripts/ambiguous.txt\n"
+            "      - run: pip install --constr -r scripts/not_a_req.txt\n"),
+        "scripts/first.txt": "pyyaml==6.0\n",
+        "scripts/second.txt": "httpx\n",
+        "scripts/third.txt": "attrs\n",
+        "scripts/ambiguous.txt": "bad\n",
+        "scripts/not_a_req.txt": "bad\n",
+    })
+    assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
+        (repo / rel).resolve() for rel in ("scripts/first.txt", "scripts/second.txt", "scripts/third.txt")]
+
+
+def test_ci_tool_deps_skips_values_of_abbreviated_and_grouped_pip_options(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo, {
+        ".git/HEAD": "",
+        ".github/workflows/ci.yml": (
+            "jobs:\n  t:\n    steps:\n"
+            "      - run: pip install --targ vendor --requirem reqs --constr pins -qr more_reqs -qc more_pins pyyaml\n"),
+    })
+    assert validator.ci_tool_deps(repo) == ["pyyaml"]

@@ -82,10 +82,19 @@ def when(value: Any) -> datetime | None:
     return got if got.tzinfo else got.replace(tzinfo=UTC)
 
 
+_NO_TIME = datetime.min.replace(tzinfo=UTC)  # a run with no readable start sorts first
+
+
+def _started(r: dict[str, Any]) -> datetime:
+    """When a run started, as an instant: text order misreads mixed fractions and offsets (".5Z" < "Z")."""
+    return when(r.get("started_at")) or _NO_TIME
+
+
 def _newest(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Each check's last-started run: a re-run stands for the one it replaced."""
+    """Each check's last-started run: a re-run stands for the one it replaced. Runs with no name share the "" key;
+    GitHub always names a check run or status, so that only ever holds a malformed record."""
     got: dict[str, dict[str, Any]] = {}
-    for r in sorted(runs, key=lambda r: str(r.get("started_at") or "")):
+    for r in sorted(runs, key=_started):
         got[str(r.get("name") or "")] = r
     return got
 
@@ -109,7 +118,7 @@ def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
     """
     since: datetime | None = None
     seen = False
-    for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
+    for r in sorted((r for r in runs if r.get("name") == name), key=_started):
         if r.get("conclusion") == "success":
             since, seen = None, False
         elif check_runs.is_red(r) and not seen:

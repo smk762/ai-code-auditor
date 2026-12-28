@@ -31,6 +31,18 @@ def _status(out: Path) -> dict[str, str]:
     return {p["proposal_id"]: p.get("status", "") for p in eval_bot.load_proposals(out)["proposals"]}
 
 
+def test_load_proposals_recounts_rows_after_filtering(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.PROPOSALS_FILENAME).write_text(json.dumps({
+        "proposal_count": 3,
+        "proposals": [PROMOTE, "not a proposal", None],
+    }), encoding="utf-8")
+
+    loaded = eval_bot.load_proposals(tmp_path)
+
+    assert loaded["proposals"] == [PROMOTE]
+    assert loaded["proposal_count"] == 1
+
+
 class NoForge:
     """No PRs: only the proposals feed matters here."""
 
@@ -54,6 +66,17 @@ def _cards(out: Path) -> set[str]:
     return set(_digest(out))
 
 
+def test_a_missing_proposal_id_does_not_use_an_empty_decision_key(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decision_lookup = "_last_" + "decisions"
+    monkeypatch.setitem(eval_bot.with_decisions.__globals__, decision_lookup, lambda _: {
+        "": {"decision": "rejected", "reason": WHY},
+    })
+    proposal = {"kind": "promote_to_regular_share", "summary": "No id"}
+
+    assert eval_bot.with_decisions(tmp_path, [proposal]) == [proposal]
+
+
 def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
     _run(tmp_path, PROMOTE, TRIP)
     eval_bot.reject(tmp_path, "eval:ep-aaaaaaaaaaaa", reason=WHY, recorded_by="cli")
@@ -68,6 +91,7 @@ def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("then", "now", "says"), [
     (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
     (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
+    (TRIP, {"tripped_at": "2026-12-25"}, "circuit_reason"),
     (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
     (REBALANCE, {"incumbent": {"n_total": 101}, "best_alternative": {"model": "luna"}}, "best_alternative"),
 ])
@@ -80,6 +104,16 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
     assert p["status"] == "pending" and says in p["returned_because"]
     assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
+
+
+def test_removed_evidence_is_new_evidence(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": "ep-removed", "decision": "rejected", "basis": {"circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    proposal = {"proposal_id": "ep-removed", "kind": "unknown_kind"}
+    (result,) = eval_bot.with_decisions(tmp_path, [proposal])
+    assert result["status"] == "pending"
+    assert result["returned_because"] == "changed since: circuit_reason"
 
 
 def test_a_rejected_trip_does_not_hide_one_in_another_tier(tmp_path: Path) -> None:
@@ -110,7 +144,7 @@ def test_a_rejected_promotion_stays_rejected_when_another_incumbent_costs_the_mo
         return {"model": model, "agent": f"fix-loop:{model}", "n_total": 40, "resolve_rate": 0.9, "resolve_ci_low": 0.8,
                 "resolve_ci_high": 0.95, "usd_per_resolved": usd, "cleanup_overhead_ratio": 0.0, "cleanup_usd": 0.0,
                 "initial_usd": usd, "total_lifecycle_usd": usd, "harm_events": 0, "circuit_tripped": False,
-                "meets_accuracy_floor": True}
+                "meets_accuracy_floor": True, "accuracy_proven": True}
 
     def promotion(usd_a: float, usd_b: float) -> dict[str, Any]:
         report = {"summary": {}, "groups": [{"task_type": "bug_security", "severity": "LOW", "ranked_models": [
@@ -142,6 +176,29 @@ def test_a_saved_status_never_outlives_the_decision(tmp_path: Path) -> None:
     assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": ""} and _cards(tmp_path) == {"eval:ep-aaaaaaaaaaaa"}
     with pytest.raises(ValueError, match="not rejected"):
         eval_bot.reopen(tmp_path, PROMOTE["proposal_id"], recorded_by="cli")
+
+
+def test_undoing_a_saved_rejection_restores_the_status_the_proposal_had(tmp_path: Path) -> None:
+    """A run that saves what it read overwrites status; undoing the rejection must put the earlier one back."""
+    had = {**PROMOTE, "status": "closed"}
+    other = {**TRIP, "status": "open"}
+    _run(tmp_path, had, other)
+    eval_bot.reject(tmp_path, had["proposal_id"], reason=WHY, recorded_by="cli")
+    saved = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert saved[0]["status"] == "rejected" and saved[0]["base_status"] == "closed"
+    assert saved[1]["status"] == "open" and "decision" not in saved[1] and "base_status" not in saved[1]
+    _run(tmp_path, *saved)  # the original status now lives only in base_status
+    assert _status(tmp_path)[had["proposal_id"]] == "rejected"
+
+    eval_bot.reopen(tmp_path, had["proposal_id"], recorded_by="cli")
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed", "ep-bbbbbbbbbbbb": "open"}
+    assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
+
+    eval_bot.reject(tmp_path, had["proposal_id"], reason=WHY, recorded_by="cli")
+    _run(tmp_path, *eval_bot.load_proposals(tmp_path)["proposals"])
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()  # decision gone: nothing rejected now
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed", "ep-bbbbbbbbbbbb": "open"}
+    assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
 
 
 @pytest.mark.parametrize(("item", "reason", "says"), [

@@ -3,6 +3,7 @@ check, the routes and the CLI."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,26 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+
+
+def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
+    """A zero cap stops memory-audit on its first paid call, before it can finish its key result.
+
+    The job is a weekly Claude session: it reads notes, issues and PRs and proposes edits as
+    AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
+    """
+    now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    agent = standing_agents.get("memory-audit", path)
+    assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
+    # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
+    session_usd = 3.0
+    assert agent.spend_cap_usd > session_usd
+    recorded = standing_agents.record(
+        "memory-audit", tmp_path, outcome="quiet", cost_usd=session_usd, now=now, path=path,
+    )
+    assert recorded.status == "ok", recorded.why
+    assert "no calls to a paid model" not in standing_agents.prompt(agent, recorded, now=now)
 
 
 # cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
@@ -133,6 +154,17 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
         _record(cfg, tmp_path, "quiet", now)
     again = _cfg(tmp_path, {**JOB, "started": "2026-01-06"})
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
+
+
+def test_a_job_with_no_stop_after_failures_never_crashes_the_state(tmp_path: Path) -> None:
+    """`stop_after_failures` counts failed runs in a row: 0 is not 'never stop', and no job may hold one."""
+    cfg = _cfg(tmp_path)
+    agent = standing_agents.get("job", cfg)
+    with pytest.raises(ValueError, match="stop_after_failures must be a whole number from 1"):
+        dataclasses.replace(agent, stop_after_failures=0)
+    hand_built = dataclasses.replace(agent)
+    object.__setattr__(hand_built, "stop_after_failures", 0)  # a value the loader and the constructor both refuse
+    assert standing_agents.state(hand_built, tmp_path, now=datetime(2026, 1, 2, 5, tzinfo=UTC)).status == "ok"
 
 
 def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:

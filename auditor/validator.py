@@ -590,8 +590,9 @@ _PIP_VALUE_OPTS = frozenset({
     "-f", "--find-links", "-t", "--target", "--prefix", "--root", "--platform", "--python-version",
     "--implementation", "--abi", "--only-binary", "--no-binary", "--src", "--upgrade-strategy", "--progress-bar",
     "--trusted-host", "--proxy", "--cert", "--client-cert", "--cache-dir", "--log", "--timeout", "--retries",
-    "--exists-action", "--report", "--python", "-C", "--config-settings", "--global-option", "--build-option",
-    "--keyring-provider", "--root-user-action", "--use-feature", "--use-deprecated", "--group",
+    "--resume-retries", "--exists-action", "--report", "--python", "-C", "--config-settings", "--global-option",
+    "--build-option", "--keyring-provider", "--root-user-action", "--use-feature", "--use-deprecated", "--group",
+    "--override",
 })
 _PLAIN_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,-]+\])?(?:[<>=!~]=?[A-Za-z0-9.*+!-]+)?$")
 # Third-party modules loose tests commonly import whose distribution name differs or is obvious.
@@ -647,25 +648,87 @@ def _install_lines(root: Path) -> list[str]:
 
 # pip's short options that take a value (-c, -e, -b, -t, -d, -i, -f, -C): in a group, the rest of the token is that value
 _PIP_SHORT_VALUE_CHARS = frozenset("cebtdifC")
+# pip install long options (optparse resolves any unambiguous prefix: ``--requirem`` -> ``--requirement``, while
+# ``--r``..``--require`` collide with ``--require-hashes`` / ``--require-virtualenv`` / ``--retries`` / ``--report``)
+_PIP_INSTALL_LONG_OPTS = (
+    *_PIP_VALUE_OPTS,
+    "--break-system-packages", "--check-build-dependencies", "--compile", "--disable-pip-version-check", "--dry-run",
+    "--force-reinstall", "--help", "--ignore-installed", "--ignore-requires-python", "--isolated",
+    "--no-build-isolation", "--no-cache-dir", "--no-clean", "--no-color", "--no-compile", "--no-deps", "--no-index",
+    "--no-input", "--no-python-version-warning", "--no-use-pep517", "--no-user", "--no-warn-conflicts",
+    "--no-warn-script-location", "--pre", "--prefer-binary", "--quiet", "--require-hashes", "--require-virtualenv",
+    "--system", "--upgrade", "--use-pep517", "--user", "--verbose", "--version",
+)
+_PIP_LONG_OPTS = tuple(dict.fromkeys(o for o in _PIP_INSTALL_LONG_OPTS if o.startswith("--")))
+
+
+def _resolve_pip_long_opt(opt: str) -> str | None:
+    """The pip long option *opt* names by exact match or unambiguous optparse prefix, or ``None``."""
+    if opt in _PIP_LONG_OPTS:
+        return opt
+    hits = [o for o in _PIP_LONG_OPTS if o.startswith(opt)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _is_pip_value_opt(tok: str) -> bool:
+    """Whether *tok* is a pip option whose value is the next token (not bundled in *tok*)."""
+    if tok in _PIP_VALUE_OPTS:
+        return True
+    if tok.startswith("--") and "=" not in tok:
+        return _resolve_pip_long_opt(tok) in _PIP_VALUE_OPTS
+    if tok.startswith("-") and not tok.startswith("--"):
+        for j in range(1, len(tok)):
+            if tok[j] in _PIP_SHORT_VALUE_CHARS or tok[j] == "r":
+                return j + 1 == len(tok)
+    return False
 
 
 def _pip_requirement_args(toks: list[str]) -> list[str]:
-    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
+    """The files a pip install's tokens name with ``-r`` or ``--requirement`` (including grouped short flags
+    and unambiguous optparse long-option prefixes like ``--requirem f`` or ``--requiremen=f``)."""
     out: list[str] = []
-    for i, t in enumerate(toks):
-        if t in ("-r", "--requirement"):
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "--":
+            break
+        if t == "-r":
             out += toks[i + 1:i + 2]
-        elif t.startswith("--requirement="):
-            out.append(t.split("=", 1)[1])
-        elif t.startswith("-") and not t.startswith("--"):
+            i += 2
+            continue
+        if t.startswith("--"):
+            opt, eq, val = t.partition("=")
+            resolved = _resolve_pip_long_opt(opt)
+            if resolved == "--requirement":
+                if eq:
+                    out.append(val)
+                    i += 1
+                else:
+                    out += toks[i + 1:i + 2]
+                    i += 2
+                continue
+            if not eq and resolved in _PIP_VALUE_OPTS:
+                i += 2
+                continue
+        elif t.startswith("-") and len(t) > 1:
             # optparse groups short flags (``-qr f``, ``-Ur f``, ``-qrf``): ``r`` may sit anywhere in the group,
             # and the first option that takes a value ends it (``-cr`` names constraint file "r")
+            step = 1
             for j in range(1, len(t)):
                 if t[j] in _PIP_SHORT_VALUE_CHARS:
+                    if j + 1 == len(t):
+                        step = 2
                     break
                 if t[j] == "r":
-                    out += [t[j + 1:]] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    if j + 1 < len(t):
+                        out.append(t[j + 1:].lstrip("="))
+                    else:
+                        out += toks[i + 1:i + 2]
+                        step = 2
                     break
+            i += step
+            continue
+        i += 1
     return [f for f in out if f]
 
 
@@ -701,10 +764,12 @@ def ci_tool_deps(root: Path) -> list[str]:
             toks = [t.strip("'\"") for t in m.group(1).split()]
             skip = False
             for t in toks:
+                if t == "--":
+                    continue
                 if skip:
                     skip = False
                     continue
-                if t in _PIP_VALUE_OPTS:  # its value is the next token, never a package
+                if _is_pip_value_opt(t):  # its value is the next token, never a package
                     skip = True
                     continue
                 found.append(t)
@@ -2356,7 +2421,8 @@ def _against_base(
     - a failure on both trees is set aside only if the base tree fails it in one process too: its test file, and then
       the whole suite, for a test that leans on another file always fails in its own. Else a test the split broke
       there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once.
-      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch;
+      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch,
+      and once it has done so twice it isn't started again for a day (:meth:`BaseRuns.will_time_out`);
     - a failure only the patch has is run again with its whole test file, for the test it may lean on;
     - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
       run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
@@ -2395,10 +2461,12 @@ def _against_base(
     split = bool(base_split) or not only and bool(parallel_args(root, python))
     until = time.monotonic() + 2 * timeout_s
 
-    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+    def time_left() -> int:
         # a suite in one process has at most the two runs, each with its whole limit
-        limit = max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
-        return _run_project_tests(where, python, limit, **how)
+        return max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
+
+    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+        return _run_project_tests(where, python, time_left(), **how)
 
     def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
@@ -2475,16 +2543,23 @@ def _against_base(
         whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
                              split=_IN_ONE_PROCESS) if kept else ""
         whole = kept.get(whole_key) if kept and whole_key else None
-        if whole is None:
+        limit, began = time_left(), time.monotonic()
+        skip = whole is None and kept is not None and kept.will_time_out(whole_key, limit)
+        if whole is None and not skip:
             outcome, base_whole = run(base_root, serial=True)
             duration += base_whole.duration_ms
             if outcome not in settled:
                 return res
             whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
+            # a run that finished has output, and a test's own "timed out" in it is no timeout of the run
+            if kept is not None and timed_out(base_whole) and not base_whole.raw_output and not tripwire.tripped():
+                kept.timed_out(whole_key, limit, took_s=time.monotonic() - began)
         if whole is not None:
             already &= {*whole["failed"], *whole["errored"]}
         else:
-            notes.append(f"{label}: the base suite didn't finish in one process, so {len(patched & already)} "
+            why = ("wasn't run in one process, as it lately ran out of time on this commit twice" if skip
+                   else "didn't finish in one process")
+            notes.append(f"{label}: the base suite {why}, so {len(patched & already)} "
                          "failure(s) on both trees were confirmed by their own test files alone")
     new = sorted(patched - already)
     flaky: list[str] = []

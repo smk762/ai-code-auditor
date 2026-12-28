@@ -105,6 +105,24 @@ def test_after_one_false_positive_the_rules_other_packs_in_that_repo_wait_out_th
         assert "next night" in fb[-1]["message"]
 
 
+def test_a_rule_fix_pack_id_is_unambiguous_so_two_rules_never_share_one_pack():
+    """The id joins source and rule with ``-``, and rule names are kebab-case ("urllib-scheme-allowlist"): a source
+    that could hold a hyphen itself would let two pairs spell one id (``night-scan``+``x`` and ``night``+``scan-x``
+    both read "pack-rule-fix-night-scan-x"), so one rule's fix pack could be taken for another's. Sources the loop
+    reads are hyphen-free and no one is a hyphen prefix of another, so the join splits only one way; anything else is
+    refused rather than joined."""
+    assert all("-" not in s for s in rule_hold.SCANNER_SOURCES)  # what makes the "-" join split one way
+    assert not any(s != t and t.startswith(f"{s}-")
+                   for s in rule_hold.SCANNER_SOURCES for t in rule_hold.SCANNER_SOURCES)
+    rules = ("urllib-scheme-allowlist", "scan-x", "x", "")
+    ids = {rule_hold.fix_pack_id(s, r) for s in rule_hold.SCANNER_SOURCES for r in rules}
+    assert len(ids) == len(rule_hold.SCANNER_SOURCES) * len(rules)  # one id per (source, rule): no pair collides
+    assert rule_hold.fix_pack_id("suite", RULE) == FIX
+    for source, rule in (("night-scan", "x"), ("night", "scan-x")):
+        with pytest.raises(ValueError, match="scanner source"):
+            rule_hold.fix_pack_id(source, rule)
+
+
 def test_the_rule_fix_pack_is_created_once_and_names_every_false_positive(loop):
     out, night = loop
     night(NIGHT1, ["a"], judged=("a",))

@@ -177,6 +177,28 @@ def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path)
         structure.run(tmp_path / "out", mirrors_path=cfg, repos=["typo"])
 
 
+def test_an_empty_repo_list_asks_for_no_repo_not_for_every_one(tmp_path: Path, monkeypatch) -> None:
+    """#921's shape in this pass: ``repos=[]`` is "no filter" only if truthiness decides. It must scan nothing
+    and leave the last report alone, instead of rescanning every mirror over it."""
+    _, cfg = _mirror(tmp_path, BASE)
+    before = structure.run(tmp_path / "out", mirrors_path=cfg)
+    scanned: list[str] = []
+
+    def _spy(path):
+        scanned.append(str(path))
+        raise AssertionError(f"repos=[] scanned {path}")
+
+    monkeypatch.setattr(structure, "scan_mirror", _spy)
+    assert structure.run(tmp_path / "out", mirrors_path=cfg, repos=[]) == before
+    assert scanned == []
+    assert structure.load_report(tmp_path / "out") == before
+
+    # and with no last report there is still nothing to scan and nothing to write
+    fresh = structure.run(tmp_path / "fresh", mirrors_path=cfg, repos=[])
+    assert fresh["repos"] == {} and fresh["summary"] == structure.summarize({})
+    assert not (tmp_path / "fresh" / structure.REPORT_NAME).exists()
+
+
 def _edges(spec: dict[str, int]) -> dict[tuple[str, str], dict]:
     return {(e[0], e[1]): {"names": {str(i) for i in range(n)}, "lazy": False} for e, n in spec.items()}
 
