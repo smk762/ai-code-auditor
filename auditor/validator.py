@@ -2053,7 +2053,12 @@ def validate_patch_tree(
                                     raw_output="no tests to run and the patch changes no Python file: a lint "
                                                "of the repo's untouched code says nothing about it")
         return whole
-    cache = cache_dir or Path(".validate_venvs")
+    if cache_dir is None:
+        configured = os.getenv("AI_AUDIT_OUTPUT_DIR")
+        output_dir = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".cache" / "ai-code-auditor"
+        cache = output_dir / "_validate_venvs"
+    else:
+        cache = cache_dir
     notes: list[str] = []
     ran: list[tuple[str, ValidationResult]] = []
     tools: list[str] = []
