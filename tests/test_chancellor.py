@@ -752,7 +752,7 @@ def test_gh_forge_client_parses_cli_json_without_network(monkeypatch: pytest.Mon
                     "labels": [{"name": "needs-human"}],
                     "body": "Body",
                     "headRefOid": "abc",
-                    "mergedAt": "2026-12-25T00:00:00Z" if "merged" in cmd else "",
+                    "mergedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if "merged" in cmd else "",
                     "files": [{"path": "config/models.yaml"}],
                     "comments": [{"body": "comment"}],
                 }
@@ -938,7 +938,16 @@ def test_parallel_gh_client_and_verify_preserve_deterministic_order(monkeypatch:
         slug = args[args.index("-R") + 1]
         # Reverse sleep so slower repos finish later unless repo order is preserved by pool.map
         time.sleep(0.01 * (len(repos) - repos.index(slug.split("/", 1)[1])))
-        return [{"number": 1, "title": slug, "url": f"https://github.com/{slug}/pull/1", "state": "OPEN"}]
+        is_merged = "merged" in args
+        return [
+            {
+                "number": 1,
+                "title": slug,
+                "url": f"https://github.com/{slug}/pull/1",
+                "state": "MERGED" if is_merged else "OPEN",
+                "mergedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if is_merged else "",
+            }
+        ]
 
     monkeypatch.setattr(client, "_run_gh_json", _fake_gh)
     open_prs = client.list_open_prs()
@@ -964,4 +973,97 @@ def test_build_digest_limit_slices_before_stage2_pricing_and_keeps_full_counts(t
     assert "counsel_prompt_preview" not in limited.to_dict()
     assert limited.to_dict()["total_active_count"] == 10
     assert limited.to_dict()["returned_count"] == 3
+
+
+def test_list_merged_prs_queries_window_excludes_undated_and_parses_z_timestamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """list_merged_prs queries merged:>=YYYY-MM-DD (beyond 50 rows), drops empty mergedAt, and parses Z timestamps."""
+    fixed_now = datetime(2026, 6, 15, 12, 30, 45, 500000, tzinfo=UTC)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return fixed_now if tz is not None else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(chancellor, "datetime", _FixedDatetime)
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        if not cmd or cmd[0] != "gh":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        seen_cmds.append(cmd)
+        if "open" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+        limit = int(cmd[cmd.index("--limit") + 1]) if "--limit" in cmd else len(all_rows)
+        has_search = "--search" in cmd and any(tok.startswith("merged:>=") for tok in cmd)
+        # Without a merged:>= search query, gh pr list returns merged PRs sorted by createdAt descending:
+        # 50 newer-created old merges precede the long-lived PR merged inside the window.
+        rows = [r for r in all_rows if r.get("mergedAt", "") >= "2026-05-16"] if has_search else all_rows
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(rows[:limit]), stderr="")
+
+    old_rows = [
+        {
+            "number": 200 - i,
+            "title": f"Old merge #{200 - i}",
+            "url": f"https://github.com/smk762/ai-code-auditor/pull/{200 - i}",
+            "state": "MERGED",
+            "mergedAt": "2026-04-01T00:00:00Z",
+            "files": [],
+            "comments": [],
+        }
+        for i in range(55)
+    ]
+    all_rows = [
+        *old_rows,
+        # Equal-second Z timestamp vs cutoff 2026-05-16T12:30:45.500000+00:00:
+        # 12:30:45Z (.000000) is 0.5s BEFORE cutoff and must be excluded (lexicographically 'Z' > '.' would keep it).
+        {
+            "number": 10,
+            "title": "Sub-second before cutoff",
+            "url": "https://github.com/smk762/ai-code-auditor/pull/10",
+            "state": "MERGED",
+            "mergedAt": "2026-05-16T12:30:45Z",
+            "files": [{"path": "CLAUDE.md"}],
+            "comments": [],
+        },
+        # Undated row (missing mergedAt) must be excluded rather than treated as in-window.
+        {
+            "number": 11,
+            "title": "Undated closed row",
+            "url": "https://github.com/smk762/ai-code-auditor/pull/11",
+            "state": "CLOSED",
+            "mergedAt": "",
+            "files": [{"path": "CLAUDE.md"}],
+            "comments": [],
+        },
+        # Long-lived PR merged today (beyond 50th row without merged:>= search).
+        {
+            "number": 12,
+            "title": "Long-lived PR merged in window",
+            "url": "https://github.com/smk762/ai-code-auditor/pull/12",
+            "state": "MERGED",
+            "mergedAt": "2026-06-15T10:00:00Z",
+            "files": [{"path": "CLAUDE.md"}],
+            "comments": [],
+        },
+    ]
+
+    monkeypatch.setattr(chancellor.subprocess, "run", fake_run)
+    sources = DefaultChancellorSources(
+        tmp_path,
+        mirrors={"ai-code-auditor": tmp_path},
+        forge=GhForgeClient(owner="smk762", repos=("ai-code-auditor",)),
+    )
+    digest = build_digest(tmp_path, sources=sources, feed="unapplied_harness_commands", since_days=30, now=fixed_now)
+
+    merged_cmds = [c for c in seen_cmds if "merged" in c]
+    assert merged_cmds, "expected gh pr list --state merged invocation"
+    cmd = merged_cmds[0]
+    assert "--search" in cmd
+    assert cmd[cmd.index("--search") + 1] == "merged:>=2026-05-16"
+    assert int(cmd[cmd.index("--limit") + 1]) > 50
+    assert [c.item_id for c in digest.cards] == ["harness:ai-code-auditor#12"]
+
 
