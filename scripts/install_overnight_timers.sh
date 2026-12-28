@@ -153,9 +153,7 @@ if [[ "$GOV_CREW" == 1 ]]; then
   cp -f "$ROOT/contrib/systemd/user/ai-audit-chancellor.timer" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.service" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.timer" "$UNIT_DIR/"
-  rewrite_home ai-audit-eval-bot.service
-  rewrite_home ai-audit-chancellor.service
-  rewrite_home ai-audit-dependency-sweeper.service
+  rewrite_home ai-audit-eval-bot.service ai-audit-chancellor.service ai-audit-dependency-sweeper.service
   systemctl --user daemon-reload
   if [[ "$ENABLE" == 1 ]]; then
     systemctl --user enable --now ai-audit-eval-bot.timer
