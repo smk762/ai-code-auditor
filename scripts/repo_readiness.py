@@ -456,9 +456,9 @@ def _load_visibility(path: Path) -> dict[str, str]:
 
     A file that parses to a list or a string (a mistaken export) used to reach
     ``vis.get(name)`` for every repo: each one became an ERROR row, none was audited, and
-    nothing named the file as the cause. A value that is not a string reads as "not PUBLIC",
-    so a typo silently made a repo private. Both are refused here, before any snapshot or
-    paid call, with the file named.
+    nothing named the file as the cause. A value other than ``PUBLIC`` or ``PRIVATE``
+    reads as "not PUBLIC", so a typo silently made a repo private. Both are refused here,
+    before any snapshot or paid call, with the file named.
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -469,9 +469,13 @@ def _load_visibility(path: Path) -> dict[str, str]:
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object of repo name -> PUBLIC|PRIVATE, "
                          f"got {type(data).__name__}")
-    bad = sorted(k for k, v in data.items() if not isinstance(v, str))
-    if bad:
-        raise ValueError(f"{path}: value for {', '.join(bad)} is not a string (want PUBLIC|PRIVATE)")
+    bad_type = sorted(k for k, v in data.items() if not isinstance(v, str))
+    if bad_type:
+        raise ValueError(f"{path}: value for {', '.join(bad_type)} is not a string (want PUBLIC|PRIVATE)")
+    bad_val = sorted(k for k, v in data.items() if v not in ("PUBLIC", "PRIVATE"))
+    if bad_val:
+        detail = ", ".join(f"{k}={data[k]!r}" for k in bad_val)
+        raise ValueError(f"{path}: invalid visibility for {detail} (want PUBLIC|PRIVATE)")
     return data
 
 
