@@ -528,8 +528,12 @@ def _rank_comparisons(src: str) -> list[str]:
     found = []
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.Compare) and any(isinstance(op, _ORDERING) for op in node.ops):
-            names = {x.id for side in (node.left, *node.comparators) for x in ast.walk(side)
-                     if isinstance(x, ast.Name)}
+            names = {
+                x.id if isinstance(x, ast.Name) else x.attr
+                for side in (node.left, *node.comparators)
+                for x in ast.walk(side)
+                if isinstance(x, (ast.Name, ast.Attribute))
+            }
             if names & _RANK_NAMES:
                 found.append(ast.unparse(node))
     return found
@@ -547,13 +551,15 @@ def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
 
 
 @pytest.mark.parametrize("body", ["return run >= n", "return run>=n", "return run >=n", "return (run\n            >= n)",
-                                  "return cfg.earn[tier] <= run", "if upper<tol:\n        return 1",
+                                  "return cfg.earn[tier] <= run", "return cfg.earn[tier] <= x",
+                                  "return self.n <= x", "return cfg.tolerance < x",
+                                  "if upper<tol:\n        return 1",
                                   "if lower>tol:\n        return 1", "if tol>=0.05:\n        return 1",
                                   "return [x for x in (1, 2) if run>x][0]"])
 def test_the_rank_guard_reads_the_ast_and_sees_a_comparison_however_it_is_written(body: str) -> None:
     """pack-ai-code-auditor-40c2be273e: the guard was a plain substring list, so ``run>=n`` or a bound on the left
     walked through it. A comparison is an ``ast.Compare`` whatever the spacing, so the guard reads the AST."""
-    assert _rank_comparisons(f"def f(cfg, tier, run, n, tol, upper, lower):\n    {body}\n") != []
+    assert _rank_comparisons(f"def f(self, cfg, tier, x, run, n, tol, upper, lower):\n    {body}\n") != []
 
 
 @pytest.mark.parametrize("body", ["return run / n if n else 1.0", "n = int(u.get('n') or cfg.earn[tier])",
