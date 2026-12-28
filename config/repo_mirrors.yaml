@@ -50,7 +50,7 @@ mirrors:
     url: https://github.com/smk762/argus-herald.git
     path: ~/mirrors/argus-herald
   - name: argus-iris
-    url: https://github.com/smk762/argus-iris.git
+    url: https://github.com/smk762/vramstoker.git
     path: ~/mirrors/argus-iris
   - name: argus-lens
     url: https://github.com/smk762/argus-lens.git

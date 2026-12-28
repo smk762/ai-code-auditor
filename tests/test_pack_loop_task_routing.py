@@ -1191,3 +1191,18 @@ def test_exclusive_first_and_outage_hand_over_honor_task_routing_and_circuit_bre
     assert all(m == "claude-sonnet-5-6" for _, m in handed_runs)
     assert any(o.handed.get("from") == "gemini/gemini-4-neon" for o in rep.outcomes)
 
+
+def test_task_routing_gives_a_low_pack_one_outside_model_failed_to_another_but_not_the_same() -> None:
+    cfg = _routing_cfg()
+    luna = "openrouter/openai/gpt-5.6-luna"
+
+    def models(severity: str, **kw: Any) -> set[str]:
+        return {pack_loop.route_with_task_policy(
+            _pick(f"p{i}", severity, **kw),
+            routing_cfg=cfg, public_repo=True, allow_outside_models=True).model for i in range(80)}
+
+    assert luna in models("LOW", outside_failed=1, outside_agents=("fix-loop:grok-4.7",))
+    assert "xai/grok-4.7" not in models("LOW", outside_failed=1, outside_agents=("fix-loop:grok-4.7",))
+    for kw in ({"outside_agents": ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")}, {}):
+        assert all(m.startswith("claude-") for m in models("LOW", outside_failed=2, **kw))
+    assert all(m.startswith("claude-") for m in models("MEDIUM", outside_failed=1, outside_agents=("fix-loop:grok-4.7",)))
