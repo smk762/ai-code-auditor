@@ -83,6 +83,12 @@ test.describe("google", () => {
     await expect(row(page, "Sources", "Antigravity")).toContainText("failed");
   });
 
+  test("reports the monitoring source as failed when Gemini quotas were forbidden", async ({ page }) => {
+    await page.goto("/ui/usage/google");
+    await expect(row(page, "Sources", "Live API usage (Cloud Monitoring)")).toContainText("failed");
+    await expect(row(page, "Sources", "Live API usage (Cloud Monitoring)")).toContainText("PermissionDenied: 403");
+  });
+
   test("says live figures are old when the last read failed, and shows a Vertex balance and an unknown reset", async ({ page, api }) => {
     const g = fixture<{ sources: { id: string }[]; balances: object[]; quotas: object[] }>("spend/google.json");
     await page.goto("/ui/usage/google");
