@@ -25,6 +25,11 @@ aside (:func:`validator._against_base`). A flake that failed once on the base is
 anything that can't be confirmed counts against the patch, exactly as a missing base run does. Only a complete
 run is kept: one that finished, printed pytest's summary and listed every failure it counted.
 
+A whole run in one process that ran out of time is noted beside them (:meth:`BaseRuns.timed_out`), with the limit it
+had. It says nothing about any test, only that the run isn't worth starting: after :data:`TIMEOUTS_TO_SKIP` of them the
+validator goes straight to what it does when that run doesn't finish (#2553). A longer limit tries it again, and so
+does a day without one, since a busy host can time out a run that would finish.
+
 Nothing here touches the patch's own run, the evidence bar or merge trust: each request still runs its patched
 suite and its repro, and is recorded for its own caller.
 """
@@ -47,6 +52,8 @@ logger = logging.getLogger(__name__)
 
 DIR_NAME = "_validate_base_runs"
 MAX_AGE_S = 14 * 86400  # a dev commit older than this has rarely a patch left to validate on it
+TIMEOUTS_TO_SKIP = 2  # one may be the host's load
+TIMEOUT_AGE_S = 86400
 _SHA_LENGTHS = (40, 64)  # a full SHA-1 or SHA-256 commit id: never a ref or an abbreviation
 
 
@@ -85,7 +92,8 @@ def env_identity(python: Path) -> str:
 @dataclass
 class BaseRuns:
     """Kept base runs for one validate_patch request: the repo and the commit its trees were exported at.
-    ``hits``, ``misses`` and ``stored`` count what this request did, for its action-log line."""
+    ``hits``, ``misses``, ``stored`` and ``skipped`` (runs not started, as they time out) count what this request did,
+    for its action-log line."""
     directory: Path
     repo: str
     sha: str
@@ -93,6 +101,7 @@ class BaseRuns:
     hits: int = 0
     misses: int = 0
     stored: int = 0
+    skipped: int = 0
     _keys: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -150,6 +159,36 @@ class BaseRuns:
             logger.warning("could not keep the base run of %s at %s: %s", self.repo, self.sha[:12], exc)
             return
         prune(self.directory)
+
+    def _timeouts(self, key: str) -> list[dict[str, int]]:
+        """The runs of *key* that ran out of time in the last day, ``{limit_s, at}``. An unreadable note is none."""
+        try:
+            data = json.loads(self._path(f"{key}.timeouts").read_text(encoding="utf-8"))
+            runs = [{"limit_s": int(r["limit_s"]), "at": int(r["at"])} for r in data["runs"]] if data["key"] == key else []
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        now = time.time()
+        return [r for r in runs if now - TIMEOUT_AGE_S < r["at"] <= now + 60]
+
+    def timed_out(self, key: str, limit_s: int) -> None:
+        """Note that the run of *key* didn't finish in *limit_s*. Never raises. Two noted at the same moment may count
+        as one, and the run is then only started once more."""
+        if not key:
+            return
+        runs = [*self._timeouts(key), {"limit_s": int(limit_s), "at": int(time.time())}][-TIMEOUTS_TO_SKIP:]
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._path(f"{key}.timeouts"),
+                              json.dumps({"key": key, "repo": self.repo, "sha": self.sha, "runs": runs}, sort_keys=True))
+        except OSError as exc:
+            logger.warning("could not note the timed-out base run of %s at %s: %s", self.repo, self.sha[:12], exc)
+
+    def will_time_out(self, key: str, limit_s: int) -> bool:
+        """Whether the run of *key* ran out of time often enough lately, with at least *limit_s* each time."""
+        if not key or sum(r["limit_s"] >= limit_s for r in self._timeouts(key)) < TIMEOUTS_TO_SKIP:
+            return False
+        self.skipped += 1
+        return True
 
 
 def prune(directory: Path, *, max_age_s: float = MAX_AGE_S, now: float | None = None) -> int:

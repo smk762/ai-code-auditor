@@ -346,3 +346,16 @@ def test_validator_version_joins_module_files_with_safe_join() -> None:
     assert "safe_join" in src
     assert len(validate_base_cache.validator_version()) == 16
 
+
+def test_a_note_of_timed_out_runs_is_no_kept_run_and_only_two_with_as_much_time_count(tmp_path: Path) -> None:
+    runs = validate_base_cache.BaseRuns(tmp_path, "demo", "a" * 40)
+    runs.timed_out("", 100)
+    assert not list(tmp_path.iterdir()) and not runs.will_time_out("", 1)
+    runs.timed_out("k", 100)
+    assert not runs.will_time_out("k", 100)
+    runs.timed_out("k", 90)
+    assert runs.will_time_out("k", 90) and not runs.will_time_out("k", 100) and not runs.will_time_out("other", 1)
+    assert runs.get("k") is None and runs.skipped == 1 and runs.stored == 0
+    for damaged in ("{", "[]", '{"key": "k", "runs": [1]}', '{"key": "other", "runs": []}'):
+        (tmp_path / "k.timeouts.json").write_text(damaged, encoding="utf-8")
+        assert not runs.will_time_out("k", 1)

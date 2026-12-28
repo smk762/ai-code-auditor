@@ -3451,7 +3451,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(suite_reused=True, reused_request=kept.hit.get("request", ""))
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
-                            base_kept_stored=base_runs.stored)
+                            base_kept_stored=base_runs.stored, base_kept_skipped=base_runs.skipped)
         # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
         # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
         if reused is None and not request.python and (
