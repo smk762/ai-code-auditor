@@ -1138,3 +1138,92 @@ def test_fallback_ci_cleanup_not_misattributed_when_pack_has_multiple_models(
     assert by_model["model-a"]["cleanup_usd"] == pytest.approx(0.60)
     assert by_model["model-b"]["initial_usd"] == pytest.approx(0.10)
     assert by_model["model-b"]["cleanup_usd"] == pytest.approx(0.0)
+
+
+def test_fallback_ci_cleanup_respects_window_and_conflicting_pr_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out-of-window models still mark a pack ambiguous, and conflicting pr_url rows are not charged."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    old_sessions = [
+        {
+            **_session_row(
+                "window-multi",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-01T01:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "old-only",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.20,
+                resolved=False,
+                started_at="2026-12-01T02:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+    ]
+    new_sessions = [
+        {
+            **_session_row(
+                "window-multi",
+                agent="fix-loop:model-b",
+                model="model-b",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-24T01:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        _session_row(
+            "conflict-pr",
+            agent="fix-loop:model-b",
+            model="model-b",
+            severity="MEDIUM",
+            cost_usd=0.15,
+            resolved=False,
+            started_at="2026-12-24T01:15:00+00:00",
+            pr_url="https://github.com/smk762/demo/pull/201",
+        ),
+    ]
+    ci_rows = [
+        # Pack was tried by model-a before `since`, so pack_id-only CI row is ambiguous.
+        {
+            **_ci_row("window-multi", cost_usd=0.40, started_at="2026-12-24T02:00:00+00:00", model="model-b"),
+            "url": "",
+        },
+        # Single in-window lifecycle has pull/201; CI row for pull/999 must not be charged to it.
+        _ci_row(
+            "conflict-pr",
+            pr_url="https://github.com/smk762/demo/pull/999",
+            cost_usd=0.60,
+            started_at="2026-12-24T02:05:00+00:00",
+            model="model-b",
+        ),
+        # Pack only exists outside the window: must not raise KeyError or create a lifecycle.
+        {
+            **_ci_row("old-only", cost_usd=0.30, started_at="2026-12-24T02:10:00+00:00", model="model-a"),
+            "url": "",
+        },
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-01.jsonl", old_sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", new_sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-24.jsonl", ci_rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity", since="2026-12-20")
+    assert rep["source"] == "pack_loop_fallback"
+    assert rep["summary"]["total_records"] == 2
+    (group,) = rep["groups"]
+    (row,) = group["ranked_models"]
+    assert row["model"] == "model-b"
+    assert row["initial_usd"] == pytest.approx(0.25)
+    assert row["cleanup_usd"] == pytest.approx(0.0)
