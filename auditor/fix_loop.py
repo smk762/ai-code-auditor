@@ -68,12 +68,13 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, is_within, safe_name
 
-from auditor import (action_log, agent_tokens, http_credential, http_open, lost_tests, model_scope, pack_feedback,
-                     review_findings, secret_screen, session_archive, trailers, untrusted)
+from auditor import (action_log, agent_tokens, gpu_lease, http_credential, http_open, local_models, lost_tests,
+                     model_scope, pack_feedback, review_findings, secret_screen, session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY, NoKey, dead_key, session_end, session_error
 from auditor.outside_models import ENDPOINTS
-from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, is_free_variant, key_var, provider_of
+from auditor.providers import (BY_ID, LOCAL, api_key, billed_tokens, cached_tokens, is_free_variant, key_var,
+                               provider_of)
 from auditor.retry import with_retries
 from auditor.spend_ledger import BudgetExceeded, cache_rate_known, cost_usd, get_ledger
 from auditor.validate_circuit import TIMEOUT_MARK
@@ -633,21 +634,38 @@ class Chat:
     served: list[str] = field(default_factory=list)  # the model names the provider said answered, in order seen
     refused: bool = False   # the provider turned the last call away (_turned_away)
     outage: str = ""        # what the error that ended it says of the provider (model_outage.session_error)
+    server: local_models.Server | None = None  # a local model's, for the session (converse)
     archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
         return sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages)
 
-    def worst_case(self, tools: list[dict[str, Any]] | None = None) -> float:
-        """The dearest the next turn can be: the larger of the prompt as counted by size (the messages and the
-        tools schema, which every request sends) and as the provider last billed it plus the messages added
-        since, and a full reply."""
+    def _prompt_tokens(self, tools: list[dict[str, Any]] | None = None) -> int:
+        """The most the next prompt can be: the larger of its size (the messages and the tools schema, which every
+        request sends) and what the provider last billed plus the messages added since."""
         message_chars = self._size()
         tools_chars = len(json.dumps(tools or [], ensure_ascii=False))
         size_estimate = int((message_chars + tools_chars) / CHARS_PER_TOKEN)
         added = int(max(0, message_chars - self.chars_at_bill) / CHARS_PER_TOKEN)
-        prompt = max(size_estimate, self.last_prompt_tokens + added)
-        return cost_usd(self.model, prompt, MAX_OUTPUT_TOKENS)
+        return max(size_estimate, self.last_prompt_tokens + added)
+
+    def worst_case(self, tools: list[dict[str, Any]] | None = None) -> float:
+        """The dearest the next turn can be: its largest prompt (:meth:`_prompt_tokens`) and a full reply."""
+        return cost_usd(self.model, self._prompt_tokens(tools), MAX_OUTPUT_TOKENS)
+
+    def _local_turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
+        """The answer of a model on our own hardware: no key, no money, so no ledger check; the context is the cap.
+        Once the server has counted a prompt, that count and what was added since is the next one's size."""
+        if self.server is None:
+            raise local_models.Unavailable("no local model session is open")
+        server = self.server
+        added = int(max(0, self._size() - self.chars_at_bill) / CHARS_PER_TOKEN)
+        prompt = self.last_prompt_tokens + added if self.last_prompt_tokens else self._prompt_tokens(tools)
+        messages = secret_screen.screen_request(self.messages, where=self.note)
+        self.turns += 1
+        return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
+                                                max_tokens=MAX_OUTPUT_TOKENS, post=self.post),
+                            retries=3, base_delay_s=10.0, retry_if=_transient, what=f"{self.model} turn {self.turns}")
 
     def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
         """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
@@ -676,6 +694,8 @@ class Chat:
         import requests
 
         self.refused = False
+        if provider_of(self.model) == LOCAL:
+            return self._keep(self._local_turn(tools))
         worst = self.worst_case(tools)
         if self.spent + worst > self.budget_usd:
             raise OverBudget(f"${self.spent:.2f} spent; the next turn could cost ${worst:.2f}, past the "
@@ -723,11 +743,14 @@ class Chat:
         with ledger.hold(self.lane, worst, model=self.model) as hold_key:
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
                                 what=f"{self.model} turn {self.turns}")
-            usage = data.get("usage") or {}
-            served = str(data.get("model") or "")[:100]
-            if served and served not in self.served:
-                self.served.append(served)
-            prompt, tin, cached, tout, usd = self._book(usage)
+            return self._keep(data)
+
+    def _keep(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Book the answer *data* and add its message to the conversation; that message."""
+        served = str(data.get("model") or "")[:100]
+        if served and served not in self.served:
+            self.served.append(served)
+        prompt, tin, cached, tout, usd = self._book(data.get("usage") or {})
         self.last_prompt_tokens = prompt
         self.chars_at_bill = self._size()
         msg = ((data.get("choices") or [{}])[0].get("message") or {})
@@ -859,8 +882,20 @@ def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
 
 
 def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handler]) -> End:
+    """:func:`_converse`, holding the local model for the session's length when *chat* is on one."""
+    if provider_of(chat.model) != LOCAL:
+        return _converse(chat, tools, handlers)
+    with contextlib.ExitStack() as stack:
+        try:
+            chat.server = stack.enter_context(local_models.session(chat.model, note=chat.note))
+        except (local_models.Unavailable, gpu_lease.GpuLeaseUnavailable, OSError) as exc:
+            return End("error", f"{type(exc).__name__}: {exc}"[:300])
+        return _converse(chat, tools, handlers)
+
+
+def _converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handler]) -> End:
     """Run turns until a handler ends the session, or a cap does: ``budget``, ``turns``, ``timeout``,
-    ``tool_bytes``, ``silent`` (the model stopped calling tools) or ``error``. A session that has edited a file by the
+    ``tool_bytes``, ``context`` (a local model's is full), ``silent`` (the model stopped calling tools) or ``error``. A session that has edited a file by the
     turn cap gets :data:`EXTRA_TURNS` more, once, to finish and validate it; its dollar cap and time limit still bind
     every turn."""
     chat.tools = tools
@@ -885,6 +920,8 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
         except (OverBudget, BudgetExceeded) as exc:
             chat.outage = session_error(exc)  # "" for OverBudget: the session's own cap says nothing about the model
             return End("budget", str(exc)[:300])
+        except local_models.ContextFull as exc:
+            return End("context", str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 — a provider error ends this session, never the loop's run
             chat.outage = session_error(exc)
             # in our own words: the provider's answer may quote a key

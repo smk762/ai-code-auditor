@@ -200,6 +200,7 @@ from auditor import (
     http_open,
     job_models,
     limits,
+    local_models,
     model_outage,
     pack_feedback,
     pack_preflight,
@@ -235,6 +236,7 @@ from auditor.providers import (
     key_var,
     outside_key_vars,
     provider_of,
+    runs_in_fix_loop,
 )
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
@@ -578,6 +580,8 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
+    if provider_of(model) == providers.LOCAL:
+        return "budget", "a local model works only packs a person names (--model, --assign)"
     if not is_outside(model):
         return "", ""
     from auditor import fix_loop, model_scope
@@ -3241,7 +3245,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif is_outside(want) and (why := unfunded(want, _LANE.get())):
+            elif runs_in_fix_loop(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
             elif (now := (now if now is not None else reread(out, url, state, view))).why:
@@ -3394,6 +3398,8 @@ def unfunded(model: str, lane: str) -> str:
     from auditor.spend_ledger import get_ledger
 
     provider = provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not providers.api_key(provider):
         return f"{key_var(provider)} is not set, so {model} can't run"
     if (left := get_ledger().remaining(lane, model)) < OUTSIDE_MIN_SESSION_USD:
@@ -3405,6 +3411,8 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
     has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
     :data:`OUTSIDE_MIN_SESSION_USD` for an outside one."""
+    if provider_of(model) == providers.LOCAL:
+        return per_pack_usd  # it costs nothing, so no provider's budget is asked
     if not is_outside(model):
         left, floor = min(per_pack_usd, budget_left()), CLAUDE_MIN_FIX_USD
     else:
@@ -4193,6 +4201,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # provider_budgets (None or 0: it runs no session)
         budgets: dict[str, float] = {k: float(v) for k, v in (provider_budgets or {}).items() if v}
         budgets[ANTHROPIC] = budget_usd
+        if any(m and provider_of(m) == providers.LOCAL for m in (model, *assign.values())):
+            budgets[providers.LOCAL] = max(per_pack_usd, OUTSIDE_MIN_SESSION_USD)  # a cap it never spends from
 
         def spent_by(provider: str) -> float:
             """What *provider* spent of its night budget: not what *below_high_usd* paid for."""
@@ -4459,7 +4469,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # this provider has had its share of this severity tonight: on to the next
                 return _No("severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
             mine = in_flight(provider)
-            if len(mine) >= per_provider or any(
+            if len(mine) >= (1 if provider == providers.LOCAL else per_provider) or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
                     and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
                     for f in flying.values()):
