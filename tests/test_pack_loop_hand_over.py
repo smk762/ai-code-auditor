@@ -47,6 +47,7 @@ DEAD_KEY = {**NO_CREDIT, "result": "HTTPError: 401", "outage": "key_refused"}
 FAILING = {"is_error": True, "total_cost_usd": 0, "result": "HTTPError: 503", "outage": "unavailable"}
 SILENT = {**FAILING, "result": "ConnectionError", "outage": "no_answer"}
 TOO_FAST = {**NO_CREDIT, "result": "HTTPError: 429", "outage": "rate_limited"}
+CAPPED = {**TOO_FAST, "outage": "spending_cap"}
 OUR_LEDGER = {**FAILING, "result": "BudgetExceeded", "outage": "our_budget"}
 OUT = {"no_credit": "credit is spent", "key_refused": "refused the key"}
 CAPS = {"anthropic": 0, "xai": 20, "gemini": 2}
@@ -490,6 +491,18 @@ def test_our_own_months_budget_hands_nothing_over(night):
     assert night.ran == [] and night.skipped() == {(OPUS, "month_budget"): 5}
 
 
+def test_a_spending_cap_set_at_the_provider_ends_its_night_at_once_and_hands_nothing_over(night):
+    """2026-12-27: Google's 429 for the project's monthly cap read as a rate limit, so sessions kept starting."""
+    ids = _dealt(GROK, 8)
+    night.says["xai"] = CAPPED
+    rep = night.run(_packs(ids), per_severity={**CAPS, "gemini": 20}, hand_over_room=3)
+    assert night.ran == [(ids[0], GROK)] and not rep.room
+    assert night.skipped() == {(GROK, "spending_cap"): 7}
+    (row,) = [r for r in night.rows() if r["model"] == GROK]
+    assert row["ended_night"] == "spending_cap" and "monthly spending cap" in rep.stopped
+    assert pack_loop.refused_outright(row)  # nobody tried the pack: its session is left
+
+
 @pytest.mark.parametrize("usd", [0, 0.3])
 def test_our_ledgers_refusals_are_never_the_providers_failing(night, usd):
     ids = _dealt(GROK, 8)
@@ -706,6 +719,8 @@ def test_what_a_claude_sessions_end_says_of_its_provider(res, billing, want):
     assert pack_loop.session_outage(res, billing) == want
 
 
+SPEND_CAP = ('[{"error": {"code": 429, "message": "Your project has exceeded its monthly spending cap. Please go to AI Studio '
+             'at https://aistudio.google.com/spend to manage your project spend cap.", "status": "RESOURCE_EXHAUSTED"}}]')
 QUOTA = '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details."}}'
 
 
@@ -714,6 +729,9 @@ QUOTA = '{"error":{"code":429,"message":"You exceeded your current quota, please
     (429, "Your team has used all available credits", "no_credit"),
     (403, "Your newly created team doesn't have any credits yet", "no_credit"),
     (429, "Your prepayment credits are depleted", "no_credit"),
+    (429, SPEND_CAP, "spending_cap"),  # what Google answered on 2026-12-27
+    (500, SPEND_CAP, "unavailable"),
+    (429, "Slow down. To raise your spending cap, see billing", "rate_limited"),
     (429, "", "rate_limited"),
     (429, QUOTA, "rate_limited"),  # Gemini's words for too many requests a minute
     (429, "Quota exceeded for requests per minute; see billing", "rate_limited"),
@@ -752,6 +770,26 @@ def test_a_fix_loop_session_says_what_ended_it(monkeypatch, status, text, want):
     assert fix_loop.converse(chat, [], {}).outcome == "error" and chat.outage == want
     chat.budget_usd = 0.0  # its own cap: nothing about the model
     assert fix_loop.converse(chat, [], {}).outcome == "budget" and chat.outage == ""
+
+
+def test_a_reached_spending_cap_is_not_retried_and_the_session_says_so(monkeypatch):
+    monkeypatch.setenv("XAI_API_KEY", "xk")
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda _s: None)
+
+    def end(text: str) -> tuple[fix_loop.End, str, int]:
+        sent: list[int] = []
+        chat = fix_loop.Chat(model=GROK, agent="fix-loop:grok-4.7", session="s", budget_usd=1, lane="pack_loop", note="n",
+                             post=lambda *_a, **_k: sent.append(1) or _http(429, text),
+                             messages=[{"role": "user", "content": "x"}])
+        got = fix_loop.converse(chat, [], {})
+        return got, chat.outage, len(sent)
+
+    got, outage, tries = end(SPEND_CAP + " key=abc")
+    assert (tries, outage) == (1, "spending_cap")
+    assert "HTTPError: 429" in got.detail and "monthly spending cap" in got.detail
+    assert "aistudio" not in got.detail and "key=abc" not in got.detail  # our words, never the provider's
+    got, outage, tries = end(QUOTA)
+    assert (tries, outage) == (3, "rate_limited") and "spending cap" not in got.detail
 
 
 def test_what_an_error_without_an_answer_says():
@@ -1128,6 +1166,7 @@ def test_sessions_side_by_side_hand_over_inside_every_cap(night):
 
 @pytest.mark.parametrize(("row", "want"), [
     ({"refused": True, "error": "HTTPError: 402", "outage": "no_credit", "ended_night": "no_credit"}, "fail"),
+    ({"refused": True, "error": "HTTPError: 429", "outage": "spending_cap", "ended_night": "spending_cap"}, "fail"),
     ({"error": "HTTPError: 503", "outage": "unavailable", "ended_night": "provider_failing"}, "fail"),  # nobody refused
     ({"error": "config error", "outage": "unknown_model", "ended_night": "provider_failing"}, "fail"),
     ({"refused": True, "error": "HTTPError: 429", "outage": "rate_limited", "cost_usd": 1.2}, "ok"),  # it ended nothing

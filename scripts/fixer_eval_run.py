@@ -209,9 +209,13 @@ def remove_tree(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
     if not path.exists():
         return
-    subprocess.run(["docker", "run", "--rm", "--user", "0:0", "--network", "none", "--entrypoint", "sh", "-v",
-                    f"{path.parent}:/rm", IMAGE, "-c", f"rm -rf /rm/{shlex.quote(path.name)}"],
-                   capture_output=True, check=False, timeout=600)
+    name = f"fixer-eval-rm-{secrets.token_hex(8)}"
+    try:
+        subprocess.run(["docker", "run", "--rm", "--name", name, "--user", "0:0", "--network", "none",
+                        "--entrypoint", "sh", "-v", f"{path.parent}:/rm", IMAGE, "-c",
+                        f"rm -rf /rm/{shlex.quote(path.name)}"], capture_output=True, check=False, timeout=600)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=60)
     if path.exists():
         print(f"warning: could not remove {path}; its files are left behind", file=sys.stderr, flush=True)
 
