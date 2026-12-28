@@ -511,7 +511,10 @@ async def merge_decide(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether
     the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you
     are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself.
-    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way."""
+    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
+    This is a read: it takes no token, and its answer, the person's grant it names included, is public to anyone
+    who can reach the API, like GET /audit/autonomy/grants.json and the trust pages. It grants nothing: merging
+    still needs merge_pr and your own agent token, and route.would_merge only previews what that call would do."""
     return (await _call(ctx, "GET", "/audit/autonomy/decide", params={"repo": repo, "pr": pr})).json()
 
 

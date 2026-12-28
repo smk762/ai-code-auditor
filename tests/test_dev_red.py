@@ -59,6 +59,8 @@ class Forge:
         if self.label_down:
             raise subprocess.CalledProcessError(1, "gh")
         self.labels[number] += names
+        if dev_blocked.pr_labels.BLOCKED_BY_DEV in names:  # the forge dates the label: when it went on
+            self.labelled_at = datetime.now(UTC).isoformat()
 
     def dev_reads(self) -> int:
         return sum("/commits/dev/check-runs" in p for p in self.read)
