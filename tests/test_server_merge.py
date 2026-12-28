@@ -796,6 +796,16 @@ def test_a_malformed_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path:
     assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"]]
 
 
+def test_an_expired_well_formed_regrant_cancels_the_earlier_grant(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    expired = {**g, "expires": (now - timedelta(seconds=1)).isoformat()}
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(expired) + "\n")
+    assert merge_grants.live(tmp_path, now=now) == []
+
+
 def test_the_grant_record_is_append_only(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     g = merge_grants.add(agent="*", repos=["demo"], reason="merge on green for epic 546", by="owner",
