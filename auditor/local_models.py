@@ -5,7 +5,7 @@ network, so they need no opt-in, no provider key and no dollar budget (``auditor
 names goes to one (``pack-loop --model``, ``--assign``) and ``ai-audit model-taste``: no share of the night deals to it.
 
 - **Off until its address is set.** ``AI_AUDIT_FIX_LOOP_OLLAMA_URL`` is the server's bare origin
-  (``http://host:11434``). It must be on this machine or a private network (:func:`model_scope.private_endpoint`), as must
+  (``http://host:11434``); unset, the suite's ``ARGUS_OLLAMA_URL`` is used. It must be on this machine or a private network (:func:`model_scope.private_endpoint`), as must
   a node the GPU broker names instead, and a redirect is refused: private code is what it is sent.
   ``AI_AUDIT_FIX_LOOP_OLLAMA_TOKEN`` is a bearer token, for a gateway that serves Ollama's ``/api/chat``.
 - **The context size is explicit.** Ollama's own default is small, and some versions cut a long conversation to fit
@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from argus_cortex import peers
 
 from auditor import gpu_lease, http_credential, model_scope
 
@@ -61,6 +62,17 @@ def _address(url: str) -> str:
     return origin
 
 
+def _origin() -> str:
+    """The configured server: :data:`URL_VAR`, else the suite's ``ARGUS_OLLAMA_URL``."""
+    try:
+        url = peers.peer_url("ollama", URL_VAR)
+    except peers.PeerRefused:  # its words quote the URL
+        raise Unavailable("the local model server's address must be a bare http(s)://host[:port]") from None
+    if not url:
+        raise Unavailable(f"{URL_VAR} is not set, so no local model can run")
+    return _address(url)
+
+
 def _context() -> int:
     raw = os.getenv(CONTEXT_VAR, "").strip()
     try:
@@ -85,10 +97,7 @@ def _token(origin: str) -> str:
 def unavailable() -> str:
     """Why no local model can run a session, by the settings alone (nothing is asked of the server), or ""."""
     try:
-        # Ollama is no suite peer, and a suite-wide fallback would switch this on where nobody set it
-        if not (url := os.getenv(URL_VAR, "").strip()):  # nosemgrep: peer-url-fallback opt-in by its own variable only
-            return f"{URL_VAR} is not set, so no local model can run"
-        _token(_address(url))
+        _token(_origin())
         _context()
     except Unavailable as exc:
         return str(exc)
@@ -187,7 +196,7 @@ def session(model: str, *, note: str = "") -> Iterator[Server]:
     leases are on. Raises :class:`Unavailable`, or :class:`gpu_lease.GpuLeaseUnavailable` when the broker says no."""
     if why := unavailable():
         raise Unavailable(why)
-    origin = _address(os.environ[URL_VAR])
+    origin = _origin()
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOCK_PATH.open("a") as lock:
         try:

@@ -65,6 +65,7 @@ class Ollama:
 @pytest.fixture(autouse=True)
 def configured(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv(local_models.URL_VAR, URL)
+    monkeypatch.delenv("ARGUS_OLLAMA_URL", raising=False)
     monkeypatch.delenv(local_models.TOKEN_VAR, raising=False)
     monkeypatch.delenv(local_models.CONTEXT_VAR, raising=False)
     monkeypatch.setattr(local_models, "LOCK_PATH", tmp_path / "lock")
@@ -382,3 +383,14 @@ def test_the_cli_says_when_no_local_model_can_run(monkeypatch):
     monkeypatch.delenv(local_models.URL_VAR)
     with pytest.raises(SystemExit, match=local_models.URL_VAR):
         cli._assigned(args, {})
+
+
+def test_the_suites_ollama_is_used_when_the_fix_loop_has_none_and_is_vetted_the_same(monkeypatch):
+    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.setenv("ARGUS_OLLAMA_URL", "http://10.0.0.7:11434")
+    server = Ollama({"done": {}})
+    assert _run(_chat(server)).outcome == "done" and server.sent[0]["url"] == "http://10.0.0.7:11434/api/chat"
+    for bad in ("http://8.8.8.8:11434", "http://u:pw@10.0.0.7:11434", "10.0.0.7:11434"):
+        monkeypatch.setenv("ARGUS_OLLAMA_URL", bad)
+        assert (why := local_models.unavailable()) and "10.0.0.7" not in why and "8.8.8.8" not in why
+        assert _run(_chat(server)).outcome == "error"
