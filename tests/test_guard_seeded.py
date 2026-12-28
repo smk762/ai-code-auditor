@@ -265,8 +265,10 @@ def test_a_miss_stands_when_the_rule_cannot_run_under_the_neutral_path(tmp_path:
     """Invalid would drop a blind guard's miss from the gate, which passes on the guard's other seeds."""
     out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
     r = _run(out, mirrors, seeds, rule_runner=lambda src, path, rule: [] if "/" in path else None)
+    seeds_run = r["guards"][0]["seeds"]
+    assert seeds_run, "no seed was evaluated, so the all() below would pass vacuously"
     assert all(s["status"] == "missed" and s["skipped_sites"] == [] and "neutral path" in s["note"]
-               for s in r["guards"][0]["seeds"])
+               for s in seeds_run)
     assert _gate(r).status == "fail"
 
 
