@@ -429,6 +429,11 @@ def _require_mutating_auth(
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
 
 
+# On the 403 an agent token gets from a person's route: the web app forgets that token and asks for a person's
+# (web/src/lib/api.ts). A 401 would read as a bad token, and this one is good, only not a person's.
+_PERSON_ONLY = {"X-Person-Only": "1"}
+
+
 def _require_person_auth(
     request: Request,
     _auth: None = Depends(_require_mutating_auth),
@@ -449,7 +454,7 @@ def _require_person_auth(
         who = grant.agent if grant is not None else action_log.agent()
         raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
                                                     f"{_route_template(request)}: only a person does (the shared "
-                                                    "token or an admin login)")
+                                                    "token or an admin login)", headers=_PERSON_ONLY)
 
 
 def _is_person(request: Request) -> bool:
@@ -4562,7 +4567,8 @@ def _require_person(
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
-                                                    "revoke one (admin included); use the shared token or an admin JWT")
+                                                    "revoke one (admin included); use the shared token or an admin JWT",
+                            headers=_PERSON_ONLY)
     if action_log.caller() != "jwt":
         return ""
     from auditor.auth import verify_jwt_token

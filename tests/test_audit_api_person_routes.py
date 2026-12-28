@@ -61,6 +61,7 @@ def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, me
     r = api.request(method, _url(route), json=body, headers={"X-API-Token": admin})
     assert r.status_code == 403, (route, r.text)
     assert "only a person" in r.text or "a person's" in r.text
+    assert r.headers.get("x-person-only") == "1", route  # the web app asks for a person's token on it
     r = api.request(method, _url(route), json=body, headers={"X-API-Token": SHARED})
     assert r.status_code not in (401, 403) and r.status_code < 500, (route, r.text)
 

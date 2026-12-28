@@ -34,7 +34,7 @@ export function apiUrl(path: string, params: { path?: unknown; query?: unknown }
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly personOnly = false) { super(message); }
 }
 
 /** FastAPI's `{"detail": ...}` as a sentence, else the start of the body. */
@@ -51,7 +51,7 @@ function reason(body: string): string {
 
 async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   const r = await fetch(url, init);
-  if (!r.ok) throw new ApiError(r.status, `${r.status} ${reason(await r.text())}`.trim());
+  if (!r.ok) throw new ApiError(r.status, `${r.status} ${reason(await r.text())}`.trim(), r.headers.has("X-Person-Only"));
   // 204 and any other empty 2xx (DELETE /audit/runs/{run_id}) already succeeded. Parsing them throws, so the page reports a failure and may retry.
   if (r.status === 204) return undefined as T;
   const text = await r.text();
@@ -78,20 +78,25 @@ const authHeaders = (): Record<string, string> => {
   return t && /^[\x20-\x7e\xa0-\xff]+$/.test(t) ? { "X-API-Token": t, "X-Auth-Code": t } : {};
 };
 
-/** A request that needs a person's token. On a 401 it asks once and tries again; cancelling throws. */
+/** The kept token can't do this: it is unknown (401), or an agent's on a route only a person may call (403). */
+const wrongToken = (e: unknown): e is ApiError => e instanceof ApiError && (e.status === 401 || e.personOnly);
+
+/** A request that needs a person's token. On a wrong one it asks once and tries again; cancelling throws. */
 export async function authed<T>(url: string, init: RequestInit = {}): Promise<T> {
   const attempt = () => fetchJson<T>(url, { ...init, headers: { Accept: "application/json", ...init.headers, ...authHeaders() } });
   try {
     return await attempt();
   } catch (e) {
-    if (!(e instanceof ApiError) || e.status !== 401) throw e;
-    const given = await askToken(token() ? "That token was not accepted. Try again:" : "This action needs the API token or auth code.");
+    if (!wrongToken(e)) throw e;
+    const given = await askToken(e.personOnly
+      ? "That is an agent's token. Only a person can do this: give the shared API token or auth code."
+      : token() ? "That token was not accepted. Try again:" : "This action needs the API token or auth code.");
     if (!given) throw new Error("cancelled: no token given");
     keepToken(given);
     try {
       return await attempt();
     } catch (again) {
-      if (again instanceof ApiError && again.status === 401) forgetToken();
+      if (wrongToken(again)) forgetToken();
       throw again;
     }
   }
