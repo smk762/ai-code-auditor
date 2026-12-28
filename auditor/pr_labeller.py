@@ -156,7 +156,7 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
 
 def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None, current: Iterable[str] | None = None,
              fetch: Callable[[str, int], dict[str, Any]] | None = None, dry_run: bool = False) -> dict[str, Any]:
-    """Work out PR *number*'s labels and put them on. ``{added, removed, want, problem}``; raises on a forge error."""
+    """Work out PR *number*'s labels and put them on. ``{added, removed, ready, readable, want, problem}``; raises on a forge error."""
     from auditor.merge_trust import github_slug
 
     slug = github_slug(repo)
@@ -183,7 +183,7 @@ def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
                 hub.comment(slug, int(number), READY_COMMENT)
             except (OSError, ValueError) as exc:  # it is ready either way; the comment only says why
                 logger.warning("pr labels: ready comment on %s#%s failed: %s", slug, number, exc)
-    return {"added": add, "removed": remove, "ready": ready, **v.as_dict()}
+    return {"added": add, "removed": remove, "ready": ready, "readable": v.readable, **v.as_dict()}
 
 
 READY_COMMENT = ("Marked ready for review: this draft waited on evidence alone (its `Draft:` line), and validate_patch "
