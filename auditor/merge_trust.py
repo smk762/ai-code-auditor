@@ -436,8 +436,10 @@ def matching(output_dir: str | Path | None, repo: str, fp: str, cfp: str, bfp: s
 
 
 def author_packs(output_dir: str | Path | None, repo: str, diff: str, author: str) -> list[str]:
-    """The packs that *author*'s latest recorded run on the change *diff* makes resolved, whatever lines were around it
-    (the :func:`fingerprint` and :func:`binary_fingerprint` only): what that change was validated for. [] for none."""
+    """Every pack a recorded run on the change *diff* makes resolved, whatever lines were around it (the
+    :func:`fingerprint` and :func:`binary_fingerprint` only), as :func:`derive` counts them over all its runs: one left
+    out would lower the tier of the diff validated next. [] where none of those runs is *author*'s, or one is another
+    agent's: decide credits nobody with that change (:func:`credited_agent`), so the next diff isn't *author*'s either."""
     from auditor.trailers import parse_agent
 
     fp, bfp = fingerprint(diff), binary_fingerprint(diff)
@@ -448,17 +450,18 @@ def author_packs(output_dir: str | Path | None, repo: str, diff: str, author: st
         lines = _record_path(output_dir).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return []
-    packs: list[str] = []
+    packs: dict[str, None] = {}
+    agents: set[str] = set()
     for raw in lines:
         try:
             rec = json.loads(raw)
         except ValueError:
             continue
         if (isinstance(rec, dict) and rec.get("repo") == repo and rec.get("fingerprint") == fp
-                and str(rec.get("binary_fingerprint") or "") == bfp
-                and parse_agent(str(rec.get("agent") or "")) == author):
-            packs = [str(p["id"]) for p in rec.get("packs") or [] if isinstance(p, dict) and p.get("id")]
-    return packs
+                and str(rec.get("binary_fingerprint") or "") == bfp):
+            agents.add(parse_agent(str(rec.get("agent") or "")))
+            packs.update((str(p["id"]), None) for p in rec.get("packs") or [] if isinstance(p, dict) and p.get("id"))
+    return list(packs) if agents - {""} == {author} else []
 
 # ── the PR ───────────────────────────────────────────────────────────────────
 
