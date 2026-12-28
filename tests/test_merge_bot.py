@@ -689,3 +689,23 @@ def test_every_pack_the_opening_diff_was_validated_for_is_sent_again(out: Path, 
     merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
     ((body, agent),) = server.validations
     assert body["pack_ids"] == ["p-high", "p-shared", "p-low"] and body["replay"] is True and agent == GROK
+
+
+@pytest.mark.parametrize("dev_merge", [False, True])
+def test_an_opening_diff_two_agents_validated_credits_neither_with_the_next_one(
+        out: Path, monkeypatch, dev_merge: bool) -> None:
+    """Decide credits nobody with a diff two agents validated: a replay of the next one must not pick one of them."""
+    from auditor import dev_moved, followup_heads
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED if dev_merge else FIXED})
+    _validated(out, REFUSED)
+    _validated(out, REFUSED, agent="claude-code:claude-opus-5.5")
+    _follow(out, (1, "a"))
+    if dev_merge:
+        dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    else:
+        followup_heads.mark(out, _url(1, "a"), start="h1", head="h2", agent=GROK, now=NOW)
+    server = NoCredit()
+    server.routes = {1: {"would_merge": False}}
+    merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
+    assert server.validations == []
