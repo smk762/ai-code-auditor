@@ -206,7 +206,10 @@ classes:
     title:
       - '\brace (condition|on|between)\b'
       - '\bTOCTOU\b|time-of-check'
-      - '\bconcurrent(ly)?\b'
+      # 'concurrent' alone isn't a race: a concurrency limit or a concurrent-safe design is not one. The word has to
+      # sit with a defect phrase (corrupt, overwrite, clobber, interleave, mislabel, torn, lose, race).
+      - '\bconcurrent(ly)?\b[^.]*\b(corrupt\w*|overwrit\w*|clobber\w*|interleav\w*|mislabe\w*|torn|los(e|es|ing|t)|races?|raced|racing)\b'
+      - '\b(corrupt\w*|overwrit\w*|clobber\w*|interleav\w*|mislabe\w*|torn)\b[^.]*\bconcurrent(ly)?\b'
       - '\bin[- ]flight\b'
       - '\b(overlapping|double-click\w*|parallel)\b'
       - '\bwhile (a |the |another )?\w+ (is|are) (running|loading|in flight)\b'
@@ -260,7 +263,10 @@ classes:
     description: State from an earlier item, request or failure is not reset and leaks into a later one.
     guard: none
     title:
-      - '\bstale\b'
+      # 'stale' alone isn't a defect: expiring stale cache entries on read is the intended behaviour. The word has to
+      # sit with a defect phrase (state that leaks, is reused, served, shown, carried over, persists or survives).
+      - '\bstale\b[^.]*\b(leak\w*|reused?|reuse|served|shown|displayed|carried over|persists?|survives?|not (reset|cleared|refreshed|invalidated|expired|dropped))\b'
+      - '\b(leak\w*|reused?|reuse|persists?|survives?|carried over)\b[^.]*\bstale\b'
       - '\bnot (reset|cleared)\b'
       - '\bsticky\b'
       - '\bnot cleared\b'

@@ -90,6 +90,28 @@ def test_ambiguous_words_dont_misfire(title: str) -> None:
     assert fc.classify(title).cls not in {"race_condition", "resource_leak"}
 
 
+@pytest.mark.parametrize("title", [
+    "Concurrent requests are capped at 8 by the concurrency limit",  # a limit, not a race
+    "The worker pool is concurrent-safe by design",                  # a design note, not a race
+    "Stale cache entries are expired on read",                       # expiring stale entries is intended
+])
+def test_a_bare_keyword_is_not_a_defect(title: str) -> None:
+    """pack-ai-code-auditor-7939e7ef30: 'concurrent(ly)' and 'stale' alone captured unrelated findings
+    (config/finding_classes.yaml). The keyword needs a defect phrase beside it."""
+    assert fc.classify(title).cls not in {"race_condition", "stale_state"}
+
+
+@pytest.mark.parametrize("title,cls", [
+    ("Concurrent writes corrupt the cached session", "race_condition"),
+    ("Concurrent requests overwrite each other's state", "race_condition"),
+    ("Stale state leaks into the next request", "stale_state"),
+    ("Stale value is served after a config change", "stale_state"),
+    ("Leaked stale state from the previous run", "stale_state"),
+])
+def test_a_keyword_with_a_defect_phrase_still_matches(title: str, cls: str) -> None:
+    assert fc.classify(title).cls == cls
+
+
 def test_static_rule_ids_win() -> None:
     m = fc.classify("Something about a request", source="bandit", rule_id="B113")
     assert (m.cls, m.rule) == ("missing_timeout", "static:bandit:B113")
