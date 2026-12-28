@@ -914,8 +914,15 @@ def _ineligibility_reason(
 
 
 def _pick_weighted_index(weights: Sequence[float], pct_point: float) -> int:
+    if not weights:
+        raise ValueError("weights must be non-empty")
+    if any(w < 0 for w in weights):
+        raise ValueError("weights must be non-negative")
     total = sum(weights)
-    shares = [w * 100.0 / total for w in weights]
+    if total <= 0.0:
+        shares = [100.0 / len(weights)] * len(weights)
+    else:
+        shares = [w * 100.0 / total for w in weights]
     idx = hash_deal.band(shares, pct_point)
     return (len(weights) - 1) if idx is None else idx
 
@@ -1128,7 +1135,7 @@ def route_task(
                 tiers_to_check=tiers_to_check,
                 public_repo=public_repo,
                 allow_outside_models=allow_outside_models,
-                disallow_public_only=False,
+                disallow_public_only=guarded,
                 provider_usable=effective_provider_usable,
                 circuit_store=store,
             )
@@ -1169,7 +1176,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1190,7 +1197,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1295,7 +1302,7 @@ def route_task(
             if _ineligibility_reason(
                 agent=last.agent, model=last.model, stopped=last.stopped(day), task_type=resolved_task_type,
                 tiers_to_check=tiers_to_check, public_repo=public_repo, allow_outside_models=allow_outside_models,
-                disallow_public_only=False, provider_usable=may_have, circuit_store=store,
+                disallow_public_only=guarded, provider_usable=may_have, circuit_store=store,
             ):
                 continue
             deal_meta["last_resort"] = True
