@@ -33,7 +33,7 @@ from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel, Field
 
-from auditor import agents_config, binomial, model_registry, profile, risk, standing_agents, untrusted, yamlio
+from auditor import accuracy_bar, agents_config, binomial, model_registry, profile, risk, standing_agents, untrusted, yamlio
 from auditor.fsutil import atomic_write_text
 from auditor.routes import output_dir as dep_output_dir
 from auditor.textio import read_text_lenient
@@ -65,7 +65,6 @@ ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
-ACCURACY_FLOOR = 0.50
 CI_ONE_SIDED_CONF = 0.975
 
 PROPOSALS_FILENAME = "eval_proposals.json"
@@ -752,7 +751,8 @@ def _fallback_compute_rankings(
             )
             sufficient_sample = n_total >= MIN_CONFIDENT_N
             confidence = "high" if sufficient_sample else ("short" if n_total >= SHORT_SAMPLE_N else "low")
-            meets_accuracy_floor = n_resolved > 0 and resolve_ci_high >= ACCURACY_FLOOR
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, g_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, g_sev)
 
             circuit_tripped = False
             circuit_reason = ""
@@ -796,6 +796,8 @@ def _fallback_compute_rankings(
                     "sufficient_sample": sufficient_sample,
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
+                    "accuracy_proven": accuracy_proven,
+                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
@@ -814,10 +816,10 @@ def _fallback_compute_rankings(
 
         def _sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
             tripped = bool(row["circuit_tripped"])
-            sufficient = bool(row["sufficient_sample"])
+            proven = bool(row["accuracy_proven"])
             meets = bool(row["meets_accuracy_floor"])
             upr = row["usd_per_resolved"]
-            tier = 3 if tripped else (0 if (sufficient and meets and upr is not None) else (1 if (meets and upr is not None) else 2))
+            tier = 3 if tripped else (0 if (proven and upr is not None) else (1 if (meets and upr is not None) else 2))
             return (
                 tier,
                 float(upr) if upr is not None else math.inf,
@@ -837,8 +839,7 @@ def _fallback_compute_rankings(
                 r
                 for r in ranked_models
                 if not r["circuit_tripped"]
-                and r["sufficient_sample"]
-                and r["meets_accuracy_floor"]
+                and r["accuracy_proven"]
                 and r["usd_per_resolved"] is not None
             ),
             None,
@@ -2207,7 +2208,7 @@ def _print_rankings(report: Mapping[str, Any]) -> None:
             print(
                 f"  #{row.get('rank')} {row.get('model')} ({row.get('agent')}) "
                 f"n={row.get('n_total')} res={row.get('n_resolved')} ({float(row.get('resolve_rate') or 0.0):.1%}) "
-                f"{upr_txt} [{row.get('confidence')}]{trip}"
+                f"{upr_txt} [{row.get('confidence')}]{'' if row.get('accuracy_proven') else ' [accuracy not proven]'}{trip}"
             )
 
 

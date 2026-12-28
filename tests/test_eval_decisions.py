@@ -110,7 +110,7 @@ def test_a_rejected_promotion_stays_rejected_when_another_incumbent_costs_the_mo
         return {"model": model, "agent": f"fix-loop:{model}", "n_total": 40, "resolve_rate": 0.9, "resolve_ci_low": 0.8,
                 "resolve_ci_high": 0.95, "usd_per_resolved": usd, "cleanup_overhead_ratio": 0.0, "cleanup_usd": 0.0,
                 "initial_usd": usd, "total_lifecycle_usd": usd, "harm_events": 0, "circuit_tripped": False,
-                "meets_accuracy_floor": True}
+                "meets_accuracy_floor": True, "accuracy_proven": True}
 
     def promotion(usd_a: float, usd_b: float) -> dict[str, Any]:
         report = {"summary": {}, "groups": [{"task_type": "bug_security", "severity": "LOW", "ranked_models": [

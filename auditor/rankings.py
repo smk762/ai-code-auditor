@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import binomial, risk
+from auditor import accuracy_bar, binomial, risk
 from auditor.contracts import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,6 @@ GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
-ACCURACY_FLOOR = 0.50
 # Two-sided 95% Clopper-Pearson interval => each one-sided tail is 2.5% (conf=0.975 in binomial.interval).
 CI_ONE_SIDED_CONF = 0.975
 
@@ -744,22 +743,21 @@ def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     """Deterministic economic & accuracy sort key.
 
     1. Non-tripped models before circuit-tripped models.
-    2. Sufficient-sample proven models meeting accuracy floor first, then small-n candidates
-       meeting accuracy floor (clearly flagged low/short confidence), then below-floor models,
-       then tripped models last.
+    2. Proven models first (:mod:`auditor.accuracy_bar`: sample and the bottom of the interval), then those the
+       floor doesn't rule out yet, then below-floor models, then tripped models last.
     3. Within each tier: lowest ``usd_per_resolved``, then highest ``resolve_rate``, then highest
        ``resolve_ci_low``, then highest ``n_total``, then lexical ``(model, agent)``.
     """
     tripped = bool(row["circuit_tripped"])
-    sufficient = bool(row["sufficient_sample"])
+    proven = bool(row["accuracy_proven"])
     meets_floor = bool(row["meets_accuracy_floor"])
     upr = row["usd_per_resolved"]
 
     if tripped:
         tier = 3
-    elif sufficient and meets_floor and upr is not None:
+    elif proven and upr is not None:
         tier = 0
-    elif not sufficient and meets_floor and upr is not None:
+    elif meets_floor and upr is not None:
         tier = 1
     else:
         tier = 2
@@ -888,7 +886,8 @@ def compute_rankings(
 
             sufficient_sample = n_total >= min_confident_n
             confidence = _confidence_label(n_total, min_confident_n)
-            meets_accuracy_floor = n_resolved > 0 and resolve_ci_high >= ACCURACY_FLOOR
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_high, g_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_low, g_sev)
 
             circuit_tripped, circuit_reason = _match_circuit_trip(
                 tripped_entries,
@@ -921,6 +920,8 @@ def compute_rankings(
                     "sufficient_sample": sufficient_sample,
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
+                    "accuracy_proven": accuracy_proven,
+                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
@@ -949,8 +950,7 @@ def compute_rankings(
                 r
                 for r in ranked_models
                 if not r["circuit_tripped"]
-                and r["sufficient_sample"]
-                and r["meets_accuracy_floor"]
+                and r["accuracy_proven"]
                 and r["usd_per_resolved"] is not None
             ),
             None,
