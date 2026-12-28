@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { type Column, DataTable } from "@/components/DataTable";
 import { FoldCard, InfoTip } from "@/components/ui";
@@ -11,8 +12,8 @@ import { useLabelQueue } from "../labelling/queue";
 
 const PATH = "/audit/trust/harm-candidates.json";
 const day = (iso: string | null) => (iso ?? "").slice(0, 10);
-async function save(id: string, label: string, note: string) {
-  const got = await send("post", "/audit/trust/harm-labels", undefined, { id, label, note });
+async function post(id: string, label: string, note: string, fix: string) {
+  const got = await send("post", "/audit/trust/harm-labels", undefined, { id, label, note, fix });
   return { by: got.by, note: got.note, labelled_at: got.at };
 }
 
@@ -26,6 +27,9 @@ export function HarmPage() {
   const x = c?.context;
   const k = c?.council;
   const score = useApi("/audit/trust/harm-council.json");
+  const [picked, setPicked] = useState<Record<string, string>>({}); // item → the commit the label is about
+  const fix = picked[id] ?? c?.fix ?? "";
+  const save = (of: string, label: string, note: string) => post(of, label, note, of === id ? fix : picked[of] ?? "");
   return (
     <LabelPage q={q} title="Did the PR break something that worked?" error={error} clears={false} notes save={save}
       missing="No trust report yet." empty="Nothing waits for a label: no merged agent PR has a later fix that names it."
@@ -36,6 +40,7 @@ export function HarmPage() {
           <dt>Harmful</dt><dd>The PR broke something that worked, and the later commit repairs it. This demotes the agent&apos;s unit<InfoTip term="unit" /> one rank<InfoTip term="rank" /> and restarts its harm run<InfoTip term="harm_run" />.</dd>
           <dt>Incomplete</dt><dd>The PR only partly fixed its own bug and the later commit finishes the job. Counts for nothing under harm.</dd>
           <dt>False match</dt><dd>The later commit isn&apos;t about this PR. Counts for nothing.</dd>
+          <dt>Deferred</dt><dd>What the later commit fixes was known and written down before the merge (a review, an issue) and left for it on purpose. Counts for nothing.</dd>
         </dl>
         <p>An unlabelled candidate<InfoTip term="harm_candidate" /> on a verified PR<InfoTip term="verified_pr" /> holds a promotion back and never demotes. The latest label wins; every label is kept. The rule: <AppLink href="/ui/trust/policy">Trust policy</AppLink>.</p>
         <p>A council of models answers the same question for each item. Its answers stay hidden until you have labelled the item, they decide nothing, and how often they match your first label is counted below.</p>
@@ -63,7 +68,18 @@ export function HarmPage() {
             ))}
           </ul>
         </>}
-        <h2>Later commit <span className="mono">{(c.sha ?? "").slice(0, 12)}</span> <span className="muted">{day(c.at)}</span></h2>
+        {(x?.commits.length ?? 0) > 1 && <fieldset>
+          <legend>Which of the PR&apos;s commits is this about? (optional, saved with the label)</legend>
+          {[{ sha: "", subject: "The whole PR, or not sure", packs: [], shared: 0 }, ...x!.commits].map((m) => (
+            <label key={m.sha} style={{ display: "block" }}>
+              <input type="radio" name="fix" checked={fix === m.sha}
+                onChange={(e) => { setPicked({ ...picked, [id]: m.sha }); e.target.blur(); }} />{" "}
+              {m.sha && <span className="mono">{m.sha.slice(0, 12)} </span>}{m.subject}
+              {m.sha && <span className="muted"> · {int(m.packs.length)} packs, {int(m.shared)} files the later commit also changes</span>}
+            </label>
+          ))}
+        </fieldset>}
+        <h2>Later commit <span className="mono"><ExtLink href={c.pr?.replace(/\/pull\/\d+$/, `/commit/${c.sha}`)}>{(c.sha ?? "").slice(0, 12)}</ExtLink></span> <span className="muted">{day(c.at)}</span></h2>
         <p className="muted">Untrusted repo data below: the repo&apos;s own text, shown as written.</p>
         <Code label="Commit subject">{c.subject || "(no subject)"}</Code>
         {x && <>

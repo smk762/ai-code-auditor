@@ -574,6 +574,9 @@ def generate_cycle_proposals(
     * Always validates every candidate through :func:`auditor.structure_proposals.check`.
     * With ``dry_run=True``, skips LLM calls and disk writes, returning the deterministic proposals
       and the :func:`estimate_proposal_cost` breakdown.
+    * A rejected refinement, including a transient backend error from ``llm_complete``, falls back
+      to the deterministic cut. Proposals already generated are persisted even if a later candidate
+      raises.
     """
     prop_path = Path(proposals_file or structure_proposals.proposals_path())
     dec_path = Path(decisions_file or structure_packs.decisions_path())
@@ -629,48 +632,52 @@ def generate_cycle_proposals(
     to_persist: dict[str, dict[str, Any]] = {}
     base_author = author.strip() or DEFAULT_AUTHOR
     llm_author = author.strip() or (f"spin:{model.strip()}" if model.strip() else "spin:llm-refiner")
+    persisted = False
 
-    for row in candidates:
-        edges = list(row["edges"])
-        solved = solve_cycle_cut(edges, suggested_cuts=row["cuts"], members=row["members"], author=base_author)
-        if solved is None:
-            skipped_unsolvable += 1
-            continue
-        validated = structure_proposals.check(solved, edges, structure_packs.NOTE_MIN)
-        pricing_items.append({**row, "draft": validated})
+    try:
+        for row in candidates:
+            edges = list(row["edges"])
+            solved = solve_cycle_cut(edges, suggested_cuts=row["cuts"], members=row["members"], author=base_author)
+            if solved is None:
+                skipped_unsolvable += 1
+                continue
+            validated = structure_proposals.check(solved, edges, structure_packs.NOTE_MIN)
+            pricing_items.append({**row, "draft": validated})
 
-        used_llm = False
-        if llm_complete is not None and not dry_run:
-            prompt = build_refiner_prompt(row["repo"], row, validated)
-            try:
-                raw_reply = llm_complete(prompt)
-                parsed = _parse_llm_json(raw_reply)
-                candidate = {
-                    **parsed,
-                    "author": llm_author,
-                    "edges_key": str(parsed.get("edges_key") or validated["edges_key"]),
-                }
-                validated = structure_proposals.check(candidate, edges, structure_packs.NOTE_MIN)
-                llm_refined += 1
-                used_llm = True
-            except (ValueError, TypeError, KeyError, RuntimeError) as exc:
-                logger.warning("spin_workflow: LLM refiner rejected for %s (%s); keeping deterministic cut",
-                               row["id"], exc)
-                llm_fallbacks += 1
+            used_llm = False
+            if llm_complete is not None and not dry_run:
+                prompt = build_refiner_prompt(row["repo"], row, validated)
+                try:
+                    raw_reply = llm_complete(prompt)
+                    parsed = _parse_llm_json(raw_reply)
+                    candidate = {
+                        **parsed,
+                        "author": llm_author,
+                        "edges_key": str(parsed.get("edges_key") or validated["edges_key"]),
+                    }
+                    validated = structure_proposals.check(candidate, edges, structure_packs.NOTE_MIN)
+                    llm_refined += 1
+                    used_llm = True
+                except Exception as exc:
+                    logger.warning("spin_workflow: LLM refiner rejected for %s (%s); keeping deterministic cut",
+                                   row["id"], exc, exc_info=True)
+                    llm_fallbacks += 1
 
-        entry = {**validated, "repo": row["repo"], "at": utc_now_iso()}
-        to_persist[row["id"]] = entry
-        viewed = structure_proposals.view(entry, edges) or {}
-        generated_items.append({"id": row["id"], "llm_refined": used_llm, **viewed})
+            entry = {**validated, "repo": row["repo"], "at": utc_now_iso()}
+            to_persist[row["id"]] = entry
+            viewed = structure_proposals.view(entry, edges) or {}
+            generated_items.append({"id": row["id"], "llm_refined": used_llm, **viewed})
+    finally:
+        # A later candidate must not discard proposals already generated (they exist only here
+        # until this write).
+        if not dry_run and to_persist:
+            with locked(prop_path):
+                latest = load_decisions(prop_path, "proposals")
+                latest.update(to_persist)
+                save_decisions(prop_path, latest, "proposals")
+            persisted = True
 
     cost_estimate = estimate_proposal_cost(pricing_items, model=model)
-    persisted = False
-    if not dry_run and to_persist:
-        with locked(prop_path):
-            latest = load_decisions(prop_path, "proposals")
-            latest.update(to_persist)
-            save_decisions(prop_path, latest, "proposals")
-        persisted = True
 
     return {
         "status": "ok",

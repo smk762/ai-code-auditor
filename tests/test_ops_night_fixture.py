@@ -31,3 +31,14 @@ def test_clear_fixture_stores_current_run_once() -> None:
     session_id = body["session"]["run_id"]
 
     assert sum(run["run_id"] == session_id for run in body["history"]) == 0
+
+
+def test_night_fixture_counters_match_the_listed_findings() -> None:
+    """The counters and the per-mission findings the summary shows are the same set of findings."""
+    body = json.loads(FIXTURE.read_text())
+    session = body["session"]
+
+    listed = sum(len(m.get("findings") or []) for m in session["missions"])
+    assert session["findings_reported"] == listed
+    outcomes = session["confirmed"] + session["dismissed"] + session["manual_review"]
+    assert session["findings_reported"] == outcomes

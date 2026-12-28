@@ -164,6 +164,11 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
         ran = datetime.fromisoformat(report["ran_at"])
         stale = now - ran > timedelta(hours=STALE_H)
         rows = list(report["repos"])
+        for r in rows:  # the loop below reads these; a row it can't is an unreadable report, not a crashed check
+            if not isinstance(r, dict):
+                raise TypeError("malformed repo row")
+            if r["status"] in ("failed", "unread") and ("repo" not in r or "detail" not in r):
+                raise KeyError("malformed repo row")
     except FileNotFoundError:
         return [{"name": "bombadil", "status": "warn", "alert_key": "never", "unread": True,
                  "detail": "the nightly Bombadil ingest has no recorded run",
@@ -195,7 +200,7 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
                         "next_step": "Tonight's run tries again; to see the error now",
                         "commands": [f"ai-audit bombadil --dry-run --repo {r['repo']}"]})
         elif r["status"] == "unread":
-            out.append({"name": f"bombadil:{r['repo']}", "status": "warn", "alert_key": r["detail"],
+            out.append({"name": f"bombadil:{r['repo']}", "status": "warn", "alert_key": f"unread:{r['repo']}",
                         "detail": f"{r['repo']}'s nightly Bombadil run gave no finding, and did not pass: {r['detail']}",
                         "next_step": "Read that run on GitHub: its failure is in no pack"})
     if report.get("carry_error"):
