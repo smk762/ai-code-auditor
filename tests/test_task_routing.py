@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from auditor import hash_deal
+from auditor import hash_deal, pre_escalation
 from auditor.providers import provider_of
 from auditor.task_routing import (
     CIRCUIT_STATE_NAME,
@@ -18,6 +18,7 @@ from auditor.task_routing import (
     ROUTING_TIERS,
     TASK_TYPES,
     CircuitBreakerStore,
+    CircuitState,
     CircuitThresholds,
     NoEligibleModelError,
     RoutingConfigError,
@@ -257,6 +258,11 @@ def test_parse_routing_config_validation_errors() -> None:
     bad_share["tasks"]["bug_security"]["LOW"]["regular_share"][0]["share_pct"] = 90
     with pytest.raises(RoutingConfigError, match="exceeding 100%"):
         parse_routing_config(bad_share)
+
+    oversized_number = _base_config()
+    oversized_number["defaults"]["circuit_breaker"]["min_resolve_rate"] = 10**400
+    with pytest.raises(RoutingConfigError, match="defaults.circuit_breaker.min_resolve_rate: number must be finite"):
+        parse_routing_config(oversized_number)
 
     bad_trial_tier = _base_config()
     bad_trial_tier["trials"][0]["tier"] = "CRITICAL"
@@ -688,3 +694,228 @@ def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cel
     # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
     with pytest.raises(RoutingConfigError, match="unknown tier"):
         route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")
+
+
+def _record_floor(output_dir: Path, pack_id: str, min_severity: str) -> None:
+    pre_escalation.record_pack_escalation(
+        output_dir,
+        pre_escalation.PackEscalation(
+            pack_id=pack_id,
+            escalated_from_agent="fix-loop:gpt-5.6-luna",
+            escalated_from_model="openrouter/openai/gpt-5.6-luna",
+            closed_pr_url="https://example.test/pr/1",
+            reason="still red after fix attempts",
+            min_severity=min_severity,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("item_id", "tier", "raw_severity", "floor", "expected"),
+    [
+        # A lower floor must not pull a higher request into the cheaper LOW trial cell.
+        ("pack-trial-001", "HIGH", "HIGH", "LOW", "HIGH"),
+        ("pack-trial-001", "MEDIUM", "MEDIUM", "LOW", "MEDIUM"),
+        ("pack-trial-001", "HIGH", "HIGH", "MEDIUM", "HIGH"),
+        # Same floor applied from raw_severity when the caller does not pass an explicit tier.
+        ("pack-raw-high", "", "HIGH", "LOW", "HIGH"),
+        # The floor still raises a lower request, and never lowers CRITICAL.
+        ("pack-raise-low", "LOW", "LOW", "HIGH", "HIGH"),
+        ("pack-crit-floor", "HIGH", "CRITICAL", "LOW", "CRITICAL"),
+    ],
+)
+def test_escalation_min_severity_is_a_floor_and_does_not_downgrade_requested_tier(
+    tmp_path: Path,
+    item_id: str,
+    tier: str,
+    raw_severity: str,
+    floor: str,
+    expected: str,
+) -> None:
+    """Escalation min_severity raises the routed tier and must not replace a higher one.
+
+    ``pack-trial-001`` is in the active LOW trial sample. Downgrading HIGH/MEDIUM to that
+    floor would deal the LOW trial instead of the requested cell.
+    """
+    cfg = parse_routing_config(_base_config())
+    _record_floor(tmp_path, item_id, floor)
+    route = route_task(
+        cfg,
+        item_id=item_id,
+        task_type="bug_security",
+        tier=tier,
+        raw_severity=raw_severity,
+        output_dir=tmp_path,
+        today=date(2026, 12, 26),
+    )
+    assert route.tier == expected
+    assert route.deal["requested_tier"] == expected
+    assert route.deal["tier"] == expected
+    assert route.deal["escalated_min_severity"] == floor
+    if expected != "LOW":
+        assert route.pool != "trial"
+        assert route.model != "claude-haiku-5-5"
+
+
+def test_circuit_state_is_hashable_with_mutable_diagnostic_fields() -> None:
+    state = CircuitState(
+        task_type="bug_security",
+        tier="LOW",
+        agent="fix-loop:test",
+        status="closed",
+        tripped=False,
+        metrics={"consecutive_failures": 0},
+        reset_history=({"actor": "human"},),
+    )
+
+    initial_hash = hash(state)
+    state.metrics["n_completed"] = 1
+
+    assert hash(state) == initial_hash
+    assert {state} == {state}
+
+
+CARBON, FABLE = "gemini/gemini-4-carbon", "claude-fable-5-2"
+LAST_RESORT = [{"agent": "fix-loop:gemini-4-carbon", "model": CARBON},
+               {"agent": "claude-code:claude-fable-5.2", "model": FABLE}]
+
+
+def _failed_by_luna(out: Path, pack: str) -> None:
+    from auditor import pre_escalation
+
+    pre_escalation.record_pack_escalation(out, pre_escalation.PackEscalation(
+        pack_id=pack, escalated_from_agent="fix-loop:gpt-5.6-luna", escalated_from_model="openrouter/openai/gpt-5.6-luna",
+        closed_pr_url="https://github.com/a/b/pull/1", reason="still red", min_severity="HIGH"))
+
+
+def test_a_last_resort_model_works_high_and_is_last_in_line_for_what_a_lower_model_failed(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+
+    def models(tier: str, *, failed: bool, down: frozenset[str] = frozenset()) -> set[str]:
+        got = set()
+        for n in range(60):
+            pack = f"pack-{tier}-{failed}-{n}"
+            if failed:
+                _failed_by_luna(tmp_path, pack)
+            got.add(route_task(cfg, item_id=pack, task_type="bug_security", tier=tier, raw_severity=tier,
+                               provider_usable=lambda m: m not in down, circuit_store=tmp_path).model)
+        return got
+
+    opus, neon = "claude-opus-5-6", "gemini/gemini-4-neon"
+    assert CARBON in models("HIGH", failed=False)  # its share of HIGH stands
+    # a failed pack arrives raised to HIGH: the others first, then Carbon, then Fable
+    assert models("HIGH", failed=True) == {opus, neon}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon})) == {CARBON}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon, CARBON})) == {FABLE}
+    # a LOW pack nobody failed never climbs to either, whatever is down
+    everyone_low = {a["model"] for pool in ("regular_share", "standby")
+                    for a in _base_config()["tasks"]["bug_security"]["LOW"][pool]}
+    assert models("LOW", failed=False, down=frozenset(everyone_low | {opus})).isdisjoint({CARBON, FABLE})
+
+
+def test_a_failed_pack_goes_to_a_standby_model_before_the_last_resort(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+    for n in range(60):  # most of them outside the 10% standby slice
+        _failed_by_luna(tmp_path, f"pack-{n}")
+        got = route_task(cfg, item_id=f"pack-{n}", task_type="bug_security", tier="HIGH", raw_severity="HIGH",
+                         provider_usable=lambda m: m != "claude-opus-5-6", circuit_store=tmp_path)
+        assert (got.model, got.pool) == ("gemini/gemini-4-neon", "standby")
+
+
+@pytest.mark.parametrize("tier", ["LOW", "MEDIUM"])
+@pytest.mark.parametrize("pool", ["regular_share", "standby"])
+def test_a_last_resort_model_may_not_be_dealt_low_or_medium(tier: str, pool: str) -> None:
+    raw = {**_base_config(), "last_resort": LAST_RESORT}
+    raw["tasks"]["bug_security"][tier][pool][0]["model"] = CARBON
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        parse_routing_config(raw)
+
+
+def test_the_checked_in_config_keeps_carbon_and_fable_to_high(tmp_path: Path) -> None:
+    from auditor import agents_config, pack_loop
+
+    path = Path(__file__).resolve().parents[1] / "config" / "routing.yaml"
+    assert [a.model for a in agents_config.load_routing_config(path).last_resort] == [CARBON, FABLE]
+    # the router reads the same file, and refuses one that deals either of them a LOW or MEDIUM pack
+    raw = path.read_text(encoding="utf-8")
+    pick = pack_loop.Pick(id="pack-x", repo="demo", severity="LOW", score=0.3, status="open", checkout="/x",
+                          title="Off by one in the page count", kind="diff_audit")
+    assert pack_loop.route(pick, routing_cfg=path).model not in {CARBON, FABLE}
+    (tmp_path / "samples").symlink_to(path.parent / "samples")
+    bad = tmp_path / "routing.yaml"
+    bad.write_text(raw.replace("gemini/gemini-4-hydrogen", CARBON), encoding="utf-8")
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        pack_loop.route(pick, routing_cfg=bad)
+
+
+def test_a_failed_pack_never_drops_to_a_lower_tier_without_a_last_resort(tmp_path: Path) -> None:
+    _failed_by_luna(tmp_path, "pack-1")
+    with pytest.raises(NoEligibleModelError):
+        route_task(parse_routing_config(_base_config()), item_id="pack-1", task_type="bug_security", tier="HIGH",
+                   raw_severity="HIGH", circuit_store=tmp_path,
+                   provider_usable=lambda m: m not in {"claude-opus-5-6", "gemini/gemini-4-neon", CARBON})
+
+
+def test_guarded_work_never_routes_to_public_only_models() -> None:
+    from dataclasses import replace
+
+    from auditor.task_routing import ShareArm, TaskCell
+
+    base = parse_routing_config(_base_config())
+    cfg = replace(
+        base,
+        tasks={
+            "bug_security": {
+                "HIGH": TaskCell(
+                    task_type="bug_security",
+                    tier="HIGH",
+                    salt="guarded-pub",
+                    standby_pct=0.0,
+                    standby=(),
+                    regular_share=(
+                        ShareArm(agent="free-arm", model="openrouter/demo:free", share_pct=99.0),
+                        ShareArm(agent="paid-arm", model="claude-opus-5-6", share_pct=1.0),
+                    ),
+                ),
+            },
+        },
+        trials=(),
+        pinned={},
+        last_resort=(),
+    )
+    for item in (f"pack-{i}" for i in range(20)):
+        tr_sens = route_task(cfg, item_id=item, task_type="bug_security", tier="HIGH", sensitive=True, public_repo=True)
+        assert tr_sens.model == "claude-opus-5-6"
+        tr_crit = route_task(cfg, item_id=item, task_type="bug_security", tier="CRITICAL", raw_severity="CRITICAL", public_repo=True)
+        assert tr_crit.model == "claude-opus-5-6"
+
+
+def test_zero_weights_do_not_raise_zero_division() -> None:
+    from dataclasses import replace
+
+    from auditor.task_routing import ShareArm, TaskCell
+
+    base = parse_routing_config(_base_config())
+    cfg = replace(
+        base,
+        tasks={
+            "bug_security": {
+                "HIGH": TaskCell(
+                    task_type="bug_security",
+                    tier="HIGH",
+                    salt="zero-w",
+                    standby_pct=0.0,
+                    standby=(),
+                    regular_share=(
+                        ShareArm(agent="arm-a", model="claude-opus-5-6", share_pct=0.0),
+                        ShareArm(agent="arm-b", model="claude-sonnet-5-6", share_pct=0.0),
+                    ),
+                ),
+            },
+        },
+        trials=(),
+        pinned={},
+        last_resort=(),
+    )
+    tr = route_task(cfg, item_id="pack-zero", task_type="bug_security", tier="HIGH")
+    assert tr.model in {"claude-opus-5-6", "claude-sonnet-5-6"}

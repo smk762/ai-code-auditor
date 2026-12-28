@@ -322,7 +322,12 @@ def test_cost_without_outcome_lanes_are_listed() -> None:
     assert (rows["wiki"]["calls"], rows["wiki"]["usd"], rows["wiki"]["measure"]) == (2, 2.0, "none today")
     assert rows["scan"]["lanes"] == ["audit", "audit_batch", "pr_audit"] and rows["scan"]["could_serve"]
     # every lane the ledger types, but the pack loop's own (it has outcomes), says what could measure it
-    assert set(action_record.LANE_TYPES.values()) - {"session"} <= set(cost_efficiency.LANE_MEASURES)
+    assert cost_efficiency.lane_types_needing_measures() <= set(cost_efficiency.LANE_MEASURES)
+    # the excluded type is the pack loop's lane type read from LANE_TYPES, not the literal "session": retype the
+    # lane and its new type is excluded with it, so the exclusion can't drift away from the pack loop
+    assert cost_efficiency.lane_types_needing_measures({"pack_loop": "loop_work", "wiki": "wiki"}) == {"wiki"}
+    assert action_record.LANE_TYPES["pack_loop"] in {action_record.LANE_TYPES[lane]
+                                                    for lane in action_record.SESSION_LANES}
 
 
 # ── scanner rules worked again ───────────────────────────────────────────────

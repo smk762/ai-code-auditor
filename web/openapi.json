@@ -9617,6 +9617,17 @@
             ],
             "title": "Diff"
           },
+          "fix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -9753,10 +9764,49 @@
         "title": "HarmCandidate",
         "type": "object"
       },
+      "HarmCommit": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          },
+          "shared": {
+            "title": "Shared",
+            "type": "integer"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "subject",
+          "packs",
+          "shared"
+        ],
+        "title": "HarmCommit",
+        "type": "object"
+      },
       "HarmContext": {
         "additionalProperties": false,
         "description": "``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it\ncan't be read.",
         "properties": {
+          "commits": {
+            "items": {
+              "$ref": "#/components/schemas/HarmCommit"
+            },
+            "title": "Commits",
+            "type": "array"
+          },
           "later_files": {
             "title": "Later Files",
             "type": "integer"
@@ -9808,6 +9858,7 @@
           "named",
           "message",
           "packs",
+          "commits",
           "later_packs",
           "shared_files",
           "pr_files",
@@ -22238,6 +22289,17 @@
             "title": "By",
             "type": "string"
           },
+          "fix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -22271,6 +22333,17 @@
           "by": {
             "title": "By",
             "type": "string"
+          },
+          "fix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix"
           },
           "id": {
             "title": "Id",
@@ -29592,6 +29665,12 @@
       },
       "_HarmLabel": {
         "properties": {
+          "fix": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Fix",
+            "type": "string"
+          },
           "id": {
             "maxLength": 600,
             "minLength": 3,

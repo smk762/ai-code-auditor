@@ -282,3 +282,36 @@ def test_malformed_assistant_content_raises_value_error(bad_content: Any) -> Non
             tools=[], tool_choice={"type": "auto"},
         )
     assert p.requests == []
+
+
+@pytest.mark.parametrize(("anthropic_tc", "openai_tc"), [
+    ({"type": "auto"}, "auto"),
+    ({"type": "none"}, "none"),
+    ({"type": "any"}, "required"),
+    ({"type": "tool", "name": "read_file"}, {"type": "function", "function": {"name": "read_file"}}),
+])
+def test_tool_choice_is_translated_to_openai_format(anthropic_tc: dict[str, Any], openai_tc: Any) -> None:
+    p = _Provider(_turn("ok"))
+    ChatMessages("grok-4.7", post=p).create(
+        model="grok-4.7", max_tokens=100, system="sys",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=[], tool_choice=anthropic_tc,
+    )
+    assert p.requests[0]["tool_choice"] == openai_tc
+
+
+@pytest.mark.parametrize("bad_tc", [
+    {"type": "bogus"},
+    {"type": "tool"},
+    {"type": "tool", "name": ""},
+    {},
+])
+def test_invalid_tool_choice_is_rejected_before_posting(bad_tc: dict[str, Any]) -> None:
+    p = _Provider()
+    with pytest.raises(ValueError):
+        ChatMessages("grok-4.7", post=p).create(
+            model="grok-4.7", max_tokens=100, system="sys",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[], tool_choice=bad_tc,
+        )
+    assert p.requests == []

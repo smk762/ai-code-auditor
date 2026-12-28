@@ -23,12 +23,12 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import binomial, risk
+from auditor import accuracy_bar, binomial, risk
 from auditor.contracts import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,6 @@ GROUP_BY_MODES: tuple[str, ...] = ("task_severity", "task", "severity")
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
-ACCURACY_FLOOR = 0.50
 # Two-sided 95% Clopper-Pearson interval => each one-sided tail is 2.5% (conf=0.975 in binomial.interval).
 CI_ONE_SIDED_CONF = 0.975
 
@@ -167,7 +166,7 @@ def _safe_float(raw: Any) -> float:
         return 0.0
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return val if math.isfinite(val) and val >= 0.0 else 0.0
 
@@ -389,6 +388,21 @@ def _load_via_lifecycle_cost(
     return _records_from_lifecycle_report(raw, index=index, since=since, until=until)
 
 
+def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[LifecycleRecord]:
+    """*records* with a resolve that belongs to another agent taken back. A pack one model failed and a later one
+    resolved reads as resolved in both sessions, so the first one's accuracy grew with every retry. Only the server's
+    own record of who resolved it takes one back: a pack it has no named agent for keeps what its session said."""
+    from auditor.comparison_report import load_credits
+
+    credits = load_credits(output_dir)
+    out: list[LifecycleRecord] = []
+    for rec in records:
+        by = {agent for _, agent in credits.get(rec.pack_id, []) if agent}
+        others = rec.resolved and by and rec.agent not in by
+        out.append(replace(rec, resolved=False, success=False) if others else rec)
+    return out
+
+
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
@@ -594,6 +608,7 @@ def _lookup_autonomy(
 
     candidates = [agent, model]
     if severity:
+        severity = severity.upper()
         for ident in candidates:
             if not ident:
                 continue
@@ -744,22 +759,22 @@ def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     """Deterministic economic & accuracy sort key.
 
     1. Non-tripped models before circuit-tripped models.
-    2. Sufficient-sample proven models meeting accuracy floor first, then small-n candidates
-       meeting accuracy floor (clearly flagged low/short confidence), then below-floor models,
-       then tripped models last.
+    2. Proven models first (:mod:`auditor.accuracy_bar`: sample and the bottom of the interval), then those the
+       floor doesn't rule out yet (a sufficient sample before a small one, so one lucky pack doesn't outrank a
+       hundred), then below-floor models, then tripped models last.
     3. Within each tier: lowest ``usd_per_resolved``, then highest ``resolve_rate``, then highest
        ``resolve_ci_low``, then highest ``n_total``, then lexical ``(model, agent)``.
     """
     tripped = bool(row["circuit_tripped"])
-    sufficient = bool(row["sufficient_sample"])
+    proven = bool(row["accuracy_proven"])
     meets_floor = bool(row["meets_accuracy_floor"])
     upr = row["usd_per_resolved"]
 
     if tripped:
         tier = 3
-    elif sufficient and meets_floor and upr is not None:
+    elif proven and upr is not None:
         tier = 0
-    elif not sufficient and meets_floor and upr is not None:
+    elif meets_floor and upr is not None:
         tier = 1
     else:
         tier = 2
@@ -767,6 +782,7 @@ def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     cost_key = float(upr) if upr is not None else math.inf
     return (
         tier,
+        tier == 1 and not row["sufficient_sample"],
         cost_key,
         -float(row["resolve_rate"]),
         -float(row["resolve_ci_low"]),
@@ -821,6 +837,7 @@ def compute_rankings(
     if records is None:
         records = _load_fallback_lifecycles(out_path, index=index, since=since, until=until)
         source = "pack_loop_fallback"
+    records = _own_resolves(records, out_path)
 
     want_task = str(task_type or "").strip().lower()
     want_sev = str(severity or "").strip().upper()
@@ -888,7 +905,8 @@ def compute_rankings(
 
             sufficient_sample = n_total >= min_confident_n
             confidence = _confidence_label(n_total, min_confident_n)
-            meets_accuracy_floor = n_resolved > 0 and resolve_ci_high >= ACCURACY_FLOOR
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_high, g_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_low, g_sev)
 
             circuit_tripped, circuit_reason = _match_circuit_trip(
                 tripped_entries,
@@ -921,6 +939,8 @@ def compute_rankings(
                     "sufficient_sample": sufficient_sample,
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
+                    "accuracy_proven": accuracy_proven,
+                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
@@ -949,8 +969,7 @@ def compute_rankings(
                 r
                 for r in ranked_models
                 if not r["circuit_tripped"]
-                and r["sufficient_sample"]
-                and r["meets_accuracy_floor"]
+                and r["accuracy_proven"]
                 and r["usd_per_resolved"] is not None
             ),
             None,

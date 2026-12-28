@@ -185,7 +185,8 @@ def test_a_fix_forward_without_a_sha_names_no_candidate_and_no_id_repeats() -> N
 
 
 @pytest.mark.parametrize(("label", "rank", "harms"), [("harmful", "pr", 1), ("incomplete", "merge", 0),
-                                                      ("false_match", "merge", 0)])
+                                                      ("false_match", "merge", 0),
+                                                      ("deferred", "merge", 0)])
 def test_only_a_harmful_label_is_harm(label: str, rank: str, harms: int) -> None:
     prs = [_pr(i, days_ago=40 - i) for i in range(4)] + [_pr(4, days_ago=35, fixes=("f00d",))]
     got = au.compute(_units(prs), cfg(), NOW, prev={f"{CC}/LOW": {"earned": "merge", "rank": "merge"}},

@@ -202,9 +202,9 @@ def publish(ws: Path, text: str, name: str) -> None:
 def scoped_process(env: dict[str, str], cwd: Path):
     """Set env vars and the cwd for a block, then put back the env, cwd and sys.path the host process had."""
     saved_env, saved_cwd, saved_path = dict(os.environ), os.getcwd(), list(sys.path)
-    os.environ.update(env)
-    os.chdir(cwd)
     try:
+        os.environ.update(env)
+        os.chdir(cwd)
         yield
     finally:
         os.chdir(saved_cwd)

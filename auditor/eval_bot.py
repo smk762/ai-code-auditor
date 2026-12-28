@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from auditor import model_registry, rankings
+from auditor import accuracy_bar, model_registry, rankings
 from auditor.contracts import utc_now_iso
 from auditor.fsutil import append_line, atomic_write_text
 from auditor.profile import REPO_ROOT
@@ -51,7 +51,8 @@ PROPOSAL_KINDS: tuple[str, ...] = (
 
 # Evidence thresholds for deterministic proposals.
 MIN_PROMOTE_N = rankings.MIN_CONFIDENT_N
-ACCURACY_DROP_TOLERANCE = 0.05
+# A pack a lower model fails is raised to HIGH (auditor/pre_escalation.py), so its cost ends there.
+ESCALATION_SEVERITY = "HIGH"
 REBALANCE_COST_MULTIPLIER = 2.0
 CLEANUP_OVERHEAD_THRESHOLD = 0.40
 DEFAULT_LLM_MODEL = "claude-sonnet-5-6"
@@ -346,6 +347,33 @@ def estimate_eval_cost(
     }
 
 
+def _usd_to_finish(row: Mapping[str, Any], escalation_usd: float | None) -> float | None:
+    """What a pack given to *row*'s model costs until it is resolved, a failed try's escalation included: the cost of
+    one try, plus *escalation_usd* (what a resolve costs one tier up) for the share it fails. A correct verdict
+    (``wontfix``) ends the pack, so it isn't a failure. A try is priced over the API-billed packs alone: plan-billed
+    ones count in the rates but carry no cost. Its own cost per resolve when no escalation price is known."""
+    upr = row["usd_per_resolved"]
+    if upr is None:
+        return None
+    if escalation_usd is None:
+        return float(upr)
+    usd_per_try = float(row["total_lifecycle_usd"]) / (row["n_total"] - row.get("n_plan", 0))
+    return round(usd_per_try + (1.0 - float(row["success_rate"])) * escalation_usd, 4)
+
+
+def _escalation_prices(groups: Iterable[Mapping[str, Any]]) -> dict[str, float]:
+    """By task type, the cheapest proven cost per resolve at the tier a failed pack is raised to."""
+    prices: dict[str, float] = {}
+    for group in groups:
+        if group.get("severity") != ESCALATION_SEVERITY or not group.get("task_type"):
+            continue
+        usable = [float(r["usd_per_resolved"]) for r in group.get("ranked_models") or []
+                  if r["accuracy_proven"] and not r["circuit_tripped"] and r["usd_per_resolved"] is not None]
+        if usable:
+            prices[str(group["task_type"])] = min(usable)
+    return prices
+
+
 def _build_proposals(
     rank_report: dict[str, Any],
     routing_cells: dict[tuple[str, str], dict[str, list[str]]],
@@ -371,6 +399,7 @@ def _build_proposals(
         s = group.get("severity")
         if t and s:
             group_by_cell[(str(t), str(s))] = group
+    escalation_prices = _escalation_prices(group_by_cell.values())
 
     # 1. Circuit trip investigations (from routing_circuit.json + rankings context).
     for trip in tripped_circuits:
@@ -437,7 +466,10 @@ def _build_proposals(
 
     # 2 & 3. Promote standby/trial challengers & rebalance expensive / high-cleanup incumbents.
     for (t_type, sev), group in sorted(group_by_cell.items()):
-        ranked = group.get("ranked_models") or []
+        escalation_usd = escalation_prices.get(t_type)
+        no_price_note = "" if escalation_usd is not None else (
+            f" Escalations are not priced in: {t_type} has no proven {ESCALATION_SEVERITY} model to price them by.")
+        ranked = [{**r, "usd_to_finish": _usd_to_finish(r, escalation_usd)} for r in group.get("ranked_models") or []]
         cell_cfg = routing_cells.get((t_type, sev)) or {"regular_share": [], "standby": []}
         regular_set = {_canonical_model_id(m) for m in cell_cfg.get("regular_share") or []}
         standby_set = {_canonical_model_id(m) for m in cell_cfg.get("standby") or []}
@@ -457,7 +489,7 @@ def _build_proposals(
                 challenger["n_total"] < min_confident_n
                 or challenger["harm_events"] > 0
                 or challenger["circuit_tripped"]
-                or not challenger["meets_accuracy_floor"]
+                or not challenger["accuracy_proven"]
                 or challenger["usd_per_resolved"] is None
             ):
                 continue
@@ -465,17 +497,16 @@ def _build_proposals(
                 inc
                 for inc in regular_rows
                 if inc["usd_per_resolved"] is not None
-                and challenger["usd_per_resolved"] < inc["usd_per_resolved"]
-                and challenger["resolve_rate"] >= inc["resolve_rate"] - ACCURACY_DROP_TOLERANCE
-                and challenger["resolve_ci_high"] >= inc["resolve_ci_low"]
+                and challenger["usd_to_finish"] < inc["usd_to_finish"]
+                and accuracy_bar.not_less_accurate(challenger["resolve_rate"], inc["resolve_rate"])
             ]
             if not beaten_incumbents:
                 continue
             # Compare against the most expensive beaten incumbent.
-            incumbent = max(beaten_incumbents, key=lambda r: float(r["usd_per_resolved"]))
+            incumbent = max(beaten_incumbents, key=lambda r: float(r["usd_to_finish"]))
             inc_mod = _canonical_model_id(incumbent["model"])
             savings_pct = round(
-                (1.0 - challenger["usd_per_resolved"] / incumbent["usd_per_resolved"]) * 100.0, 1
+                (1.0 - challenger["usd_to_finish"] / incumbent["usd_to_finish"]) * 100.0, 1
             )
             snippet = _yaml_snippet(
                 {
@@ -503,7 +534,7 @@ def _build_proposals(
                     target_file=TARGET_ROUTING_FILE,
                     summary=(
                         f"Promote {c_mod} to regular_share for {t_type}/{sev} "
-                        f"({savings_pct}% lower lifecycle $/resolved than {inc_mod})"
+                        f"({savings_pct}% lower cost to finish a pack than {inc_mod})"
                     ),
                     rationale=(
                         f"{c_mod} achieved {challenger['resolve_rate']:.1%} resolve rate "
@@ -511,6 +542,8 @@ def _build_proposals(
                         f"{challenger['resolve_ci_high']:.2f}]) with 0 harm events and 0 circuit trips "
                         f"at ${challenger['usd_per_resolved']:.4f}/resolved vs {inc_mod}'s "
                         f"${incumbent['usd_per_resolved']:.4f}/resolved ({incumbent['resolve_rate']:.1%})."
+                        + (no_price_note or f" With failed packs escalated: ${challenger['usd_to_finish']:.4f} against "
+                                            f"${incumbent['usd_to_finish']:.4f} a pack.")
                     ),
                     evidence={
                         "challenger": {
@@ -520,6 +553,7 @@ def _build_proposals(
                             "resolve_rate": challenger["resolve_rate"],
                             "resolve_ci": [challenger["resolve_ci_low"], challenger["resolve_ci_high"]],
                             "usd_per_resolved": challenger["usd_per_resolved"],
+                            "usd_to_finish": challenger["usd_to_finish"],
                             "cleanup_overhead_ratio": challenger["cleanup_overhead_ratio"],
                             "harm_events": challenger["harm_events"],
                         },
@@ -530,9 +564,11 @@ def _build_proposals(
                             "resolve_rate": incumbent["resolve_rate"],
                             "resolve_ci": [incumbent["resolve_ci_low"], incumbent["resolve_ci_high"]],
                             "usd_per_resolved": incumbent["usd_per_resolved"],
+                            "usd_to_finish": incumbent["usd_to_finish"],
                             "cleanup_overhead_ratio": incumbent["cleanup_overhead_ratio"],
                         },
                         "savings_pct": savings_pct,
+                        "escalation_usd": escalation_usd,
                     },
                     proposed_yaml_snippet=snippet,
                 )
@@ -543,25 +579,29 @@ def _build_proposals(
             r
             for r in ranked
             if not r["circuit_tripped"]
+            and r["harm_events"] == 0
             and r["n_total"] >= min_confident_n
-            and r["meets_accuracy_floor"]
-            and r["usd_per_resolved"] is not None
+            and r["accuracy_proven"]
+            and r["usd_to_finish"] is not None
         ]
-        best_healthy = (
-            min(healthy_confident, key=lambda r: float(r["usd_per_resolved"])) if healthy_confident else None
-        )
 
         for inc in regular_rows:
             if inc["n_total"] < min_confident_n or inc["usd_per_resolved"] is None:
                 continue
             inc_mod = _canonical_model_id(inc["model"])
-            cost_ratio = (
-                round(inc["usd_per_resolved"] / best_healthy["usd_per_resolved"], 2)
-                if best_healthy is not None
-                and _canonical_model_id(best_healthy["model"]) != inc_mod
-                and best_healthy["usd_per_resolved"] > 0.0
-                else None
-            )
+            # Only a model that costs less to the end and isn't less accurate may take the share. With none, a high
+            # cleanup ratio alone says nothing: the cheapest model of a tier can spend half its cents on CI.
+            better = [
+                r
+                for r in healthy_confident
+                if _canonical_model_id(r["model"]) != inc_mod
+                and r["usd_to_finish"] < inc["usd_to_finish"]
+                and accuracy_bar.not_less_accurate(r["resolve_rate"], inc["resolve_rate"])
+            ]
+            if not better:
+                continue
+            best = min(better, key=lambda r: float(r["usd_to_finish"]))
+            cost_ratio = round(inc["usd_to_finish"] / best["usd_to_finish"], 2) if best["usd_to_finish"] > 0.0 else None
             expensive_vs_best = cost_ratio is not None and cost_ratio >= REBALANCE_COST_MULTIPLIER
             high_cleanup = inc["cleanup_overhead_ratio"] >= CLEANUP_OVERHEAD_THRESHOLD
 
@@ -569,10 +609,10 @@ def _build_proposals(
                 continue
 
             reasons: list[str] = []
-            if expensive_vs_best and best_healthy is not None:
+            if expensive_vs_best:
                 reasons.append(
-                    f"{cost_ratio:.2f}x higher lifecycle $/resolved (${inc['usd_per_resolved']:.4f}) "
-                    f"than {_canonical_model_id(best_healthy['model'])} (${best_healthy['usd_per_resolved']:.4f})"
+                    f"{cost_ratio:.2f}x higher cost to finish a pack (${inc['usd_to_finish']:.4f}) "
+                    f"than {_canonical_model_id(best['model'])} (${best['usd_to_finish']:.4f})"
                 )
             if high_cleanup:
                 reasons.append(
@@ -580,26 +620,10 @@ def _build_proposals(
                     f"is follow-up/CI cleanup: ${inc['cleanup_usd']:.4f} of ${inc['total_lifecycle_usd']:.4f})"
                 )
 
-            replacement = (
-                _canonical_model_id(best_healthy["model"])
-                if best_healthy is not None and _canonical_model_id(best_healthy["model"]) != inc_mod
-                else inc_mod
-            )
-            new_shares = (
-                [
-                    {"agent": best_healthy["agent"], "model": best_healthy["model"], "share_pct": 80},
-                    {"agent": inc["agent"], "model": inc["model"], "share_pct": 20},
-                ]
-                if best_healthy is not None and replacement != inc_mod
-                else [
-                    {
-                        "agent": inc["agent"],
-                        "model": inc["model"],
-                        "share_pct": 20,
-                        "note": "reduce share pending cheaper proving-ground challenger",
-                    }
-                ]
-            )
+            new_shares = [
+                {"agent": best["agent"], "model": best["model"], "share_pct": 80},
+                {"agent": inc["agent"], "model": inc["model"], "share_pct": 20},
+            ]
             snippet = _yaml_snippet({"tasks": {t_type: {sev: {"regular_share": new_shares}}}})
             _add(
                 EvalProposal(
@@ -610,7 +634,7 @@ def _build_proposals(
                     severity=sev,
                     target_file=TARGET_ROUTING_FILE,
                     summary=f"Rebalance regular_share for {inc_mod} on {t_type}/{sev}",
-                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + ".",
+                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + "." + no_price_note,
                     evidence={
                         "incumbent": {
                             "model": inc_mod,
@@ -622,19 +646,18 @@ def _build_proposals(
                             "cleanup_usd": inc["cleanup_usd"],
                             "total_lifecycle_usd": inc["total_lifecycle_usd"],
                             "usd_per_resolved": inc["usd_per_resolved"],
+                            "usd_to_finish": inc["usd_to_finish"],
                             "cleanup_overhead_ratio": inc["cleanup_overhead_ratio"],
                         },
-                        "best_alternative": (
-                            {
-                                "model": _canonical_model_id(best_healthy["model"]),
-                                "usd_per_resolved": best_healthy["usd_per_resolved"],
-                                "resolve_rate": best_healthy["resolve_rate"],
-                                "n_total": best_healthy["n_total"],
-                            }
-                            if best_healthy is not None and _canonical_model_id(best_healthy["model"]) != inc_mod
-                            else None
-                        ),
+                        "best_alternative": {
+                            "model": _canonical_model_id(best["model"]),
+                            "usd_per_resolved": best["usd_per_resolved"],
+                            "usd_to_finish": best["usd_to_finish"],
+                            "resolve_rate": best["resolve_rate"],
+                            "n_total": best["n_total"],
+                        },
                         "cost_ratio": cost_ratio,
+                        "escalation_usd": escalation_usd,
                         "high_cleanup_overhead": high_cleanup,
                     },
                     proposed_yaml_snippet=snippet,
@@ -807,7 +830,8 @@ def _new_evidence(then: Mapping[str, Any], now: Mapping[str, Any]) -> str:
     n0, n1 = then.get("n"), now.get("n")
     if isinstance(n0, int) and isinstance(n1, int) and n1 >= max(n0, 1) * RETURN_SAMPLE_FACTOR:
         return f"its sample grew from {n0} to {n1}"
-    changed = sorted(k for k in now if k != "n" and now[k] != then.get(k))
+    keys = (set(now) | set(then)) - {"n"}
+    changed = sorted(k for k in keys if now.get(k) != then.get(k))
     return f"changed since: {', '.join(changed)}" if changed else ""
 
 
@@ -837,18 +861,30 @@ def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
 
 def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """*proposals* with a person's rejections applied: ``status`` ``rejected`` and the ``decision``, or, once there
-    is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had."""
+    is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had. A status this
+    function overwrites is kept in ``base_status`` and put back once no rejection is in effect."""
     last = _last_decisions(output_dir)
     out: list[dict[str, Any]] = []
+    missing = object()
     for p in proposals:
         row = dict(p)
-        if row.pop("decision", None) is not None:  # put on by an earlier read and saved: worked out again here
+        # A decision on the row was put on by an earlier read and saved. Only the status written beside it is
+        # ours; ``base_status`` is what the proposal had before that. Work both out again here.
+        saved_decision = row.pop("decision", None)
+        base_status = row.pop("base_status", missing)
+        if saved_decision is not None:
             row.pop("status", None)
+            if base_status not in (missing, None):
+                row["status"] = base_status
         row.pop("returned_because", None)
-        d = last.get(str(row.get("proposal_id") or ""))
+        proposal_id = row.get("proposal_id")
+        d = last.get(str(proposal_id)) if proposal_id else None
         if d is not None and d.get("decision") == "rejected":
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
+            if base_status is missing:
+                base_status = None if saved_decision is not None else row.get("status")
+            row["base_status"] = base_status
             row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             row["status"] = "pending" if why else "rejected"
             if why:
@@ -918,4 +954,5 @@ def load_proposals(output_dir: str | Path) -> dict[str, Any]:
     rows = data.get("proposals")
     data["proposals"] = with_decisions(
         output_dir, (p for p in rows if isinstance(p, Mapping)) if isinstance(rows, list) else ())
+    data["proposal_count"] = len(data["proposals"])
     return data

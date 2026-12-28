@@ -151,6 +151,12 @@ def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[st
     assert merge_trust.fingerprint(diff)
 
 
+def test_a_trailing_space_in_an_unquoted_path_is_kept_before_the_tab() -> None:
+    # git ends an unquoted name that has a space with a TAB; the name's own trailing space is part of the path
+    diff = "--- a/foo \t\n+++ b/foo \t\n@@ -1 +1 @@\n-a\n+b\n"
+    assert merge_trust.diff_paths(diff) == ["foo "]
+
+
 # pack-ai-code-auditor-e25c5a1e8d: a suffix test on the raw ---/+++ line treated any path ending in /dev/null as
 # the null device, so a plain diff never named it (and a one-sided match hid it even when a git header was present).
 def test_a_real_path_ending_in_dev_null_is_named() -> None:

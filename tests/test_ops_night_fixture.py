@@ -23,3 +23,14 @@ def test_night_headline_uses_draft_pr_and_autonomy_held_counts() -> None:
     for session in [body["session"], *body["history"]]:
         if session["run_id"] == "rest-20261120-0031":
             assert session["headline"] == _headline(session)
+
+
+def test_night_fixture_counters_match_the_listed_findings() -> None:
+    """The counters and the per-mission findings the summary shows are the same set of findings."""
+    body = json.loads(FIXTURE.read_text())
+    session = body["session"]
+
+    listed = sum(len(m.get("findings") or []) for m in session["missions"])
+    assert session["findings_reported"] == listed
+    outcomes = session["confirmed"] + session["dismissed"] + session["manual_review"]
+    assert session["findings_reported"] == outcomes
