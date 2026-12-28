@@ -323,6 +323,24 @@ def test_an_ingest_that_stopped_running_fails_the_watchdog(tmp_path: Path) -> No
     assert bad.status == "fail"
 
 
+@pytest.mark.parametrize("row", [
+    "not-a-row",
+    None,
+    {},
+    {"status": "failed"},
+    {"status": "failed", "repo": "argus"},
+    {"status": "unread", "repo": "argus"},
+    {"repo": "argus", "detail": "gone"},
+])
+def test_a_malformed_repo_row_is_an_unreadable_report_not_a_crashed_check(tmp_path: Path, row: object) -> None:
+    """A repos entry that isn't a mapping, or lacks a key the check reads, used to raise out of the watchdog."""
+    report = {"ran_at": datetime.now(UTC).isoformat(), "mirrors": 1, "repos": [row]}
+    (tmp_path / bombadil_nightly.REPORT_NAME).write_text(json.dumps(report))
+    [seen] = watchdog.check_bombadil(output_dir=tmp_path)
+    assert (seen.status, seen.alert_key) == ("fail", "unreadable")
+    assert bombadil_nightly.REPORT_NAME in seen.detail
+
+
 def test_a_stale_report_does_not_read_as_a_repos_failure_clearing(tmp_path: Path) -> None:
     def crash(repo: str, timeout_s: float):
         raise RuntimeError("no result")

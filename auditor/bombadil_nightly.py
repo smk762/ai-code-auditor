@@ -164,6 +164,11 @@ def checks(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[
         ran = datetime.fromisoformat(report["ran_at"])
         stale = now - ran > timedelta(hours=STALE_H)
         rows = list(report["repos"])
+        for r in rows:  # the loop below reads these; a row it can't is an unreadable report, not a crashed check
+            if not isinstance(r, dict):
+                raise TypeError("malformed repo row")
+            if r["status"] in ("failed", "unread") and ("repo" not in r or "detail" not in r):
+                raise KeyError("malformed repo row")
     except FileNotFoundError:
         return [{"name": "bombadil", "status": "warn", "alert_key": "never", "unread": True,
                  "detail": "the nightly Bombadil ingest has no recorded run",
