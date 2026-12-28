@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
+  still count harm per PR.
+- **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.
+  Counts for nothing, so filing a review's nits as an issue doesn't demote an agent.
+
+### Fixed
+
+- **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
+  past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
+
+### Changed
+
+- **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
+  one validation per PR.
+
 ### Removed
 
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the

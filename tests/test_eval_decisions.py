@@ -31,6 +31,18 @@ def _status(out: Path) -> dict[str, str]:
     return {p["proposal_id"]: p.get("status", "") for p in eval_bot.load_proposals(out)["proposals"]}
 
 
+def test_load_proposals_recounts_rows_after_filtering(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.PROPOSALS_FILENAME).write_text(json.dumps({
+        "proposal_count": 3,
+        "proposals": [PROMOTE, "not a proposal", None],
+    }), encoding="utf-8")
+
+    loaded = eval_bot.load_proposals(tmp_path)
+
+    assert loaded["proposals"] == [PROMOTE]
+    assert loaded["proposal_count"] == 1
+
+
 class NoForge:
     """No PRs: only the proposals feed matters here."""
 
@@ -54,6 +66,17 @@ def _cards(out: Path) -> set[str]:
     return set(_digest(out))
 
 
+def test_a_missing_proposal_id_does_not_use_an_empty_decision_key(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decision_lookup = "_last_" + "decisions"
+    monkeypatch.setitem(eval_bot.with_decisions.__globals__, decision_lookup, lambda _: {
+        "": {"decision": "rejected", "reason": WHY},
+    })
+    proposal = {"kind": "promote_to_regular_share", "summary": "No id"}
+
+    assert eval_bot.with_decisions(tmp_path, [proposal]) == [proposal]
+
+
 def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
     _run(tmp_path, PROMOTE, TRIP)
     eval_bot.reject(tmp_path, "eval:ep-aaaaaaaaaaaa", reason=WHY, recorded_by="cli")
@@ -68,6 +91,7 @@ def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("then", "now", "says"), [
     (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
     (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
+    (TRIP, {"tripped_at": "2026-12-25"}, "circuit_reason"),
     (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
     (REBALANCE, {"incumbent": {"n_total": 101}, "best_alternative": {"model": "luna"}}, "best_alternative"),
 ])
@@ -124,6 +148,16 @@ def test_new_evidence_omits_active_rejection_decision(tmp_path: Path, monkeypatc
                   if p["proposal_id"] == pid]
     assert "decision" not in cleared and "prior_decision" not in cleared and "returned_because" not in cleared
     assert "status" not in cleared
+
+
+def test_removed_evidence_is_new_evidence(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": "ep-removed", "decision": "rejected", "basis": {"circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    proposal = {"proposal_id": "ep-removed", "kind": "unknown_kind"}
+    (result,) = eval_bot.with_decisions(tmp_path, [proposal])
+    assert result["status"] == "pending"
+    assert result["returned_because"] == "changed since: circuit_reason"
 
 
 def test_a_rejected_trip_does_not_hide_one_in_another_tier(tmp_path: Path) -> None:

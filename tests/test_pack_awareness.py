@@ -412,6 +412,15 @@ def test_ignore_rules_follow_gitignore_anchoring_and_negation(tmp_path, lines, r
     assert pa._ignored(tmp_path, rel) is want
 
 
+def test_an_ignored_settings_file_is_installed_even_without_a_git_directory(tmp_path):
+    """The documented contract: a repo with no ``.git`` directory skips the guard hook only for a settings
+    file that is *not* ignored; an ignored one still gets it (no local exclude is needed then)."""
+    (tmp_path / ".gitignore").write_text(".claude/settings.local.json\n")
+    result = pa.install_into_repo("argus-x", tmp_path, hook_only=True)
+    assert not any("no .git directory" in a for a in result.actions)
+    assert (tmp_path / ".claude/settings.local.json").exists()
+
+
 def test_a_rule_in_the_claude_gitignore_is_relative_to_claude(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".claude").mkdir()

@@ -189,8 +189,8 @@ class CircuitState:
     tripped: bool
     tripped_at: str = ""
     reason: str = ""
-    metrics: dict[str, Any] = field(default_factory=dict)
-    reset_history: tuple[dict[str, Any], ...] = ()
+    metrics: dict[str, Any] = field(default_factory=dict, hash=False)
+    reset_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
 
 # ── Canonical task & scope classification ────────────────────────────────────
@@ -243,7 +243,10 @@ def _parse_date(raw: Any, where: str, key: str) -> date | None:
 def _parse_number(raw: Any, where: str, *, lo: float, hi: float | None = None, strict_lo: bool = False) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise RoutingConfigError(f"{where}: expected number, got {raw!r}")
-    val = float(raw)
+    try:
+        val = float(raw)
+    except (OverflowError, ValueError):
+        raise RoutingConfigError(f"{where}: number must be finite, got {raw!r}") from None
     if not math.isfinite(val):
         raise RoutingConfigError(f"{where}: number must be finite, got {raw!r}")
     if (strict_lo and val <= lo) or (not strict_lo and val < lo):
@@ -630,7 +633,7 @@ def _entry_to_state(task_type: str, tier: str, agent: str, entry: Mapping[str, A
     norm_tier = tier.upper()
     if not isinstance(entry, Mapping):
         return CircuitState(task_type=task_type, tier=norm_tier, agent=agent, status="closed", tripped=False)
-    tripped = bool(entry.get("tripped")) or entry.get("status") == "tripped"
+    tripped = (isinstance(entry.get("tripped"), bool) and entry["tripped"]) or entry.get("status") == "tripped"
     status: CircuitStatus = "tripped" if tripped else "closed"
     metrics_raw = entry.get("metrics")
     metrics = dict(metrics_raw) if isinstance(metrics_raw, Mapping) else {}
@@ -911,8 +914,15 @@ def _ineligibility_reason(
 
 
 def _pick_weighted_index(weights: Sequence[float], pct_point: float) -> int:
+    if not weights:
+        raise ValueError("weights must be non-empty")
+    if any(w < 0 for w in weights):
+        raise ValueError("weights must be non-negative")
     total = sum(weights)
-    shares = [w * 100.0 / total for w in weights]
+    if total <= 0.0:
+        shares = [100.0 / len(weights)] * len(weights)
+    else:
+        shares = [w * 100.0 / total for w in weights]
     idx = hash_deal.band(shares, pct_point)
     return (len(weights) - 1) if idx is None else idx
 
@@ -1056,8 +1066,10 @@ def route_task(
     escalation = pre_escalation.get_pack_escalation(esc_dir, item_id) if esc_dir is not None else None
     effective_provider_usable = provider_usable
     if escalation is not None:
-        if requested_tier != "CRITICAL" and escalation.min_severity in ROUTING_TIERS:
-            requested_tier = escalation.min_severity
+        # min_severity is a floor: raise to it, never replace a higher requested tier.
+        esc_floor = escalation.min_severity
+        if esc_floor in ROUTING_TIERS and requested_tier in ROUTING_TIERS:
+            requested_tier = max((requested_tier, esc_floor), key=ROUTING_TIERS.index)
         esc_agent = escalation.escalated_from_agent
         esc_model = escalation.escalated_from_model
         base_usable = provider_usable
@@ -1125,7 +1137,7 @@ def route_task(
                 tiers_to_check=tiers_to_check,
                 public_repo=public_repo,
                 allow_outside_models=allow_outside_models,
-                disallow_public_only=False,
+                disallow_public_only=guarded,
                 provider_usable=effective_provider_usable,
                 circuit_store=store,
             )
@@ -1166,7 +1178,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1187,7 +1199,7 @@ def route_task(
             tiers_to_check=tiers_to_check,
             public_repo=public_repo,
             allow_outside_models=allow_outside_models,
-            disallow_public_only=False,
+            disallow_public_only=guarded,
             provider_usable=effective_provider_usable,
             circuit_store=store,
         )
@@ -1292,7 +1304,7 @@ def route_task(
             if _ineligibility_reason(
                 agent=last.agent, model=last.model, stopped=last.stopped(day), task_type=resolved_task_type,
                 tiers_to_check=tiers_to_check, public_repo=public_repo, allow_outside_models=allow_outside_models,
-                disallow_public_only=False, provider_usable=may_have, circuit_store=store,
+                disallow_public_only=guarded, provider_usable=may_have, circuit_store=store,
             ):
                 continue
             deal_meta["last_resort"] = True

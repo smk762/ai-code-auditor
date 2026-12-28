@@ -830,7 +830,8 @@ def _new_evidence(then: Mapping[str, Any], now: Mapping[str, Any]) -> str:
     n0, n1 = then.get("n"), now.get("n")
     if isinstance(n0, int) and isinstance(n1, int) and n1 >= max(n0, 1) * RETURN_SAMPLE_FACTOR:
         return f"its sample grew from {n0} to {n1}"
-    changed = sorted(k for k in now if k != "n" and now[k] != then.get(k))
+    keys = (set(now) | set(then)) - {"n"}
+    changed = sorted(k for k in keys if now.get(k) != then.get(k))
     return f"changed since: {', '.join(changed)}" if changed else ""
 
 
@@ -878,7 +879,8 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             row.pop("status", None)
             if base_status not in (missing, None):
                 row["status"] = base_status
-        d = last.get(str(row.get("proposal_id") or ""))
+        proposal_id = row.get("proposal_id")
+        d = last.get(str(proposal_id)) if proposal_id else None
         if d is not None and d.get("decision") == "rejected":
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
@@ -959,4 +961,5 @@ def load_proposals(output_dir: str | Path) -> dict[str, Any]:
     rows = data.get("proposals")
     data["proposals"] = with_decisions(
         output_dir, (p for p in rows if isinstance(p, Mapping)) if isinstance(rows, list) else ())
+    data["proposal_count"] = len(data["proposals"])
     return data

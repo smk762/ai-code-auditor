@@ -265,6 +265,10 @@ def check_standing_agent_runnable(
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
     if agent is None or st is None:
+        if require_llm_budget:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} could not be resolved; paid LLM calls are forbidden"
+            )
         return None, None
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
@@ -451,6 +455,86 @@ def build_chancellor_llm_callbacks(
     return _prescreen, _counsel, costs
 
 
+def _completion_token_count(text: str) -> int:
+    """Approximate tokens the same way Chancellor prices a prompt (~4 chars/token)."""
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _estimate_completion_usd(model: str, prompt: str, text: str) -> float:
+    """Price one completion from visible prompt and response text. Never $0 for non-empty text on a priced model."""
+    from auditor.spend_ledger import cost_usd
+
+    return round(
+        max(
+            0.0,
+            cost_usd(
+                model or "",
+                _completion_token_count(prompt),
+                _completion_token_count(text),
+            ),
+        ),
+        6,
+    )
+
+
+def _completion_text(result: Any) -> str:
+    if isinstance(result, tuple):
+        if not result or result[0] is None:
+            return ""
+        return str(result[0])
+    if result is None:
+        return ""
+    return str(result)
+
+
+def _reported_completion_usd(result: Any) -> float | None:
+    """Honor an explicit ``(text, usd)`` report, but never a non-numeric or negative second element."""
+    if not isinstance(result, tuple) or len(result) < 2 or isinstance(result[1], bool):
+        return None
+    try:
+        usd = float(result[1])
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(usd) or usd < 0.0:
+        return None
+    return round(usd, 6)
+
+
+def _meter_injected_completion(
+    callback: Callable[..., Any],
+    *,
+    stage: str,
+    bucket: str,
+    costs: dict[str, float],
+    max_run_usd: float | None,
+) -> Callable[[str, str], str]:
+    """Wrap a caller-supplied completion so its spend lands in *costs* and the run cap still applies.
+
+    The default callbacks from :func:`build_chancellor_llm_callbacks` already meter themselves.
+    A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
+    the standing-agent cap is not reduced.
+    """
+
+    def wrapped(model: str, prompt: str) -> str:
+        if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
+            raise StandingAgentRefusedError(
+                f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
+                f"reached remaining cap ${max_run_usd:.4f}"
+            )
+        result = callback(model, prompt)
+        text = _completion_text(result)
+        # A caller can under-report (or return only text). Charge at least the visible-text price,
+        # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
+        usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
+        costs[bucket] = round(costs[bucket] + usd, 6)
+        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        return text
+
+    return wrapped
+
+
 def _build_eval_narrative_prompt(proposals: Sequence[Mapping[str, Any]]) -> str:
     serialized = json.dumps(list(proposals), indent=2, default=str)
     return "\n".join(
@@ -497,11 +581,15 @@ class _FallbackLifecycleRow:
 
 def _classify_task_type(*, kind: str = "", pack_id: str = "", title: str = "") -> str:
     blob = " ".join(part.strip().lower() for part in (kind, pack_id, title) if part)
-    if any(tok in blob for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
+
+    def contains_token(token: str) -> bool:
+        return re.search(rf"\b{re.escape(token)}\b", blob) is not None
+
+    if any(contains_token(tok) for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
         return "module_cycle"
-    if any(tok in blob for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
+    if any(contains_token(tok) for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
         return "cortex_dedupe"
-    if any(tok in blob for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
+    if any(contains_token(tok) for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
         return "architecture"
     return "bug_security"
 
@@ -657,9 +745,9 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
         success = resolved or bool(row.get("success")) or outcome_raw in _STOOD_VERDICT
         initial_usd = _float_field(row, "cost_usd", "initial_usd", "usd", "total_usd", "spend_usd")
         pr_url = str(row.get("pr_url") or row.get("pr") or "").strip()
-        cleanup_usd = _float_field(row, "cleanup_usd") + (
-            cleanup_by_pr.get(pr_url, 0.0) if pr_url else cleanup_by_pack.get(pack_id, 0.0)
-        )
+        pr_cleanup = cleanup_by_pr.pop(pr_url, 0.0) if pr_url else 0.0
+        pack_cleanup = cleanup_by_pack.pop(pack_id, 0.0) if pack_id else 0.0
+        cleanup_usd = _float_field(row, "cleanup_usd") + pr_cleanup + pack_cleanup
         started_at = str(row.get("started_at") or row.get("timestamp") or row.get("created_at") or "")
         records.append(
             _FallbackLifecycleRow(
@@ -1213,8 +1301,32 @@ def get_deferrals(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return _fallback_read_deferrals(Path(output_dir))
 
 
+def _canonical_fingerprint_value(value: Any) -> Any:
+    """JSON-stable form of a fingerprint value.
+
+    Sets and frozensets become sorted lists so the digest does not follow hash-seed
+    iteration order. Anything ``json.dumps`` cannot encode raises ``TypeError`` instead
+    of being passed through ``default=str``, which would embed ``<Foo object at 0x...>``
+    or other run-specific text.
+    """
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        return {key: _canonical_fingerprint_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_fingerprint_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_fingerprint_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+    raise TypeError(f"fingerprint value of type {type(value).__name__} has no stable JSON form")
+
+
 def _fingerprint_digest(fingerprint: Mapping[str, Any]) -> str:
-    payload = json.dumps(dict(fingerprint), sort_keys=True, separators=(",", ":"), default=str)
+    payload = json.dumps(
+        _canonical_fingerprint_value(dict(fingerprint)),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return sha256_hex(payload.encode("utf-8"))
 
 
@@ -1231,7 +1343,16 @@ def _card_fingerprint(card: Mapping[str, Any]) -> dict[str, Any]:
     if "blocks_count" in card:
         snap["blocks_count"] = card["blocks_count"]
     if "rethink_suggested" in card:
-        snap["rethink_suggested"] = bool(card["rethink_suggested"])
+        rethink_suggested = card["rethink_suggested"]
+        if isinstance(rethink_suggested, str):
+            normalized = {"true": True, "false": False, "1": True, "0": False}.get(
+                rethink_suggested.strip().lower()
+            )
+            snap["rethink_suggested"] = (
+                normalized if normalized is not None else rethink_suggested
+            )
+        else:
+            snap["rethink_suggested"] = rethink_suggested
     if isinstance(meta, Mapping):
         for key in ("head_sha", "labels", "reverts", "drift_commits", "open_packs", "status", "state", "proposal_id"):
             if key in meta and meta[key] is not None:
@@ -1290,11 +1411,12 @@ def apply_chancellor_deferral(
 
     cid = _validate_item_id(item_id)
     dur = _validate_duration(duration)
-    resolved_fp: dict[str, Any] = (
-        dict(fingerprint)
-        if fingerprint is not None
-        else _snapshot_card_fingerprint(output_dir, cid)
-    )
+    raw_fp = dict(fingerprint) if fingerprint is not None else _snapshot_card_fingerprint(output_dir, cid)
+    # Canonicalise before hashing and storing. The fallback writer uses json.dumps
+    # with no default, and the digest must not fall back to default=str either.
+    resolved_fp = _canonical_fingerprint_value(raw_fp)
+    if not isinstance(resolved_fp, dict):
+        raise TypeError("fingerprint must be a JSON object")
     defer_fn = getattr(mod, "defer_item", None) if mod is not None else None
     if callable(defer_fn):
         record_dict = _to_plain_dict(
@@ -1699,10 +1821,30 @@ def get_chancellor_digest(
                 )
                 kwargs["prescreen_model"] = prescreen_pin.model
                 kwargs["counsel_model"] = counsel_pin.model
+                # Every callback passed to build_digest must update ``costs``. Defaults already do;
+                # a caller override would otherwise replace them and leave the cap unreduced.
                 kwargs["prescreen_complete"] = (
-                    prescreen_complete if prescreen_complete is not None else default_pre
+                    _meter_injected_completion(
+                        prescreen_complete,
+                        stage="prescreen",
+                        bucket="prescreen_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if prescreen_complete is not None
+                    else default_pre
                 )
-                kwargs["llm_complete"] = llm_complete if llm_complete is not None else default_counsel
+                kwargs["llm_complete"] = (
+                    _meter_injected_completion(
+                        llm_complete,
+                        stage="counsel",
+                        bucket="counsel_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if llm_complete is not None
+                    else default_counsel
+                )
                 logger.info(
                     "governance_surfaces: chancellor --llm active (prescreen=%s, counsel=%s, lane=%s)",
                     prescreen_pin.model,
@@ -1856,15 +1998,19 @@ def run_dependency_sweeper(
         )
     except Exception as exc:
         if record_run and not dry_run:
-            record_standing_agent_run(
-                DEPENDENCY_SWEEPER_AGENT_ID,
-                out_dir,
-                outcome="failed",
-                note=f"{type(exc).__name__}: {exc}",
-                cost_usd=0.0,
-                now=at,
-                config_path=standing_config_path,
-            )
+            try:
+                record_standing_agent_run(
+                    DEPENDENCY_SWEEPER_AGENT_ID,
+                    out_dir,
+                    outcome="failed",
+                    note=f"{type(exc).__name__}: {exc}",
+                    cost_usd=0.0,
+                    now=at,
+                    config_path=standing_config_path,
+                )
+            except Exception as record_exc:
+                logger.warning("governance_surfaces: failed to record dependency sweep failure: %s", record_exc,
+                               exc_info=True)
         raise
 
     released = [

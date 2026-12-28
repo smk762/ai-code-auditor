@@ -429,6 +429,12 @@ def _require_mutating_auth(
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
 
 
+# On a refusal of an agent's token that a person's gets past (a person's route, a scope, a suspension): the web app
+# forgets that token and asks for a person's (web/src/lib/api.ts). A 401 would read as a bad token, and this one is
+# good, only not a person's.
+_PERSON_ONLY = {"X-Person-Only": "1"}
+
+
 def _require_person_auth(
     request: Request,
     _auth: None = Depends(_require_mutating_auth),
@@ -449,7 +455,7 @@ def _require_person_auth(
         who = grant.agent if grant is not None else action_log.agent()
         raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
                                                     f"{_route_template(request)}: only a person does (the shared "
-                                                    "token or an admin login)")
+                                                    "token or an admin login)", headers=_PERSON_ONLY)
 
 
 def _is_person(request: Request) -> bool:
@@ -525,7 +531,8 @@ def _refuse_if_suspended(repo: str = "") -> None:
     if who and (sus := suspension.covering(repo, "", who, output_dir=_output_dir())):
         action_log.refuse("suspended")
         raise HTTPException(status_code=423, detail=f"autonomy is suspended for {who}"
-                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}")
+                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}",
+                            headers=_PERSON_ONLY)
 
 
 def _check_mutating_auth(
@@ -585,7 +592,7 @@ def _check_mutating_auth(
         if not agent_tokens.allows(grant, method, route):
             action_log.refuse("scope_denied")
             raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
-                                                        f"which doesn't allow {method} {route}")
+                                                        f"which doesn't allow {method} {route}", headers=_PERSON_ONLY)
         _refuse_if_suspended(repo)
         return
 
@@ -2121,18 +2128,21 @@ class _HarmLabel(BaseModel):
     id: str = Field(min_length=3, max_length=600)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
+    fix: str = Field(default="", max_length=64)  # the PR's commit the label is about, when it is one of several
 
 
 @app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
           responses=answers(SavedHarmLabel))
 def post_harm_label(body: _HarmLabel) -> JSONResponse:
     """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
-    from auditor import harm_labels
+    from auditor import harm_context, harm_labels
 
     by = action_log.caller() or "person"
     try:
-        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, output_dir=_output_dir()))
-    except harm_labels.LabelError as exc:
+        out = _output_dir()
+        fix = harm_context.full_fix(harm_labels.candidates(out), body.id, body.fix, out)
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=fix, output_dir=out))
+    except ValueError as exc:  # LabelError, or a fix that isn't the PR's
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
@@ -3052,10 +3062,22 @@ def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> s
     return "passed"  # tests passed, the pack didn't move (a refuted "trust me" change, a status race)
 
 
+def _change_fingerprint(applied: str) -> str:
+    """``merge_trust.attempt_fingerprint`` of the change a run tested, or "" when it can't be read."""
+    from auditor import merge_trust
+
+    try:
+        return merge_trust.attempt_fingerprint(applied) if applied else ""
+    except merge_trust.DiffError as exc:
+        logger.info("validate_patch: the applied change has no fingerprint: %s", exc)
+        return ""
+
+
 def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
-                     results: list[dict[str, Any]]) -> None:
+                     results: list[dict[str, Any]], *, applied: str = "") -> None:
     """Keep this run on each pack it names, whatever the outcome (#225), so an agent retrying the pack
-    sees what was tried. History only, never evidence; a revalidation is not an attempt. Never raises."""
+    sees what was tried. History only, never evidence; a revalidation is not an attempt. *applied* is the change it
+    tested, kept as its fingerprint, so a PR's labels can tell a failure on its diff from one before it. Never raises."""
     from datetime import datetime, timezone
 
     from auditor.agent_pack import record_validation_attempt
@@ -3067,6 +3089,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
 
     by_id = {str(r.get("pack", {}).get("id") or ""): r for r in results}
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    change = _change_fingerprint(applied)
     for pid in _request_pack_ids(request):
         res = by_id.get(pid) or {}
         pack_result = res.get("pack") or {}
@@ -3085,6 +3108,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                           else action_log.agent() or request.agent or UNKNOWN_AGENT),
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
+                "change": change,
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
                 "waiver": bool(request.evidence_waiver) or None,
                 # a failure's first error line says more than "did not pass"; with none, the runner's errors (#382)
@@ -3437,7 +3461,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(suite_reused=True, reused_request=kept.hit.get("request", ""))
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
-                            base_kept_stored=base_runs.stored)
+                            base_kept_stored=base_runs.stored, base_kept_skipped=base_runs.skipped)
         # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
         # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
         if reused is None and not request.python and (
@@ -3600,7 +3624,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response.update(passed=False, skipped=False, skipped_reason="", tool=tripwire.TOOL, errors=[reason],
                             failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
             response.pop("semantic", None)
-        _record_attempts(request, response, results)
+        _record_attempts(request, response, results, applied=applied)
         if repaired:  # the tree tested isn't the patch as sent, so no PR can be matched to this run
             response["merge_trust_note"] = merge_trust.REPAIRED_NOTE
         elif not applied:
@@ -4548,7 +4572,8 @@ def _require_person(
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
-                                                    "revoke one (admin included); use the shared token or an admin JWT")
+                                                    "revoke one (admin included); use the shared token or an admin JWT",
+                            headers=_PERSON_ONLY)
     if action_log.caller() != "jwt":
         return ""
     from auditor.auth import verify_jwt_token
@@ -4933,7 +4958,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     if action_log.scope() == "work" and (request.force or request.override_reason):
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
-                                                    "override_reason; ask a person (admin)")
+                                                    "override_reason; ask a person (admin)", headers=_PERSON_ONLY)
     if action_log.caller().startswith("job:") and (request.status != "open" or not request.expect_status):
         # The host's jobs only release a claim, compare-and-set (pack_loop.Api.release): never take, close or
         # resolve a pack (#310)

@@ -200,6 +200,7 @@ from auditor import (
     http_open,
     job_models,
     limits,
+    local_models,
     model_outage,
     pack_feedback,
     pack_preflight,
@@ -235,6 +236,7 @@ from auditor.providers import (
     key_var,
     outside_key_vars,
     provider_of,
+    runs_in_fix_loop,
 )
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
@@ -578,6 +580,10 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
+    if provider_of(model) == providers.LOCAL:
+        if not comparisons.sampled_for(pick.id, model):
+            return "budget", "a local model works only packs a person names (--model, --assign, a comparison's fixed sample)"
+        return ("failed", why) if runtime and (why := outside_spent(model, pick)) else ("", "")
     if not is_outside(model):
         return "", ""
     from auditor import fix_loop, model_scope
@@ -1064,7 +1070,8 @@ def exclusive_first(
     known: dict[tuple[Any, ...], tuple[str, str]] = {}
 
     def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
-        key = (model, pick.repo, outside_spent(model, pick))
+        # a local model's answer is the pack's own: whether a fixed sample names it
+        key = (model, pick.repo, outside_spent(model, pick), provider_of(model) == providers.LOCAL and pick.id)
         if key not in known:
             known[key] = arm_hold_code(model, pick)
         return known[key]
@@ -1296,7 +1303,7 @@ def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
 class _History:
     """What the run log says of each pack, by id."""
     # the fix loop's paid sessions: one that cost nothing (the provider refused the first turn, the claim was taken)
-    # isn't counted
+    # isn't counted, except a local model's, which are all free
     outside: Counter[str] = field(default_factory=Counter)
     outside_agents: dict[str, set[str]] = field(default_factory=dict)  # and whose they were
     # anyone's sessions, one that cost nothing (a plan session that timed out) too, unless it was turned away before any
@@ -1324,7 +1331,10 @@ def refused_outright(row: dict[str, Any]) -> bool:
     its credit spent, or the account at its usage limit (``model_outage.account_refused``). A fixed sample then hasn't
     used the pack's one attempt. Narrower than :func:`_no_attempt`: a rate limit, a server error, no answer, a key we
     never set, our own budget and a Claude plan's limit are not it, nor is a session that got as far as a second turn,
-    a token, a cost or a PR."""
+    a token, a cost or a PR. A local model's is one its server never answered, whatever the cause (:func:`_no_attempt`):
+    it is off or busy on our side, or the session failed before it began, which says nothing of the model."""
+    if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
+        return not row.get("preflight") and _no_attempt(row)
     got = row.get("tokens")
     did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
@@ -1356,6 +1366,9 @@ def _history(out: Path) -> _History:
                 continue
             pid = str(pick["id"])
             got.worked[pid] += 1
+            if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:  # free, so never a paid one below
+                got.outside[pid] += 1
+                got.outside_agents.setdefault(pid, set()).add(agent_for(str(row["model"]), OUTSIDE_TOOL))
             if not row.get("cost_usd"):
                 continue
             got.paid.setdefault(pid, []).append((str(row.get("started_at") or ""),
@@ -1944,15 +1957,15 @@ def provider_refused(res: dict[str, Any]) -> bool:
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
     without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
-    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
-    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys and the local model's token (a
+    Claude session never calls Gemini, Grok or Ollama), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
+    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
         env.pop(var)
@@ -2031,7 +2044,7 @@ def session_settings(agent: str) -> tuple[str, Path]:
     token = agent_tokens.session_token(agent)
     path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
     env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, ""),
-           **dict.fromkeys(sorted(outside_key_vars()), "")}
+           **dict.fromkeys(sorted(outside_key_vars()), ""), local_models.TOKEN_VAR: ""}
     atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
     return token, path
 
@@ -3241,7 +3254,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif is_outside(want) and (why := unfunded(want, _LANE.get())):
+            elif runs_in_fix_loop(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
             elif (now := (now if now is not None else reread(out, url, state, view))).why:
@@ -3394,6 +3407,8 @@ def unfunded(model: str, lane: str) -> str:
     from auditor.spend_ledger import get_ledger
 
     provider = provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not providers.api_key(provider):
         return f"{key_var(provider)} is not set, so {model} can't run"
     if (left := get_ledger().remaining(lane, model)) < OUTSIDE_MIN_SESSION_USD:
@@ -3405,6 +3420,8 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
     has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
     :data:`OUTSIDE_MIN_SESSION_USD` for an outside one."""
+    if provider_of(model) == providers.LOCAL:
+        return per_pack_usd  # it costs nothing, so no provider's budget is asked
     if not is_outside(model):
         left, floor = min(per_pack_usd, budget_left()), CLAUDE_MIN_FIX_USD
     else:
@@ -4193,6 +4210,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # provider_budgets (None or 0: it runs no session)
         budgets: dict[str, float] = {k: float(v) for k, v in (provider_budgets or {}).items() if v}
         budgets[ANTHROPIC] = budget_usd
+        if any(m and provider_of(m) == providers.LOCAL for m in (model, *assign.values())):
+            budgets[providers.LOCAL] = max(per_pack_usd, OUTSIDE_MIN_SESSION_USD)  # a cap it never spends from
 
         def spent_by(provider: str) -> float:
             """What *provider* spent of its night budget: not what *below_high_usd* paid for."""
@@ -4459,7 +4478,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # this provider has had its share of this severity tonight: on to the next
                 return _No("severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
             mine = in_flight(provider)
-            if len(mine) >= per_provider or any(
+            if len(mine) >= (1 if provider == providers.LOCAL else per_provider) or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
                     and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
                     for f in flying.values()):

@@ -210,7 +210,7 @@ def _sqlite_path(url: str) -> Path | None:
     prefix = f"{parsed.scheme}:///"
     if url.lower().startswith(prefix.lower()) and not url.lower().startswith((prefix + "/").lower()):
         path = path.lstrip("/")
-    return Path(path).expanduser().resolve()
+    return Path(path).resolve()
 
 
 def load(directory: str | Path, *, suite_env: dict[str, str] | None = None) -> Profile:

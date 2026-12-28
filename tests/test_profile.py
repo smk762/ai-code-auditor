@@ -271,6 +271,14 @@ def _bad_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield "the checked-in example, in place", ROOT / "contrib" / "profiles" / "example"
 
 
+def test_sqlite_tilde_path_is_checked_as_sqlite_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PROFILE_DB", "sqlite:///~/data/app.db")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
+
+
 def test_sqlite_database_inside_repo_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
     monkeypatch.setenv("PROFILE_DB", f"sqlite:///{ROOT / 'reports' / 'audit.db'}")
@@ -702,6 +710,7 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-merge-poll",
                                                                                  "ai-audit-watchdog",
                                                                                  "ai-audit-provider-usage",
+                                                                                 "ai-audit-pr-state",
                                                                                  "ai-audit-conflict-resolution-bot",
                                                                                  "ai-audit-red-ci-bot",
                                                                                  "ai-audit-review-bot",

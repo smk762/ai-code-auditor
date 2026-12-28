@@ -191,6 +191,14 @@ trials:
       - {agent: "fix-loop:particle-1", model: openrouter/particle-ai/particle-1}
       - {agent: "fix-loop:gpt-5.6-luna", model: openrouter/openai/gpt-5.6-luna}
       - {agent: "fix-loop:deepseek-v4.1-flash", model: openrouter/deepseek/deepseek-v4.1-flash}
+  - name: low-local-1
+    tier: LOW
+    start: 2026-12-28
+    sample: samples/low-local-1.json
+    note: "fixed sample, 40 per arm; a local model beside Haiku, worked by hand (config/comparisons.yaml says how it is judged)"
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b"}
 
 pinned:
   chancellor:

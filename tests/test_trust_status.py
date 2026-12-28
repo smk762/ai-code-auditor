@@ -252,9 +252,11 @@ def test_an_automatic_suspension_with_no_gate_names_no_night_and_no_plural(tmp_p
     got = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")
 
     assert got["rank"] == "report" and _codes(got) == ["lifted"]
-    assert got["next"]["needs"][0]["text"] == (
+    text = got["next"]["needs"][0]["text"]
+    assert "the night" not in text
+    assert text == (
         "suspension sus-nogates: automatic hold that names no gate. "
-        "It lifts by itself once its gates pass on a fresh run, or a person lifts it")
+        "It lifts by itself once the gates pass on a fresh run, or a person lifts it")
 
 
 def test_a_pinned_unit_shows_the_pin(tmp_path: Path) -> None:
