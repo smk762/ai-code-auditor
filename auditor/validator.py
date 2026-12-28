@@ -590,8 +590,9 @@ _PIP_VALUE_OPTS = frozenset({
     "-f", "--find-links", "-t", "--target", "--prefix", "--root", "--platform", "--python-version",
     "--implementation", "--abi", "--only-binary", "--no-binary", "--src", "--upgrade-strategy", "--progress-bar",
     "--trusted-host", "--proxy", "--cert", "--client-cert", "--cache-dir", "--log", "--timeout", "--retries",
-    "--exists-action", "--report", "--python", "-C", "--config-settings", "--global-option", "--build-option",
-    "--keyring-provider", "--root-user-action", "--use-feature", "--use-deprecated", "--group",
+    "--resume-retries", "--exists-action", "--report", "--python", "-C", "--config-settings", "--global-option",
+    "--build-option", "--keyring-provider", "--root-user-action", "--use-feature", "--use-deprecated", "--group",
+    "--override",
 })
 _PLAIN_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,-]+\])?(?:[<>=!~]=?[A-Za-z0-9.*+!-]+)?$")
 # Third-party modules loose tests commonly import whose distribution name differs or is obvious.
@@ -647,25 +648,87 @@ def _install_lines(root: Path) -> list[str]:
 
 # pip's short options that take a value (-c, -e, -b, -t, -d, -i, -f, -C): in a group, the rest of the token is that value
 _PIP_SHORT_VALUE_CHARS = frozenset("cebtdifC")
+# pip install long options (optparse resolves any unambiguous prefix: ``--requirem`` -> ``--requirement``, while
+# ``--r``..``--require`` collide with ``--require-hashes`` / ``--require-virtualenv`` / ``--retries`` / ``--report``)
+_PIP_INSTALL_LONG_OPTS = (
+    *_PIP_VALUE_OPTS,
+    "--break-system-packages", "--check-build-dependencies", "--compile", "--disable-pip-version-check", "--dry-run",
+    "--force-reinstall", "--help", "--ignore-installed", "--ignore-requires-python", "--isolated",
+    "--no-build-isolation", "--no-cache-dir", "--no-clean", "--no-color", "--no-compile", "--no-deps", "--no-index",
+    "--no-input", "--no-python-version-warning", "--no-use-pep517", "--no-user", "--no-warn-conflicts",
+    "--no-warn-script-location", "--pre", "--prefer-binary", "--quiet", "--require-hashes", "--require-virtualenv",
+    "--system", "--upgrade", "--use-pep517", "--user", "--verbose", "--version",
+)
+_PIP_LONG_OPTS = tuple(dict.fromkeys(o for o in _PIP_INSTALL_LONG_OPTS if o.startswith("--")))
+
+
+def _resolve_pip_long_opt(opt: str) -> str | None:
+    """The pip long option *opt* names by exact match or unambiguous optparse prefix, or ``None``."""
+    if opt in _PIP_LONG_OPTS:
+        return opt
+    hits = [o for o in _PIP_LONG_OPTS if o.startswith(opt)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _is_pip_value_opt(tok: str) -> bool:
+    """Whether *tok* is a pip option whose value is the next token (not bundled in *tok*)."""
+    if tok in _PIP_VALUE_OPTS:
+        return True
+    if tok.startswith("--") and "=" not in tok:
+        return _resolve_pip_long_opt(tok) in _PIP_VALUE_OPTS
+    if tok.startswith("-") and not tok.startswith("--"):
+        for j in range(1, len(tok)):
+            if tok[j] in _PIP_SHORT_VALUE_CHARS or tok[j] == "r":
+                return j + 1 == len(tok)
+    return False
 
 
 def _pip_requirement_args(toks: list[str]) -> list[str]:
-    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
+    """The files a pip install's tokens name with ``-r`` or ``--requirement`` (including grouped short flags
+    and unambiguous optparse long-option prefixes like ``--requirem f`` or ``--requiremen=f``)."""
     out: list[str] = []
-    for i, t in enumerate(toks):
-        if t in ("-r", "--requirement"):
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "--":
+            break
+        if t == "-r":
             out += toks[i + 1:i + 2]
-        elif t.startswith("--requirement="):
-            out.append(t.split("=", 1)[1])
-        elif t.startswith("-") and not t.startswith("--"):
+            i += 2
+            continue
+        if t.startswith("--"):
+            opt, eq, val = t.partition("=")
+            resolved = _resolve_pip_long_opt(opt)
+            if resolved == "--requirement":
+                if eq:
+                    out.append(val)
+                    i += 1
+                else:
+                    out += toks[i + 1:i + 2]
+                    i += 2
+                continue
+            if not eq and resolved in _PIP_VALUE_OPTS:
+                i += 2
+                continue
+        elif t.startswith("-") and len(t) > 1:
             # optparse groups short flags (``-qr f``, ``-Ur f``, ``-qrf``): ``r`` may sit anywhere in the group,
             # and the first option that takes a value ends it (``-cr`` names constraint file "r")
+            step = 1
             for j in range(1, len(t)):
                 if t[j] in _PIP_SHORT_VALUE_CHARS:
+                    if j + 1 == len(t):
+                        step = 2
                     break
                 if t[j] == "r":
-                    out += [t[j + 1:].lstrip("=")] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    if j + 1 < len(t):
+                        out.append(t[j + 1:].lstrip("="))
+                    else:
+                        out += toks[i + 1:i + 2]
+                        step = 2
                     break
+            i += step
+            continue
+        i += 1
     return [f for f in out if f]
 
 
@@ -701,10 +764,12 @@ def ci_tool_deps(root: Path) -> list[str]:
             toks = [t.strip("'\"") for t in m.group(1).split()]
             skip = False
             for t in toks:
+                if t == "--":
+                    continue
                 if skip:
                     skip = False
                     continue
-                if t in _PIP_VALUE_OPTS:  # its value is the next token, never a package
+                if _is_pip_value_opt(t):  # its value is the next token, never a package
                     skip = True
                     continue
                 found.append(t)
