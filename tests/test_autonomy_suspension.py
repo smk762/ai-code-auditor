@@ -74,6 +74,7 @@ def test_a_suspended_agent_writes_nothing_but_reads_and_a_person_still_work(api:
     suspension.suspend(reason=REASON, repo=repo, agent="cursor", output_dir=tmp_path)
     r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 423 and "suspended" in r.json()["detail"]
+    assert r.headers.get("x-person-only") == "1"  # a person's token isn't suspended: the web app asks for one
     r = api.post("/audit/validate_patch", headers={"X-API-Token": tok}, json={"repo": repo, "patch": "", "pack_id": "pack-a"})
     assert r.status_code == 423
     assert api.get("/audit/packs/pack-a").status_code == 200
