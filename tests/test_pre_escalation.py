@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1318,3 +1318,143 @@ def test_build_senior_prompt_contract_and_token_headroom() -> None:
     assert "```json" in prompt
     assert '"verdict"' in prompt and '"diagnosis"' in prompt and '"fix_hint"' in prompt
     assert "NO extra prose" in prompt
+
+
+# ── a raised pack: one try for each model, Carbon and then Fable last ──
+
+
+RAISED_AT = datetime(2026, 12, 26, 12, tzinfo=UTC)
+
+
+def _raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits: Any, **entry: Any) -> Any:
+    """A LOW pack Luna failed, raised to HIGH under the checked-in routing: (pack file writer, select())."""
+    from auditor import model_scope
+
+    out, co = tmp_path / "out", tmp_path / "demo"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    packs = out / "agent_packs"
+    packs.mkdir(parents=True)
+    (out / "pack_loop").mkdir()
+    (packs / "INDEX.json").write_text(json.dumps({"packs": [{
+        "id": PACK_LOW, "repo": "demo", "kind": "nightly", "status": "open", "severity": "LOW", "score": 0.5,
+        "title": "Off-by-one in pagination cursor", "finding_class": "null_deref",
+        "file_path": "/x/demo/pkg/paging.py", **entry}]}))
+    pre_escalation.record_pack_escalation(out, pre_escalation.PackEscalation(
+        pack_id=PACK_LOW, escalated_from_agent="fix-loop:gpt-5.6-luna",
+        escalated_from_model="openrouter/openai/gpt-5.6-luna", closed_pr_url=_url(1), reason="still red",
+        escalated_at=RAISED_AT.isoformat(), min_severity="HIGH"))
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
+    monkeypatch.setattr(model_scope, "public", lambda _repo: True)
+    monkeypatch.setattr(model_scope, "opted_in", lambda _repo: True)
+    set_limits({"spend.pack_loop_night_usd.gemini": 50})
+    for key in ("GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(key, "test")
+
+    def failed(*agents: str) -> None:
+        agent_pack.pack_file_path(out, PACK_LOW).write_text(json.dumps({"id": PACK_LOW, "verification": {"attempts": [
+            {"agent": a, "outcome": "failed", "at": (RAISED_AT + timedelta(hours=n + 1)).isoformat()}
+            for n, a in enumerate(agents)]}}))
+
+    def chosen() -> tuple[list[pack_loop.Pick], list[dict[str, str]]]:
+        return pack_loop.select(out, now=RAISED_AT + timedelta(days=2), checkout_map={"demo": co})
+
+    failed()
+    return out, failed, chosen
+
+
+def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    order: list[str] = []
+    for _ in range(9):
+        picks, skipped = chosen()
+        if not picks:
+            break
+        order.append(pack_loop.session_agent(pack_loop.route(picks[0], output_dir=out).model))
+        failed(*order)
+    assert sorted(order[:3]) == ["claude-code:claude-opus-5.5", "claude-code:claude-opus-5.6",
+                                 "fix-loop:gemini-4-neon"]
+    assert order[3:] == ["fix-loop:gemini-4-carbon", "claude-code:claude-fable-5.2"]
+    assert "no model is left" in skipped[0]["why"]
+
+
+def test_a_session_that_never_validated_was_a_try(tmp_path, monkeypatch, set_limits):
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+
+    def row(model: str, hours: int, cost: float) -> str:
+        return json.dumps({"pick": {"id": PACK_LOW}, "model": model, "cost_usd": cost, "started": True,
+                           "started_at": (RAISED_AT + timedelta(hours=hours)).isoformat()})
+
+    (out / "pack_loop" / "2026-12-27.jsonl").write_text("\n".join([
+        row("claude-opus-5-6", 1, 0.5), row("gemini/gemini-4-neon", -1, 0.5), row("claude-opus-5-5", 2, 0.0)]))
+    [pick] = chosen()[0]
+    # before the pack was raised, or without a cost, is no try
+    assert pick.tried_since == ("claude-code:claude-opus-5.6",)
+    assert pack_loop.route(pick, output_dir=out).model != "claude-opus-5-6"
+
+
+def test_a_raised_security_pack_stays_with_opus_and_its_two_tries(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits, finding_class="sql_injection",
+                                  title="SQL injection in the pagination cursor")
+    opus = "claude-code:claude-opus-5.6"
+    failed(opus)
+    [pick] = chosen()[0]
+    assert pack_loop.route(pick, output_dir=out).model == pack_loop.MODEL
+
+    class Api:
+        base = ""
+
+        def handoff(self, *_: Any) -> dict[str, Any]:
+            return {"skipped": [{"why": "held here"}]}
+
+    # its second session gets past the one-try rule, to the hand-off
+    o = pack_loop.work_one(pick, api=Api(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "held here" in o.error
+    failed(opus, opus)
+    picks, skipped = chosen()
+    assert not picks and "2 failed validate_patch runs already" in skipped[0]["why"]
+
+
+def test_a_model_never_starts_a_second_try_at_a_raised_pack(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:gemini-4-neon",
+           "claude-code:claude-fable-5.2")
+    [pick] = chosen()[0]
+    monkeypatch.delenv("GEMINI_API_KEY")  # Carbon was left when it was picked, and can't start now
+
+    class Refuses:
+        base = ""
+
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"asked the API: {name}")
+
+    o = pack_loop.work_one(pick, api=Refuses(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "no model is left" in o.error and not o.started
+
+
+def test_a_try_in_another_harness_is_the_models_one_try(tmp_path, monkeypatch, set_limits):
+    _, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    failed("antigravity:gemini-4-neon")
+    [pick] = chosen()[0]
+    assert pack_loop.had_its_try("gemini/gemini-4-neon", pick)
+    assert not pack_loop.had_its_try("gemini/gemini-4-carbon", pick)
+
+
+def test_a_broken_routing_config_does_not_fail_the_selection(tmp_path, monkeypatch, set_limits):
+    out, _, _ = _raised(tmp_path, monkeypatch, set_limits)
+    bad = tmp_path / "routing.yaml"
+    bad.write_text("version: 7\n")
+    picks, _ = pack_loop.select(out, now=RAISED_AT + timedelta(days=2), checkout_map={"demo": tmp_path / "demo"},
+                                routing_cfg=bad)
+    assert [p.id for p in picks] == [PACK_LOW]
+
+
+def test_a_raised_pack_nobody_can_take_never_falls_back_to_a_session(tmp_path, monkeypatch, set_limits):
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    [pick] = chosen()[0]
+    # everyone is ruled out after the selection, though Opus had no try
+    r = pack_loop.route(pick, output_dir=out, hold=lambda _model, _pick: ("key", "down"))
+    assert r.deal.get("no_model_left")
+    monkeypatch.setattr(pack_loop, "route", lambda *_a, **_k: r)
+    o = pack_loop.work_one(pick, api=object(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "no model is left" in o.error and not o.started

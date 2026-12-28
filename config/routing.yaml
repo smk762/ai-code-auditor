@@ -153,6 +153,13 @@ tasks:
       standby:
         - {agent: "claude-code:claude-opus-5.5", model: claude-opus-5-5, share_pct: 100}
 
+# The dearest models (owner's call, 2026-12-28): HIGH packs only. Neither may be an arm of a LOW or MEDIUM cell or trial.
+# A pack a lower model failed (raised to HIGH, pre_escalation) reaches one of them only when no other model of the HIGH
+# cell may have it, in this order. Fable has no share of HIGH, so this is its only way in.
+last_resort:
+  - {agent: "fix-loop:gemini-4-carbon", model: gemini/gemini-4-carbon}
+  - {agent: "claude-code:claude-fable-5.2", model: claude-fable-5-2}
+
 # Fixed-sample pre-screens (samples/*.json beside config/comparisons.yaml).
 trials:
   - name: low-cheap-4way-1
