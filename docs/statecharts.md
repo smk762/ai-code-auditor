@@ -1,8 +1,60 @@
 # Statecharts
 
-How a pack moves from a finding to a fix, and how the server decides whether an agent's PR merges or a repo gets a
-tag. Generated from the code by `scripts/render_statecharts.py`: don't edit by hand, run the script. A test fails when
-this file differs from what the script renders, or when a step below is no longer in the code in this order.
+Which model does which job, how a pack moves from a finding to a fix, and how the server decides whether an agent's
+PR merges or a repo gets a tag. Generated from the code and config by `scripts/render_statecharts.py`: don't edit by
+hand, run the script. A test fails when this file differs from what the script renders, or when a step below is no
+longer in the code in this order.
+
+## Agent mix
+
+Who finds, fixes, reviews and merges. Each share is the part of a tier's packs a model is dealt, from
+`config/routing.yaml` and `config/models.yaml`, once every start and stop date in them has passed. The pack loop reads
+`config/routing.yaml` only with `AI_AUDIT_USE_TASK_ROUTING` on; without it, `config/comparisons.yaml` deals the packs and
+these shares don't apply. Spend caps and a provider that is down are not in it.
+The chart shows a public repo; the table shows the others.
+
+```mermaid
+flowchart LR
+    scan["Scanners<br/>no model"] --> pack["Pack"]
+    find["Finders: nightly review, weekly hunt<br/>claude-opus-5-5 30%<br/>claude-opus-5-6 15%<br/>grok-4.7 15%<br/>gemini-4-neon 15%<br/>gemini-helium 15%<br/>claude-sonnet-5-5 5%<br/>claude-sonnet-5-6 5%"] --> pack
+    pack --> router{"Router<br/>risk, then a hash of the pack id"}
+    router -- "CRITICAL, security, sensitive" --> TOP["claude-opus-5-6 100%"]
+    TOP --> validate
+    router -- HIGH --> HIGH["claude-opus-5-6 72%<br/>claude-opus-5-5 10%<br/>grok-4.7 9%<br/>gemini-4-carbon 4.5%<br/>claude-fable-5-2 4.5%"]
+    HIGH --> validate
+    router -- MEDIUM --> MEDIUM["claude-sonnet-5-5 23.5%<br/>gemini-4-hydrogen 21.2%<br/>gemini-helium 21.2%<br/>claude-opus-5-6 17%<br/>claude-sonnet-5-6 8.5%<br/>grok-4.7 8.5%"]
+    MEDIUM --> validate
+    router -- LOW --> LOW["gpt-5.6-luna 63.8%<br/>particle-1 15%<br/>claude-haiku-5-5 12.8%<br/>gemini-3.5-flash-lite 8.5%"]
+    LOW --> validate
+    validate{"validate_patch<br/>no model"} -- proven --> pr["Pull request"]
+    pr -- "red CI or a conflict" --> crew["Fix session<br/>the PR author's model"]
+    crew --> pr
+    pr -- "review required" --> review["Pre-merge review<br/>the author's model, in a fresh session"]
+    review --> pr
+    pr -- green --> merge{"Merge decision<br/>no model"}
+    merge -- held --> person(["A person"])
+    merge -- merged --> audit["Merge audit<br/>the configured scan model"]
+    audit -- "new findings" --> pack
+    crew -- "out of attempts" --> tierup{"Can the pack move up a tier?"}
+    tierup -- "yes: PR closed, pack goes back as HIGH" --> router
+    tierup -- no --> senior["Senior counsel, read only<br/>claude-opus-5-6"]
+    senior -- "one last try" --> crew
+    senior -- stuck --> person
+```
+
+| Tier | Public repo | Private repo, outside models allowed | Outside models not allowed |
+|---|---|---|---|
+| HIGH | claude-opus-5-6 72%, claude-opus-5-5 10%, grok-4.7 9%, gemini-4-carbon 4.5%, claude-fable-5-2 4.5% | claude-opus-5-6 72%, claude-opus-5-5 10%, grok-4.7 9%, gemini-4-carbon 4.5%, claude-fable-5-2 4.5% | claude-opus-5-6 84.7%, claude-opus-5-5 10%, claude-fable-5-2 5.3% |
+| MEDIUM | claude-sonnet-5-5 23.5%, gemini-4-hydrogen 21.2%, gemini-helium 21.2%, claude-opus-5-6 17%, claude-sonnet-5-6 8.5%, grok-4.7 8.5% | claude-sonnet-5-5 23.5%, gemini-4-hydrogen 21.2%, gemini-helium 21.2%, claude-opus-5-6 17%, claude-sonnet-5-6 8.5%, grok-4.7 8.5% | claude-opus-5-6 42.5%, claude-sonnet-5-5 36.2%, claude-sonnet-5-6 21.2% |
+| LOW | gpt-5.6-luna 63.8%, particle-1 15%, claude-haiku-5-5 12.8%, gemini-3.5-flash-lite 8.5% | claude-haiku-5-5 60%, gemini-3.5-flash-lite 40% | claude-haiku-5-5 100% |
+
+A PR gets at most 3 CI fixes, 3 conflict fixes and 2 reviews before it moves up or goes to a person.
+
+Fixed-sample trials take their own packs first, outside these shares: `low-cheap-4way-1` (LOW: claude-haiku-5-5, claude-sonnet-5-5, grok-4.7); `low-flash-1` (LOW: claude-haiku-5-5, gemini-3.5-flash-lite); `low-openrouter-1` (LOW: claude-haiku-5-5, particle-1, gpt-5.6-luna, deepseek-v4.1-flash); `low-local-1` (LOW: claude-haiku-5-5, qwen3.6:35b-a3b).
+
+A pack a lower model failed goes to gemini-4-carbon or claude-fable-5-2 only when no other model of HIGH may have it.
+
+By hand, these models may also work packs or review: Claude Opus 5.6 in Claude Code, Claude Sonnet 5.6 in Claude Code, Claude Opus 5.5 in Claude Code, Claude Sonnet 5.5 in Claude Code, Claude Haiku 5.5 in Claude Code, Claude Fable 5.2 in Claude Code, Grok 4.7 in Cursor, Gemini 4 Neon in Antigravity, Gemini 4 Carbon in Antigravity, Gemini 4 Hydrogen in Antigravity, Gemini Helium in Antigravity.
 
 ## Pack lifecycle
 

@@ -45,9 +45,17 @@ KEEP = 60  # lines kept
 def night_began(now: datetime, hour: int) -> datetime:
     """The start of the night *now* is in: the last *hour*:00 at or before *now*, in *now*'s own time zone (the
     host's local time when it has none)."""
-    local = now if now.tzinfo is not None else now.astimezone()
-    began = local.replace(hour=hour, minute=0, second=0, microsecond=0)
-    return began if began <= local else began - timedelta(days=1)
+    if now.tzinfo is not None:
+        local = now
+        began = local.replace(hour=hour, minute=0, second=0, microsecond=0)
+        return began if began <= local else began - timedelta(days=1)
+
+    # Resolve the wall-clock start separately: astimezone() on `now` snapshots
+    # today's offset, while this date may fall on the other side of a DST change.
+    began = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if began > now:
+        began -= timedelta(days=1)
+    return began.astimezone()
 
 
 def _path(output_dir: str | Path) -> Path:

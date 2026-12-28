@@ -93,6 +93,8 @@ def _database() -> str:
             engine = create_engine(url, connect_args=args)
         except SQLAlchemyError as exc:  # a bad URL: its message quotes the URL, which can hold the password
             return f"{type(exc).__name__}: the database URL is not usable"
+        except ImportError as exc:  # create_engine imports the URL's DBAPI driver: missing, it is not a SQLAlchemyError
+            return f"{type(exc).__name__}: the database driver is not installed"
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:

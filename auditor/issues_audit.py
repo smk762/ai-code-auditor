@@ -34,7 +34,7 @@ import logging
 import posixpath
 import re
 import subprocess
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -506,7 +506,7 @@ def is_epic_issue(issue: dict[str, Any], parsed: github_schema.ParsedIssue | Non
     """Whether *issue* is an epic by label, title prefix, or structured ``<!-- issue-schema:v1 -->`` Type."""
     if "epic" in {lb.lower() for lb in _labels(issue)}:
         return True
-    if str(issue.get("title") or "").strip().lower().startswith("epic"):
+    if re.match(r"^\[?epic\]?(?=$|[^\w])", str(issue.get("title") or "").strip().lower()):
         return True
     parsed = parsed or github_schema.parse_issue_body(str(issue.get("body") or ""))
     if parsed.fields.get("Type", "").strip().strip("`").lower() == "epic":
@@ -708,12 +708,9 @@ def last_activity_at(
         ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
         if ts is not None:
             stamps.append(ts)
-    pr_rows: Iterable[dict[str, Any]]
-    if isinstance(prs, Mapping):
-        pr_rows = prs.values()
-    else:
-        num = int(issue.get("number") or 0)
-        pr_rows = [p for p in prs if _mentions(p, num)]
+    num = int(issue.get("number") or 0)
+    candidates = prs.values() if isinstance(prs, Mapping) else prs
+    pr_rows = [p for p in candidates if _mentions(p, num)]
     for p in pr_rows:
         ts = _parse_timestamp(p.get("merged_at"))
         if ts is not None:
@@ -1137,9 +1134,19 @@ def _fetch_repo_labels(call: Call, slug: str, *, ensure_closable: bool) -> set[s
 def _read_state(out: Path) -> dict[str, Any]:
     file = out / pack_loop.REPORT_DIR / STATE
     if not file.exists():
-        return {"last_run_at": "", "issues": {}}
+        return {"last_run_at": "", "issues": {}, "deferred": []}
     got = json.loads(file.read_text(encoding="utf-8"))  # unreadable: the run fails, rather than say it all again
-    if not isinstance(got, dict) or not isinstance(got.get("issues"), dict):
+    if (
+        not isinstance(got, dict)
+        or not isinstance(got.get("issues"), dict)
+        or (
+            "deferred" in got
+            and (
+                not isinstance(got["deferred"], list)
+                or not all(isinstance(x, int) and not isinstance(x, bool) for x in got["deferred"])
+            )
+        )
+    ):
         raise ValueError(f"{file} isn't the state of {NAME}")
     return got
 
@@ -1212,16 +1219,20 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
         return
     state = _read_state(out)
     last = _when(state["last_run_at"]) if state.get("last_run_at") else None
+    attempt = _when(state["last_attempt_at"]) if state.get("last_attempt_at") else None
+    tried = max((t for t in (last, attempt) if t is not None), default=None)
+    deferred = {int(x) for x in (state.get("deferred") or [])}
     if rep.posting or not (dry_run or cfg.comment):  # a look with --list-only leaves the ask to the run that posts
         rep.requested_by = pr_scanner.take_request(out, NAME)
-    if last and not rep.requested_by:
-        if now - last < who.retry:
-            rep.stopped = f"it last ran at {last:%Y-%m-%d %H:%M} UTC, less than {who.retry} ago"
+    if not rep.requested_by:
+        if tried and now - tried < who.retry:
+            rep.stopped = f"it last ran at {tried:%Y-%m-%d %H:%M} UTC, less than {who.retry} ago"
             return
-        rep.merged_since = len(merged_prs(call, slug, last))
-        if rep.merged_since < cfg.min_merged_prs:
-            rep.stopped = f"{rep.merged_since} PR(s) merged since its last run; it waits for {cfg.min_merged_prs}"
-            return
+        if last:
+            rep.merged_since = len(merged_prs(call, slug, last))
+            if not deferred and rep.merged_since < cfg.min_merged_prs:
+                rep.stopped = f"{rep.merged_since} PR(s) merged since its last run; it waits for {cfg.min_merged_prs}"
+                return
 
     was_all: dict[str, dict[str, Any]] = state["issues"]
     every = open_issues(call, slug)
@@ -1244,6 +1255,9 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
                 _write_state(out, state)
     issues = [i for i in every if int(i["number"]) not in parked | set(rep.epics)]
     if not issues:
+        if not dry_run and (rep.posting or not cfg.comment) and deferred:
+            state["deferred"] = []
+            _write_state(out, state)
         rep.stopped = "no open issue to read"
         return
     prs = merged_prs(call, slug, min(_when(i["created_at"]) for i in issues))
@@ -1255,7 +1269,10 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
     elif not dry_run:
         label_allowlist = _fetch_repo_labels(call, slug, ensure_closable=rep.posting)
     room = min(cfg.run_usd, month(), agent.spend_cap_usd - st.spent_usd)
-    for issue in sorted(issues, key=lambda i: str((was_all.get(str(i["number"])) or {}).get("at") or "")):
+    ordered = sorted(issues, key=lambda i: str((was_all.get(str(i["number"])) or {}).get("at") or ""))
+    broke = False
+    unvisited: set[int] = set()
+    for idx, issue in enumerate(ordered):
         n = int(issue["number"])
         was = was_all.get(str(n)) or {}
         try:
@@ -1297,19 +1314,33 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
         except spend_ledger.BudgetExceeded as exc:
             rep.later.append(n)
             rep.errors[n] = str(exc)[:300]
+            broke = True
+            unvisited = {int(i["number"]) for i in ordered[idx + 1:]}
             break
         except Exception as exc:  # one issue failing never stops the others; reported and logged
             logger.exception("%s: issue #%s failed", NAME, n)
             rep.errors[n] = f"{type(exc).__name__}: {exc}"[:300]
             if rep.unposted >= 3 and not rep.posted:
+                broke = True
+                unvisited = {int(i["number"]) for i in ordered[idx + 1:]}
                 break  # GitHub takes no write: the rest would be paid for and not said
-    if not dry_run and (rep.rows or not rep.errors):
-        numbers = {str(i["number"]) for i in issues}
-        # one not read now (parked, closed, an epic again) may be back: what was said and labelled on it is kept
-        state["issues"] = {k: v for k, v in was_all.items() if k in numbers or v.get("said") or v.get("labelled") or v.get("ours")}
+    if not dry_run:
+        if rep.rows or not rep.errors:
+            numbers = {str(i["number"]) for i in issues}
+            # one not read now (parked, closed, an epic again) may be back: what was said and labelled on it is kept
+            state["issues"] = {k: v for k, v in was_all.items() if k in numbers or v.get("said") or v.get("labelled") or v.get("ours")}
         if rep.posting or not cfg.comment:  # a look with --list-only doesn't put off the run that posts
-            state["last_run_at"] = now.isoformat(timespec="seconds")
-        _write_state(out, state)
+            stamp = now.isoformat(timespec="seconds")
+            state["last_attempt_at"] = stamp
+            next_deferred = set(rep.later) | (deferred & set(rep.errors))
+            if broke:
+                unposted = {int(r["number"]) for r in rep.rows if rep.posting and not r.get("posted")}
+                next_deferred |= unposted | (deferred & unvisited)
+            state["deferred"] = sorted(next_deferred)
+            if not rep.later and not broke and (rep.rows or not rep.errors):
+                state["last_run_at"] = stamp
+        if (rep.rows or not rep.errors) or (rep.posting or not cfg.comment):
+            _write_state(out, state)
 
 
 def render(rep: Report, *, dry_run: bool = False) -> str:

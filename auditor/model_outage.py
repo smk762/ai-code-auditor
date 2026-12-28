@@ -46,6 +46,11 @@ _ACCOUNT_SHUT = re.compile(
     r"|\bbilling (?:is |has been |has )?(?:not (?:been )?enabled|disabled)\b"
     r"|\bbilling account\b[^.\n]{0,80}\b(?:closed|disabled|suspended)\b"
     r"|\breached your specified (?:workspace )?API usage limits\b")
+# A cap the account's owner set at the provider (Google's project spend cap, answered with a 429 as a rate limit is,
+# or Anthropic's workspace API usage limits, answered with a 400).
+_SPENDING_CAP = re.compile(
+    r"(?i)\bexceeded (?:its|your|the) (?:monthly )?(?:spending|spend) cap\b"
+    r"|\breached your specified (?:workspace )?API usage limits\b")
 # Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
 _DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
@@ -178,6 +183,8 @@ NO_ANSWER = "no_answer"  # no HTTP answer: never down, since our own network fai
 RATE_LIMIT = "rate_limited"  # we are too fast: never down
 UNKNOWN_MODEL = "unknown_model"  # our config names a model the provider doesn't have
 OUR_BUDGET = "our_budget"  # our own ledger said no
+SPENDING_CAP = "spending_cap"  # the owner's own cap at the provider is reached: ends its night, but never down
+SPENDING_CAP_WHY = "the provider says its monthly spending cap, set on the account, is reached"
 AT_ONCE = frozenset({NO_CREDIT, KEY})
 
 
@@ -195,6 +202,8 @@ def session_end(status: int, words: str) -> str:
         return KEY
     if status == 402 or status in (400, 403, 429) and _CREDIT_SPENT.search(words[:2000]):
         return NO_CREDIT
+    if status in (400, 403, 429) and _SPENDING_CAP.search(words[:2000]):
+        return SPENDING_CAP
     if status == 429:
         return RATE_LIMIT
     if status == 404:
@@ -204,9 +213,10 @@ def session_end(status: int, words: str) -> str:
 
 def account_refused(status: int, words: str) -> bool:
     """Whether the HTTP *status* and *words* that ended a session say the provider won't serve the account at all: its
-    key refused, its credit spent (:func:`session_end`), or the account shut or at its own usage limit. This says that
+    key refused, its credit spent or its spending cap reached (:func:`session_end`), or the account shut or at its own
+    usage limit. This says that
     nobody tried the pack (``pack_loop.refused_outright``); it ends no night and moves no work."""
-    return session_end(status, words) in AT_ONCE or status in (400, 403) and bool(_ACCOUNT_SHUT.search(words[:2000]))
+    return session_end(status, words) in (*AT_ONCE, SPENDING_CAP) or status in (400, 403) and bool(_ACCOUNT_SHUT.search(words[:2000]))
 
 
 def session_error(exc: BaseException) -> str:

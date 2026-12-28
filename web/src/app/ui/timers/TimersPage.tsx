@@ -121,7 +121,7 @@ function JobDetail({ u, days }: { u: Unit; days: number }) {
         <dl className="facts">
           <dt>Health</dt><dd><span className={`status ${tone}`}>{label}</span>{u.paused && `: ${u.paused}`}{!u.paused && !u.enabled && " · not enabled"}</dd>
           <dt>Service</dt><dd className="mono">{u.unit}.service</dd>
-          <dt>State</dt><dd>{u.state || "—"} · last result {u.result || "—"}{u.exit_status && ` (exit ${u.exit_status})`}</dd>
+          <dt>State</dt><dd>{u.state || "—"} · last result {u.result || "—"}{u.exit_status != null && u.exit_status !== "" ? ` (exit ${u.exit_status})` : null}</dd>
           <dt>Schedule</dt><dd><Schedule u={u} /></dd>
           <dt>Next run</dt><dd>{u.next_run ? `${when(u.next_run)} (${untilRun(u.next_run)})` : "—"}</dd>
           {u.last_trigger && <><dt>Last triggered</dt><dd>{when(u.last_trigger)}</dd></>}
