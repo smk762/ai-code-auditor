@@ -160,6 +160,29 @@ def test_docker_commands_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPat
     assert seen and all(t is not None and t > 0 for _, t in seen), seen
 
 
+def test_remove_tree_kills_timed_out_cleanup_container(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "venvs"
+    path.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr.shutil, "rmtree", lambda *args, **kwargs: None)
+    fr.remove_tree(path)
+
+    assert calls[0][:3] == ["docker", "run", "--rm"]
+    assert "--name" in calls[0]
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[1] == ["docker", "rm", "-f", name]
+    assert f"warning: could not remove {path}" in capsys.readouterr().err
+
+
 def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """pack-ai-code-auditor-7c1f5cc855: a failed docker image inspect must not return an empty id."""
     def fake_run(cmd, **kw):
@@ -169,3 +192,30 @@ def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="No such image"):
         fr.image_id()
+
+
+def test_proxy_key_rejects_an_empty_key_file(tmp_path: Path) -> None:
+    path = tmp_path / "proxy.key"
+    path.write_text("\n")
+    with pytest.raises(ValueError, match="empty proxy key"):
+        fr.proxy_key(path)
+
+
+def test_proxy_key_creates_key_atomically_and_reuses_it(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "proxy.key"
+    first = fr.proxy_key(path)
+    assert first and fr.proxy_key(path) == first
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_proxy_key_loses_a_concurrent_create_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "proxy.key"
+    real_link = fr.os.link
+
+    def concurrent_link(source, destination):
+        path.write_text("winner")
+        raise FileExistsError(destination)
+
+    monkeypatch.setattr(fr.os, "link", concurrent_link)
+    assert fr.proxy_key(path) == "winner"
+    monkeypatch.setattr(fr.os, "link", real_link)

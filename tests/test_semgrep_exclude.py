@@ -4,6 +4,7 @@ runs and is not reported in the files its globs name."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -231,9 +232,59 @@ def test_the_env_override_replaces_the_rules(monkeypatch: pytest.MonkeyPatch) ->
     assert not any(a.startswith("--exclude-rule") for a in static_tools.semgrep_command("semgrep", ["/x"]))
 
 
+def test_a_bare_string_entry_is_the_rule_or_glob_it_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A file written as ``rules: [python.lang.security.foo]`` names the rule in the entry itself. Reading only
+    ``entry["id"]`` dropped it, so the rule kept running and the config mistake stayed invisible."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    custom = tmp_path / "exclude.yaml"
+    custom.write_text(yaml.safe_dump({"rules": ["a.b.c", "  d.e.f  "], "paths": ["suite-rules/fixtures"],
+                                      "rule_paths": [{"id": "a.b.c", "globs": ["*.test.*"], "reason": "scoped"}]}),
+                      encoding="utf-8")
+    monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
+    assert static_tools.semgrep_excludes() == (["a.b.c", "d.e.f"], ["suite-rules/fixtures"])
+    cmd = static_tools.semgrep_command("semgrep", ["/repo"])
+    assert "--exclude-rule=a.b.c" in cmd and "--exclude-rule=d.e.f" in cmd and "--exclude=suite-rules/fixtures" in cmd
+    assert static_tools.semgrep_exclude_reasons() == {"a.b.c": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES",
+                                                     "d.e.f": "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"}
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "x.y.z")
+    assert static_tools.semgrep_excludes() == (["x.y.z"], ["suite-rules/fixtures"])
+
+
+def test_an_entry_that_names_no_id_or_glob_is_dropped_with_a_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                    caplog: pytest.LogCaptureFixture) -> None:
+    """Whatever it is—a mapping without the key, a null, a list, a number—an entry that names no id or glob is
+    left out; the warning is the only sign, or the exclusion would look applied while the rule kept running."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    custom = tmp_path / "exclude.yaml"
+    custom.write_text(yaml.safe_dump({"rules": [{"reason": "no id at all"}, {"id": None, "reason": "a null id"},
+                                                ["a.b.c"], 7],
+                                      "paths": [{"reason": "no glob at all"}, None]}), encoding="utf-8")
+    monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
+    with caplog.at_level(logging.WARNING, logger="auditor.static_tools"):
+        assert static_tools.semgrep_excludes() == ([], [])
+    assert caplog.text.count("names no id") == 4
+    assert caplog.text.count("names no glob") == 2
+    assert "a.b.c" in caplog.text, "the entry is named in the warning, so the mistake can be found"
+
+
 def test_a_missing_exclude_file_excludes_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
     assert static_tools.semgrep_excludes(tmp_path / "gone.yaml") == ([], [])
+
+
+def test_unreadable_exclude_config_has_a_distinct_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    config = tmp_path / "exclude.yaml"
+    config.write_text("rules: [a.b.c,", encoding="utf-8")
+    # semgrep_exclude_reasons calls semgrep_excludes first. Feed that call a readable
+    # config, then let the function under test parse the malformed file itself.
+    reads = iter(("rules:\n  - a.b.c\n", "rules: [a.b.c,"))
+    original_read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: next(reads) if path == config
+                        else original_read_text(path, **kwargs))
+    assert static_tools.semgrep_exclude_reasons(config) == {
+        "a.b.c": "excluded by semgrep exclude config (config unreadable)"
+    }
 
 
 def test_a_test_reaching_the_registry_fails_fast_instead_of_stalling(tmp_path: Path, monkeypatch) -> None:

@@ -151,6 +151,12 @@ def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[st
     assert merge_trust.fingerprint(diff)
 
 
+def test_a_trailing_space_in_an_unquoted_path_is_kept_before_the_tab() -> None:
+    # git ends an unquoted name that has a space with a TAB; the name's own trailing space is part of the path
+    diff = "--- a/foo \t\n+++ b/foo \t\n@@ -1 +1 @@\n-a\n+b\n"
+    assert merge_trust.diff_paths(diff) == ["foo "]
+
+
 # pack-ai-code-auditor-e25c5a1e8d: a suffix test on the raw ---/+++ line treated any path ending in /dev/null as
 # the null device, so a plain diff never named it (and a one-sided match hid it even when a git header was present).
 def test_a_real_path_ending_in_dev_null_is_named() -> None:
@@ -436,7 +442,11 @@ def test_a_github_error_inside_the_client_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.awaiting_evidence.GitHubHub.pull", boom)
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
+
+
+def test_fetch_pr_no_github_mirror_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
     with pytest.raises(merge_trust.PrUnavailable):
         merge_trust.fetch_pr("demo", 7)
 
@@ -599,10 +609,15 @@ def _git_base85(line: str) -> tuple[int, int, bytes]:
     data, out = line[1:], bytearray()
     for i in range(0, len(data), 5):
         v = 0
-        for c in data[i:i + 5].ljust(5, "u"):
+        for c in data[i:i + 5].ljust(5, _B85[0]):
             v = v * 85 + _B85.index(c)
         out += (v & 0xFFFFFFFF).to_bytes(4, "big")
     return n, len(data), bytes(out[:n])
+
+
+def test_git_base85_zero_pads_a_partial_group() -> None:
+    # Git pads the encoded zero bytes with the zero-value base85 digit.
+    assert _git_base85("A1") == (1, 1, b"\x03")
 
 
 def test_the_binary_fixture_is_git_base85_that_inflates_to_its_literal_size() -> None:

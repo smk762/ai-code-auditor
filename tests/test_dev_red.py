@@ -25,6 +25,12 @@ def _run(name: str, conclusion: str, at: str = "2026-12-24T18:00:00Z", status: s
             "completed_at": at if status == "completed" else None}
 
 
+def _ago(minutes: int) -> str:
+    """A timestamp *minutes* before now. The wait these tests count against is :data:`dev_blocked.WAIT`, and the pass
+    reads the real clock, so a date written down here names the day the test was written and fails later."""
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class Forge:
     """GitHub for the tests: each PR's red checks and labels, dev's runs, and every path that was read."""
 
@@ -33,6 +39,8 @@ class Forge:
         self.heads = {n: f"h{n}" for n in red}
         self.dev_down = self.label_down = False
         self.labelled_at = ""
+        self.pr_at = "2026-12-24T18:00:00Z"  # when the PRs' red checks last ran
+        self.label_events: dict[int, str] = {}  # when this fixed forge put a label on, per PR
 
     def api(self, path: str, _jq: str) -> list[dict]:
         self.read.append(path)
@@ -41,13 +49,16 @@ class Forge:
         if "/compare/" in path:
             return [{"behind_by": 3}]
         if "/events" in path:
-            return [{"name": "blocked-by-dev", "at": self.labelled_at}, {"n": 1}] if self.labelled_at else [{"n": 0}]
+            # a label this forge put on is an event on it: the pass parks a PR now, so the wait runs from now
+            n = int(path.split("/issues/", 1)[1].split("/", 1)[0])
+            at = self.label_events.get(n) or self.labelled_at
+            return [{"name": "blocked-by-dev", "at": at}, {"n": 1}] if at else [{"n": 0}]
         if "/statuses" in path:
             return []
         if "/commits/dev/" in path:
             return self.dev
         n = next(n for n, head in self.heads.items() if f"/commits/{head}/" in path)
-        return [_run(name, "failure") for name in self.red[n]]
+        return [_run(name, "failure", self.pr_at) for name in self.red[n]]
 
     def view(self, url: str) -> dict:
         n = int(url.rsplit("/", 1)[1])
@@ -59,14 +70,35 @@ class Forge:
         if self.label_down:
             raise subprocess.CalledProcessError(1, "gh")
         self.labels[number] += names
+        self.label_events[number] = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if dev_blocked.pr_labels.BLOCKED_BY_DEV in names:  # the forge dates the label: when it went on
+            self.labelled_at = datetime.now(UTC).isoformat()
 
     def dev_reads(self) -> int:
         return sum("/commits/dev/check-runs" in p for p in self.read)
 
 
+class _Clock(datetime):
+    """``datetime`` at :data:`NOW` for a pass that runs on it.
+
+    The forge here stamps its runs ``2026-12-24T18:00:00Z`` and ``pack_loop.ci_pass`` asks ``dev_blocked.release``
+    about a parked PR at ``datetime.now(UTC)``. On the real clock the run would be more than ``dev_blocked.WAIT``
+    old two days later, so the pass would hand a PR dev is still broken for to a person and take its label off. The
+    test is about what the pass does, not about the day it runs on: it runs at NOW, a few hours after the failure."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
 @pytest.fixture
 def loop(tmp_path: Path, monkeypatch):
-    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session."""
+    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session.
+
+    The pass's clock is pinned at :data:`NOW`, the time the fixtures' dev runs are written around: a pass lets a
+    parked PR go to ``dev_blocked.verdict``, which asks whether it has been blocked for ``dev_blocked.WAIT``, so on a
+    real day more than 48 hours after 2026-12-24T18:00 every parked PR would read as overdue and reach a person."""
+    monkeypatch.setattr(pack_loop, "datetime", _Clock)
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, "", ""))  # comments
     (tmp_path / "pack_loop").mkdir()
@@ -78,6 +110,13 @@ def loop(tmp_path: Path, monkeypatch):
                 "pack_id": f"p-{n}", "repo": "demo", "checkout": "/x/demo", "branch": f"fix/{n}",
                 "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False} for n in forge.red}))
         monkeypatch.setattr(dev_blocked, "gh_api", forge.api)
+
+        class _Clock(datetime):  # the pass runs at NOW, whatever the wall clock says
+            @classmethod
+            def now(cls, tz=None) -> datetime:
+                return NOW
+
+        monkeypatch.setattr(pack_loop, "datetime", _Clock)
         monkeypatch.setattr(pack_loop, "_gh_labels", forge.label)
         monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: None)
         ran: list[int] = []
@@ -157,10 +196,11 @@ def test_a_cant_fix_asks_dev_again_since_it_may_have_broken_meanwhile(loop, monk
 
 def test_a_parked_pr_comes_back_with_no_attempt_used_once_dev_passes(loop, monkeypatch) -> None:
     forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    forge.pr_at = _ago(60)  # red an hour ago, so the PR is well inside dev_blocked.WAIT as the pass reads the clock
     loop(forge)
     monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
     assert loop(forge) == [] and forge.labels[1] == ["blocked-by-dev"]  # dev still fails: it waits
-    forge.dev = [_run("adr", "success", "2026-12-24T23:00:00Z")]
+    forge.dev = [_run("adr", "success", _ago(30))]
     assert loop(forge) == [] and forge.labels[1] == [] and loop.results[0].error.startswith("blocked-by-dev: merge")
     entry = loop.prs()[_url(1)]
     assert entry["fixes"] == 0 and not entry["needs_human"] and not entry["dev_red"]

@@ -96,10 +96,20 @@ class Comparison:
     def in_sample(self, pack_id: str) -> bool:
         return not self.sample or any(pid == pack_id for pid, _ in self.sample_ids)
 
+    def __post_init__(self) -> None:
+        # Checked where every Comparison is built, not only on load: the deal rule is read from the arms, so
+        # a mix of set and unset shares would give a rule that describes only some of them.
+        where = f"{self.source}: comparisons[{self.name}]"
+        shares = [a.share_pct is not None for a in self.arms]
+        if any(shares) and not all(shares):
+            raise ComparisonsError(f"{where}: share_pct on every arm or on none")
+        if (total := sum(a.share_pct or 0 for a in self.arms)) > 100:
+            raise ComparisonsError(f"{where}: the shares add up to {total:g}%, more than every pack")
+
     @property
     def deal_rule(self) -> str:
         """``even`` or ``shares``."""
-        return "shares" if self.arms and self.arms[0].share_pct is not None else "even"
+        return "shares" if self.arms and all(a.share_pct is not None for a in self.arms) else "even"
 
     @property
     def covers_pct(self) -> float:
@@ -237,13 +247,8 @@ def _comparison(raw: Any, i: int, source: str, base: Path | None = None) -> Comp
     if not isinstance(arms_raw, list) or not arms_raw:
         raise ComparisonsError(f"{where}: arms must be a list")
     arms = tuple(_arm(a, f"{where}.arms[{j}]") for j, a in enumerate(arms_raw))
-    shares = [a.share_pct is not None for a in arms]
-    if any(shares) and not all(shares):
-        raise ComparisonsError(f"{where}: share_pct on every arm or on none")
-    if not any(shares) and len(arms) < 2:
+    if not any(a.share_pct is not None for a in arms) and len(arms) < 2:
         raise ComparisonsError(f"{where}: an even split needs two or more arms")
-    if (total := sum(a.share_pct or 0 for a in arms)) > 100:
-        raise ComparisonsError(f"{where}: the shares add up to {total:g}%, more than every pack")
     if len({a.model for a in arms}) != len(arms):
         raise ComparisonsError(f"{where}: an arm is listed twice")
     # Strip before the fallback: a spaces-only salt is truthy, then strips to "" and every such comparison would share it.
@@ -428,6 +433,14 @@ class Assignment:
 
 def _share(c: Comparison, arm: Arm) -> float:
     return round(1 / len(c.arms) if c.deal_rule == "even" else float(arm.share_pct or 0) / 100, 6)
+
+
+def sampled_for(pack_id: str, model: str, comps: list[Comparison] | None = None) -> bool:
+    """Whether a fixed sample names *pack_id* for an arm on *model*: a person merged that file, so the pack is one a
+    person named, which a local model's must be (``pack_loop.arm_hold_code``)."""
+    comps = load() if comps is None else comps
+    agents = {(c.name, a.agent) for c in comps for a in c.arms if a.model == model}
+    return any(pid == pack_id and (c.name, agent) in agents for c in comps for pid, agent in c.sample_ids)
 
 
 def walk(pack_id: str, tier: str, *, hold: Any = None, codes: Any = None, today: date | None = None,

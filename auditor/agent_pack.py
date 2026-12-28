@@ -63,7 +63,7 @@ _STATUS_HISTORY_MAX = 20
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
 _MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 
 # Bundle sizing: token_budget is approximated as chars / CHARS_PER_TOKEN.
 CHARS_PER_TOKEN = 4
@@ -450,6 +450,12 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
     return packs_dir(output_dir) / f"{safe}.yaml"
 
 
+def _repo_slug(repo: str) -> str:
+    """The repo's name as an id segment: lowercase [a-z0-9] runs joined by '-'. Never empty: a name
+    with no such characters ('---', '日本') falls back to 'repo', so ids never read 'pack--<digest>'."""
+    return re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32] or "repo"
+
+
 def stable_pack_id(
     *,
     repo: str,
@@ -465,8 +471,7 @@ def stable_pack_id(
     digest = hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         f"{repo}|{file_path}|{title}|{source}|{run_id}".encode(), usedforsecurity=False
     ).hexdigest()[:10]
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-{digest}"
+    return f"pack-{_repo_slug(repo)}-{digest}"
 
 
 def read_code_snippet(
@@ -1367,8 +1372,11 @@ def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: date
         if at < since:
             continue
         keep.append(ln)
-        if row.get("key") == key and row.get("pack") != pack_id:
-            uses.add(str(row.get("pack")))
+        other_pack = row.get("pack")
+        if row.get("key") == key and other_pack != pack_id and isinstance(other_pack, str) and other_pack:
+            # A row with no usable ``pack`` is not evidence any other pack got this note: str(None)
+            # would be one more "pack" every malformed row shares, inflating the bulk-close count.
+            uses.add(other_pack)
     return len(uses), keep
 
 
@@ -2166,8 +2174,7 @@ def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
     """The stable pack id for an architecture issue, the same on every run that reports it."""
     # an id, not a signature; sha256 would change every existing id
     digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode(), usedforsecurity=False).hexdigest()[:10]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
-    repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
-    return f"pack-{repo_slug}-arch-{digest}"
+    return f"pack-{_repo_slug(repo)}-arch-{digest}"
 
 
 def architecture_findings(violations: list[RuleViolation]) -> list[Finding]:

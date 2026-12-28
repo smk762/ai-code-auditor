@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, is_within, safe_join
 
 from auditor import check_runs
 
@@ -349,6 +349,8 @@ def _touched_since(wt: Worktree, since: float) -> bool:
     try:
         for rel in _dirty(wt.path, untracked=True):
             p = wt.path / rel
+            if not is_within(wt.path, p):  # a link out of the worktree (a shared .venv): adding it stamped its folder
+                p = safe_join(wt.path, Path(rel).parent, allow_root=True, label="dirty path")
             # A deleted path has no mtime of its own: deleting it stamped the directory it was in (or, when
             # that went too, the nearest one left).
             while not os.path.lexists(p) and p != wt.path:
@@ -358,7 +360,7 @@ def _touched_since(wt: Worktree, since: float) -> bool:
         git_dir = Path(_git(wt.path, "rev-parse", "--absolute-git-dir").strip())
         log = git_dir / "logs" / "HEAD"
         return log.exists() and log.stat().st_mtime >= since
-    except (subprocess.SubprocessError, OSError) as exc:
+    except (subprocess.SubprocessError, OSError, PathRefused) as exc:
         logger.warning("can't tell whether %s was touched (%s); keeping it", wt.path, exc)
         return True
 
@@ -379,12 +381,16 @@ def _files_in(item: Item, heads: dict[str, str]) -> list[str]:
     out = []
     for rel in item.files:
         inside: list[str] = []
+        git_failed = False
         if rel.endswith("/"):
             try:
                 inside = [f for f in _untracked_in(Path(item.path), rel) if str(Path(item.path) / f) not in heads]
             except (subprocess.SubprocessError, OSError, ValueError):
-                pass  # git can't say: the directory stands for itself
-        out += inside or [rel]
+                git_failed = True
+                # git can't say: the directory stands for itself
+            out += inside or ([rel] if git_failed else [])
+        else:
+            out.append(rel)
     return out
 
 

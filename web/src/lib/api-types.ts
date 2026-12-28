@@ -5396,6 +5396,8 @@ export interface components {
             counts: boolean;
             /** Diff */
             diff?: string | null;
+            /** Fix */
+            fix?: string | null;
             /** Id */
             id: string;
             /** Label */
@@ -5419,12 +5421,25 @@ export interface components {
             /** Tier */
             tier: string | null;
         };
+        /** HarmCommit */
+        HarmCommit: {
+            /** Packs */
+            packs: string[];
+            /** Sha */
+            sha: string;
+            /** Shared */
+            shared: number;
+            /** Subject */
+            subject: string;
+        };
         /**
          * HarmContext
          * @description ``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
          *     can't be read.
          */
         HarmContext: {
+            /** Commits */
+            commits: components["schemas"]["HarmCommit"][];
             /** Later Files */
             later_files: number;
             /** Later Packs */
@@ -9297,6 +9312,8 @@ export interface components {
             at: string;
             /** By */
             by: string;
+            /** Fix */
+            fix?: string | null;
             /** Id */
             id: string;
             /** Label */
@@ -9310,6 +9327,8 @@ export interface components {
             at: string;
             /** By */
             by: string;
+            /** Fix */
+            fix?: string | null;
             /** Id */
             id: string;
             /** Label */
@@ -10646,6 +10665,13 @@ export interface components {
         UnblockItem: {
             /** Author */
             author: string;
+            /**
+             * Blocks Count
+             * @default 0
+             */
+            blocks_count: number;
+            /** Blocks Prs */
+            blocks_prs?: string[];
             /** Branch */
             branch: string;
             lease: components["schemas"]["PrLease"] | null;
@@ -10664,7 +10690,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "red" | "conflict" | "review";
+            state: "red" | "conflict" | "test_missing" | "review";
             /** Steps */
             steps: string[];
             /** Take */
@@ -11662,6 +11688,11 @@ export interface components {
         };
         /** _HarmLabel */
         _HarmLabel: {
+            /**
+             * Fix
+             * @default
+             */
+            fix: string;
             /** Id */
             id: string;
             /** Label */

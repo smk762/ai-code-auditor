@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -153,11 +154,16 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
 
-def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+def test_every_evidence_kind_has_needs(policy: dict) -> None:
     assert set(trailers.EVIDENCE_NEEDS) == set(trailers.EVIDENCE_KINDS)
     shown = policy["defines"]["evidence_kinds"]
     assert [e["kind"] for e in shown] == list(trailers.EVIDENCE_KINDS)
     assert all(e["needs"] for e in shown)
+
+
+def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+    """Keep the historical test id while the assertion is named for its field."""
+    test_every_evidence_kind_has_needs(policy)
 
 
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
@@ -169,6 +175,11 @@ def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict)
         assert shown[g.id]["informational"] == (g.id in trust_eval.INFORMATIONAL)
 
 
+def _when_tokens(when: str) -> set[str]:
+    """Tokenize policy conditions without breaking compound severity/class names."""
+    return {word.casefold() for word in re.findall(r"[A-Za-z]+(?:[-_][A-Za-z]+)*", when)}
+
+
 def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     from auditor import comparisons
 
@@ -176,10 +187,23 @@ def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
     assert set(comparisons.models()) <= models
-    text = _flat(tiers)
-    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_SEVERITIES,
-                *pack_loop.SECURITY_CLASSES):
-        assert sev in text, sev
+    expected_by_model = {
+        pack_loop.MODEL: (*pack_loop.OPUS_SEVERITIES, *pack_loop.SECURITY_CLASSES),
+        pack_loop.SONNET: pack_loop.SONNET_SEVERITIES,
+        pack_loop.HAIKU: pack_loop.LOW_SEVERITIES,
+    }
+    for model, tokens in expected_by_model.items():
+        for token in tokens:
+            assert any(token.casefold() in _when_tokens(rule["when"])
+                       and model in rule["models"] for rule in tiers["rules"]), (token, model)
+
+
+def test_model_tier_check_rejects_a_severity_assigned_to_the_wrong_model(policy: dict) -> None:
+    rule = next(r for r in policy["unlocks"]["model_tiers"]["rules"]
+                if pack_loop.OPUS_SEVERITIES[0].casefold() in _when_tokens(r["when"]))
+    rule["models"] = [pack_loop.HAIKU]
+    with pytest.raises(AssertionError):
+        test_every_model_tier_and_its_models_are_shown(policy)
 
 
 def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:
@@ -413,15 +437,14 @@ def test_the_routes_are_in_the_api_docstring() -> None:
 
 
 def test_a_seeded_new_policy_item_shows_up_without_a_description(tmp_path: Path, monkeypatch) -> None:
-    """The document lists what the sources hold, not a copy: a kind, scope or policy path added to a source
-    appears at once, and one with no line to say what it means is shown blank, which the checks above refuse."""
+    """The document lists what the sources hold, not a copy: a kind or policy path added to a source appears at
+    once, and an evidence kind with no line to say what it means is shown blank, which the checks above refuse.
+    A scope with no SCOPE_PERMITS line is not shown blank: it fails the build (test_scope_without_permits_entry_fails_loudly)."""
     monkeypatch.setattr(trailers, "EVIDENCE_KINDS", (*trailers.EVIDENCE_KINDS, "seeded_kind"))
-    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "seeded_scope"))
     monkeypatch.setattr(autonomy, "POLICY_PATHS", (*autonomy.POLICY_PATHS, "seeded/policy.py"))
     p = trust_policy.build(tmp_path)
     kinds = {e["kind"]: e["needs"] for e in p["defines"]["evidence_kinds"]}
-    scopes = {s["scope"]: s["permits"] for s in p["unlocks"]["tokens"]["scopes"]}
-    assert kinds["seeded_kind"] == "" and scopes["seeded_scope"] == ""
+    assert kinds["seeded_kind"] == ""
     assert "seeded/policy.py" in p["overrides"]["policy_paths"]["paths"]
     assert set(trailers.EVIDENCE_NEEDS) != set(trailers.EVIDENCE_KINDS)  # what the drift test asserts fails
 
@@ -472,3 +495,10 @@ def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
     monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
     assert trust_policy._autonomy_config_path() == "config/autonomy.yaml"
+
+
+def test_scope_without_permits_entry_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A scope added to SCOPES with no SCOPE_PERMITS entry must not be shown as permitting nothing.
+    monkeypatch.setattr(agent_tokens, "SCOPES", (*agent_tokens.SCOPES, "ghost"))
+    with pytest.raises(KeyError):
+        trust_policy.build(tmp_path)

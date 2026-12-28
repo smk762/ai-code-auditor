@@ -397,7 +397,8 @@ def test_the_ledger_is_never_written(host: Host) -> None:
     host.write(A, said("m1", o=M))
     host.collect()
     assert ledger.all_rows_since(0) == before
-    assert su.store_path().name != Path(spend_ledger.DEFAULT_PATH).name
+    assert ledger.path.resolve() == host.ledger.resolve()
+    assert host.db.resolve() != host.ledger.resolve()
 
 
 def test_no_text_reaches_the_store(host: Host) -> None:

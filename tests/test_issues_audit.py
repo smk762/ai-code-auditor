@@ -9,8 +9,9 @@ from typing import Any
 
 import pytest
 
+from auditor import github_schema
 from auditor import issues_audit as ia
-from auditor import pr_scanner, standing_agents, suspension
+from auditor import pr_scanner, proc, standing_agents, suspension
 
 NOW = datetime(2026, 12, 20, 0, 45, tzinfo=UTC)
 WHO = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(minutes=1200))
@@ -30,8 +31,10 @@ def _pr(n: int, body: str, merged: str = "2026-12-10T00:00:00Z") -> dict[str, An
 class Hub:
     """GitHub as the bot uses it: lists, comments and labels. Any other write fails the test."""
 
-    def __init__(self, issues: list[dict[str, Any]], prs: list[dict[str, Any]]) -> None:
+    def __init__(self, issues: list[dict[str, Any]], prs: list[dict[str, Any]],
+                 closed_issues: list[dict[str, Any]] | None = None) -> None:
         self.issues, self.prs = {i["number"]: i for i in issues}, prs
+        self.closed_issues = {i["number"]: {**i, "state": "closed"} for i in (closed_issues or [])}
         self.comments: dict[int, list[dict[str, Any]]] = {}
         self.repo_labels: list[str] = []
         self.wrote: list[tuple[str, str]] = []
@@ -49,7 +52,13 @@ class Hub:
                 return self.prs
             if tail.startswith("labels?"):
                 return [{"name": x} for x in self.repo_labels]
-            return self.comments.get(int(tail.split("/")[1]), [])
+            parts = tail.split("/")
+            if len(parts) == 2 and parts[0] == "issues" and parts[1].isdigit():
+                num = int(parts[1])
+                if num in self.issues:
+                    return {**self.issues[num], "state": self.issues[num].get("state", "open")}
+                return self.closed_issues.get(num)
+            return self.comments.get(int(parts[1]), [])
         self.wrote.append((method, tail))
         if tail == "labels":
             self.repo_labels.append(body["name"])
@@ -634,3 +643,435 @@ def test_another_page_past_the_cap_still_aborts_the_audit(out: Path, root: Path)
 
     with pytest.raises(RuntimeError, match=rf"more than {ia.PAGES} pages"):
         _run(out, Endless([], []), root, _never)
+
+
+# ── Epic child-issue guard, stale/deprecated triage, and validated label recommendations (#2326) ──
+
+def _schema_issue(
+    n: int,
+    *,
+    itype: str = "enhancement",
+    priority: str = "",
+    areas: tuple[str, ...] = (),
+    linked: tuple[str, ...] = (),
+    criteria: tuple[str, ...] = (),
+    title: str = "",
+    labels: tuple[str, ...] = (),
+    **more: Any,
+) -> dict[str, Any]:
+    body = github_schema.render_issue_body(
+        github_schema.IssueDocument(
+            problem=f"Track work for #{n} in `pkg/widget.py`.",
+            type=itype,
+            priority=priority,
+            areas=areas,
+            linked=linked,
+            acceptance_criteria=criteria,
+        )
+    )
+    return _issue(n, body=body, labels=labels, title=title or f"Issue {n}", **more)
+
+
+@pytest.mark.parametrize("title", ["Epicurious conference", "Epicenter migration", "Epiphany release", "Epicycle cleanup"])
+def test_title_prefix_that_is_not_an_epic_is_not_classified_as_one(title: str) -> None:
+    assert not ia.is_epic_issue(_issue(1, title=title))
+
+
+@pytest.mark.parametrize("title", ["Epic: Fleet automation", "[Epic] Fleet automation"])
+def test_delimited_epic_title_is_classified_as_an_epic(title: str) -> None:
+    assert ia.is_epic_issue(_issue(1, title=title))
+
+
+def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences() -> None:
+    epic = _schema_issue(
+        2259,
+        itype="epic",
+        title="Fleet orchestration overhaul",
+        linked=("#2324", "#2325"),
+        criteria=("- [x] #2325 Done", "- [ ] #2326 Active", "- [ ] See other-repo#999 and #2259"),
+    )
+    epic["body"] += "\n\n```markdown\n- [ ] #9999 example inside fence\n```\n<!-- - [ ] #8888 commented -->"
+    assert ia.is_epic_issue(epic)
+    assert ia.child_issue_numbers(epic) == (2324, 2325, 2326)
+    assert not ia.is_epic_issue(_schema_issue(10, itype="bug", title="Fix widget"))
+
+
+def test_epic_with_open_child_sub_issues_is_never_closable_and_reports_progress(out: Path, root: Path) -> None:
+    epic = _schema_issue(
+        2259,
+        itype="epic",
+        title="Epic: Fleet automation",
+        linked=("#2324", "#2325", "#2326", "#2327", "#2328", "#2329"),
+        criteria=(
+            "- [x] #2324 First",
+            "- [x] #2325 Second",
+            "- [x] #2326 Prematurely ticked while still open",
+            "- [ ] #2327 Fourth",
+            "- [ ] #2328 Fifth",
+            "- [ ] #2329 Sixth",
+        ),
+    )
+    open_children = [_issue(n) for n in (2326, 2327, 2328, 2329)]
+    closed_children = [_issue(n) for n in (2324, 2325)]
+    hub = Hub([epic, *open_children], [_pr(50, "Part of #2259")], closed_issues=closed_children)
+    hub.repo_labels = ["closable", "stale", "epic"]
+
+    rep = _run(out, hub, root, Model(n2259=("fixed", ["#50"])))
+    assert 2259 in rep.epics
+    assert rep.epics[2259] == "Epic progress: 2/6 child sub-issues closed; still open: #2326, #2327, #2328, #2329"
+    assert all(r["number"] != 2259 for r in rep.rows)
+    assert "closable" not in hub.labels(2259)
+
+
+def test_settle_hard_invariant_clamps_epic_with_open_children_even_if_model_says_fixed(root: Path) -> None:
+    epic = _schema_issue(
+        2259,
+        itype="epic",
+        title="Epic: Fleet automation",
+        criteria=("- [x] #2324 Done", "- [x] #2325 Done", "- [ ] #2326 Open", "- [ ] #2327 Open",
+                  "- [ ] #2328 Open", "- [ ] #2329 Open"),
+    )
+    known_map = {
+        2324: {"number": 2324, "state": "closed"},
+        2325: {"number": 2325, "state": "closed"},
+        2326: {"number": 2326, "state": "open"},
+        2327: {"number": 2327, "state": "open"},
+        2328: {"number": 2328, "state": "open"},
+        2329: {"number": 2329, "state": "open"},
+    }
+    case = ia.build(epic, [], [_pr(50, "Part of #2259")], ia.Dev(root), issues_by_number=known_map)
+    settled = ia.settle(
+        case,
+        {"verdict": "fixed", "evidence": ["#50"], "summary": "PR #50 landed."},
+        now=NOW,
+        available_labels={"closable", "stale", "epic"},
+    )
+    assert settled["verdict"] == "partly"
+    assert settled["verdict"] not in ia.CLOSABLE
+    assert settled["closure_category"] == "partly_done"
+    assert settled["stale"] is False
+    assert "Epic progress: 2/6 child sub-issues closed; still open: #2326, #2327, #2328, #2329" in settled["summary"]
+    assert "epic cannot be closable" in settled["overruled"]
+    assert "closable" not in settled["suggested_labels"]
+    assert settled["epic_progress"]["open"] == [2326, 2327, 2328, 2329]
+
+
+def test_epic_with_all_child_sub_issues_closed_surfaces_completion_evidence(out: Path, root: Path) -> None:
+    epic = _schema_issue(
+        2259,
+        itype="epic",
+        title="Epic: Fleet automation",
+        linked=("#2325", "#2326"),
+        # Unticked checkboxes in body should not block when the live sub-issues are all closed.
+        criteria=("- [ ] #2325 First", "- [ ] #2326 Second"),
+    )
+    closed_children = [_issue(2325), _issue(2326)]
+    hub = Hub([epic], [_pr(55, "Finalizes #2259")], closed_issues=closed_children)
+    hub.repo_labels = ["closable", "epic"]
+
+    model = Model(n2259=("fixed", ["#2325", "#2326"]))
+    rep = _run(out, hub, root, model)
+    assert rep.epics == {}
+    assert len(rep.rows) == 1
+    row = rep.rows[0]
+    assert row["verdict"] == "fixed"
+    assert row["closure_category"] == "complete"
+    assert row["stale"] is False
+    assert "Epic progress: 2/2 child sub-issues closed" in row["summary"]
+    assert "Epic progress: 2/2 child sub-issues closed" in row["evidence_note"]
+    assert row["epic_progress"] == {
+        "total": 2,
+        "closed": 2,
+        "open": [],
+        "closed_issues": [2325, 2326],
+        "unknown": [],
+        "summary": "Epic progress: 2/2 child sub-issues closed",
+    }
+    assert "Epic progress: 2/2 child sub-issues closed" in model.prompts[0]
+    assert "closable" in row["suggested_labels"]
+    assert "closable" in hub.labels(2259)
+
+
+def test_gh_issue_state_lookup_caches_and_handles_offline_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[3] == "2325":
+            return subprocess.CompletedProcess(cmd, 0, stdout="CLOSED\n", stderr="")
+        if cmd[3] == "2326":
+            return subprocess.CompletedProcess(cmd, 0, stdout="OPEN\n", stderr="")
+        raise OSError("gh offline")
+
+    monkeypatch.setattr(proc, "run", fake_run)
+    lookup = ia.gh_issue_state_lookup(SLUG)
+    assert lookup(2325) == "closed"
+    assert lookup(2325) == "closed"  # cached
+    assert lookup(2326) == "open"
+    assert lookup(2327) is None
+    assert len(calls) == 3
+
+    epic = _schema_issue(2259, itype="epic", linked=("#2325", "#2326", "#2327"))
+    prog = ia.epic_progress(epic, issues_by_number={}, lookup_issue=lookup)
+    assert isinstance(prog, ia.EpicProgress)
+    assert prog.has_open_children and not prog.all_children_closed
+    assert prog.closed_children == (2325,)
+    assert prog.open_children == (2326,)
+    assert prog.unknown_children == (2327,)
+    assert "still open: #2326; unverified: #2327" in prog.summary
+
+
+def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
+    out: Path, root: Path, tmp_path: Path
+) -> None:
+    assert ia.settings().stale_days == ia.DEFAULT_STALE_DAYS == 30
+    assert set(ia.CLOSURE_CATEGORIES) == {"complete", "deprecated", "partly_done", "stale", "active"}
+    assert set(ia.CLOSABLE_CATEGORIES) == {"complete", "deprecated"}
+
+    custom_cfg = tmp_path / "crew.yaml"
+    base_entry = {"model": "claude-sonnet-5-5", "comment": False, "min_merged_prs": 0, "recheck_days": 7}
+    custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": 14}}}), encoding="utf-8")
+    assert ia.settings(custom_cfg).stale_days == 14
+    for bad_days in (0, -5, "30", True):
+        custom_cfg.write_text(json.dumps({"bots": {ia.NAME: {**base_entry, "stale_days": bad_days}}}), encoding="utf-8")
+        with pytest.raises(ValueError, match="stale_days"):
+            ia.settings(custom_cfg)
+
+    old_ts = "2026-10-01T00:00:00Z"
+    recent_ts = "2026-12-10T00:00:00Z"
+    issues = [
+        _issue(1, created_at=old_ts, updated_at=old_ts),  # fixed -> complete
+        _issue(2, "Drop `pkg/old.py`.", created_at=old_ts, updated_at=old_ts),  # stale verdict -> deprecated
+        _issue(3, created_at=old_ts, updated_at=old_ts),  # open & inactive >= 30d -> stale
+        _issue(4, created_at=old_ts, updated_at=recent_ts),  # open & updated 10d ago -> active
+        _issue(5, created_at=old_ts, updated_at=old_ts),  # open & PR merged 10d ago -> active
+        _issue(6, "- [x] a", labels=("epic",), created_at=old_ts, updated_at=old_ts),  # epic -> never stale
+        _issue(7, created_at=old_ts, updated_at=old_ts),  # partly -> partly_done
+    ]
+    prs = [
+        _pr(50, "Fixes #1", recent_ts),
+        _pr(51, "Touches #5", recent_ts),
+        _pr(52, "Part of #7", recent_ts),
+    ]
+    hub = Hub(issues, prs)
+    hub.repo_labels = ["closable", "stale"]
+    cfg_list = ia.Settings(CFG.model, False, 0, CFG.recheck, 3.0, stale_days=30)
+    rep = _run(
+        out,
+        hub,
+        root,
+        Model(n1=("fixed", ["#50"]), n2=("stale", ["pkg/old.py"]), n7=("partly", ["#52"])),
+        cfg=cfg_list,
+    )
+    by_num = {r["number"]: r for r in rep.rows}
+    assert by_num[1]["closure_category"] == "complete" and by_num[1]["stale"] is False
+    assert "Complete" in by_num[1]["evidence_note"]
+    assert by_num[2]["closure_category"] == "deprecated" and by_num[2]["stale"] is False
+    assert "Deprecated" in by_num[2]["evidence_note"]
+    assert by_num[3]["closure_category"] == "stale" and by_num[3]["stale"] is True
+    assert by_num[4]["closure_category"] == "active" and by_num[4]["stale"] is False
+    assert by_num[5]["closure_category"] == "active" and by_num[5]["stale"] is False
+    assert by_num[6]["closure_category"] == "active" and by_num[6]["stale"] is False
+    assert by_num[7]["closure_category"] == "partly_done" and by_num[7]["stale"] is False
+
+    # Verify helper boundary directly: exact stale_days threshold and last_activity_at.
+    assert ia.last_activity_at(issues[4], prs=prs) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30) is True
+    assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30, is_epic=True) is False
+    assert ia.is_stale_activity(issues[3], now=NOW, stale_days=30) is False
+
+    # Mapping prs input must still filter by _mentions so unrelated merged PRs don't skew activity.
+    pr_map = {
+        "50": _pr(50, "Fixes #5", "2026-12-10T00:00:00Z"),
+        "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
+    }
+    assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+    # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
+    assert hub.wrote == []
+    saved = json.loads((out / "pack_loop" / ia.STATE).read_text(encoding="utf-8"))
+    assert saved["issues"]["1"]["suggested_labels"] == ["closable"]
+    assert saved["issues"]["2"]["suggested_labels"] == ["closable"]
+    assert saved["issues"]["3"]["suggested_labels"] == [ia.STALE_LABEL]
+
+
+def test_validated_suggested_labels_filter_strictly_and_respect_ask_first(out: Path, root: Path) -> None:
+    issue_bug = _schema_issue(
+        1,
+        itype="bug",
+        priority="P1",
+        areas=("security", "nonexistent-area"),
+        created_at="2026-10-01T00:00:00Z",
+        updated_at="2026-10-01T00:00:00Z",
+    )
+    # Direct allowlist filtering: only labels present in available_labels are ever returned, preserving repo casing.
+    assert ia.recommend_labels(
+        issue_bug,
+        closure_category="stale",
+        stale=True,
+        available_labels={"stale", "bug", "P1", "area:security"},
+    ) == ["stale", "bug", "P1", "area:security"]
+    assert ia.recommend_labels(
+        issue_bug,
+        closure_category="complete",
+        available_labels={"type:bug", "priority:p1"},
+    ) == ["type:bug", "priority:p1"]  # closable omitted because not in allowlist
+    assert ia.recommend_labels(issue_bug, closure_category="complete", available_labels=set()) == []
+
+    # Full run with comment=True: posts comment & applies ONLY `closable` for complete/deprecated;
+    # NEVER closes any issue and NEVER applies `stale`, `bug`, `P1`, or `area:security` (ask_first).
+    issue_done = _schema_issue(2, itype="enhancement", priority="P2")
+    hub = Hub([issue_bug, issue_done], [_pr(50, "Fixes #2")])
+    hub.repo_labels = ["closable", "stale", "bug", "P1", "area:security", "enhancement"]
+    rep = _run(out, hub, root, Model(n2=("fixed", ["#50"])))
+    by_num = {r["number"]: r for r in rep.rows}
+    assert by_num[1]["suggested_labels"] == ["stale", "bug", "P1", "area:security"]
+    assert by_num[2]["suggested_labels"] == ["closable", "enhancement"]
+    assert hub.labels(1) == set()
+    assert hub.labels(2) == {"closable"}
+    assert hub.wrote == [("POST", "issues/2/comments"), ("POST", "issues/2/labels")]
+    rendered = ia.render(rep)
+    assert "suggested labels: stale, bug, P1, area:security" in rendered
+    assert "[complete]" in rendered and "[stale]" in rendered
+
+
+def test_deprecated_alias_and_explicit_run_overrides_for_lookup_and_labels(out: Path, root: Path) -> None:
+    # "deprecated" verdict alias normalizes to closable "stale" verdict with closure_category="deprecated".
+    case = ia.Case(_issue(1), "s", prs={"#60": _pr(60, "ADR supersedes #1")})
+    settled = ia.settle(
+        case,
+        {"verdict": "deprecated", "evidence": ["#60"], "summary": "Superseded by ADR-042."},
+        now=NOW,
+        available_labels={"closable"},
+    )
+    assert settled["verdict"] == "stale"
+    assert settled["closure_category"] == "deprecated"
+    assert settled["stale"] is False
+    assert "Deprecated" in settled["evidence_note"]
+    assert settled["suggested_labels"] == ["closable"]
+
+    # Explicit lookup_issue and available_labels overrides work offline in run().
+    epic = _schema_issue(2259, itype="epic", linked=("#2325", "#2326"))
+    done_issue = _schema_issue(10, itype="bug", priority="P0")
+    hub = Hub([epic, done_issue], [_pr(61, "Fixes #10")])
+    rep = _run(
+        out,
+        hub,
+        root,
+        Model(n10=("fixed", ["#61"])),
+        cfg=ia.Settings(CFG.model, False, 0, CFG.recheck, 3.0),
+        available_labels={"closable", "type:bug"},
+        lookup_issue=lambda n: "closed" if n == 2325 else "open",
+    )
+    assert rep.epics[2259] == "Epic progress: 1/2 child sub-issues closed; still open: #2326"
+    assert len(rep.rows) == 1
+    assert rep.rows[0]["suggested_labels"] == ["closable", "type:bug"]
+    assert hub.wrote == []
+
+
+def test_budget_deferred_issues_do_not_advance_last_run_at_skip_merge_gate_and_keep_retry(
+    out: Path, root: Path,
+) -> None:
+    hub = Hub([_issue(1)], [])
+    state_file = out / "pack_loop" / ia.STATE
+
+    # First run with zero room (pure budget miss): later is non-empty, rows is empty, last_run_at stays "".
+    zero_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, 0.0)
+    miss = _run(out, hub, root, _never, cfg=zero_cfg, now=NOW)
+    assert miss.rows == [] and miss.later == [1]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == "" and saved["deferred"] == [1]
+
+    # Retry interval still holds so a budget miss cannot hot-loop.
+    soon = _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(hours=1))
+    assert "less than" in soon.stopped
+
+    # After retry interval, issue #1 finishes and stamps last_run_at.
+    day1 = NOW + timedelta(days=1)
+    done1 = _run(out, hub, root, Model(), cfg=CFG, now=day1)
+    assert [r["number"] for r in done1.rows] == [1] and done1.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds") and saved["deferred"] == []
+
+    # Two new due issues arrive; a requested pass with tight run_usd reads #2 and defers #3, #4 (with < 10 merged PRs).
+    hub.issues[2] = _issue(2)
+    hub.issues[3] = _issue(3)
+    hub.issues[4] = _issue(4)
+    one = ia.price(CFG.model, ia.build(_issue(2), [], [], ia.Dev(root)).prompt)
+    tight_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, one * 1.5)
+    model = Model()
+    model.usd = one
+    day2 = NOW + timedelta(days=2)
+    pr_scanner.request(out, ia.NAME, "smk")
+    partial = _run(out, hub, root, model, cfg=tight_cfg, now=day2)
+    assert [r["number"] for r in partial.rows] == [2] and partial.later == [3, 4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [3, 4]
+
+    # Within WHO.retry it still throttles; past WHO.retry it skips min_merged_prs (0 < 10) because deferred is non-empty.
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day2 + timedelta(hours=2)).stopped
+
+    # Mid-queue BudgetExceeded break also keeps last_run_at unadvanced and retains remaining deferred IDs.
+    day3 = NOW + timedelta(days=3)
+
+    def exceed_on_4(prompt: str) -> tuple[dict[str, Any], float]:
+        if "## Issue #4," in prompt:
+            raise ia.spend_ledger.BudgetExceeded("lane cap reached")
+        return model(prompt)
+
+    broke_rep = _run(out, hub, root, exceed_on_4, cfg=CFG, now=day3)
+    assert [r["number"] for r in broke_rep.rows] == [3] and broke_rep.later == [4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [4]
+
+    # Next pass after WHO.retry finishes #4, clears deferred, advances last_run_at, and re-enables min_merged_prs.
+    day4 = NOW + timedelta(days=4)
+    finish = _run(out, hub, root, model, cfg=CFG, now=day4)
+    assert [r["number"] for r in finish.rows] == [4] and finish.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day4.isoformat(timespec="seconds") and saved["deferred"] == []
+    assert "0 PR(s) merged" in _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(days=5)).stopped
+
+
+def test_publish_failure_break_does_not_stamp_cycle_finished_and_retries_past_merge_gate(
+    out: Path, root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = Hub([_issue(n) for n in range(1, 7)], [_pr(50, " ".join(f"#{n}" for n in range(2, 7)), "2026-12-10T00:00:00Z")])
+    hub.repo_labels = ["closable"]
+    state_file = out / "pack_loop" / ia.STATE
+
+    # Establish an initial last_run_at with 0 merged PRs since NOW.
+    _run(out, hub, root, Model(), cfg=CFG, now=NOW)
+    for n in range(1, 7):
+        hub.issues[n]["body"] += " Updated."
+
+    real = hub.call
+
+    def read_only(method: str, path: str, body: Any = None) -> Any:
+        if method != "GET":
+            raise OSError("503")
+        return real(method, path, body)
+
+    monkeypatch.setattr(hub, "call", read_only)
+    day1 = NOW + timedelta(days=1)
+    pr_scanner.request(out, ia.NAME, "smk")
+    model = Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)})  # #1 is open (produces row), #2..#4 fail post & break
+    failed = _run(out, hub, root, model, cfg=CFG, now=day1)
+    assert "nothing could be posted" in failed.failed and len(failed.rows) == 4
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == NOW.isoformat(timespec="seconds")
+    assert saved["deferred"] == [2, 3, 4]
+
+    # Retry interval still holds; once past WHO.retry and GitHub writes succeed, it skips min_merged_prs and finishes #2..#6.
+    monkeypatch.setattr(hub, "call", real)
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day1 + timedelta(hours=1)).stopped
+    day2 = NOW + timedelta(days=2)
+    recovered = _run(out, hub, root, Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)}), cfg=CFG, now=day2)
+    assert recovered.failed == "" and {r["number"] for r in recovered.rows} == {2, 3, 4, 5, 6}
+    for n in range(2, 7):
+        assert hub.labels(n) == {"closable"}
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day2.isoformat(timespec="seconds") and saved["deferred"] == []
+

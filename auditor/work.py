@@ -285,6 +285,21 @@ USER_CHOICE = ("If what to do is the user's choice (a breaking change, a version
                "wait for something, send \"needs_human\" with the same question and options (or what it waits for), and set "
                "the pack back to \"open\": \"decided\" would offer it to agents again at once.")
 
+# Without it a hand-off of 25 packs became one commit and one PR, so a revert or a harm label (#546) covered fixes
+# that had nothing to do with each other. The agent judges what belongs together: no rule by file or class.
+GROUPING = (
+    "Grouping, for the validate, commit and PR steps above (they run per group, not per pack):",
+    "- One commit per root cause. Packs that one change fixes share a commit; unrelated fixes never do, even in one "
+    "file or one class. Commit each group with the trailers pr-summary gives for its own packs, so one fix can be "
+    "reverted and blamed on its own.",
+    "- A PR may carry several such commits. A gated change gets a PR of its own, from its own branch off origin/dev: a "
+    "pack that needs a person first, or a change to auth, secrets, migrations, data deletion or another sensitive "
+    "area. Split other unrelated fixes into their own PRs too where a reviewer would read them more easily apart.",
+    "- Validate once per PR, its whole diff against dev with all its packs in \"pack_ids\", and again if the diff "
+    "changes: a PR is matched to its proof by its diff. The PR's title and \"Audit packs\" section come from "
+    "pr-summary with all its packs.",
+)
+
 
 def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
@@ -379,12 +394,14 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
         api_note(base),
-        f"Work on a branch cut from origin/dev of {repo}.",
+        f"Work on a branch cut from origin/dev of {repo}{'' if n == 1 else ', one per PR'}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
         *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
     ]
+    if n > 1 and not loop:  # the loop's session works one pack
+        lines += ["", *GROUPING]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
@@ -449,7 +466,7 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
         instruction = live[0]["instruction"]
     elif live:
         instruction = "\n".join(["Fetch your instructions from the ai-code-auditor and follow them, one repo at a time "
-                                 "(a branch per repo, cut from its origin/dev):",
+                                 "(a branch per PR, cut from that repo's origin/dev):",
                                  *[f"- {p['repo']}: curl -s \"{p['url']}&format=text\"" for p in live]])
     else:
         instruction = ""

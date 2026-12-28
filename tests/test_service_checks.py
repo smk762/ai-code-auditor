@@ -453,3 +453,20 @@ def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):
     probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
     out = probe()
     assert out and "hunter2" not in out
+
+
+def test_database_probe_returns_a_status_when_the_driver_is_not_installed(monkeypatch):
+    """create_engine imports the URL's DBAPI driver (psycopg for a postgres URL): a missing one raises
+    ModuleNotFoundError, which is not a SQLAlchemyError, so the probe has to report it instead of raising."""
+    import dataclasses
+    import sys
+
+    from auditor import settings
+
+    monkeypatch.setitem(sys.modules, "pymysql", None)  # the driver mysql+pymysql imports: absent, even if installed
+    real = settings.get_settings()
+    monkeypatch.setattr(settings, "get_settings",
+                        lambda: dataclasses.replace(real, database_url="mysql+pymysql://user:hunter2@host/db"))
+    probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
+    out = probe()
+    assert "driver" in out and "hunter2" not in out

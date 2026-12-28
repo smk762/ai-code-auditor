@@ -76,12 +76,24 @@ test("opening a second page keeps the first in the recent list", async ({ page }
 });
 
 test("Enter pressed before the answer waits for it, and never opens a row of the query before", async ({ page }) => {
+  let releasePool!: () => void;
+  let poolRequested!: () => void;
+  const poolAnswer = new Promise<void>((resolve) => { releasePool = resolve; });
+  const poolRequest = new Promise<void>((resolve) => { poolRequested = resolve; });
+  await page.route(/\/audit\/search(?:\?|$)/, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("q") === "pool") {
+      poolRequested();
+      await poolAnswer;
+    }
+    await route.fallback();
+  });
   await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("pool");
-  await expect(page.getByRole("option", { name: "Packs: Connection pool leaks a file" })).toBeVisible();
+  await poolRequest;
   await box(page).fill("0001");
   await page.keyboard.press("Enter");
+  releasePool();
   await expect(page).toHaveURL(/\/ui\/runs\/repo-audit-0001$/);
 });
 

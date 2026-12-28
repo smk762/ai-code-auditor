@@ -286,10 +286,29 @@ class _Checkout(rr.Tree):
     def __init__(self, root: Path):
         self.root, self.sha = root, "checkout"
         out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
-        self.files = frozenset(p for p in out.decode().split("\0") if p and (root / p).is_file())
+        # -z prints raw path bytes: surrogateescape keeps a non-UTF-8 name usable as a filesystem path.
+        self.files = frozenset(p for p in out.decode("utf-8", errors="surrogateescape").split("\0")
+                               if p and (root / p).is_file())
 
     def text(self, path: str) -> str:
         return (self.root / path).read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_tracked_file_with_a_non_utf8_name_does_not_abort_the_checkout_read(tmp_path: Path) -> None:
+    """``git ls-files -z`` prints raw bytes: one oddly named tracked file must not raise out of the reader."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    odd = "caf\udce9.py"
+    (repo / odd).write_text("x = 1\n")
+    (repo / "AGENTS.md").write_text("See `scripts/gone.py`.\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "one")
+    tree = _Checkout(repo)
+    assert odd in tree.files  # the raw name survived the decode and is still a path on disk
+    tree.history = {"scripts/gone.py"}  # this checkout's history: the reference was deleted
+    got = dr.assess(tree, "demo", Mirrors())
+    assert [r["text"] for r in got["dead"]] == ["scripts/gone.py"]
 
 
 def test_this_repos_agent_docs_name_only_what_is_here() -> None:
@@ -509,8 +528,52 @@ def test_an_example_value_must_match_the_whole_route_template() -> None:
         "GET /audit/packs/pack-123"]
 
 
+def test_a_route_written_whole_in_source_counts_as_mounted() -> None:
+    # ``_mounted`` only tested split points, so a literal the source writes in full (no router prefix) was
+    # refused: the function is asked alone, and the route comes back dead.
+    files = {"auditor/api.py": '@app.get("/audit/actions.json")\n@app.get("/audit/agent-flow")\n'}
+    mounted = getattr(dr, "_" + "mounted")  # the helper this finding is about, reached by its name
+    idx = getattr(dr, "_" + "index")(DictTree({**REPO, **files}), dr.Run("demo", Mirrors()))
+    assert mounted(idx, "/audit/actions.json") is True
+    assert mounted(idx, "/audit/agent-flow") is True
+    assert mounted(idx, "/audit/gone.json") is False
+    # The way in: a doc naming the route whole, through assess (what check_doc_refs calls).
+    assert _dead("Fetch `GET /audit/actions.json`.", files=files) == []
+    assert _dead("Fetch `GET /audit/gone.json`.", files=files) == ["GET /audit/gone.json"]
+
+
 def test_a_non_numeric_example_value_still_matches_a_route_parameter() -> None:
     routes = {"auditor/api.py": '@app.get("/audit/runs/{run_id}")\n'}
     assert _dead("```bash\ncurl -X GET /audit/runs/latest\n```", files=routes) == []
     assert _dead("```bash\ncurl -X GET /audit/runs/latest/missing\n```", files=routes) == [
         "GET /audit/runs/latest/missing"]
+
+
+def test_a_link_resolves_only_against_its_own_base(monkeypatch) -> None:
+    # A non-absolute link resolves from the doc's directory only, never falling back to a same-named file
+    # at the repository root; a leading ``/`` resolves from the repository root only, never the doc's directory.
+    files = {"README.md": "# root\n", "LICENSE": "MIT\n"}
+    ctx = Ctx("demo", Mirrors(), None)
+    valid = "Read [the guide](guide.md) and [the root](../README.md).\n"
+    assert rr.check_doc_refs(DictTree({**REPO, **files, "docs/AGENTS.md": valid}), ctx).status == PASS
+
+    broken = "Read [readme](README.md), [license](./LICENSE) and [guide](docs/guide.md).\n"
+    tree = DictTree({**REPO, **files, "docs/AGENTS.md": broken})
+    assert rr.check_doc_refs(tree, ctx).status == FAIL
+    assert [r["text"] for r in dr.assess(tree, "demo", Mirrors())["dead"]] == [
+        "README.md", "./LICENSE", "docs/guide.md"
+    ]
+
+    def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[dr.Ref]:
+        return [
+            dr.Ref(doc, 1, dr.LINK, "/README.md"),
+            dr.Ref(doc, 2, dr.LINK, "/docs/../README.md"),
+            dr.Ref(doc, 3, dr.LINK, "/guide.md"),
+            dr.Ref(doc, 4, dr.LINK, "/src/demo/_version.py"),
+            dr.Ref(doc, 5, dr.LINK, "/../outside.md"),
+        ]
+
+    monkeypatch.setattr(dr, "extract", extract)
+    got = dr.assess(DictTree({**REPO, **files, "docs/AGENTS.md": "links\n"}), "demo", Mirrors())
+    assert got["unread"] == [] and got["judged"] == 3
+    assert [r["text"] for r in got["dead"]] == ["/guide.md"]

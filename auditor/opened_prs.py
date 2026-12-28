@@ -104,6 +104,8 @@ class PrReads:
             raise PrUnavailable("the PR's diff was not read")
         try:
             meta, commits = self._meta.result() or {}, self._commits.result()
+            if not isinstance(meta, dict):
+                raise PrUnavailable("GitHub returned no pull request")
             diff, files = self._diff.result(), self._files.result()
         except Exception as exc:
             raise PrUnavailable(f"GitHub: {type(exc).__name__}: {exc}"[:300]) from exc

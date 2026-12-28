@@ -8,7 +8,9 @@ can't resolve before any money is spent:
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
 * agents refused it (:func:`auditor.pack_feedback.refused`): it waits for a person's decision,
-* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs,
+* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
+  instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
+  one pinned to Opus (security) keeps the plain limit,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
   (no Python or TS/JS project: a CLAUDE.md known gap),
 * a file whose change needs a person and a ``harness-change`` record (:data:`person_packs.HARNESS_PATHS`),
@@ -59,7 +61,8 @@ model, side by side (:func:`run`'s *assign*).
 
 **Outside models** (an arm whose model is xAI's or Google's, :func:`arm_hold`): held for the next comparison (and so
 for Claude) in a repo that hasn't set ``allow_outside_models``, when the provider's key or night budget is missing,
-the fix loop has no endpoint for it, or a fix-loop session already had the pack. An outside model has no Claude
+the fix loop has no endpoint for it, or a fix-loop session already had the pack. A LOW pack gets one more
+(:func:`outside_spent`): a second outside model may try it once, where the deal gives it one. An outside model has no Claude
 Code: its session is the fix loop (:mod:`auditor.fix_loop`), a chat with file tools and no shell, in which the loop
 itself validates, commits and opens the PR. It signs as ``fix-loop:<model>``, an agent that starts at autonomy's
 ``default`` like any other. Each provider has its own night budget (``spend.pack_loop_night_usd``) and its own count
@@ -80,11 +83,12 @@ its packs wait, because our own network failing looks the same. **The lost case:
 Nothing else hands anything over: with every provider up, the run is the same whatever the size of the backlog. Our own
 night, month and per-severity limits, a suspension, a provider this run has no budget for, a rate limit (three in a row end
 the provider's night, like any three misses), a refusal of one request (403), a model name the provider doesn't know (404,
-logged as a config error) and misses for any other reason leave the packs waiting for their model.
+logged as a config error), a monthly spending cap the owner set at the provider (which ends its night on the first refusal,
+as asking again can't help) and misses for any other reason leave the packs waiting for their model.
 
 :func:`next_model` picks who takes a pack: a hash of its id between the models of its tier (:func:`comparisons.tier_mix`)
 by their relative shares, leaving out those that are down or may not have it. The taker passes every check it would for a
-pack of its own (the repo's opt-in, one fix-loop session a pack, its night and month budget, its per-severity cap or the
+pack of its own (the repo's opt-in, :func:`outside_spent`, its night and month budget, its per-severity cap or the
 room below), else the next one is asked, each once. With nobody left the pack waits. Every model does its own packs first:
 handed-over HIGH packs come after the run's own CRITICAL and HIGH ones and all its security packs, the rest after all.
 
@@ -158,6 +162,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -167,18 +172,19 @@ import urllib.parse
 import urllib.request
 from bisect import insort
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import yaml
 from argus_cortex.fs import safe_name
+from argus_cortex.timestamps import utc_now_iso
 
 from auditor import (
     action_log,
@@ -190,9 +196,11 @@ from auditor import (
     effort_trial,
     dev_moved,
     error_signatures,
+    followup_heads,
     http_open,
     job_models,
     limits,
+    local_models,
     model_outage,
     pack_feedback,
     pack_preflight,
@@ -200,6 +208,7 @@ from auditor import (
     pr_lease,
     pr_progress,
     pr_read,
+    pre_escalation,
     pre_merge_review,
     providers,
     review_findings,
@@ -207,9 +216,11 @@ from auditor import (
     rule_hold,
     session_archive,
     suspension,
+    task_routing,
     untrusted,
     waiting_pr,
     work,
+    yamlio,
 )
 from auditor import proc as procs
 from auditor.autonomy import UNCLASSIFIED
@@ -225,12 +236,14 @@ from auditor.providers import (
     key_var,
     outside_key_vars,
     provider_of,
+    runs_in_fix_loop,
 )
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
     CLAUDE_CODE_TOOL,
     agent_for,
     harness_for,
+    parse_agent,
     session_agent,
 )
 from auditor.validate_client import request_timeout_s
@@ -296,6 +309,9 @@ OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in compariso
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 URGENT = risk.SEVERITIES["HIGH"]  # CRITICAL and HIGH: worked before anything else
+# A pack of these that one outside model failed may go to one other (:func:`outside_spent`). On 2026-12-27, 31 of 39
+# such LOW packs resolved on a second cheap model, started afresh, for $0.51. Nothing is known of MEDIUM yet.
+OUTSIDE_RETRY_SEVERITIES = LOW_SEVERITIES
 BELOW_HIGH = ("MEDIUM", "LOW")  # what spend.pack_loop_below_high_night_usd may pay for
 # What a pack of a split tier goes to when no comparison deals it an arm.
 TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
@@ -325,8 +341,13 @@ MAX_CI_FIXES = 3
 # that pushes review fixes leaves the marker to a second review, as house rules §2 says.
 MAX_REVIEWS = 2
 MAX_CONFLICTS = 3  # apart from the CI fixes: a busy dev can conflict with a PR several times, through no fault of its own
+USE_TASK_ROUTING_ENV = "AI_AUDIT_USE_TASK_ROUTING"
+ROUTING_MODE_ENV = "AI_AUDIT_ROUTING_MODE"
+STANDBY_HISTORY_NAME = "routing_standby_outcomes.jsonl"
+_DAILY_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
+
 # blocked state → the PR's attempt counter in prs.json
-COUNTERS = {"red": "fixes", "conflict": "conflicts", "review": "reviews"}
+COUNTERS = {"red": "fixes", "conflict": "conflicts", "test_missing": "fixes", "review": "reviews"}
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
@@ -397,6 +418,58 @@ merge. Never the whole suite or a directory of tests: CI runs it. Never re-run a
 {detail}
 """
 
+_SAFE_PR_URL = re.compile(r"\Ahttps://[A-Za-z0-9._/-]+\Z")
+
+TEST_MISSING_FIX = """You are running unattended in the evidence-test pass of the ai-code-auditor's pack loop. Nobody
+will answer a question: decide, act, and finish.
+
+Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
+only here, strictly in-family as the PR's author model. This is fix session {attempt} of at most {max_fixes} for this
+PR. The problem: this PR is labelled `test-missing` — its tests pass, but no regression test fails on `origin/dev`
+and passes on this PR branch to prove the pack resolves.
+
+1. Inspect the PR's diff against `origin/dev` (`git fetch origin dev && git diff origin/dev...HEAD`) and the pack's
+   brief (`GET $AI_AUDIT_PUBLIC_BASE_URL/audit/packs/{brief_pack}/brief` if needed) to see the exact defect fixed.
+2. Write or strengthen a focused regression test on this branch that fails on `origin/dev` (without this PR's
+   production fix) and passes on this PR branch (with the fix). Run only that test file once to verify it passes.
+3. Validate the full PR diff against `origin/dev` by calling `POST $AI_AUDIT_PUBLIC_BASE_URL/audit/validate_patch`
+   using your own agent token (`-H @<(printf 'X-API-Token: %s' "$AI_AUDIT_AGENT_TOKEN")`), with `"repo": {repo_json}`,
+   `"patch"` set to `git diff origin/dev...HEAD`, `"pack_id": {pack_json}` (or `"pack_ids"` for every `Pack:` trailer
+   in the PR commits), and `"pack_tests"` naming your new regression test, saving the output to a temp file created
+   with `OUT=$(mktemp)` (`-o "$OUT"` and `--max-time {validate_max_time}`), then read `"$OUT"` and remove it when done.
+   Confirm `passed` is true and the pack resolves with `repro` evidence.
+4. Commit (TZ=UTC) and push to this PR's own head branch {branch_quoted} (`git push origin {push_ref}`). NEVER open a
+   second PR, and NEVER force-push or rebase.
+- Never make tests pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
+  seed, or `--no-verify`.
+- Don't watch CI: the loop checks it again.
+- End with one line: RESULT: pushed|cant_fix, then why in one sentence.
+
+""" + untrusted.NOTE + "\n"
+
+
+def test_missing_prompt(*, repo: str, branch: str, pr_url: str, pack_id: str, attempt: int, max_fixes: int) -> str:
+    """Build the focused in-family prompt for a ``test_missing`` PR fix session with validated, shell-safe values."""
+    safe_repo = safe_name(repo, label="repo")
+    safe_pack_id = safe_name(pack_id, label="pack id")
+    safe_branch = plain_branch(branch)
+    if not _SAFE_PR_URL.match(pr_url):
+        raise ValueError(f"not a safe PR URL: {pr_url[:80]!r}")
+    return TEST_MISSING_FIX.format(
+        repo=safe_repo,
+        branch=safe_branch,
+        branch_quoted=shlex.quote(safe_branch),
+        push_ref=shlex.quote(f"HEAD:{safe_branch}"),
+        pr_url=pr_url,
+        pack_id=safe_pack_id,
+        brief_pack=urllib.parse.quote(safe_pack_id, safe=""),
+        repo_json=json.dumps(safe_repo),
+        pack_json=json.dumps(safe_pack_id),
+        attempt=int(attempt),
+        max_fixes=int(max_fixes),
+        validate_max_time=request_timeout_s(),
+    )
+
 REVIEW = """You are running unattended in the review pass of the ai-code-auditor's pack loop. Nobody will answer a question:
 decide, act, and finish.
 
@@ -447,9 +520,13 @@ class Pick:
     # fix-loop sessions that already had the pack and left it unresolved: their failed validate_patch runs, or the
     # paid sessions that ended without one (a cap, a silent model, a provider error, a give_up)
     outside_failed: int = 0
+    outside_agents: tuple[str, ...] = ()  # whose they were, each agent once (outside_spent)
     # attempts of anyone on the pack: the ones it records and the loop's sessions, paid or not. Never handed over then
     worked: int = 0
     was_handed: bool = False  # another model had a session on it while its own was down (Outcome.handed)
+    # a lower model failed it, so it was raised to HIGH (auditor/pre_escalation.py): each model then gets one try
+    raised: bool = False
+    tried_since: tuple[str, ...] = ()  # the agents that had theirs, and left it unresolved
 
 
 @dataclass(frozen=True)
@@ -475,22 +552,47 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
 HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
+def had_its_try(model: str, pick: Pick) -> bool:
+    """Whether *model* already had its one try at *pick* since a lower model's failure raised it to HIGH, in any harness
+    (an interactive agent's try is its model's too)."""
+    return pick.raised and any(pre_escalation.same_agent_or_model(model, agent) for agent in pick.tried_since)
+
+
+def outside_spent(model: str, pick: Pick) -> str:
+    """Why the outside *model* may not have *pick* after the fix-loop sessions it already had, or "". One is all a pack
+    gets, but a pack of :data:`OUTSIDE_RETRY_SEVERITIES` may go to one other model, never to the one that failed it. One
+    whose failing agent isn't known gets no second. A raised pack (:attr:`Pick.raised`) allows each model one."""
+    if pick.raised:
+        return "this model already had its try" if had_its_try(model, pick) else ""
+    if not pick.outside_failed:
+        return ""
+    if pick.severity not in OUTSIDE_RETRY_SEVERITIES or not pick.outside_agents:
+        return "a fix-loop session already failed to resolve it"
+    if agent_for(model, OUTSIDE_TOOL) in pick.outside_agents:
+        return "this model already failed to resolve it"
+    return "two outside models already failed to resolve it" if len(pick.outside_agents) > 1 else ""
+
+
 def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str, str]:
     """Why *pick* may not go to the comparison arm on *model*, as a :data:`HOLD_CODES` code and the words, or
     ("", ""): an outside model's session needs the repo's opt-in (``auditor/model_scope.py``; a public repo for
-    a provider in ``model_scope.PUBLIC_ONLY``), the provider's key and night budget and a fix-loop endpoint, and gets one
-    session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
+    a provider in ``model_scope.PUBLIC_ONLY``), the provider's key and night budget and a fix-loop endpoint, and a
+    pack has only so many (:func:`outside_spent`), whether they ended on failed validations or without one. A held pick
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
+    if provider_of(model) == providers.LOCAL:
+        if not comparisons.sampled_for(pick.id, model):
+            return "budget", "a local model works only packs a person names (--model, --assign, a comparison's fixed sample)"
+        return ("failed", why) if runtime and (why := outside_spent(model, pick)) else ("", "")
     if not is_outside(model):
         return "", ""
     from auditor import fix_loop, model_scope
     from auditor.providers import key_set
 
     provider = provider_of(model)
-    if runtime and pick.outside_failed:
-        return "failed", "a fix-loop session already failed to resolve it"
+    if runtime and (why := outside_spent(model, pick)):
+        return "failed", why
     if provider not in fix_loop.ENDPOINTS:
         return "endpoint", f"the fix loop has no endpoint for {provider}"
     if is_free_variant(model):
@@ -538,11 +640,214 @@ def tier_label(tier: str) -> str:
     return {MODEL: "opus", SONNET: "sonnet", HAIKU: "haiku"}.get(TIER_MODEL[tier], tier.lower())
 
 
-def route(pick: Pick, *, cfg: Any = None, hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> Route:
+def use_task_routing() -> bool:
+    """Whether ``pack_loop.route`` delegates to :mod:`auditor.task_routing` instead of ``comparisons.yaml``."""
+    mode = os.getenv(ROUTING_MODE_ENV, "").strip().lower()
+    if mode == "comparisons":
+        return False
+    if mode in ("task_routing", "routing", "task_policy"):
+        return True
+    return os.getenv(USE_TASK_ROUTING_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _normalize_routing_raw(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Adapt ``config/routing.yaml`` shorthand (``standby[*].share_pct`` and trials omitting ``task_type``) into
+    the strict :func:`task_routing.parse_routing_config` schema without weakening any validation checks."""
+    out: dict[str, Any] = dict(raw)
+    tasks_raw = raw.get("tasks")
+    if isinstance(tasks_raw, Mapping):
+        tasks_out: dict[str, Any] = {}
+        for ttype, tiers_raw in tasks_raw.items():
+            if not isinstance(tiers_raw, Mapping):
+                tasks_out[ttype] = tiers_raw
+                continue
+            tiers_out: dict[str, Any] = {}
+            for tier_key, cell_raw in tiers_raw.items():
+                if not isinstance(cell_raw, Mapping):
+                    tiers_out[tier_key] = cell_raw
+                    continue
+                cell_out = dict(cell_raw)
+                standby_raw = cell_raw.get("standby")
+                if isinstance(standby_raw, list):
+                    norm_standby: list[Any] = []
+                    for arm in standby_raw:
+                        if isinstance(arm, Mapping) and "share_pct" in arm and "weight" not in arm:
+                            arm_out = {k: v for k, v in arm.items() if k != "share_pct"}
+                            arm_out["weight"] = arm["share_pct"]
+                            norm_standby.append(arm_out)
+                        else:
+                            norm_standby.append(arm)
+                    cell_out["standby"] = norm_standby
+                tiers_out[tier_key] = cell_out
+            tasks_out[ttype] = tiers_out
+        out["tasks"] = tasks_out
+
+    trials_raw = raw.get("trials")
+    if isinstance(trials_raw, list):
+        trials_out: list[Any] = []
+        for trial in trials_raw:
+            if isinstance(trial, Mapping) and not str(trial.get("task_type") or "").strip():
+                orig_name = str(trial.get("name") or "").strip()
+                orig_salt = str(trial.get("salt") or "").strip() or orig_name
+                if orig_name:
+                    for ttype in task_routing.TASK_TYPES:
+                        expanded = dict(trial)
+                        expanded["name"] = f"{orig_name}@{ttype}"
+                        expanded["salt"] = orig_salt
+                        expanded["task_type"] = ttype
+                        trials_out.append(expanded)
+                    continue
+            trials_out.append(trial)
+        out["trials"] = trials_out
+    return out
+
+
+def _load_task_routing_config(
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+) -> task_routing.RoutingConfig:
+    """Load a :class:`task_routing.RoutingConfig` from an object, mapping, or YAML file."""
+    if isinstance(routing_cfg, task_routing.RoutingConfig):
+        return routing_cfg
+    if isinstance(routing_cfg, Mapping):
+        try:
+            return task_routing.parse_routing_config(routing_cfg, source="<mapping>")
+        except task_routing.RoutingConfigError:
+            return task_routing.parse_routing_config(_normalize_routing_raw(routing_cfg), source="<mapping>")
+    path = task_routing.default_config_path() if routing_cfg is None else Path(routing_cfg)
+    try:
+        raw = yamlio.safe_load(read_text_lenient(path))
+    except (OSError, yaml.YAMLError) as exc:
+        raise task_routing.RoutingConfigError(f"{path}: cannot read routing config: {exc}") from exc
+    if not isinstance(raw, Mapping):
+        raise task_routing.RoutingConfigError(f"{path}: routing config must be a YAML mapping")
+    try:
+        return task_routing.parse_routing_config(raw, source=str(path), base_dir=path.parent)
+    except task_routing.RoutingConfigError:
+        return task_routing.parse_routing_config(
+            _normalize_routing_raw(raw), source=str(path), base_dir=path.parent
+        )
+
+
+def route_with_task_policy(
+    pick: Pick,
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+    cfg: Any = None,
+    public_repo: bool | None = None,
+    allow_outside_models: bool | None = None,
+    provider_usable: Callable[[str], bool] | None = None,
+    hold: Callable[[str, Pick], tuple[str, str]] | None = None,
+    today: date | None = None,
+) -> Route:
+    """Route *pick* via :func:`auditor.task_routing.route_task` with ``CRITICAL`` / security pinning and
+    circuit-breaker checks.
+
+    ``CRITICAL`` packs, security/sensitive packs, and unknown severities always stay pinned to :data:`MODEL`
+    with ``standby_pct = 0.0``. Every returned :class:`Route` carries ``deal["pool"]`` and ``deal["task_type"]``
+    so :func:`auditor.lifecycle_cost.infer_pool` reads the pool natively.
+    """
+    task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
+    pinned_deal: dict[str, Any] = {
+        "pool": "pinned",
+        "task_type": task_type,
+        "standby_pct": 0.0,
+        "guarded": True,
+        "routing_mode": "task_routing",
+    }
+    if pick.severity in OPUS_SEVERITIES:
+        return Route(MODEL, "opus", pick.severity, deal=pinned_deal)
+    if sec := security_reason(pick, cfg=cfg):
+        return Route(MODEL, "opus", f"security: {sec}", deal=pinned_deal)
+    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    if not tier:
+        return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}", deal=pinned_deal)
+
+    esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if esc is not None and esc.min_severity in TIER_MODEL:
+        tier = esc.min_severity
+
+    from auditor import model_scope
+
+    is_public = model_scope.public(pick.repo) if public_repo is None else bool(public_repo)
+    allow_outside = model_scope.opted_in(pick.repo) if allow_outside_models is None else bool(allow_outside_models)
+
+    def usable(model: str) -> bool:
+        if esc is not None and (
+            pre_escalation.same_agent_or_model(model, esc.escalated_from_model)
+            or pre_escalation.same_agent_or_model(model, esc.escalated_from_agent)
+        ):
+            return False
+        if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
+            return False
+        if hold is not None and hold(model, pick)[1]:
+            return False
+        return provider_usable is None or bool(provider_usable(model))
+
+    loaded = _load_task_routing_config(routing_cfg)
+    tr = task_routing.route_task(
+        loaded,
+        item_id=pick.id,
+        task_type=task_type,
+        kind=pick.kind,
+        finding_class=pick.finding_class,
+        tier=tier,
+        raw_severity=pick.severity,
+        sensitive=False,
+        public_repo=is_public,
+        allow_outside_models=allow_outside,
+        provider_usable=usable,
+        circuit_store=output_dir,
+        today=today,
+    )
+    deal: dict[str, Any] = {
+        **tr.deal,
+        "pool": tr.pool,
+        "task_type": tr.task_type,
+        "tier": tr.tier,
+        "agent": tr.agent,
+        "routing_mode": "task_routing",
+    }
+    if tr.fallback_from:
+        deal["fallback_from"] = tr.fallback_from
+
+    trial_name = ""
+    if tr.pool == "trial" and isinstance(tr.deal.get("trial"), Mapping):
+        raw_name = str(tr.deal["trial"].get("name") or "")
+        trial_name = raw_name.split("@", 1)[0]
+
+    if tr.pool == "trial":
+        route_tier = "trial"
+    elif tr.pool == "standby":
+        route_tier = "standby"
+    else:
+        route_tier = tier_label(tier) if tr.model == TIER_MODEL[tier] else "regular_share"
+    return Route(tr.model, route_tier, f"{pick.severity}, {tr.why}", comparison=trial_name, deal=deal)
+
+
+def route(
+    pick: Pick,
+    *,
+    cfg: Any = None,
+    hold: Callable[[str, Pick], tuple[str, str]] | None = None,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> Route:
     """Opus for CRITICAL and for any security pack. The rest by the hash-split comparisons of the pick's tier
     (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
-    (:data:`TIER_MODEL`). An unknown severity goes to Opus. *cfg* (:func:`security_cfg`) and *hold*
+    (:data:`TIER_MODEL`). When *routing_cfg* is supplied or :func:`use_task_routing` is enabled, delegates to
+    :func:`route_with_task_policy`. An unknown severity goes to Opus. *cfg* (:func:`security_cfg`) and *hold*
     (:func:`arm_hold_code`, remembered): for a caller routing many packs, which would else read the config for each."""
+    if routing_cfg is not None or use_task_routing():
+        try:
+            return route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=output_dir, cfg=cfg,
+                                          hold=hold if routing_cfg is not None else hold or arm_hold_code)
+        except task_routing.NoEligibleModelError:
+            if not pick.raised:
+                raise
+            # somebody was left when it was selected (:func:`_nobody_left`): what changed since mustn't end the run
+            return Route(MODEL, "opus", f"{pick.severity}: raised, and no model is left for it",
+                         deal={"no_model_left": True})  # no session starts on it (work_one, run)
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick, cfg=cfg):
@@ -550,15 +855,27 @@ def route(pick: Pick, *, cfg: Any = None, hold: Callable[[str, Pick], tuple[str,
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
+    esc = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if esc is not None and esc.min_severity in TIER_MODEL:
+        tier = esc.min_severity
     seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
 
     def held(arm: comparisons.Arm) -> tuple[str, str]:
+        if esc is not None and (
+            pre_escalation.same_agent_or_model(arm.model, esc.escalated_from_model)
+            or pre_escalation.same_agent_or_model(arm.agent, esc.escalated_from_agent)
+        ):
+            return "escalated", f"escalated away from {esc.escalated_from_agent or esc.escalated_from_model}"
         if arm.model not in seen:
             seen[arm.model] = (hold or arm_hold_code)(arm.model, pick)
         return seen[arm.model]
 
     got = comparisons.walk(pick.id, tier, hold=lambda arm: held(arm)[1], codes=lambda arm: held(arm)[0])
-    deal = {"tier": tier, "config": got.config, "steps": [s.record() for s in got.steps]}
+    deal: dict[str, Any] = {"tier": tier, "config": got.config, "steps": [s.record() for s in got.steps]}
+    if esc is not None:
+        deal["escalated_from_agent"] = esc.escalated_from_agent
+        deal["escalated_from_model"] = esc.escalated_from_model
+        deal["escalated_min_severity"] = esc.min_severity
     holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
@@ -572,7 +889,8 @@ def route(pick: Pick, *, cfg: Any = None, hold: Callable[[str, Pick], tuple[str,
 
 # Why a provider runs no more sessions tonight, in our own words: its answer may quote a key.
 AT_ONCE_WHY = {model_outage.NO_CREDIT: ("no_credit", "the provider says its credit is spent"),
-               model_outage.KEY: ("offline", "the provider refused the key, or none is set")}
+               model_outage.KEY: ("offline", "the provider refused the key, or none is set"),
+               model_outage.SPENDING_CAP: ("spending_cap", model_outage.SPENDING_CAP_WHY)}
 
 
 def session_outage(res: dict[str, Any], billing: str) -> str:
@@ -588,6 +906,10 @@ def session_outage(res: dict[str, Any], billing: str) -> str:
 
 
 def _in_fixed_sample(r: Route) -> bool:
+    if r.deal.get("pool") == "trial":
+        trial = r.deal.get("trial")
+        if isinstance(trial, Mapping) and trial.get("sample"):
+            return True
     c = comparisons.by_name(r.comparison) if r.comparison else None
     return c is not None and bool(c.sample)
 
@@ -624,32 +946,157 @@ def may_have(pick: Pick, tier: str, hold: Callable[[str, Pick], tuple[str, str]]
     return [m for m in comparisons.tier_mix(tier, TIER_MODEL[tier]).models if not hold(m, pick)[1]]
 
 
+def _task_routing_hosted_providers(
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    *,
+    today: date,
+    queued: set[str],
+) -> set[str]:
+    """Providers referenced by active arms (regular_share, standby, or matching trials) in ``task_routing``."""
+    loaded = _load_task_routing_config(routing_cfg)
+    active_models: set[str] = set()
+    for tiers in loaded.tasks.values():
+        for cell in tiers.values():
+            for share_arm in cell.regular_share:
+                if not share_arm.stopped(today):
+                    active_models.add(share_arm.model)
+            if cell.standby_pct > 0:
+                for standby_arm in cell.standby:
+                    if not standby_arm.stopped(today):
+                        active_models.add(standby_arm.model)
+    for trial in loaded.trials:
+        if not trial.active(today):
+            continue
+        if trial.sample_ids and not (trial.sample_ids & queued):
+            continue
+        for trial_arm in trial.arms:
+            if not trial_arm.stopped(today):
+                active_models.add(trial_arm.model)
+    return {provider_of(m) for m in active_models}
+
+
+def _task_routing_cell_models(
+    pick: Pick,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    *,
+    output_dir: str | Path | None = None,
+    hold: Callable[[str, Pick], tuple[str, str]] | None = None,
+    today: date | None = None,
+) -> list[str]:
+    """Eligible models in *pick*'s ``task_routing`` cell (regular_share + standby, honoring scope & circuit breakers)."""
+    from auditor import model_scope
+
+    loaded = _load_task_routing_config(routing_cfg)
+    day = today or datetime.now(UTC).date()
+    task_type = task_routing.classify_task_type(kind=pick.kind, finding_class=pick.finding_class)
+    tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
+    if not tier:
+        return [MODEL]
+    escalation = pre_escalation.get_pack_escalation(output_dir, pick.id) if output_dir is not None else None
+    if escalation is not None and tier != "CRITICAL":
+        min_sev = escalation.min_severity.upper()
+        tier_rank = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+        if min_sev in TIER_MODEL and tier_rank.get(min_sev, 0) > tier_rank.get(tier, 0):
+            tier = min_sev
+    cell = (loaded.tasks.get(task_type) or {}).get(tier)
+    if cell is None:
+        return [MODEL]
+    is_public = model_scope.public(pick.repo)
+    allow_outside = model_scope.opted_in(pick.repo)
+    store = task_routing.CircuitBreakerStore(output_dir) if output_dir is not None else None
+    models: list[str] = []
+    seen: set[str] = set()
+    arms: list[tuple[str, str, bool]] = [
+        *((a.agent, a.model, a.stopped(day)) for a in cell.regular_share),
+        *((a.agent, a.model, a.stopped(day)) for a in cell.standby if cell.standby_pct > 0),
+    ]
+    for agent, model, stopped in arms:
+        if model in seen or stopped:
+            continue
+        if escalation is not None and (
+            pre_escalation.same_agent_or_model(agent, escalation.escalated_from_agent)
+            or pre_escalation.same_agent_or_model(model, escalation.escalated_from_model)
+        ):
+            continue
+        if not is_public and task_routing.is_public_only_model(model):
+            continue
+        if not allow_outside and is_outside(model):
+            continue
+        if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
+            continue
+        if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
+            continue
+        if hold is not None and hold(model, pick)[1]:
+            continue
+        seen.add(model)
+        models.append(model)
+    return models
+
+
 # ── the work only one provider may do goes first ─────────────────────────────
 
-def exclusive(pick: Pick, r: Route, hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code) -> bool:
+def exclusive(
+    pick: Pick,
+    r: Route,
+    hold: Callable[[str, Pick], tuple[str, str]] = arm_hold_code,
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> bool:
     """Whether only one provider may work *pick*, which :func:`route` gave *r*: no comparison was asked (CRITICAL,
     security), or the models of its tier that may have it are all one provider's."""
     tier = r.deal.get("tier")
-    return not tier or len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
+    if not tier:
+        return True
+    if routing_cfg is not None or r.deal.get("routing_mode") == "task_routing" or use_task_routing():
+        models = _task_routing_cell_models(
+            pick,
+            routing_cfg=routing_cfg,
+            output_dir=output_dir,
+            hold=None if routing_cfg is not None else hold,
+        )
+        return len({provider_of(m) for m in models}) <= 1
+    return len({provider_of(m) for m in may_have(pick, tier, hold)}) == 1
 
 
-def exclusive_first(picks: list[Pick]) -> list[Pick]:
+def exclusive_first(
+    picks: list[Pick],
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> list[Pick]:
     """*picks* with each provider's :func:`exclusive` packs of a severity before its shared ones, both in the order they
     were in; below HIGH, ``limits.shared_share_below_high_pct`` of the places, spread evenly, are the shared ones'. They
     trade only the places that provider had at that severity: nothing else moves."""
-    known: dict[tuple[str, str, bool], tuple[str, str]] = {}
+    known: dict[tuple[Any, ...], tuple[str, str]] = {}
 
     def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
-        key = (model, pick.repo, bool(pick.outside_failed))
+        # a local model's answer is the pack's own: whether a fixed sample names it
+        key = (model, pick.repo, outside_spent(model, pick), provider_of(model) == providers.LOCAL and pick.id)
         if key not in known:
             known[key] = arm_hold_code(model, pick)
         return known[key]
 
     cfg = security_cfg()
+    use_tr = routing_cfg is not None or use_task_routing()
     places: dict[tuple[str, str], list[tuple[int, bool]]] = {}
     for i, p in enumerate(picks):
-        r = route(p, cfg=cfg, hold=hold)
-        places.setdefault((provider_of(r.model), p.severity), []).append((i, exclusive(p, r, hold)))
+        if use_tr:
+            r = route(
+                p,
+                cfg=cfg,
+                hold=None if routing_cfg is not None else hold,
+                routing_cfg=routing_cfg,
+                output_dir=output_dir,
+            )
+            is_excl = exclusive(p, r, hold, routing_cfg=routing_cfg, output_dir=output_dir)
+        elif output_dir is not None and pre_escalation.is_pack_escalated(output_dir, p.id):
+            r = route(p, cfg=cfg, hold=hold, output_dir=output_dir)
+            is_excl = exclusive(p, r, hold, output_dir=output_dir)
+        else:
+            r = route(p, cfg=cfg, hold=hold)
+            is_excl = exclusive(p, r, hold)
+        places.setdefault((provider_of(r.model), p.severity), []).append((i, is_excl))
     got, below_high = list(picks), limits.shared_share_below_high_pct()
     for (_, severity), at in places.items():
         pct = 0 if severity in URGENT else below_high
@@ -750,7 +1197,7 @@ class CiResult:
     url: str
     pack_id: str
     repo: str
-    state: str  # green | pending | red | review | conflict | merged | closed | unknown
+    state: str  # green | pending | red | test_missing | review | conflict | merged | closed | unknown
     action: str = "none"  # none | fix | review | needs_human | suspended | left (no harness runs as its author) | leased
     started_at: str = ""
     model: str = ""
@@ -778,6 +1225,8 @@ class CiResult:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
+    start_head: str = ""  # the commit its clone or worktree was at when the session started, "" when it wasn't read
+    left_head: str = ""  # and when it ended
 
     @property
     def untried(self) -> bool:
@@ -794,6 +1243,7 @@ class _Tried:
     failed: int = 0   # by anyone but the fix loop
     outside: int = 0  # failed by the fix loop
     total: int = 0
+    outside_agents: frozenset[str] = frozenset()
 
 
 _TRIED: dict[str, tuple[tuple[int, int, int], _Tried]] = {}  # pack file -> (its identity, what it said)
@@ -816,7 +1266,8 @@ def _tried(output_dir: Path, pack_id: str) -> _Tried:
             return kept[1]
     pack = load_pack(output_dir, pack_id)  # read after the stat: a write in between is read again next time
     data = pack or {}
-    got = _Tried(_attempts_failed(data, outside=False), _attempts_failed(data, outside=True), _attempts(data))
+    got = _Tried(_attempts_failed(data, outside=False), _attempts_failed(data, outside=True), _attempts(data),
+                 _outside_agents(data))
     if key and pack is not None:
         _TRIED[str(path)] = (key, got)
     return got
@@ -824,6 +1275,13 @@ def _tried(output_dir: Path, pack_id: str) -> _Tried:
 
 def _failed_attempts(output_dir: Path, pack_id: str) -> int:
     return _tried(output_dir, pack_id).failed
+
+
+def _outside_agents(pack: dict[str, Any]) -> frozenset[str]:
+    """The agents of the validation runs :func:`_attempts_failed` counts as the fix loop's."""
+    attempts = (pack.get("verification") or {}).get("attempts") or []
+    return frozenset(a for x in attempts if isinstance(x, dict) and x.get("outcome") != "resolved"
+                     and (a := str(x.get("agent") or "")).startswith(f"{OUTSIDE_TOOL}:"))
 
 
 def _attempts(pack: dict[str, Any]) -> int:
@@ -846,12 +1304,14 @@ def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
 class _History:
     """What the run log says of each pack, by id."""
     # the fix loop's paid sessions: one that cost nothing (the provider refused the first turn, the claim was taken)
-    # isn't counted
+    # isn't counted, except a local model's, which are all free
     outside: Counter[str] = field(default_factory=Counter)
+    outside_agents: dict[str, set[str]] = field(default_factory=dict)  # and whose they were
     # anyone's sessions, one that cost nothing (a plan session that timed out) too, unless it was turned away before any
     # work (:func:`_no_attempt`)
     worked: Counter[str] = field(default_factory=Counter)
     handed: set[str] = field(default_factory=set)  # had a paid one from a model that was down
+    paid: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # anyone's paid ones: when each began, its agent
 
 
 def _no_attempt(row: dict[str, Any]) -> bool:
@@ -872,12 +1332,15 @@ def refused_outright(row: dict[str, Any]) -> bool:
     its credit spent, or the account at its usage limit (``model_outage.account_refused``). A fixed sample then hasn't
     used the pack's one attempt. Narrower than :func:`_no_attempt`: a rate limit, a server error, no answer, a key we
     never set, our own budget and a Claude plan's limit are not it, nor is a session that got as far as a second turn,
-    a token, a cost or a PR."""
+    a token, a cost or a PR. A local model's is one its server never answered, whatever the cause (:func:`_no_attempt`):
+    it is off or busy on our side, or the session failed before it began, which says nothing of the model."""
+    if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
+        return not row.get("preflight") and _no_attempt(row)
     got = row.get("tokens")
     did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
         return False
-    if row.get("outage") == model_outage.NO_CREDIT or row.get("outage") == model_outage.KEY and row.get("refused"):
+    if row.get("outage") in (model_outage.NO_CREDIT, model_outage.SPENDING_CAP) or row.get("outage") == model_outage.KEY and row.get("refused"):
         return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
     said = _ANSWERED.match(error := str(row.get("error") or ""))
     return said is not None and model_outage.account_refused(int(said.group(1)), error)
@@ -904,12 +1367,18 @@ def _history(out: Path) -> _History:
                 continue
             pid = str(pick["id"])
             got.worked[pid] += 1
+            if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:  # free, so never a paid one below
+                got.outside[pid] += 1
+                got.outside_agents.setdefault(pid, set()).add(agent_for(str(row["model"]), OUTSIDE_TOOL))
             if not row.get("cost_usd"):
                 continue
+            got.paid.setdefault(pid, []).append((str(row.get("started_at") or ""),
+                                                 session_agent(str(row.get("model") or MODEL))))
             if row.get("handed"):
                 got.handed.add(pid)
             if is_outside(str(row.get("model") or MODEL)):
                 got.outside[pid] += 1
+                got.outside_agents.setdefault(pid, set()).add(agent_for(str(row["model"]), OUTSIDE_TOOL))
     return got
 
 
@@ -935,10 +1404,54 @@ def checkouts() -> dict[str, Path]:
     return {name: path for name, path in stranded.suite_checkouts()}
 
 
+def _tried_since(failures: list[str], paid: list[tuple[str, str]], esc: pre_escalation.PackEscalation) -> tuple[str, ...]:
+    """The agents that had a try at a raised pack since *esc* and left it unresolved: whose validations failed
+    (*failures*), and whose paid sessions began since (*paid*), also one that ended without validating."""
+    at = _parse_iso_utc(esc.escalated_at)
+    began = [agent for ts, agent in paid if at is None or (t := _parse_iso_utc(ts)) is not None and t > at]
+    return tuple(sorted({parse_agent(a) for a in (*failures, *began)} - {""}))
+
+
+def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalation.PackEscalation) -> list[str]:
+    """The agent of each failed ``validate_patch`` attempt recorded strictly after Option A tier-up escalation."""
+    from auditor.agent_pack import load_pack
+
+    data = load_pack(output_dir, pack_id) or {}
+    attempts = (data.get("verification") or {}).get("attempts") or []
+    esc_at = _parse_iso_utc(esc.escalated_at)
+    agents: list[str] = []
+    for a in attempts:
+        if not isinstance(a, dict) or a.get("outcome") == "resolved":
+            continue
+        agent = str(a.get("agent") or "")
+        if pre_escalation.same_agent_or_model(agent, esc.escalated_from_agent):
+            continue
+        att_ts = _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))
+        if esc_at is not None and (att_ts is None or att_ts <= esc_at):
+            continue
+        agents.append(agent)
+    return agents
+
+
+def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing.RoutingConfig, *, cfg: Any = None,
+                 hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> str:
+    """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
+    ``last_resort`` one (``config/routing.yaml``). A pack pinned to Opus (security) keeps the plain limit."""
+    try:
+        r = route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=out, cfg=cfg, hold=hold)
+    except task_routing.NoEligibleModelError:
+        return f"raised to HIGH, and no model is left that may have it (tried: {', '.join(pick.tried_since) or 'none'})"
+    if r.deal.get("pool") == "pinned" and failures >= MAX_FAILED_ATTEMPTS:
+        return f"{failures} failed validate_patch runs already"
+    return ""
+
+
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
-           failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
+           failed_attempts: Callable[[Path, str], int] = _failed_attempts,
+           routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+           ) -> tuple[list[Pick], list[dict[str, str]]]:
     """The packs the loop may work, most severe first, and each pack it skipped with why. *interactive*: the selection
     for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
     out = Path(output_dir)
@@ -957,6 +1470,16 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
     def skip(e: dict[str, Any], why: str) -> None:
         skipped.append({"id": str(e.get("id")), "repo": str(e.get("repo")), "why": why})
 
+    @cache
+    def raised_rules() -> tuple[task_routing.RoutingConfig, Any] | None:
+        """The routing and autonomy configs, read once for every raised pack. None when the routing config is broken:
+        that fails the run at the first pack to route, after the clean-up and the CI pass, never here."""
+        try:
+            return _load_task_routing_config(routing_cfg), security_cfg()
+        except (ValueError, OSError):
+            logger.exception("pack-loop: couldn't read the routing config; raised packs aren't checked for who is left")
+            return None
+
     for e in work._index_entries(out):
         pid, repo = str(e.get("id") or ""), str(e.get("repo") or "")
         status = str(e.get("status") or "open")
@@ -967,7 +1490,13 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         if repos and repo not in repos:
             continue
-        if sevs and sev not in sevs:
+        esc = pre_escalation.get_pack_escalation(out, pid)
+        effective_sev = (
+            esc.min_severity
+            if (esc is not None and sev != "CRITICAL" and esc.min_severity in TIER_MODEL)
+            else sev
+        )
+        if sevs and effective_sev not in sevs:
             continue
         stale = False
         if status in CLAIMED:
@@ -999,17 +1528,31 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if refusal := pack_feedback.refused(out, pid):
             skip(e, f"feedback says {refusal.get('category')}: {str(refusal.get('message') or '')[:120]}")
             continue
-        if (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
-            skip(e, f"{n} failed validate_patch runs already")
-            continue
+        failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
+        post_esc_fails = len(failures)
+        one_each = esc is not None and (routing_cfg is not None or use_task_routing())
+        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
+            if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
+                skip(e, f"{n} failed validate_patch runs already")
+                continue
         tried = _tried(out, pid)
-        picks.append(Pick(id=pid, repo=repo, severity=sev, score=float(e.get("score") or 0), status=status,
+        outside_failed = 0 if (esc is not None and post_esc_fails == 0) else (tried.outside or history.outside[pid])
+        outside_agents = tried.outside_agents | history.outside_agents.get(pid, set()) if outside_failed else ()
+        pick = Pick(id=pid, repo=repo, severity=effective_sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
-                          outside_failed=tried.outside or history.outside[pid],
-                          worked=history.worked[pid] + tried.total, was_handed=pid in history.handed))
-        order[pid] = work.work_order(e)
+                          outside_failed=outside_failed, outside_agents=tuple(sorted(outside_agents)),
+                          worked=history.worked[pid] + tried.total, was_handed=pid in history.handed,
+                          raised=one_each,
+                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else ())
+        if one_each and (rules := raised_rules()) and (why := _nobody_left(
+                pick, out, post_esc_fails, rules[0], cfg=rules[1],
+                hold=None if routing_cfg is not None else arm_hold_code)):
+            skip(e, why)
+            continue
+        picks.append(pick)
+        order[pid] = work.work_order({**e, "severity": effective_sev} if effective_sev != sev else e)
     picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
         given = {pid: i for i, pid in enumerate(ids)}
@@ -1414,15 +1957,15 @@ def provider_refused(res: dict[str, Any]) -> bool:
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
     without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
-    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
-    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys and the local model's token (a
+    Claude session never calls Gemini, Grok or Ollama), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
+    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
         env.pop(var)
@@ -1501,7 +2044,7 @@ def session_settings(agent: str) -> tuple[str, Path]:
     token = agent_tokens.session_token(agent)
     path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
     env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, ""),
-           **dict.fromkeys(sorted(outside_key_vars()), "")}
+           **dict.fromkeys(sorted(outside_key_vars()), ""), local_models.TOKEN_VAR: ""}
     atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
     return token, path
 
@@ -1801,13 +2344,21 @@ def _result_line(text: str) -> str:
 
 
 def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd: float, stale_days: int,
-             model: str | None = None, handed: Route | None = None) -> Outcome:
+             model: str | None = None, handed: Route | None = None,
+             routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Outcome:
     """Work one pick on *model*, or on the model :func:`route` gives it when *model* is None. *handed*: the route of a
     pack another model has from one that is down. A plan-billed Claude session with the agent box on raises
     :class:`NotStarted` before the pack is claimed (#1143)."""
     from auditor.agent_pack import load_pack
 
-    r = Route(model, "forced", "--model") if model else handed or route(pick)
+    if model:
+        r = Route(model, "forced", "--model")
+    elif handed is not None:
+        r = handed
+    elif routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(output_dir, pick.id):
+        r = route(pick, routing_cfg=routing_cfg, output_dir=output_dir)
+    else:
+        r = route(pick)
     # an outside-hosted model's session is the fix loop's, billed to its provider's key; the session signs as the
     # harness that runs it (trailers.agent_for), so a Claude model in the fix loop never gets Claude Code's agent
     harness = harness_for(r.model)
@@ -1821,6 +2372,11 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
         o.route_why += "; not counted: another model had this pack while its own was down"
+    # who was left at selection can't start any more. A pack pinned to Opus (security) has two tries: select() counts them
+    if r.deal.get("no_model_left") or (
+            r.tier != "forced" and r.deal.get("pool") != "pinned" and had_its_try(r.model, pick)):
+        o.error = "no model is left for it tonight: each gets one try at a raised pack"
+        return o
     if not outside and o.billing == "plan" and agent_box.wanted():
         raise NotStarted("plan_unboxed", PLAN_NEEDS_HOST)
     o.harness_commit = session_archive.harness_commit()
@@ -1982,7 +2538,8 @@ def gh_view(url: str) -> dict[str, Any]:
 
 
 def _gh_pr_view(url: str) -> dict[str, Any]:
-    cmd = ["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft"]
+    cmd = ["gh", "pr", "view", url, "--json",
+           "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft,body"]
     try:
         out = subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     except subprocess.CalledProcessError as exc:
@@ -2265,6 +2822,79 @@ def needs_human(url: str, cwd: Path, why: str, *, reason: str = "", must_label: 
                    timeout=60, check=False)
 
 
+def _close_pr_gh(url: str, cwd: Path, body: str) -> bool:
+    """Post redacted explanation *body* and close PR *url* via ``gh pr close``. Returns False on error."""
+    if not cwd.is_dir():
+        return False
+    try:
+        subprocess.run(
+            ["gh", "pr", "close", url, "--comment", body],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=True,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("pack-loop: couldn't close %s for tier-up: %s", url, exc)
+        return False
+
+
+def _comment_pr_gh(url: str, cwd: Path, body: str) -> bool:
+    """Post a redacted comment on PR *url* via ``gh pr comment``. Returns False on error."""
+    if not cwd.is_dir():
+        return False
+    try:
+        subprocess.run(
+            ["gh", "pr", "comment", url, "--body", body],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=True,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("pack-loop: couldn't post senior counsel comment on %s: %s", url, exc)
+        return False
+
+
+def _swap_test_failing_to_stale(url: str, cwd: Path) -> bool:
+    """Swap ``test-failing`` -> ``evidence-stale`` via REST API (or ``gh api`` fallback) after a fix commit is pushed.
+    Never uses ``gh pr edit`` label flags, and logs & tolerates errors without crashing ``ci_pass``."""
+    m = _PR_SLUG.match(url)
+    if not m:
+        logger.warning("pack-loop: %s is not a GitHub PR URL; not swapping test-failing", url)
+        return False
+    slug, number = m.group(1), int(m.group(2))
+    try:
+        from auditor.awaiting_evidence import GitHubHub
+
+        try:
+            hub = GitHubHub()
+        except RuntimeError:
+            hub = None
+        if hub is not None:
+            hub.labels(slug, number, add=[pr_labels.EVIDENCE_STALE], remove=[pr_labels.TEST_FAILING])
+            return True
+        if not cwd.is_dir():
+            return False
+        _gh_labels(cwd, slug, number, [pr_labels.EVIDENCE_STALE])
+        subprocess.run(
+            ["gh", "api", "--method", "DELETE", f"repos/{slug}/issues/{number}/labels/{pr_labels.TEST_FAILING}"],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=60,
+            check=False,
+        )
+        return True
+    except (subprocess.SubprocessError, OSError, urllib.error.URLError, RuntimeError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't swap test-failing -> evidence-stale on %s: %s", url, exc, exc_info=True)
+        return False
+
+
 def hand_over_parked(cwd: Path, url: str, why: str) -> None:
     """:func:`needs_human` for ``dev_blocked.release`` and ``pr_scanner`` (a PR parked for another PR): its label must
     go on before the parking label comes off. No try was used up: the cause was found outside the PR, and its wait
@@ -2286,11 +2916,95 @@ def past_deadline_line(n: int) -> str:
             "hourly PR bots take them")
 
 
+def _awaiting_evidence_detail(output_dir: Path | None, url: str) -> str:
+    """Read the last ``awaiting_evidence.json`` failure detail for *url*, or ``""``."""
+    if output_dir is None or not url:
+        return ""
+    path = Path(output_dir) / "awaiting_evidence.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(read_text_lenient(path))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, Mapping):
+        return ""
+    for row in reversed(data.get("outcomes") or []):
+        if isinstance(row, Mapping) and str(row.get("url") or "") == url:
+            if detail := str(row.get("detail") or "").strip():
+                return detail[:pre_escalation.MAX_DETAIL_CHARS]
+    return ""
+
+
+def _pr_diff_excerpt(url: str, cwd: Path, branch: str) -> str:
+    """Fetch a bounded PR diff excerpt from local git or ``gh pr diff`` for senior counsel; ``""`` when unavailable."""
+    if not cwd.is_dir():
+        return ""
+    try:
+        if branch:
+            safe_br = plain_branch(branch)
+            proc = subprocess.run(
+                ["git", "-C", str(cwd), "diff", f"origin/dev...origin/{safe_br}"],
+                capture_output=True,
+                **LENIENT_TEXT,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout[:pre_escalation.MAX_DIFF_CHARS]
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pass
+    try:
+        proc = subprocess.run(
+            ["gh", "pr", "diff", url],
+            cwd=cwd,
+            capture_output=True,
+            **LENIENT_TEXT,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout[:pre_escalation.MAX_DIFF_CHARS]
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return ""
+
+
 def pr_state(out: Path, url: str, v: dict[str, Any]) -> str:
     """What the CI pass calls PR *url* as *v* shows it: :func:`ci_state`, ``review`` where only the review is missing,
-    ``conflict`` where dev is to be merged in."""
+    ``test_missing`` where evidence tests are missing, ``red`` where ``test-failing`` is on, ``conflict`` where dev
+    is to be merged in."""
     st = ci_state(v)
-    if st == "red" and review_only(v):
+    if st in ("merged", "closed"):
+        return st
+    names = {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}
+    wants_test = (
+        pr_labels.TEST_MISSING in names
+        and pr_labels.NEEDS_HUMAN not in names
+        and pr_labels.HUMAN_ONLY not in names
+        and pr_labels.BLOCKED_BY_DEV not in names
+        and pr_labels.WAITING_FOR_PR not in names
+    )
+    test_failing = (
+        pr_labels.TEST_FAILING in names
+        and pr_labels.NEEDS_HUMAN not in names
+        and pr_labels.HUMAN_ONLY not in names
+        and pr_labels.BLOCKED_BY_DEV not in names
+        and pr_labels.WAITING_FOR_PR not in names
+    )
+    if (wants_test or test_failing) and v.get("isDraft") and not pr_progress.marked(v):
+        reasons = pr_labels.draft_reasons(str(v.get("body") or ""))
+        if reasons and reasons != {pr_labels.DRAFT_EVIDENCE}:
+            wants_test = False
+            test_failing = False
+    is_review_only = st == "red" and review_only(v)
+    if st == "conflict":
+        return "conflict"
+    if (st == "red" and not is_review_only) or test_failing:
+        return dev_moved.shown(out, url, str(v.get("headRefOid") or ""), "red")
+    if wants_test:
+        return "test_missing"
+    if is_review_only:
         # the review waits for the other checks: a fix after it moves the head and voids its marker
         return "pending" if any(check_runs.pending(c) for c in v.get("statusCheckRollup") or []) else "review"
     # conflict: the merge route refused it until dev is merged in, or dev has its fix
@@ -2327,7 +3041,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
             urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
             progress: Callable[..., AbstractContextManager[None]] | None = None,
-            stopping: Callable[[], bool] = lambda: False, deadline: datetime | None = None) -> list[CiResult]:
+            stopping: Callable[[], bool] = lambda: False, deadline: datetime | None = None,
+            senior_llm_fn: pre_escalation.SeniorLlmFn | None = None,
+            close_pr: Callable[[str, Path, str], bool] | None = None,
+            post_comment: Callable[[str, Path, str], bool] | None = None,
+            swap_test_failing: Callable[[str, Path], bool] | None = None,
+            routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
     bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
@@ -2427,31 +3146,96 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     set_dev_red(out, url, p, [])
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
-        elif state in ("red", "conflict", "review") and stopping():
+        elif state in COUNTERS and stopping():
             r.action, r.error = "left", "the run was asked to stop"
-        elif state in ("red", "conflict", "review") and (read := _read_leases(out))[1]:
+        elif state in COUNTERS and (read := _read_leases(out))[1]:
             r.error = read[1]  # nobody can say who holds the PR, so no session; the pass keeps what it has paid for
-        elif state in ("red", "conflict", "review") and (held := read[0].get(url)):
+        elif state in COUNTERS and (held := read[0].get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
-        elif state in ("red", "conflict", "review"):
-            # reviews, conflicts and CI fixes count apart; both run as the PR's author (auditor/unblock.py)
+        elif state in COUNTERS:
+            # reviews, conflicts and CI/evidence fixes count apart; all run as the PR's author (auditor/unblock.py)
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
+            has_bonus = state != "review" and pre_escalation.has_retry_grant(out, url)
+            effective_most = most + 1 if has_bonus else most
             recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             author = pr_author(p)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
-            tried_out = int(p.get(counter) or 0) >= most
+            tried_out = int(p.get(counter) or 0) >= effective_most
             nobodys = not want and author.startswith(f"{OUTSIDE_TOOL}:")
             now = reread(out, url, state, view) if tried_out or nobodys else None
+            handled_exhausted = False
             if now and now.why:
-                pass  # told below
+                handled_exhausted = True  # told below
             elif tried_out:
-                r.action = "needs_human"
                 why = (f"the pre-merge review is still missing after {p.get(counter)} review attempts"
-                       if state == "review" else f"still {state} after {p.get(counter)} fix attempts")
-                needs_human(url, Path(str(p.get("checkout"))), why)
-                p["needs_human"] = True
+                       if state == "review" else
+                       f"evidence test is still missing after {p.get(counter)} fix attempts"
+                       if state == "test_missing" else
+                       f"still {state} after {p.get(counter)} fix attempts")
+                pr_view = now.view if now is not None else v
+                pr_label_names = [str((lb or {}).get("name") or "") for lb in pr_view.get("labels") or []]
+                co_path = Path(str(p.get("checkout")))
+                close_fn = close_pr or _close_pr_gh
+                comment_fn = post_comment or _comment_pr_gh
+
+                def _do_close(body: str) -> bool:
+                    return close_fn(url, co_path, body)
+
+                pr_head = str(pr_view.get("headRefOid") or "")
+                pr_branch = str(p.get("branch") or pr_view.get("headRefName") or "")
+                diag_parts: list[str] = []
+                if state == "red":
+                    if any(check_runs.is_red(c) for c in check_runs.current(pr_view.get("statusCheckRollup"))):
+                        try:
+                            diag_parts.append(failure_detail(pr_view, co_path))
+                        except (LogUnreadable, subprocess.SubprocessError, OSError):
+                            pass
+                    if ae_detail := _awaiting_evidence_detail(out, url):
+                        diag_parts.append(f"validate_patch failure: {ae_detail}")
+                elif state == "conflict":
+                    diag_parts.append(dev_moved.problem(out, url, pr_head) or "Merge conflict with origin/dev.")
+                else:
+                    if ae_detail := _awaiting_evidence_detail(out, url):
+                        diag_parts.append(ae_detail)
+                if not diag_parts and str(pr_view.get("body") or "").strip():
+                    diag_parts.append(str(pr_view.get("body") or ""))
+                diag_detail = "\n\n".join(diag_parts)[:pre_escalation.MAX_DETAIL_CHARS]
+                diag_diff = _pr_diff_excerpt(url, co_path, pr_branch)
+
+                decision = pre_escalation.evaluate_pre_escalation(
+                    out,
+                    pr_url=url,
+                    head=pr_head,
+                    state=state,
+                    reason=why,
+                    author=author,
+                    model=recorded,
+                    pack_ids=[r.pack_id] if r.pack_id else [],
+                    labels=pr_label_names,
+                    diff_excerpt=diag_diff,
+                    failure_detail=diag_detail,
+                    close_pr_fn=_do_close,
+                    routing_cfg=routing_cfg,
+                    senior_llm_fn=senior_llm_fn,
+                )
+                if decision.action == "tier_up":
+                    r.action = "tier_up"
+                    p["state"] = "closed"
+                    handled_exhausted = True
+                elif decision.action == "retry_in_family":
+                    comment_fn(url, co_path, decision.comment)
+                    effective_most = most + 1
+                    tried_out = False
+                else:
+                    r.action = "needs_human"
+                    escalate_why = f"{why}\n\nSenior diagnosis: {decision.diagnosis}" if decision.diagnosis else why
+                    needs_human(url, co_path, escalate_why)
+                    p["needs_human"] = True
+                    handled_exhausted = True
+            if handled_exhausted:
+                pass
             elif nobodys:
                 # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
                 why = (f"the pack loop has no unattended {'review' if state == 'review' else 'session'} that runs as "
@@ -2470,10 +3254,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
-            elif is_outside(want) and (why := unfunded(want, _LANE.get())):
+            elif runs_in_fix_loop(want) and (why := unfunded(want, _LANE.get())):
                 # not the PR's fault, and it may pass (a new month, a key set): no attempt, so no person for it either
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session: {why}"[:500]
-            elif (now := reread(out, url, state, view)).why:
+            elif (now := (now if now is not None else reread(out, url, state, view))).why:
                 pass  # told below
             elif late():  # last, so it is said only of a PR that would have had its session
                 r.action, r.error = "left", PAST_DEADLINE
@@ -2500,7 +3284,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         # the attempt counts before it's paid for (no repeat on a crash), against prs.json as it is
                         # now: another pass (the PR scanner beside a nightly run) may have taken the last one, or
                         # handed the PR to a person, since this pass read it
-                        if taken := _update_pr(out, url, p, bump=counter, most=most):
+                        if taken := _update_pr(out, url, p, bump=counter, most=effective_most):
                             # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no
                             # PR: its session works from the PR branch in the working checkout, which
                             # branch_worktree fetches on its own
@@ -2511,6 +3295,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 with progress(url, Path(str(p.get("checkout"))), state, v, view):
                                     r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
                                                           max_fixes=max_fixes, **kw)
+                                _note_followup(out, r, author)
                             except Exception as exc:  # one PR's crash must not end the pass for the others
                                 logger.exception("pack-loop: CI fix session for %s failed", url)
                                 r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
@@ -2552,6 +3337,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 _give_back(out, url, p, counter)
                                 p["parked_head"] = head
                                 _update_pr(out, url, p, fields=("parked_head",))
+                    if r.result_line.startswith("RESULT: pushed") and pr_labels.TEST_FAILING in {
+                        str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []
+                    }:
+                        (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
                                     reason=pr_labels.AGENT_CANT_FIX)
@@ -2567,6 +3356,21 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     if n := past_deadline(results):
         logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
+
+
+def _note_followup(out: Path, r: CiResult, author: str) -> None:
+    """Note the head session *r* left its PR at, for the merge bot to validate as *author*
+    (:mod:`auditor.followup_heads`). Called while the session's lease is held, so no other agent's push is read as its
+    own. A person takes no lease, so the heads are the ones the session's own clone was at, never GitHub's: a push beside
+    the session is no head it left, and a clone that couldn't be read notes nothing. Only the author's own sessions,
+    and only one that says it pushed or reviewed. Never raises."""
+    try:
+        if (r.error or not r.result_line.startswith(("RESULT: pushed", "RESULT: reviewed"))
+                or parse_agent(r.agent or session_agent(r.model)) != parse_agent(author)):
+            return
+        followup_heads.mark(out, r.url, start=r.start_head, head=r.left_head, agent=parse_agent(author))
+    except (OSError, ValueError) as exc:
+        logger.warning("pack-loop: couldn't note the head %s was left at: %s", r.url, exc)
 
 
 def _read_leases(out: Path) -> tuple[dict[str, dict[str, Any]], str]:
@@ -2603,6 +3407,8 @@ def unfunded(model: str, lane: str) -> str:
     from auditor.spend_ledger import get_ledger
 
     provider = provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not providers.api_key(provider):
         return f"{key_var(provider)} is not set, so {model} can't run"
     if (left := get_ledger().remaining(lane, model)) < OUTSIDE_MIN_SESSION_USD:
@@ -2614,6 +3420,8 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     """The dollar cap of a CI fix session on *model*, or None when its budget has no room for one: what its provider
     has left tonight, at most *per_pack_usd*, and at least :data:`CLAUDE_MIN_FIX_USD` for a Claude model or
     :data:`OUTSIDE_MIN_SESSION_USD` for an outside one."""
+    if provider_of(model) == providers.LOCAL:
+        return per_pack_usd  # it costs nothing, so no provider's budget is asked
     if not is_outside(model):
         left, floor = min(per_pack_usd, budget_left()), CLAUDE_MIN_FIX_USD
     else:
@@ -2624,6 +3432,29 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
 def _boxable(model: str, pack_id: str) -> bool:
     """Whether a session on *model* for *pack_id* can run in the agent box: the fix loop and plan billing can't."""
     return harness_for(model) != OUTSIDE_TOOL and billing_for(pack_id) == "api"
+
+
+def _worktree_head(wt: Path) -> str:
+    """The commit *wt* is at, "" when it can't be read. Never for a box's clone once its session ran: git would obey
+    the config the session left there (:func:`boxed_head`)."""
+    try:
+        return _git(wt, "rev-parse", "HEAD").strip()
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def boxed_head(wt: Path, branch: str) -> str:
+    """The commit *branch* is at in a box's clone, read as a file and never by git; "" when that file holds no
+    commit id. No symlink is followed, and a pipe doesn't block."""
+    try:
+        fd = os.open(wt / ".git" / "refs" / "heads" / branch, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            got = os.read(fd, 100).strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        return ""
+    return got.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", got) else ""
 
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
@@ -2668,25 +3499,70 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if r.state == "review":
             r.action = "review"
             # the commit the reviewer starts on, read before the session: afterwards a boxed clone is the session's
-            try:
-                reviewed_head = _git(wt, "rev-parse", "HEAD").strip()
-            except (subprocess.SubprocessError, OSError):
-                reviewed_head = ""  # no row is recorded without it
+            reviewed_head = _worktree_head(wt)  # "": no row is recorded without it
             prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
+        elif r.state == "test_missing":
+            if outside:
+                # fix_loop builds its own trusted system/user prompt for its file/diff tools; detail carries only
+                # untrusted PR metadata (never shell instructions).
+                prompt = ""
+                detail = str(v.get("body") or "")[:DETAIL_MAX_CHARS]
+            else:
+                prompt = test_missing_prompt(
+                    repo=r.repo,
+                    branch=branch,
+                    pr_url=r.url,
+                    pack_id=r.pack_id,
+                    attempt=int(p.get(COUNTERS[r.state]) or 1),
+                    max_fixes=max_fixes,
+                )
+                detail = ""
         else:
             marked = "" if output_dir is None else dev_moved.problem(output_dir, r.url, str(v.get("headRefOid") or ""))
-            problem = ((marked or "it conflicts with dev.") if r.state == "conflict"
-                       else "CI is red. The failed checks and logs:")
-            detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
+            has_red_checks = any(check_runs.is_red(c) for c in check_runs.current(v.get("statusCheckRollup")))
+            label_names = {str((lb or {}).get("name") or "").lower() for lb in v.get("labels") or []}
+            if r.state == "conflict":
+                problem = marked or "it conflicts with dev."
+                detail = ""
+            elif pr_labels.TEST_FAILING in label_names and not has_red_checks:
+                problem = "validate_patch failed on this PR (labelled test-failing). Failure details:"
+                ae_detail = _awaiting_evidence_detail(output_dir, r.url) or "validate_patch reported failing tests on this PR."
+                detail = untrusted.NOTE + "\n\n" + untrusted.block(ae_detail)
+            else:
+                problem = "CI is red. The failed checks and logs:"
+                detail = failure_detail(v, logs_cwd)
+                if pr_labels.TEST_FAILING in label_names and (ae_detail := _awaiting_evidence_detail(output_dir, r.url)):
+                    detail += "\n\n" + untrusted.block(f"validate_patch failure:\n{ae_detail}")
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p.get(counter) or 1,
                                    max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
+        if output_dir is not None and r.state in pre_escalation.IN_FAMILY_RETRYABLE_STATES:
+            consult = pre_escalation.get_consult(output_dir, r.url)
+            if consult is not None and consult.verdict == "retry_in_family" and (consult.diagnosis or consult.fix_hint):
+                from auditor import secret_screen
+
+                counsel_raw = f"Root cause: {consult.diagnosis}"
+                if consult.fix_hint:
+                    counsel_raw += f"\nFix hint: {consult.fix_hint}"
+                counsel_safe = secret_screen.redact(counsel_raw, where=f"senior counsel fix_pr {r.url}")
+                if outside:
+                    detail = (detail + "\n\n" if detail else "") + (
+                        "Senior pre-escalation counsel (final in-family retry):\n" + counsel_safe
+                    )
+                else:
+                    prompt += (
+                        "\n\nSenior pre-escalation counsel (final in-family retry):\n"
+                        + untrusted.NOTE
+                        + "\n\n"
+                        + untrusted.block(counsel_safe)
+                    )
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
+        r.start_head = boxed_head(wt, branch) if box is not None else _worktree_head(wt)
         # as the PR's own session was dealt, not dealt again: a PR from before the trial, or a registered one
         # (auditor/pr_scanner.py), was dealt none. With the trial ended, every session is at the default.
         if outside and r.state != "review" and REGISTRY.fix_loop_effort:
@@ -2705,11 +3581,20 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail, effort=r.effort))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
-            r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "",
-                                                      REVIEW if r.state == "review" else CI_FIX)
+            template = (
+                REVIEW if r.state == "review"
+                else TEST_MISSING_FIX if r.state == "test_missing"
+                else CI_FIX
+            )
+            r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", template)
             ran = box is not None
+            note_kind = (
+                "review" if r.state == "review"
+                else "test-missing" if r.state == "test_missing"
+                else "ci-fix"
+            )
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
-                              note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing,
+                              note=f"{note_kind}:{r.pack_id}", billing=r.billing,
                               **({"box": box} if box is not None else {}))
             if res.get("box_refused"):
                 ran = False
@@ -2721,6 +3606,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             ran = False
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
+        r.left_head = boxed_head(wt, branch) if box is not None else _worktree_head(wt)
         r.session_id = str(res.get("session_id") or "")
         if r.state == "review" and not outside and r.result_line.startswith("RESULT: reviewed"):
             # the fix loop records its own (fix_loop.run_review); information only, and it never raises
@@ -2843,6 +3729,218 @@ def _hold_rule(out: Path, night: str, o: Outcome) -> None:
         logger.exception("pack-loop: couldn't record a rule hold after %s", o.pick.id)
 
 
+def _standby_obs_from_row(row: Mapping[str, Any], *, default_ts: str = "") -> dict[str, Any] | None:
+    """Extract a compact standby observation from a pack-loop Outcome dict, or None if not a standby attempt."""
+    deal = row.get("deal")
+    if not isinstance(deal, Mapping) or deal.get("pool") != "standby":
+        return None
+    if _no_attempt(dict(row)) or bool(row.get("limited")):
+        return None
+    pick = row.get("pick") if isinstance(row.get("pick"), Mapping) else {}
+    task_type = str(deal.get("task_type") or "").strip() or task_routing.classify_task_type(
+        kind=str(pick.get("kind") or ""),
+        finding_class=str(pick.get("finding_class") or ""),
+    )
+    tier = str(deal.get("tier") or "").strip().upper() or risk.tier_of(str(pick.get("severity") or ""))
+    model = str(row.get("model") or "").strip()
+    agent = str(row.get("agent") or deal.get("agent") or (session_agent(model) if model else "")).strip()
+    if not (task_type and tier and agent):
+        return None
+    status_after = str(row.get("status_after") or "").strip().lower()
+    pr_url = str(row.get("pr_url") or "").strip()
+    is_error = bool(row.get("is_error"))
+    error = str(row.get("error") or "")
+    hit = status_after == "resolved" or bool(pr_url)
+    resolved = status_after == "resolved"
+    failed = is_error or bool(error_signatures.without_box_note(error)) or (
+        not hit and status_after not in ("resolved", "wontfix", "obsolete")
+    )
+    raw_ts = str(row.get("ended_at") or row.get("started_at") or "").strip()
+    ts = raw_ts if _parse_iso_utc(raw_ts) is not None else default_ts
+    return {
+        "ts": ts,
+        "started_at": str(row.get("started_at") or "").strip(),
+        "pack_id": str(pick.get("id") or "").strip(),
+        "session_id": str(row.get("session_id") or "").strip(),
+        "task_type": task_type,
+        "tier": tier,
+        "agent": agent,
+        "resolved": resolved,
+        "failed": failed,
+    }
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _standby_dedupe_key(obs: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+    started = str(obs.get("started_at") or obs.get("ts") or "").strip()
+    sid = str(obs.get("session_id") or "").strip()
+    if not started and not sid:
+        return None
+    return (started, str(obs.get("pack_id") or ""), str(obs.get("agent") or ""), sid)
+
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def record_routing_outcome(
+    output_dir: str | Path,
+    entry: Outcome | Mapping[str, Any],
+    *,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+    thresholds: task_routing.CircuitThresholds | Mapping[str, Any] | None = None,
+    harm: bool = False,
+) -> task_routing.CircuitState | None:
+    """Update the downward-only routing circuit breaker after a ``pool == "standby"`` pack session finishes.
+
+    Reads prior standby outcomes from ``pack_loop/YYYY-MM-DD.jsonl`` and ``pack_loop/routing_standby_outcomes.jsonl``,
+    computes ``(consecutive_failures, n_completed, n_resolved)`` for ``(task_type, tier, agent)`` since the last
+    human breaker reset, and invokes :func:`auditor.task_routing.evaluate_and_trip`. Returns the updated
+    :class:`task_routing.CircuitState`, or ``None`` when *entry* is not a standby attempt.
+    """
+    row: Mapping[str, Any] = asdict(entry) if isinstance(entry, Outcome) else entry
+    obs = _standby_obs_from_row(row, default_ts=utc_now_iso())
+    if obs is None:
+        return None
+
+    out = Path(output_dir)
+    report_dir = out / REPORT_DIR
+    report_dir.mkdir(parents=True, exist_ok=True)
+    history_path = report_dir / STANDBY_HISTORY_NAME
+
+    resolved_thresholds = thresholds
+    if resolved_thresholds is None:
+        if routing_cfg is not None:
+            resolved_thresholds = _load_task_routing_config(routing_cfg).circuit_breaker
+        else:
+            try:
+                resolved_thresholds = _load_task_routing_config().circuit_breaker
+            except task_routing.RoutingConfigError:
+                resolved_thresholds = task_routing.CircuitThresholds()
+
+    task_type, tier, agent = obs["task_type"], obs["tier"], obs["agent"]
+    prev_state = task_routing.get_circuit_state(out, task_type=task_type, tier=tier, agent=agent)
+    reset_at: datetime | None = None
+    if prev_state.reset_history:
+        reset_at = _parse_iso_utc(str(prev_state.reset_history[-1].get("reset_at") or ""))
+
+    with pr_lease.locked(history_path):
+        records: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str, str]] = set()
+
+        def add_record(item: dict[str, Any]) -> bool:
+            key = _standby_dedupe_key(item)
+            if key is not None:
+                if key in seen_keys:
+                    return False
+                seen_keys.add(key)
+            records.append(item)
+            return True
+
+        # 1. Load daily pack-loop logs first (chronological order).
+        for log_file in sorted(report_dir.glob("*.jsonl")):
+            if not _DAILY_LOG_RE.match(log_file.name):
+                continue
+            try:
+                lines = read_text_lenient(log_file).splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(parsed, Mapping) and (daily_obs := _standby_obs_from_row(parsed)):
+                    add_record(daily_obs)
+
+        # 2. Load persisted standby history (covers direct calls without daily log files).
+        persisted_keys: set[tuple[str, str, str, str]] = set()
+        if history_path.exists():
+            try:
+                hist_lines = read_text_lenient(history_path).splitlines()
+            except OSError:
+                hist_lines = []
+            for line in hist_lines:
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict) and parsed.get("task_type") and parsed.get("tier") and parsed.get("agent"):
+                    if (k := _standby_dedupe_key(parsed)) is not None:
+                        persisted_keys.add(k)
+                    add_record(parsed)
+
+        # 3. Include and persist the current observation.
+        add_record(obs)
+        cur_key = _standby_dedupe_key(obs)
+        if cur_key is None or cur_key not in persisted_keys:
+            with history_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(obs) + "\n")
+
+    matching = [
+        r for r in records
+        if r.get("task_type") == task_type and str(r.get("tier") or "").upper() == tier and r.get("agent") == agent
+    ]
+    if reset_at is not None:
+        filtered: list[dict[str, Any]] = []
+        for r in matching:
+            obs_ts = _parse_iso_utc(str(r.get("ts") or r.get("started_at") or ""))
+            if obs_ts is not None and obs_ts > reset_at:
+                filtered.append(r)
+        matching = filtered
+
+    matching = [
+        r for _, r in sorted(
+            enumerate(matching),
+            key=lambda pair: (
+                _parse_iso_utc(str(pair[1].get("ts") or pair[1].get("started_at") or "")) or _EPOCH_UTC,
+                pair[0],
+            ),
+        )
+    ]
+
+    n_completed = len(matching)
+    n_resolved = sum(1 for r in matching if r.get("resolved"))
+    consecutive_failures = 0
+    for r in reversed(matching):
+        if r.get("failed"):
+            consecutive_failures += 1
+        else:
+            break
+
+    return task_routing.evaluate_and_trip(
+        out,
+        task_type=task_type,
+        tier=tier,
+        agent=agent,
+        consecutive_failures=consecutive_failures,
+        n_completed=n_completed,
+        n_resolved=n_resolved,
+        harm=harm,
+        thresholds=resolved_thresholds,
+    )
+
+
+def _record_routing_safe(
+    out: Path,
+    o: Outcome,
+    routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+) -> None:
+    """Invoke :func:`record_routing_outcome` after a session settles without ever stopping the loop."""
+    try:
+        record_routing_outcome(out, o, routing_cfg=routing_cfg)
+    except Exception:
+        logger.exception("pack-loop: couldn't evaluate routing circuit breaker after %s", o.pick.id)
+
+
 class NotStarted(Exception):
     """Raised by a *worker* of :func:`run` before anything is spent: its provider runs no more sessions in this run,
     for *why* (*code* as in the skips log, e.g. ``month_budget``). The pick is passed over, not worked."""
@@ -2871,7 +3969,17 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
 
     def work(pick: Any, *, budget_usd: float, model: str | None = None, **kw: Any) -> Any:
         taker = kw["handed"].model if kw.get("handed") else ""
-        if provider_of(model or taker or route(pick).model) != ANTHROPIC or billing_for(pick.id) == "plan":
+        if model or taker:
+            routed_model = model or taker
+        elif (
+            kw.get("routing_cfg") is not None
+            or use_task_routing()
+            or (kw.get("output_dir") is not None and pre_escalation.is_pack_escalated(kw.get("output_dir"), pick.id))
+        ):
+            routed_model = route(pick, routing_cfg=kw.get("routing_cfg"), output_dir=kw.get("output_dir")).model
+        else:
+            routed_model = route(pick).model
+        if provider_of(routed_model) != ANTHROPIC or billing_for(pick.id) == "plan":
             return worker(pick, budget_usd=budget_usd, model=model, **kw)
         with ExitStack() as stack:
             try:
@@ -2977,7 +4085,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         stopping: Callable[[], bool] | None = None, hand_over_room: int = 0,
         below_high_usd: float = 0.0, below_high_session_usd: float | None = None,
         assign: dict[str, str] | None = None, by_lane: bool = False,
-        hold: Callable[[float], Any] | None = None) -> Report:
+        hold: Callable[[float], Any] | None = None,
+        routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -3045,25 +4154,36 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         """The model a person named for *pick*, if one did: no route is asked then."""
         return model or assign.get(pick.id)
 
+    def _route_pick(pick: Pick) -> Route:
+        if routing_cfg is not None or use_task_routing() or pre_escalation.is_pack_escalated(out, pick.id):
+            return route(pick, routing_cfg=routing_cfg, output_dir=out)
+        return route(pick)
+
     models: dict[str, str] = {}  # model_for()'s answers: *abreast* asks for every pick left at each choice
 
     def model_for(pick: Pick) -> str:
         if pick.id not in models:
-            models[pick.id] = forced(pick) or route(pick).model
+            models[pick.id] = forced(pick) or _route_pick(pick).model
         return models[pick.id]
 
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
-    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
+    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids,
+                                    routing_cfg=routing_cfg)
     if assign:
         found = {p.id for p in rep.picks} | {x["id"] for x in rep.skipped}
         rep.skipped += [{"id": pid, "repo": "", "why": "not a pack to work: unknown, closed, or an agent or a PR holds it"}
                         for pid in assign if pid not in found]
     if not (ids or model or order or ci_only):
         try:
-            rep.picks = exclusive_first(rep.picks)
+            if routing_cfg is not None or use_task_routing():
+                rep.picks = exclusive_first(rep.picks, routing_cfg=routing_cfg, output_dir=out)
+            elif any(pre_escalation.is_pack_escalated(out, p.id) for p in rep.picks):
+                rep.picks = exclusive_first(rep.picks, output_dir=out)
+            else:
+                rep.picks = exclusive_first(rep.picks)
         except (ValueError, OSError, yaml.YAMLError):  # a broken config: the clean-up and the CI pass still run
             logger.exception("pack-loop: couldn't put the exclusive packs first; the queue stays in work order")
     if dry_run:
@@ -3090,6 +4210,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         # provider_budgets (None or 0: it runs no session)
         budgets: dict[str, float] = {k: float(v) for k, v in (provider_budgets or {}).items() if v}
         budgets[ANTHROPIC] = budget_usd
+        if any(m and provider_of(m) == providers.LOCAL for m in (model, *assign.values())):
+            budgets[providers.LOCAL] = max(per_pack_usd, OUTSIDE_MIN_SESSION_USD)  # a cap it never spends from
 
         def spent_by(provider: str) -> float:
             """What *provider* spent of its night budget: not what *below_high_usd* paid for."""
@@ -3159,9 +4281,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             try:
                 today = datetime.now(UTC).date()
                 queued = {p.id for p in picks}
-                no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
-                             for a in c.arms if not a.stopped(today)
-                             and (not c.sample or any(pid in queued and g == a.agent for pid, g in c.sample_ids))}
+                if routing_cfg is not None or use_task_routing():
+                    no_packs -= _task_routing_hosted_providers(routing_cfg, today=today, queued=queued)
+                else:
+                    no_packs -= {provider_of(a.model) for c in comparisons.load() if c.started(today)
+                                 for a in c.arms if not a.stopped(today)
+                                 and (not c.sample or any(pid in queued and g == a.agent for pid, g in c.sample_ids))}
             except (ValueError, OSError):  # a broken config fails the run at the first pack to route, never before
                 logger.exception("pack-loop: couldn't read which providers the comparisons name")
         rank = {p.id: i for i, p in enumerate(picks)}  # the work order
@@ -3216,7 +4341,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         def secure_waits() -> bool:
             """Whether one of the run's own CRITICAL or security packs (no comparison was asked) waits for a session."""
-            return any(p.id not in handing and not route(p).deal.get("tier") for p, _ in waiting)
+            return any(p.id not in handing and not _route_pick(p).deal.get("tier") for p, _ in waiting)
 
         def seat(slot: tuple[str, str], roomy: bool) -> tuple[bool, bool] | None:
             """What *slot* (a provider and a severity) has for one more pack: whether from *hand_over_room* (only for a
@@ -3243,6 +4368,41 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return (m not in tried and p in budgets and ended_no(m, pick) is None
                         and seat((p, pick.severity), True) is not None)
 
+            if routing_cfg is not None or use_task_routing():
+                while True:
+                    hold_fn = None if routing_cfg is not None else arm_hold_code
+                    among = [
+                        m for m in _task_routing_cell_models(
+                            pick, routing_cfg=routing_cfg, output_dir=out, hold=hold_fn
+                        )
+                        if usable(m)
+                    ]
+                    try:
+                        fb = route_with_task_policy(
+                            pick,
+                            routing_cfg=routing_cfg,
+                            output_dir=out,
+                            provider_usable=usable,
+                            hold=hold_fn,
+                        )
+                    except task_routing.NoEligibleModelError:
+                        return no
+                    taker = fb.model
+                    if taker in tried or not usable(taker):
+                        return no
+                    tried.add(taker)
+                    if provider_of(taker) == ANTHROPIC and secure_waits():
+                        return _Wait(ANTHROPIC)  # that pack goes first: this one could take its money
+                    answer = admit(pick, Route(
+                        taker, "handed", f"{pick.severity}: from {r.model}, which is down ({no.why})"[:300],
+                        deal=fb.deal,
+                        handed={"from": r.model, "comparison": r.comparison, "code": no.code, "reason": no.down,
+                                "why": no.why[:200], "among": among or [taker]}))
+                    if isinstance(answer, _Flight) and answer.room and answer.route:
+                        answer.route.handed["room"] = True
+                    if not isinstance(answer, _No):
+                        return answer
+
             while got := next_model(pick, r.deal["tier"], usable):
                 taker, among = got
                 tried.add(taker)
@@ -3263,8 +4423,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             down, or _SKIP (passed over), a _Wait (only a running session holds it back) or _STOP (the run stops here)."""
             if stopping and stopping() and over():
                 return _STOP
-            r = None if forced(pick) else handing.get(pick.id) or route(pick)
+            r = None if forced(pick) else handing.get(pick.id) or _route_pick(pick)
             reached.add(pick.id)
+            if r is not None and r.deal.get("no_model_left"):  # a skip, not a session: no provider's miss
+                rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": r.why})
+                return _SKIP
             got = admit(pick, r)
             if isinstance(got, _No) and got.down and r is not None and may_move(pick, r):
                 if pick.id not in handing:
@@ -3315,7 +4478,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 # this provider has had its share of this severity tonight: on to the next
                 return _No("severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
             mine = in_flight(provider)
-            if len(mine) >= per_provider or any(
+            if len(mine) >= (1 if provider == providers.LOCAL else per_provider) or any(
                     pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
                     and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
                     for f in flying.values()):
@@ -3419,6 +4582,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             (roomed if f.room else worked)[f.slot] += 1
             _append(out, o)
             _hold_rule(out, night, o)
+            _record_routing_safe(out, o, routing_cfg=routing_cfg)
             if o.limited:
                 plan_limited = True
             if stop:
@@ -3436,7 +4600,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 code, why = AT_ONCE_WHY[o.outage]
                 # in a billing trial the plan's half goes on: its sessions need no API credit or key
                 key = API_BILLED if provider == ANTHROPIC and billing_mode() == "trial" else provider
-                return key, _No(code, f"{o.model}: {why}", o.outage)
+                # a cap its owner set is a limit of ours, not an outage: its packs wait for it
+                return key, _No(code, f"{o.model}: {why}", o.outage if o.outage in model_outage.AT_ONCE else "")
             # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
             # every other's
             if o.decided:
@@ -3560,7 +4725,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
                 start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
                                 stale_days=stale_days, model=forced(pick),
-                                **({"handed": got.route} if got.route and got.route.handed else {}))
+                                **({"handed": got.route} if got.route and got.route.handed else {}),
+                                **({"routing_cfg": routing_cfg} if routing_cfg is not None else {}))
                 if pool is None:
                     settle(got, start)
                 else:
@@ -3605,7 +4771,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if assign:
                 rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": f"the run stopped first: {stop}"})
             elif not model:
-                passed_over(pick, route(pick), "not_reached", f"the run stopped first: {stop}")
+                passed_over(pick, _route_pick(pick), "not_reached", f"the run stopped first: {stop}")
         _append_skips(out, rep.started_at, list(skips.values()), rep.room)
         rep.ended = {k: no.why for k, no in ended.items()}
         for p in sorted({c.split()[0] for c in capped} - set(rep.ended)):

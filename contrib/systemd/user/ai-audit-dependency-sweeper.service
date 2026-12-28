@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Code Auditor — governance crew: hourly deterministic release of blocked-by-dev and waiting-for-pr PRs
+Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot: a timer that elapses while a pass still runs starts nothing new so two passes never overlap
+Type=oneshot
+Nice=10
+CPUWeight=20
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# gh lives on the user's PATH
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Deterministic $0 pass: releases parked waiting-for-pr and blocked-by-dev PRs once their blockers clear.
+ExecStart=%h/ai-code-auditor/.venv/bin/python -m auditor.governance_surfaces dependency-sweep --json
+TimeoutStartSec=30min

@@ -26,15 +26,17 @@ import logging
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from auditor import fix_loop, model_outage, model_scope
+from auditor import fix_loop, local_models, model_outage, model_scope
 from auditor.agent_pack import AgentCodingPack, load_pack
 from auditor.fsutil import atomic_write_text
+from auditor.providers import LOCAL, provider_of
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -142,9 +144,14 @@ def dry_run(models: list[str], picked: list[Case]) -> dict[str, Any]:
     from auditor.spend_ledger import model_rates
 
     return {"cases": [asdict(c) for c in picked],
-            "models": {m: {"usd_per_1m_in_out": model_rates(m), "has_endpoint": fix_loop.ENDPOINTS.get(
-                m.split("/", 1)[0]) is not None, "worst_case_usd": round(len(picked) * BUDGET_USD, 2)
+            "models": {m: {"usd_per_1m_in_out": model_rates(m), "has_endpoint": _has_endpoint(m), "worst_case_usd": round(len(picked) * BUDGET_USD, 2)
                 if any(model_rates(m)) else 0.0} for m in models}}
+
+
+def _has_endpoint(model: str) -> bool:
+    if provider_of(model) == LOCAL:
+        return not local_models.unavailable()
+    return fix_loop.ENDPOINTS.get(model.split("/", 1)[0]) is not None
 
 
 def result_path(output_dir: str | Path, model: str, pack_id: str) -> Path:
@@ -196,13 +203,15 @@ def replay(case: Case, model: str, *, output_dir: str | Path, mirror: Callable[[
             {"role": "user", "content": f"The repository is {case.repo}; you are on a fresh branch cut from its dev "
                                         f"branch. Fix pack {case.pack_id}. Its brief:\n\n{text}"},
         ]
+        started = time.monotonic()
         end = fix_loop.converse(chat, fix_loop.PACK_TOOLS,
                                 {**fix_loop.file_handlers(wt), "validate": validate, "give_up": give_up})
+        seconds = round(time.monotonic() - started, 1)
         patch = wt.patch()
         mine, theirs = set(_files(patch)), set(_files(reference))
     answered = sum(1 for r in chat.trace if "in" in r)
     res = {"case": asdict(case), "model": model, "outcome": end.outcome, "detail": end.detail[:300],
-           "refused": chat.refused, "outage": chat.outage, "turns": answered, "usd": round(chat.spent, 6),
+           "refused": chat.refused, "outage": chat.outage, "turns": answered, "seconds": seconds, "usd": round(chat.spent, 6),
            "tokens": {"in": chat.tokens_in, "cached": chat.tokens_cached, "out": chat.tokens_out},
            "served": chat.served, "tools": [r.get("tool") for r in chat.trace if r.get("tool")],
            "errors": sum(1 for r in chat.trace if r.get("error")), "said": said,
@@ -254,6 +263,7 @@ def report(output_dir: str | Path) -> list[dict[str, Any]]:
             outcomes[r["outcome"]] = outcomes.get(r["outcome"], 0) + 1
         rows.append({"model": res[0]["model"], "sessions": len(res), "outcomes": outcomes,
                      "mean_turns": round(sum(r["turns"] for r in res) / len(res), 1),
+                     "mean_seconds": round(sum(r.get("seconds", 0) for r in res) / len(res), 1),
                      "tool_errors": sum(r["errors"] for r in res),
                      "same_files": sum(1 for r in res if r["files"]["both"]),
                      "usd": round(sum(r["usd"] for r in res), 4),

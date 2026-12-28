@@ -38,7 +38,7 @@ from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from auditor import agent_tokens, clear_packs, trailers, untrusted
+from auditor import agent_tokens, clear_packs, governance_surfaces, trailers, untrusted
 from auditor.validate_client import request_timeout_s
 from auditor.pack_feedback import Category as FeedbackCategory
 
@@ -207,7 +207,7 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
         **got,
         "world_model": [w["work_item_id"] for w in got["world_model"]],
         "specialists": [{"work_item_id": p["work_item_id"], "kind": p["kind"],
-                         "severity": p["priority"].get("severity", "MEDIUM"),
+                         "severity": p["priority"].get("severity") or "MEDIUM",
                          **{k: p[k] for k in ("status", "bundle_rank", "in_brief")}} for p in packs],
         "titles": untrusted.block(titles) if titles else "",
         "hints": ["Read briefs_markdown first; pack_brief(pack_id) gives any pack's whole brief.",
@@ -519,7 +519,10 @@ async def merge_decide(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether
     the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you
     are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself.
-    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way."""
+    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
+    This is a read: it takes no token, and its answer, the person's grant it names included, is public to anyone
+    who can reach the API, like GET /audit/autonomy/grants.json and the trust pages. It grants nothing: merging
+    still needs merge_pr and your own agent token, and route.would_merge only previews what that call would do."""
     return (await _call(ctx, "GET", "/audit/autonomy/decide", params={"repo": repo, "pr": pr})).json()
 
 
@@ -555,6 +558,9 @@ async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
     tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or
     v* tag any other way. A refusal is the answer: don't work around it."""
     return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
+
+
+governance_surfaces.register_mcp_tools(_tool, _call)
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────

@@ -16,7 +16,7 @@ What is read as a reference, in inline code, link targets and fenced blocks:
              as a file or directory from the repo's root or the doc's directory, as the tail of a longer
              path, or as a project template's copy. ``../<repo>/…`` is read in that repo's mirror, and a
              ``::name`` on a Python file must be defined in it
-``link``     a markdown link's relative target, from the doc's directory or the root
+``link``     a markdown link's target, from the doc's directory (or, with a leading ``/``, the root)
 ``symbol``   ``module.name`` where ``module`` is a Python file in the tree: ``name`` must be defined,
              assigned or imported in it, be a submodule, or (a gate or config key that shares a module's
              name) be written out in the source
@@ -455,10 +455,10 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 
 def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
-    """A link's target is a path from the doc's directory (or, as GitHub also reads it, the root). Markdown
+    """A link's target is a path from the doc's directory (or, with a leading ``/``, the root). Markdown
     writes it percent-encoded, so it is unquoted before the tree is asked."""
     text = unquote(ref.text.strip())
-    here = list(PurePosixPath(ref.doc).parent.parts)
+    here = [] if text.startswith("/") else list(PurePosixPath(ref.doc).parent.parts)
     for seg in text.strip("/").split("/"):
         if seg == "..":
             if not here:
@@ -466,10 +466,10 @@ def _resolve_link(ref: Ref, idx: Index, ctx: Run) -> bool | None:
             here.pop()
         elif seg not in ("", "."):
             here.append(seg)
-    local, path = "/".join(here), text.strip("/")
-    if not local or idx.has(local) or idx.has(path):
+    path = "/".join(here)
+    if not path or idx.has(path):
         return True
-    return None if idx.ignored(local) else False
+    return None if idx.ignored(path) else False
 
 
 def _defines(idx: Index, path: str, node: str) -> bool:
@@ -593,7 +593,9 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 
 def _mounted(idx: Index, lit: str) -> bool:
-    """Whether the source writes *lit* in two quoted halves: a router's prefix and the route under it."""
+    """Whether the source writes *lit* whole, or in two quoted halves: a router's prefix and the route under it."""
+    if any(idx.contains(q + lit + q) for q in "\"'"):
+        return True  # the route is written out in full: ``@app.get("/audit/agent-flow")``
     segs = lit.strip("/").split("/")
     for i in range(1, len(segs)):
         pre, suf = "/" + "/".join(segs[:i]), "/" + "/".join(segs[i:])

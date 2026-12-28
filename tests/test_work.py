@@ -488,6 +488,17 @@ def test_only_the_interactive_hand_off_says_to_send_several_packs_in_one_call() 
         assert said in work.SEVERAL_PACKS, said
 
 
+def test_a_hand_off_of_several_packs_asks_for_a_commit_per_root_cause_and_gated_work_apart(tmp_path: Path) -> None:
+    """One hand-off became one commit and one PR, so a revert or a harm label covered unrelated fixes."""
+    write_index(tmp_path, [entry("f1"), entry("f2")])
+    several = work.handoff(tmp_path, "r", ["f1", "f2"], base_url="http://h")["prompt"]
+    assert "\n".join(work.GROUPING) in several
+    for said in ("One commit per root cause", "A gated change gets a PR of its own", "Validate once per PR"):
+        assert said in several, said
+    one = work.handoff(tmp_path, "r", ["f1"], base_url="http://h")["prompt"]
+    assert work.GROUPING[0] not in one
+
+
 def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 

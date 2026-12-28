@@ -3,6 +3,7 @@ check, the routes and the CLI."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,26 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+
+
+def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
+    """A zero cap stops memory-audit on its first paid call, before it can finish its key result.
+
+    The job is a weekly Claude session: it reads notes, issues and PRs and proposes edits as
+    AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
+    """
+    now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    agent = standing_agents.get("memory-audit", path)
+    assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
+    # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
+    session_usd = 3.0
+    assert agent.spend_cap_usd > session_usd
+    recorded = standing_agents.record(
+        "memory-audit", tmp_path, outcome="quiet", cost_usd=session_usd, now=now, path=path,
+    )
+    assert recorded.status == "ok", recorded.why
+    assert "no calls to a paid model" not in standing_agents.prompt(agent, recorded, now=now)
 
 
 # cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
@@ -106,6 +127,17 @@ def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, p
         standing_agents.load(_cfg(tmp_path, job))
 
 
+def test_a_job_with_duplicate_id_is_refused(tmp_path: Path) -> None:
+    """Duplicate job ids under ``agents`` must raise ValueError naming the job instead of silently keeping the last."""
+    first = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "First."}}).rstrip()
+    second = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "Second."}}).rstrip()
+    indented = "\n".join(f"  {line}" for line in f"{first}\n{second}".splitlines())
+    cfg = tmp_path / "standing_agents.yaml"
+    cfg.write_text(f"agents:\n{indented}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"dup-job.*twice"):
+        standing_agents.load(cfg)
+
+
 def test_a_quiet_run_counts_and_a_missed_one_shows(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     assert _state(cfg, tmp_path, datetime(2025, 12, 31, tzinfo=UTC)).status == "waiting"
@@ -133,6 +165,17 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
         _record(cfg, tmp_path, "quiet", now)
     again = _cfg(tmp_path, {**JOB, "started": "2026-01-06"})
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
+
+
+def test_a_job_with_no_stop_after_failures_never_crashes_the_state(tmp_path: Path) -> None:
+    """`stop_after_failures` counts failed runs in a row: 0 is not 'never stop', and no job may hold one."""
+    cfg = _cfg(tmp_path)
+    agent = standing_agents.get("job", cfg)
+    with pytest.raises(ValueError, match="stop_after_failures must be a whole number from 1"):
+        dataclasses.replace(agent, stop_after_failures=0)
+    hand_built = dataclasses.replace(agent)
+    object.__setattr__(hand_built, "stop_after_failures", 0)  # a value the loader and the constructor both refuse
+    assert standing_agents.state(hand_built, tmp_path, now=datetime(2026, 1, 2, 5, tzinfo=UTC)).status == "ok"
 
 
 def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:
@@ -243,8 +286,29 @@ def test_the_watchdog_notices_a_missed_stopped_or_unfinished_job_once(tmp_path: 
     assert len(sent) == 1 and "standing:job" in sent[0]["summary"]
 
 
-def test_a_profile_has_only_its_own_jobs() -> None:
-    assert "standing_agents.yaml" in profile.REPO_SET_FILES
+def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile_dir = tmp_path / "acme"
+    profile_dir.mkdir()
+    (profile_dir / "profile.yaml").write_text("budget_usd: 1\n", encoding="utf-8")
+    (profile_dir / "ecosystem.yaml").write_text(
+        "repos:\n  - name: acme-app\n    path: ~/mirrors/acme-app\n    branch: dev\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "repo_mirrors.yaml").write_text(
+        "mirror_root: ~/mirrors\ndefault_branch: dev\nmirrors:\n"
+        "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "standing_agents.yaml").write_text(
+        yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
+    )
+    monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))
+
+    assert profile.active() is not None
+    jobs = standing_agents.load()
+    assert set(jobs) == {"acme-job"}
+    assert all(job_id.startswith("acme-") for job_id in jobs)
+    assert "agent-box-trial" not in jobs
 
 
 def test_the_routes(tmp_path: Path, monkeypatch) -> None:

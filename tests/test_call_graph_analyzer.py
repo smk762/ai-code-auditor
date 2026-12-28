@@ -239,6 +239,9 @@ def test_retina_detector_urls_map_to_retina_in_the_shipped_rules(tmp_path: Path)
                                          'import os, httpx\nhttpx.post(os.environ["ARGUS_CURATOR_ERAX_URL"])\n'))
     edges = analyze_call_graph(files, rules["call_graph_rules"], service_roles=rules.get("service_roles"))
     assert {(e.from_repo, e.to_service) for e in edges} == {(r, "argus-retina") for r in cases}
+    curator_retina = next(e for e in edges if (e.from_repo, e.to_service) == ("argus-curator", "argus-retina"))
+    assert any("e.py:" in evidence for evidence in curator_retina.evidence)
+    assert curator_retina.allowed is True
     assert all(e.allowed for e in edges)
 
 
@@ -249,6 +252,19 @@ def test_the_owner_is_never_forbidden_even_when_its_rule_lists_it() -> None:
     rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["lib", "w"]}]
     cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w"], "units": []}]
     assert sorted(v.entities[0] for v in detect_boundary_violations(cluster, rule)) == ["w"]
+
+
+def test_repeated_repos_in_cluster_produce_one_boundary_violation() -> None:
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["worker"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["worker", "worker", "lib", "lib"], "units": []}]
+
+    violations = detect_boundary_violations(cluster, rule)
+
+    assert len(violations) == 1
+    assert violations[0].evidence.count("worker") == 1
+    assert "Also present in: lib." in violations[0].evidence
 
 
 def test_a_request_call_reads_the_url_after_the_verb(tmp_path: Path) -> None:

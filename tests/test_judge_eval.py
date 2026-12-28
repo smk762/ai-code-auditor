@@ -21,16 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 REASON = "Not a bug: the caller already checks the length before this runs, see line 12."
 
 
+def _is_judge_eval_name(name: str) -> bool:
+    """True for the package itself and for any parent or submodule path that names it."""
+    return "judge_eval" in name.split(".")
+
+
 def _imports_judge_eval(path: Path) -> bool:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if any(alias.name == "judge_eval" or alias.name.endswith(".judge_eval") for alias in node.names):
+            if any(_is_judge_eval_name(alias.name) for alias in node.names):
                 return True
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if module == "judge_eval" or module.endswith(".judge_eval") or any(
-                alias.name == "judge_eval" for alias in node.names
+            if _is_judge_eval_name(node.module or "") or any(
+                _is_judge_eval_name(alias.name) for alias in node.names
             ):
                 return True
     return False
@@ -53,6 +57,14 @@ def test_unclear_counts_as_wrong_and_a_failed_call_is_left_out() -> None:
     r = res["known_real"]
     assert (r["n"], r["right"], r["failed"], r["rate"]) == (40, 30, 5, 0.75)
     assert r["verdicts"] == {"real": 30, "latent": 0, "false_positive": 0, "unclear": 10}
+
+
+def test_unknown_verdicts_are_reported_in_the_breakdown() -> None:
+    res = judge_eval.score(_rows({"real": 30, "typo": 2}, {"false_positive": 30}))
+    real = res["known_real"]
+    assert real["n"] == 32
+    assert real["verdicts"]["unknown"] == 2
+    assert sum(real["verdicts"].values()) == real["n"]
 
 
 def test_below_the_minimum_a_set_is_insufficient_with_no_interval() -> None:
@@ -162,8 +174,6 @@ def _script(monkeypatch):
 
 def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     """Without --yes (or with --dry-run) the run stops after the price and no client is made."""
-    import anthropic
-
     from auditor.contracts import CodeUnit
 
     mod = _script(monkeypatch)
@@ -181,7 +191,9 @@ def test_dry_run_prints_the_price_and_calls_nothing(tmp_path: Path, monkeypatch,
     def no_client(*a, **k):
         raise AssertionError("a model client was made")
 
-    monkeypatch.setattr(anthropic, "Anthropic", no_client)
+    # Patch the exact factory name used by the script, rather than the SDK package: this
+    # remains a real guard if the factory later binds Anthropic at import time.
+    monkeypatch.setattr(mod, "anthropic_sdk_client", no_client)
     monkeypatch.setattr(mod, "load_ecosystem_config",
                         lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
     monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
@@ -294,6 +306,27 @@ def test_judge_eval_guard_scans_nested_modules(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
 
     with pytest.raises(AssertionError, match="bad.py"):
+        test_nothing_that_resolves_closes_or_measures_packs_reads_it()
+
+
+def test_submodule_imports_of_judge_eval_are_detected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """import judge_eval.metrics and from judge_eval.metrics import X still read the judge check."""
+    nested = tmp_path / "auditor"
+    nested.mkdir()
+    (nested / "text_only.py").write_text('note = "import judge_eval.metrics"\n', encoding="utf-8")
+    sources = {
+        "import_sub.py": "import judge_eval.metrics\n",
+        "from_sub.py": "from judge_eval.metrics import score\n",
+        "import_nested.py": "import pkg.judge_eval.metrics\n",
+        "from_nested.py": "from pkg.judge_eval.metrics import score\n",
+    }
+    for name, src in sources.items():
+        (nested / name).write_text(src, encoding="utf-8")
+        assert _imports_judge_eval(nested / name), name
+    assert not _imports_judge_eval(nested / "text_only.py")
+
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    with pytest.raises(AssertionError, match="from_nested.py"):
         test_nothing_that_resolves_closes_or_measures_packs_reads_it()
 
 

@@ -191,7 +191,7 @@ def classify_rows(rows: list[dict[str, Any]], model: str, output_dir: str | Path
     for req, idx in reqs:
         res = results.get(req.custom_id)
         if res is None or not res.ok:
-            failed += 1
+            failed += len(idx)
             continue
         for k, lab in enumerate(parse_labels(res.text or "", len(idx), valid)):
             preds[idx[k]] = lab

@@ -1,0 +1,16 @@
+[Unit]
+Description=AI Code Auditor — labels and status card of each open PR whose state changed (#2552)
+Documentation=https://github.com/smk762/ai-code-auditor/issues/2552
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot: a timer that elapses while a pass still runs starts nothing new
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# gh lives on the user's PATH (the GitHub token)
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# No model and no cost: GitHub reads, and writes only where a label or the card is out of date (auditor/pr_state.py).
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pr-state
+TimeoutStartSec=15min

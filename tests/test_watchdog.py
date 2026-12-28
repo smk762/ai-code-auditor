@@ -655,6 +655,13 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
         "    model: gpt-4o\n"
         "  anthropic:\n"
         "    model: claude-3-5-sonnet\n"
+        "    endpoint: https://localhost.example-proxy.com/v1\n"
+        "  relay:\n"
+        "    model: relay-model\n"
+        "    endpoint: https://api.example.com/127.0.0.1-relay\n"
+        "  local:\n"
+        "    model: local-model\n"
+        "    endpoint: http://127.0.0.1:11434/v1\n"
     )
     monkeypatch.setattr("auditor.profile.REPO_ROOT", tmp_path)
     # config_path looks relative to REPO_ROOT or config subdirectory
@@ -672,6 +679,8 @@ def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkey
     anthropic_entries = [(w, m, u) for w, m, u in configured if "anthropic" in w]
     assert len(anthropic_entries) == 1
     assert anthropic_entries[0] == ("generator.yaml providers.anthropic", "claude-3-5-sonnet", False)
+    assert ("generator.yaml providers.relay", "relay-model", False) in configured
+    assert not any("providers.local" in where for where, _model, _in_use in configured)
 
 
 def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) -> None:
@@ -720,6 +729,21 @@ def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_pa
     assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
 
 
+@pytest.mark.parametrize("last", [
+    {"outage": "spending_cap", "ended_night": "spending_cap"},  # a pack's session
+    {"url": "u/1"}])  # a PR's: its line names no outage
+def test_a_reached_spending_cap_is_named_in_the_alert_with_the_way_out(tmp_path: Path, last: dict) -> None:
+    from auditor.model_outage import SPENDING_CAP_WHY
+
+    (tmp_path / "pack_loop").mkdir()
+    row = {"started_at": "2026-12-27T03:00:00+00:00", "model": "gemini/gemini-4-neon", "cost_usd": 0.0, "refused": True,
+           "error": f"session ended on error: HTTPError: 429 Client Error: Too Many Requests ({SPENDING_CAP_WHY})", **last}
+    (tmp_path / "pack_loop" / "ci-2026-12-27.jsonl").write_text((json.dumps(row) + "\n") * 2)
+    got = _fails(watchdog.check_refusals(output_dir=tmp_path, now=datetime(2026, 12, 27, 12, tzinfo=timezone.utc)))
+    check = got["refusals:gemini"]
+    assert "spending cap is reached" in check.detail and "Raise the monthly spending cap" in check.next_step
+
+
 def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_path: Path) -> None:
     """2026-12-20: Google answered 402 all day with no alert. A refused PR session gives its attempt back, so the PR
     no longer reaches a person either."""
@@ -749,3 +773,11 @@ def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_p
     with ci.open("a") as fh:
         fh.write(row("20T11:00", cost_usd=0.1))
     assert failing() == {}
+
+
+def test_merges_unidentified_no_repo_pr_distinct_alert_keys() -> None:
+    [check_a] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "alice"}])
+    [check_b] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "bob"}])
+    assert check_a.alert_key != check_b.alert_key
+    assert "None#None" not in (check_a.alert_key or "")
+    assert "None#None" not in (check_b.alert_key or "")

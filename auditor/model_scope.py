@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import socket
 from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlparse
@@ -115,6 +116,19 @@ def _local_endpoint(endpoint: str) -> bool:
     return any(ip in net for net in _LOCAL_NETS)
 
 
+def private_endpoint(endpoint: str) -> bool:
+    """Whether *endpoint* is on this host or a private network, a hostname included when every address it resolves to
+    is. One that doesn't resolve is not."""
+    if _local_endpoint(endpoint):
+        return True
+    host = urlparse(endpoint if "//" in endpoint else f"//{endpoint}").hostname or ""
+    try:
+        found = {str(info[4][0]).split("%", 1)[0] for info in socket.getaddrinfo(host, None)} if host else set()
+    except (OSError, UnicodeError):
+        return False
+    return bool(found) and all(_local_endpoint(f"[{ip}]" if ":" in ip else ip) for ip in found)
+
+
 _OLLAMA_CLOUD = "ollama.com"
 
 
@@ -176,7 +190,7 @@ def refusal(repos: Iterable[str] | str | None, provider_or_model: str, *, endpoi
     if provider_class(provider_or_model, endpoint) != OUTSIDE:
         return None
     flags = _enabled_repos(config)
-    names = [repos] if isinstance(repos, str) else list(repos or ())
+    names = [n for n in ([repos] if isinstance(repos, str) else list(repos or ())) if n]  # "" names no repo
     suite = not names
     if suite:
         names = list(flags)

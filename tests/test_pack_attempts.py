@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, validator
+from auditor import agent_pack, merge_trust, validator
 from auditor.agent_pack import (
     BRIEF_ATTEMPTS, MAX_ATTEMPTS, AgentCodingPack, load_pack, record_validation_attempt, update_pack_status,
     write_pack,
@@ -153,6 +153,7 @@ def test_a_failed_run_is_kept_with_what_failed_and_the_claim_stands(tmp_path: Pa
     [a] = pack["verification"]["attempts"]
     assert a["outcome"] == "failed" and a["tool"] == "pytest" and a["base_sha"] == body["base_sha"][:12]
     assert any("test_add" in f for f in a["failures"]), a
+    assert a["change"] == merge_trust.fingerprint(BREAKS)  # the change it ran on, as a PR's diff is matched
     assert "attempts" not in load_pack(out, "pack-other")["verification"]  # another repo's pack: untouched
     assert a["agent"] == "unknown"  # nobody said who
 
@@ -199,10 +200,17 @@ def test_a_patch_that_does_not_apply_is_kept_and_a_revalidation_is_not(tmp_path:
     first = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
     again = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a",
                                                        "revalidate": True})
-    # both were handled (a rejected revalidation would also leave one attempt)
     for r in (first, again):
         assert r.status_code == 200, r.text
         assert r.json()["patch_applied"] is False, r.text
+    # the revalidation got the same answer as the first run: the apply error is there, not a bare default
+    assert first.json()["patch_error"] and again.json()["patch_error"] == first.json()["patch_error"]
     [a] = load_pack(out, "pack-a")["verification"]["attempts"]
     assert a["outcome"] == "not_applied" and a["reason"]
     assert load_pack(out, "pack-a")["status"] == "claimed"
+    # control: a plain request after the revalidation is recorded as a second attempt. So the single attempt above
+    # is the revalidation going unrecorded by design, not a request the server dropped or deduped.
+    third = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
+    assert third.status_code == 200 and third.json()["patch_applied"] is False, third.text
+    attempts = load_pack(out, "pack-a")["verification"]["attempts"]
+    assert [x["outcome"] for x in attempts] == ["not_applied", "not_applied"], attempts

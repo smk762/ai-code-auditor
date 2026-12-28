@@ -203,6 +203,14 @@ describe("stackedBars with top", () => {
   });
 });
 
+describe("dotInterval's reference inside its scale", () => {
+  it("keeps a reference line beyond every rate in the scale when no max is given", () => {
+    const c = made(dotInterval({ reference: { value: 0.1, label: "Tolerance" }, rows: [{ label: "a", rate: 0.02, lower: 0.01, upper: 0.03, n: 50 }] }));
+    expect(c.options.scales.x.max).toBeUndefined();
+    expect(c.options.scales.x.suggestedMax).toBe(0.1);
+  });
+});
+
 describe("dotInterval at the end of its scale", () => {
   it("draws a dot at 100% whole: the dots are not cut at the plot's edge", () => {
     const c = made(dotInterval({ max: 1, rows: [{ label: "a", rate: 1, lower: 0.8, upper: 1, n: 10 }] }));
