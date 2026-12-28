@@ -708,12 +708,9 @@ def last_activity_at(
         ts = _parse_timestamp(c.get("updated_at") or c.get("created_at"))
         if ts is not None:
             stamps.append(ts)
-    pr_rows: Iterable[dict[str, Any]]
-    if isinstance(prs, Mapping):
-        pr_rows = prs.values()
-    else:
-        num = int(issue.get("number") or 0)
-        pr_rows = [p for p in prs if _mentions(p, num)]
+    num = int(issue.get("number") or 0)
+    candidates = prs.values() if isinstance(prs, Mapping) else prs
+    pr_rows = [p for p in candidates if _mentions(p, num)]
     for p in pr_rows:
         ts = _parse_timestamp(p.get("merged_at"))
         if ts is not None:

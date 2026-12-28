@@ -870,6 +870,13 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30, is_epic=True) is False
     assert ia.is_stale_activity(issues[3], now=NOW, stale_days=30) is False
 
+    # Mapping prs input must still filter by _mentions so unrelated merged PRs don't skew activity.
+    pr_map = {
+        "50": _pr(50, "Fixes #5", "2026-12-10T00:00:00Z"),
+        "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
+    }
+    assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []
     saved = json.loads((out / "pack_loop" / ia.STATE).read_text(encoding="utf-8"))
