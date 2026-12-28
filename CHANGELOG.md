@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
   still count harm per PR.
 
+### Changed
+
+- **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
+  one validation per PR.
+
 ### Removed
 
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the

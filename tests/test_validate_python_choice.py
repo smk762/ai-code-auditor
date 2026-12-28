@@ -118,25 +118,37 @@ def test_ci_pythons_reads_no_number_ci_does_not_run(tmp_path: Path, text: str, w
 @pytest.mark.parametrize(("text", "size"), [
     (lambda n: "jobs:\n" + " " * n + "x\n", 20_000),
     (lambda n: "  python-version: " + "${{" * n + "\n", 5_000),
-    (lambda n: "  python-version: [\n" * n, 1_000),
+    # one line of unclosed brackets, not a stack of short lines (those finished inside timer noise)
+    (lambda n: "  python-version: " + "[" * n + "\n", 20_000),
 ], ids=["spaces", "open-expressions", "open-lists"])
 def test_ci_pythons_reads_a_very_long_line_in_time_that_grows_with_its_length(tmp_path: Path, text, size) -> None:
     """The workflows are read in the API's own process: a line of 100,000 spaces took a quarter of a minute there
-    (its length squared), and so did a value of unclosed expressions. Two sizes are compared, in CPU time, so a slow
-    or busy machine slows both: four times the text takes about 4 times as long, and 16 times when it is squared."""
+    (its length squared), and so did a value of unclosed expressions, and so must not a line of unclosed brackets.
+    Two sizes are compared, in CPU time, so a slow or busy machine slows both: four times the text takes about 4
+    times as long, and 16 times when it is squared. Below the noise floor a 4x-vs-16x ratio is timer noise, so the
+    smaller text is repeated until the reading clears it and only then is the ratio applied."""
     import time
 
-    def cost(n: int) -> float:
+    # A sub-millisecond read is process_time granularity, not the workflow. The ratio is meaningless there.
+    floor = 0.02
+
+    def cost(n: int, repeats: int) -> float:
         root = tmp_path / str(n)
         (root / ".git").mkdir(parents=True, exist_ok=True)
         _workflow(root, text(n) + ARGUS_CI)
         started = time.process_time()
-        assert validator.ci_pythons(root) == ["3.12", "3.13"]
+        for _ in range(repeats):
+            assert validator.ci_pythons(root) == ["3.12", "3.13"]
         return time.process_time() - started
 
-    small = min(cost(size) for _ in range(5))
-    # one slow reading is noise, so the best of a few counts
-    assert any(cost(4 * size) < 8 * small for _ in range(5))
+    repeats = 1
+    small = min(cost(size, repeats) for _ in range(5))
+    while small < floor and repeats < 16_384:
+        repeats *= 4
+        small = min(cost(size, repeats) for _ in range(5))
+    assert small >= floor, f"{repeats} reads of {size} cost {small:.4f}s, under the {floor}s noise floor"
+    # one slow reading is noise, so the best of a few counts; same repeat count, so the ratio stays the read's
+    assert any(cost(4 * size, repeats) < 8 * small for _ in range(5))
 
 
 def test_only_the_trees_own_workflows_let_a_request_pick(tmp_path: Path) -> None:

@@ -1327,6 +1327,169 @@ def test_parse_senior_response_invalid_or_truncated_returns_none_and_fails_safe(
     assert any("could not be parsed:" in rec.message for rec in caplog.records)
 
 
+def test_closed_tier_up_with_empty_escalations_does_not_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tier-up that already closed the PR must not consult senior or grant an in-family retry.
+
+    ``execute_tier_up`` closes via ``close_pr_fn`` before it returns. An empty escalation list is
+    still a successful close (``None`` is the not-closed signal). Falling through to Option B would
+    post a retry comment on that abandoned PR.
+    """
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    url = _url(77)
+    closed_bodies: list[str] = []
+    consulted: list[str] = []
+
+    def close_pr(body: str) -> bool:
+        closed_bodies.append(body)
+        return True
+
+    def close_then_no_records(
+        output_dir: str | Path,
+        *,
+        pr_url: str,
+        author: str,
+        model: str,
+        pack_ids: list[str],
+        reason: str,
+        close_pr_fn,
+    ) -> list | None:
+        body = pre_escalation.tier_up_comment(
+            author=author,
+            model=model,
+            pack_ids=list(pack_ids),
+            reason=reason,
+            pr_url=pr_url,
+        )
+        if not close_pr_fn(body):
+            return None
+        pre_escalation.mark_pr_closed_in_store(output_dir, pr_url)
+        return []
+
+    monkeypatch.setattr(pre_escalation, "execute_tier_up", close_then_no_records)
+
+    def senior_retry(model: str, _prompt: str) -> str:
+        consulted.append(model)
+        return json.dumps({
+            "verdict": "retry_in_family",
+            "diagnosis": "Empty page is unhandled.",
+            "fix_hint": "Return early when items is empty.",
+        })
+
+    decision = pre_escalation.evaluate_pre_escalation(
+        out,
+        pr_url=url,
+        head=HEAD_SHA,
+        state="red",
+        reason="still red after 3 fix attempts",
+        author="claude-code:claude-haiku-5.5",
+        model="claude-haiku-5-5",
+        pack_ids=[PACK_LOW],
+        close_pr_fn=close_pr,
+        routing_cfg=_routing_cfg(),
+        senior_llm_fn=senior_retry,
+    )
+
+    assert closed_bodies, "Option A must close the PR before deciding"
+    assert consulted == []
+    assert decision.action == "tier_up"
+    assert decision.comment == ""
+    assert decision.consult is None
+    assert "closed PR" in decision.reason
+
+
+def test_pack_loop_does_not_retry_pr_closed_by_tier_up_with_empty_escalations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exhausted lower-tier PR: if tier-up closes it but records no packs, ci_pass must not retry it."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    url = _url(78)
+    pr_entry = {
+        "pack_id": PACK_LOW,
+        "repo": "demo",
+        "checkout": str(tmp_path),
+        "branch": "fix/pack-loop-1",
+        "model": "claude-haiku-5-5",
+        "author": "claude-code:claude-haiku-5.5",
+        "fixes": pack_loop.MAX_CI_FIXES,
+        "state": "red",
+        "needs_human": False,
+    }
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({url: pr_entry}), encoding="utf-8")
+
+    closed: list[str] = []
+    comments: list[str] = []
+    consulted: list[str] = []
+    fixer_calls: list[str] = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: None)
+    monkeypatch.setattr(pack_loop, "_pr_diff_excerpt", lambda *_a, **_k: "")
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a, **_k: "pytest failed on the empty page")
+
+    def close_then_no_records(
+        output_dir: str | Path,
+        *,
+        pr_url: str,
+        author: str,
+        model: str,
+        pack_ids: list[str],
+        reason: str,
+        close_pr_fn,
+    ) -> list | None:
+        body = pre_escalation.tier_up_comment(
+            author=author,
+            model=model,
+            pack_ids=list(pack_ids),
+            reason=reason,
+            pr_url=pr_url,
+        )
+        if not close_pr_fn(body):
+            return None
+        pre_escalation.mark_pr_closed_in_store(output_dir, pr_url)
+        return []
+
+    monkeypatch.setattr(pre_escalation, "execute_tier_up", close_then_no_records)
+
+    def senior_retry(model: str, _prompt: str) -> tuple[str, float]:
+        consulted.append(model)
+        return (
+            json.dumps({
+                "verdict": "retry_in_family",
+                "diagnosis": "Empty page is unhandled.",
+                "fix_hint": "Return early when items is empty.",
+            }),
+            0.01,
+        )
+
+    def fake_fixer(r: pack_loop.CiResult, *_a: Any, **_k: Any) -> pack_loop.CiResult:
+        fixer_calls.append(r.url)
+        r.action = "fix"
+        return r
+
+    res = pack_loop.ci_pass(
+        out,
+        binary="claude",
+        per_pack_usd=3.0,
+        budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(),
+        fixer=fake_fixer,
+        close_pr=lambda u, _co, _body: closed.append(u) or True,
+        post_comment=lambda _u, _co, body: comments.append(body) or True,
+        senior_llm_fn=senior_retry,
+        routing_cfg=_routing_cfg(),
+        sync=lambda _r: "",
+    )
+
+    assert closed == [url]
+    assert consulted == []
+    assert comments == []
+    assert fixer_calls == []
+    assert [r.action for r in res] == ["tier_up"]
+
+
 def test_build_senior_prompt_contract_and_token_headroom() -> None:
     assert pre_escalation.SENIOR_MAX_TOKENS >= 600
     prompt = pre_escalation.build_senior_prompt(
