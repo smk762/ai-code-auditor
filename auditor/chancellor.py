@@ -1901,6 +1901,8 @@ def _merge_llm_counsel(
                 if not isinstance(ro, Mapping) or not ro.get("label"):
                     continue
                 opt_id = str(ro.get("id") or f"opt_{idx + 1}")
+                if opt_id not in allowed_actions:
+                    continue
                 opts.append(
                     DecisionOption(
                         id=opt_id,
@@ -1908,7 +1910,7 @@ def _merge_llm_counsel(
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=bool(ro.get("recommended", False)),
                         # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
-                        action=allowed_actions.get(opt_id, ""),
+                        action=allowed_actions[opt_id],
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
