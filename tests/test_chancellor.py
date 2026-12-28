@@ -991,7 +991,9 @@ def test_card_actions_never_carry_shell_syntax_from_a_pr(tmp_path: Path) -> None
 
     run = cards["harness:ai-code-auditor#79"].options[0]
     assert shlex.split(run.action) == [*shlex.split(add), "--change", "two words", "--why", "plain"]
-    for n in range(80, 87):
+    # Post-merge commands carrying shell metacharacters are dropped at extraction time.
+    assert "harness:ai-code-auditor#84" not in cards
+    for n in (80, 81, 82, 83, 85, 86):
         card = cards[f"harness:ai-code-auditor#{n}"]
         first = card.options[0]
         assert first.action == "" and not first.recommended, bodies[n]
