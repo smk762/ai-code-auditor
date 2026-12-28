@@ -1287,7 +1287,7 @@ def route_task(
                 tier=cell.tier, why=f"standby before the last resort: {chosen_standby.agent}",
                 fallback_from=primary_model, deal=deal_meta,
             )
-        # before a lower tier's model, whose like already failed it
+        # one try each: the caller's *provider_usable* rules out a model that had its own (pack_loop.had_its_try)
         for last in cfg.last_resort:
             if _ineligibility_reason(
                 agent=last.agent, model=last.model, stopped=last.stopped(day), task_type=resolved_task_type,
@@ -1301,6 +1301,9 @@ def route_task(
                 tier=cell.tier, why=f"last resort, no other model may have it: {last.agent}",
                 fallback_from=primary_model, deal=deal_meta,
             )
+        raise NoEligibleModelError(  # never down to a lower tier's model
+            f"no model left for ({resolved_task_type}, {cell.tier}) that a lower one failed; excluded={excluded_regular}"
+        )
     fallback = _fallback_approved_model(
         cfg,
         requested_task_type=resolved_task_type,

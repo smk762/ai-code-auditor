@@ -239,6 +239,7 @@ from auditor.trailers import (  # pack_loop.agent_for and session_agent are what
     agent_for,
     harness_for,
     session_agent,
+    parse_agent,
 )
 from auditor.validate_client import request_timeout_s
 
@@ -517,6 +518,9 @@ class Pick:
     # attempts of anyone on the pack: the ones it records and the loop's sessions, paid or not. Never handed over then
     worked: int = 0
     was_handed: bool = False  # another model had a session on it while its own was down (Outcome.handed)
+    # a lower model failed it, so it was raised to HIGH (auditor/pre_escalation.py): each model then gets one try
+    raised: bool = False
+    tried_since: tuple[str, ...] = ()  # the agents that had theirs, and left it unresolved
 
 
 @dataclass(frozen=True)
@@ -542,10 +546,17 @@ def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
 HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
+def had_its_try(model: str, pick: Pick) -> bool:
+    """Whether *model* already had its one try at *pick* since a lower model's failure raised it to HIGH."""
+    return pick.raised and parse_agent(session_agent(model)) in pick.tried_since
+
+
 def outside_spent(model: str, pick: Pick) -> str:
     """Why the outside *model* may not have *pick* after the fix-loop sessions it already had, or "". One is all a pack
     gets, but a pack of :data:`OUTSIDE_RETRY_SEVERITIES` may go to one other model, never to the one that failed it. One
-    whose failing agent isn't known gets no second."""
+    whose failing agent isn't known gets no second. A raised pack (:attr:`Pick.raised`) allows each model one."""
+    if pick.raised:
+        return "this model already had its try" if had_its_try(model, pick) else ""
     if not pick.outside_failed:
         return ""
     if pick.severity not in OUTSIDE_RETRY_SEVERITIES or not pick.outside_agents:
@@ -756,7 +767,7 @@ def route_with_task_policy(
             or pre_escalation.same_agent_or_model(model, esc.escalated_from_agent)
         ):
             return False
-        if is_outside(model) and outside_spent(model, pick):
+        if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
             return False
         if hold is not None and hold(model, pick)[1]:
             return False
@@ -816,12 +827,15 @@ def route(
     (:data:`TIER_MODEL`). When *routing_cfg* is supplied or :func:`use_task_routing` is enabled, delegates to
     :func:`route_with_task_policy`. An unknown severity goes to Opus. *cfg* (:func:`security_cfg`) and *hold*
     (:func:`arm_hold_code`, remembered): for a caller routing many packs, which would else read the config for each."""
-    if routing_cfg is not None:
-        return route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=output_dir, cfg=cfg, hold=hold)
-    if use_task_routing():
-        return route_with_task_policy(
-            pick, output_dir=output_dir, cfg=cfg, hold=hold or arm_hold_code
-        )
+    if routing_cfg is not None or use_task_routing():
+        try:
+            return route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=output_dir, cfg=cfg,
+                                          hold=hold if routing_cfg is not None else hold or arm_hold_code)
+        except task_routing.NoEligibleModelError:
+            if not pick.raised:
+                raise
+            # somebody was left when it was selected (:func:`_nobody_left`): what changed since mustn't end the run
+            return Route(MODEL, "opus", f"{pick.severity}: raised, and no model is left for it")
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick, cfg=cfg):
@@ -996,7 +1010,7 @@ def _task_routing_cell_models(
             continue
         if not allow_outside and is_outside(model):
             continue
-        if is_outside(model) and outside_spent(model, pick):
+        if had_its_try(model, pick) or is_outside(model) and outside_spent(model, pick):
             continue
         if store is not None and store.is_tripped(task_type=task_type, tier=tier, agent=agent):
             continue
@@ -1282,6 +1296,7 @@ class _History:
     # work (:func:`_no_attempt`)
     worked: Counter[str] = field(default_factory=Counter)
     handed: set[str] = field(default_factory=set)  # had a paid one from a model that was down
+    paid: dict[str, list[tuple[str, str]]] = field(default_factory=dict)  # anyone's paid ones: when each began, its agent
 
 
 def _no_attempt(row: dict[str, Any]) -> bool:
@@ -1336,6 +1351,8 @@ def _history(out: Path) -> _History:
             got.worked[pid] += 1
             if not row.get("cost_usd"):
                 continue
+            got.paid.setdefault(pid, []).append((str(row.get("started_at") or ""),
+                                                 session_agent(str(row.get("model") or MODEL))))
             if row.get("handed"):
                 got.handed.add(pid)
             if is_outside(str(row.get("model") or MODEL)):
@@ -1366,14 +1383,22 @@ def checkouts() -> dict[str, Path]:
     return {name: path for name, path in stranded.suite_checkouts()}
 
 
-def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalation.PackEscalation) -> int:
-    """Count failed ``validate_patch`` attempts recorded strictly after Option A tier-up escalation."""
+def _tried_since(failures: list[str], paid: list[tuple[str, str]], esc: pre_escalation.PackEscalation) -> tuple[str, ...]:
+    """The agents that had a try at a raised pack since *esc* and left it unresolved: whose validations failed
+    (*failures*), and whose paid sessions began since (*paid*), also one that ended without validating."""
+    at = _parse_iso_utc(esc.escalated_at)
+    began = [agent for ts, agent in paid if at is None or (t := _parse_iso_utc(ts)) is not None and t > at]
+    return tuple(sorted({parse_agent(a) for a in (*failures, *began)} - {""}))
+
+
+def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalation.PackEscalation) -> list[str]:
+    """The agent of each failed ``validate_patch`` attempt recorded strictly after Option A tier-up escalation."""
     from auditor.agent_pack import load_pack
 
     data = load_pack(output_dir, pack_id) or {}
     attempts = (data.get("verification") or {}).get("attempts") or []
     esc_at = _parse_iso_utc(esc.escalated_at)
-    count = 0
+    agents: list[str] = []
     for a in attempts:
         if not isinstance(a, dict) or a.get("outcome") == "resolved":
             continue
@@ -1383,14 +1408,29 @@ def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalatio
         att_ts = _parse_iso_utc(str(a.get("at") or a.get("timestamp") or ""))
         if esc_at is not None and (att_ts is None or att_ts <= esc_at):
             continue
-        count += 1
-    return count
+        agents.append(agent)
+    return agents
+
+
+def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: Any) -> str:
+    """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
+    ``last_resort`` one (``config/routing.yaml``). A pack pinned to Opus (security) keeps the plain limit."""
+    try:
+        r = route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=out,
+                                   hold=None if routing_cfg is not None else arm_hold_code)
+    except task_routing.NoEligibleModelError:
+        return f"raised to HIGH, and no model is left that may have it (tried: {', '.join(pick.tried_since) or 'none'})"
+    if r.deal.get("pool") == "pinned" and failures >= MAX_FAILED_ATTEMPTS:
+        return f"{failures} failed validate_patch runs already"
+    return ""
 
 
 def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: int = STALE_DAYS,
            severities: list[str] | None = None, repos: list[str] | None = None, ids: list[str] | None = None,
            checkout_map: dict[str, Path] | None = None, interactive: bool = False,
-           failed_attempts: Callable[[Path, str], int] = _failed_attempts) -> tuple[list[Pick], list[dict[str, str]]]:
+           failed_attempts: Callable[[Path, str], int] = _failed_attempts,
+           routing_cfg: task_routing.RoutingConfig | Mapping[str, Any] | str | Path | None = None,
+           ) -> tuple[list[Pick], list[dict[str, str]]]:
     """The packs the loop may work, most severe first, and each pack it skipped with why. *interactive*: the selection
     for an interactive agent (``auditor/clear_packs.py``), which may take a readiness pack the unattended loop leaves."""
     out = Path(output_dir)
@@ -1458,20 +1498,28 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if blocking:
             skip(e, f"feedback says {blocking[-1].get('category')}: {str(blocking[-1].get('message') or '')[:120]}")
             continue
-        post_esc_fails = _post_escalation_failures(out, pid, esc) if esc is not None else 0
-        if (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
+        failures = _post_escalation_failures(out, pid, esc) if esc is not None else []
+        post_esc_fails = len(failures)
+        one_each = esc is not None and (routing_cfg is not None or use_task_routing())
+        if not one_each and (n := failed_attempts(out, pid)) >= MAX_FAILED_ATTEMPTS:
             if esc is None or post_esc_fails >= MAX_FAILED_ATTEMPTS:
                 skip(e, f"{n} failed validate_patch runs already")
                 continue
         tried = _tried(out, pid)
         outside_failed = 0 if (esc is not None and post_esc_fails == 0) else (tried.outside or history.outside[pid])
         outside_agents = tried.outside_agents | history.outside_agents.get(pid, set()) if outside_failed else ()
-        picks.append(Pick(id=pid, repo=repo, severity=effective_sev, score=float(e.get("score") or 0), status=status,
+        pick = Pick(id=pid, repo=repo, severity=effective_sev, score=float(e.get("score") or 0), status=status,
                           checkout=str(checkout), stale_claim=stale, title=work._one_line(e.get("title"))[:160],
                           finding_class=str(e.get("finding_class") or ""), file_path=str(e.get("file_path") or ""),
                           kind=str(e.get("kind") or ""),
                           outside_failed=outside_failed, outside_agents=tuple(sorted(outside_agents)),
-                          worked=history.worked[pid] + tried.total, was_handed=pid in history.handed))
+                          worked=history.worked[pid] + tried.total, was_handed=pid in history.handed,
+                          raised=one_each,
+                          tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else ())
+        if one_each and (why := _nobody_left(pick, out, post_esc_fails, routing_cfg)):
+            skip(e, why)
+            continue
+        picks.append(pick)
         order[pid] = work.work_order({**e, "severity": effective_sev} if effective_sev != sev else e)
     picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
@@ -2292,6 +2340,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
         o.route_why += "; not counted: another model had this pack while its own was down"
+    if r.tier != "forced" and had_its_try(r.model, pick):  # who was left at selection can't start any more
+        o.error = "no model is left for it tonight: each gets one try at a raised pack"
+        return o
     if not outside and o.billing == "plan" and agent_box.wanted():
         raise NotStarted("plan_unboxed", PLAN_NEEDS_HOST)
     o.harness_commit = session_archive.harness_commit()
@@ -4043,7 +4094,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     if not work._index_entries(out):
         # a wrong output dir reads as an empty queue: say so, rather than "no packs left"
         raise FileNotFoundError(f"no pack index at {out / 'agent_packs' / 'INDEX.json'}: is the output dir right?")
-    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids)
+    rep.picks, rep.skipped = select(out, stale_days=stale_days, severities=severities, repos=repos, ids=ids,
+                                    routing_cfg=routing_cfg)
     if assign:
         found = {p.id for p in rep.picks} | {x["id"] for x in rep.skipped}
         rep.skipped += [{"id": pid, "repo": "", "why": "not a pack to work: unknown, closed, or an agent or a PR holds it"}
