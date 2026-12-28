@@ -23,7 +23,7 @@ from tests.test_fix_loop import Api as AuditApi
 from tests.test_local_models import MODEL, URL
 from tests.test_pack_loop import _e, _index
 from tests.test_pack_loop_hand_over import PLAIN, Night
-from tests.test_side_by_side import NAME, _compare
+from tests.test_side_by_side import NAME, Hand, _compare
 
 HAIKU = "claude-haiku-5-5"
 QWEN = "fix-loop:qwen3.6-35b-a3b"
@@ -144,6 +144,26 @@ def test_a_session_the_server_never_answered_leaves_its_pack_in_the_trial(night,
     assert sorted(pl["runnable"]) == sorted(night.dealt[QWEN]) and not pl["complete"]
     arm = comparison_report.build(night.out)["comparisons"][0]["arms"][1]
     assert arm["attempted"] == 0
+
+
+@pytest.mark.parametrize("cause", ["api down", "claimed", "no worktree"])
+def test_a_session_that_failed_before_it_began_leaves_its_pack_in_the_trial(night, monkeypatch, cause) -> None:
+    def fail(*_a, **_k):
+        raise OSError("not now")
+
+    api = Hand()
+    if cause == "api down":
+        api.handoff = fail
+    elif cause == "claimed":
+        api.handoff = lambda _repo, _pid: {"ids": [], "prompt": "", "skipped": []}
+    else:
+        monkeypatch.setattr(pack_loop, "make_worktree", fail)
+    monkeypatch.setattr(fix_loop, "run_pack", lambda **_k: pytest.fail("a session began"))
+    _compare(night, api=api)
+    rows = [r for r in night.rows() if r["model"] == MODEL]
+    assert rows and not any(r["started"] for r in rows)
+    arm = comparison_sample.plan(night.out, NAME)["arms"][QWEN]
+    assert arm["attempted"] == 0 and sorted(arm["runnable"]) == sorted(night.dealt[QWEN])
 
 
 def test_with_no_address_the_plan_says_so_and_the_packs_still_wait_for_the_local_model(night, monkeypatch) -> None:
