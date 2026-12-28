@@ -158,6 +158,29 @@ def test_a_run_nobody_reads_changes_no_other_run(tmp_path: Path, monkeypatch) ->
     assert extra
 
 
+def test_zero_count_selects_requested_comparison_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    class Pool:
+        def __init__(self, jobs: int):
+            self.jobs = jobs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, function, tasks):
+            assert tasks[0][0].startswith(expected_kind + ":0:")
+            return [[{"truth": "good", "wrong": ""}] for _ in tasks]
+
+    for option, expected_kind in (("--real", "real"), ("--check-truth", "truth")):
+        monkeypatch.setattr("multiprocessing.Pool", Pool)
+        monkeypatch.setattr("sys.argv", ["split_oracle.py", "--out", str(tmp_path / "out"), option, "0"])
+        oracle.main()
+        assert "no difference from real pytest" in capsys.readouterr().out
+
+
 if __name__ == "__main__":
     import tempfile
 

@@ -139,6 +139,45 @@ def _ev(**kw) -> pr_labels.PackEvidence:
     return pr_labels.PackEvidence(PACK, **kw)
 
 
+@pytest.mark.parametrize(("ran_on", "label"), [
+    (_diff(), pr_labels.TEST_FAILING), (_diff("src/old.py"), pr_labels.EVIDENCE_STALE), ("", pr_labels.TEST_FAILING)])
+def test_a_failure_on_an_earlier_change_is_stale_not_failing(tmp_path, ran_on, label) -> None:
+    """The CI pass swaps test-failing for evidence-stale after a push. Put back from the failure before that push, it
+    starts another paid session on a PR that only needs validating."""
+    attempt = {"outcome": "failed", "reason": "E boom", "tool": "pytest",
+               **({"change": merge_trust.fingerprint(ran_on)} if ran_on else {})}
+    _pack(tmp_path, status="open", kind="none", attempts=[attempt])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, label}
+
+
+def test_a_failure_on_a_change_with_a_binary_file_is_failing(tmp_path) -> None:
+    """validate_patch keeps the fingerprint of git's diff, which writes a binary file another way than GitHub's."""
+    head = "diff --git a/i.png b/i.png\n"
+    ours = f"{_diff()}{head}index {'1' * 40}..{'2' * 40} 100644\nGIT binary patch\nliteral 3\nKcmZ\n\n"
+    theirs = f"{_diff()}{head}index 1111111..2222222 100644\nBinary files a/i.png and b/i.png differ\n"
+    _pack(tmp_path, status="open", kind="none", attempts=[
+        {"outcome": "failed", "reason": "E boom", "tool": "pytest", "change": merge_trust.attempt_fingerprint(ours)}])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(theirs)).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING}
+
+
+@pytest.mark.parametrize(("outcome", "reason", "ran_on", "label"), [
+    ("failed", "E boom", "src/app.py", pr_labels.TEST_FAILING),
+    ("passed", "none of the patch's tests fails on dev", "src/app.py", pr_labels.TEST_MISSING),
+    ("skipped", "no recognised project type", "src/app.py", pr_labels.TEST_ENV_ERROR),
+    ("resolved", "", "src/app.py", pr_labels.EVIDENCE_STALE),
+    ("failed", "E boom", "src/old.py", pr_labels.EVIDENCE_STALE)])
+def test_a_resolved_pack_whose_newest_run_on_this_diff_proved_nothing_says_why(tmp_path, outcome, reason, ran_on,
+                                                                               label) -> None:
+    """Such a run leaves the pack resolved on the diff before a push. Read as stale, the label the evidence sweeper put
+    on for the agents to act on was gone minutes later."""
+    _pack(tmp_path, attempts=[{"outcome": outcome, "reason": reason, "tool": "pytest",
+                               "change": merge_trust.fingerprint(_diff(ran_on))}])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, label}
+
+
 @pytest.mark.parametrize(("pack", "label"), [
     (_ev(status="unverified", kind="none", last_outcome="unverified",
          last_reason="none of the patch's tests fails on dev"), pr_labels.TEST_MISSING),

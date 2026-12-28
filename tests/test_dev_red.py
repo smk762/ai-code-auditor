@@ -59,14 +59,34 @@ class Forge:
         if self.label_down:
             raise subprocess.CalledProcessError(1, "gh")
         self.labels[number] += names
+        if dev_blocked.pr_labels.BLOCKED_BY_DEV in names:  # the forge dates the label: when it went on
+            self.labelled_at = datetime.now(UTC).isoformat()
 
     def dev_reads(self) -> int:
         return sum("/commits/dev/check-runs" in p for p in self.read)
 
 
+class _Clock(datetime):
+    """``datetime`` at :data:`NOW` for a pass that runs on it.
+
+    The forge here stamps its runs ``2026-12-24T18:00:00Z`` and ``pack_loop.ci_pass`` asks ``dev_blocked.release``
+    about a parked PR at ``datetime.now(UTC)``. On the real clock the run would be more than ``dev_blocked.WAIT``
+    old two days later, so the pass would hand a PR dev is still broken for to a person and take its label off. The
+    test is about what the pass does, not about the day it runs on: it runs at NOW, a few hours after the failure."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
 @pytest.fixture
 def loop(tmp_path: Path, monkeypatch):
-    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session."""
+    """``loop(forge)`` runs one CI pass and answers with the PRs that got a session.
+
+    The pass's clock is pinned at :data:`NOW`, the time the fixtures' dev runs are written around: a pass lets a
+    parked PR go to ``dev_blocked.verdict``, which asks whether it has been blocked for ``dev_blocked.WAIT``, so on a
+    real day more than 48 hours after 2026-12-24T18:00 every parked PR would read as overdue and reach a person."""
+    monkeypatch.setattr(pack_loop, "datetime", _Clock)
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, "", ""))  # comments
     (tmp_path / "pack_loop").mkdir()
@@ -78,6 +98,13 @@ def loop(tmp_path: Path, monkeypatch):
                 "pack_id": f"p-{n}", "repo": "demo", "checkout": "/x/demo", "branch": f"fix/{n}",
                 "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False} for n in forge.red}))
         monkeypatch.setattr(dev_blocked, "gh_api", forge.api)
+
+        class _Clock(datetime):  # the pass runs at NOW, whatever the wall clock says
+            @classmethod
+            def now(cls, tz=None) -> datetime:
+                return NOW
+
+        monkeypatch.setattr(pack_loop, "datetime", _Clock)
         monkeypatch.setattr(pack_loop, "_gh_labels", forge.label)
         monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: None)
         ran: list[int] = []

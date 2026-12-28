@@ -9,8 +9,8 @@
    "ESCALATE": 1,
    "PARTIAL": 1
   },
-  "findings_reported": 4,
-  "confirmed": 2,
+  "findings_reported": 3,
+  "confirmed": 1,
   "dismissed": 1,
   "manual_review": 1,
   "draft_prs": [
@@ -53,7 +53,7 @@
    "semgrep on harbour"
   ],
   "ended_reason": "all_missions_done",
-  "headline": "Two fixes ready, one question about time zones",
+  "headline": "One fix ready, one question about time zones",
   "spend": {
    "usd": 1.8342,
    "calls": 18,
@@ -235,8 +235,8 @@
     "ESCALATE": 1,
     "PARTIAL": 1
    },
-   "findings_reported": 4,
-   "confirmed": 2,
+   "findings_reported": 3,
+   "confirmed": 1,
    "dismissed": 1,
    "manual_review": 1,
    "draft_prs": [
@@ -279,7 +279,7 @@
     "semgrep on harbour"
    ],
    "ended_reason": "all_missions_done",
-   "headline": "Two fixes ready, one question about time zones",
+   "headline": "One fix ready, one question about time zones",
    "spend": {
     "usd": 1.8342,
     "calls": 18,

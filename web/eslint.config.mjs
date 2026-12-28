@@ -16,5 +16,12 @@ export default defineConfig([
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
     },
   },
+  {
+    // The one exemption, kept here rather than in an inline comment: <Markdown> is the sole place HTML goes in.
+    files: ["src/components/Markdown.tsx"],
+    rules: {
+      "no-restricted-syntax": "off",
+    },
+  },
   globalIgnores([".next/**", "out/**", "next-env.d.ts", "src/lib/api-types.ts", "test-results/**", "playwright-report/**"]),
 ]);

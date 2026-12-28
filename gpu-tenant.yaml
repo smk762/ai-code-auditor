@@ -31,6 +31,13 @@ kinds:
     vram_mb: 22340
     model_mb: 19840
     priority: batch
+  # A fix-loop session on a local model (auditor/local_models.py): one lease per session.
+  - kind: pack-fix
+    description: Fixing one pack on a local model.
+    target: "ollama:qwen3.6:35b-a3b"
+    vram_mb: 18000                # 40 layers x 430.55 MiB + 778 MiB overhead (IQ4_XS, 32K context)
+    model_mb: 17222               # 40 layers x 430.55 MiB
+    priority: batch
   # Finding embeddings (#335): one lease per backfill or similarity query, a small embedding model.
   - kind: embed
     description: Embedding finding packs for semantic recurrence search (pgvector).

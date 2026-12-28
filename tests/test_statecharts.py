@@ -1,9 +1,16 @@
 """docs/statecharts.md is what scripts/render_statecharts.py renders from the code: the pack statuses and their
-groups from ``auditor/agent_pack.py``, and decision steps that must still be in the code in the order drawn."""
+groups from ``auditor/agent_pack.py``, the agent mix from the checked-in routing config, and decision steps that must
+still be in the code in the order drawn."""
 from __future__ import annotations
+
+from collections import Counter
+from dataclasses import replace
+from datetime import date
+from typing import Any
 
 import pytest
 
+from auditor import agents_config, pack_loop, task_routing, yamlio
 from scripts import render_statecharts as gen
 
 
@@ -71,7 +78,7 @@ def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, m
 def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
     """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
     SystemExit like the other consistency checks, not IndexError."""
-    import auditor.agent_pack as agent_pack
+    from auditor import agent_pack
 
     monkeypatch.setattr(agent_pack, "CLAIMABLE_STATUSES", frozenset(agent_pack.PACK_STATUSES))
     with pytest.raises(SystemExit, match="no status is held"):
@@ -81,7 +88,7 @@ def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
 def test_render_refuses_a_resolved_note_when_resolved_is_not_a_status(monkeypatch) -> None:
     """The note hardcodes 'resolved'. A rename upstream that also updates MEANING and EDGES must still fail
     the render instead of emitting a phantom state."""
-    import auditor.agent_pack as agent_pack
+    from auditor import agent_pack
 
     statuses = tuple(s for s in agent_pack.PACK_STATUSES if s != "resolved")
     monkeypatch.setattr(agent_pack, "PACK_STATUSES", statuses)
@@ -89,3 +96,73 @@ def test_render_refuses_a_resolved_note_when_resolved_is_not_a_status(monkeypatc
     monkeypatch.setattr(gen, "EDGES", tuple(edge for edge in gen.EDGES if "resolved" not in edge[:2]))
     with pytest.raises(SystemExit, match="note names 'resolved'"):
         gen.render()
+
+
+def _pick(n: int, severity: str) -> pack_loop.Pick:
+    return pack_loop.Pick(id=f"pack-demo-{n}", repo="demo", severity=severity, score=0.5, status="open",
+                          checkout="/x/demo", title="Off-by-one in a cursor", kind="nightly",
+                          finding_class="null_deref", file_path="/x/demo/pkg/paging.py")
+
+
+@pytest.mark.parametrize("tier", ["HIGH", "MEDIUM", "LOW"])
+def test_the_shares_drawn_are_those_the_pack_loop_deals(tier: str) -> None:
+    """The oracle: made-up packs through the pack loop's own router, on the same checked-in file."""
+    cfg, routed = gen.routing(), task_routing.load_routing_config(_loop_shape())
+    security = pack_loop.security_cfg()
+    repos = [(True, True, lambda arm: False),
+             (False, True, lambda arm: task_routing.is_public_only_model(arm.model)),
+             (True, False, lambda arm: not arm.model.startswith("claude-"))]
+    n = 3000
+    for public, outside, held in repos:
+        got = Counter(pack_loop.route_with_task_policy(
+            _pick(i, tier), routing_cfg=routed, cfg=security, public_repo=public, allow_outside_models=outside).model
+            for i in range(n))
+        want = gen.tier_shares(cfg, "bug_security", tier, held)
+        assert set(got) == set(want), (public, outside)
+        for model, share in want.items():
+            assert 100 * got[model] / n == pytest.approx(share, abs=4), (model, public, outside)
+
+
+def _loop_shape() -> dict[str, Any]:
+    """The checked-in file without its trials (their packs are outside the shares), in the router's own spelling."""
+    raw = yamlio.safe_load((gen.ROOT / "config" / "routing.yaml").read_text(encoding="utf-8"))
+    del raw["trials"]
+    for tiers in raw["tasks"].values():
+        for cell in tiers.values():
+            cell["standby"] = [{"agent": a["agent"], "model": a["model"], "weight": a["share_pct"]}
+                               for a in cell["standby"]]
+    return raw
+
+
+def _with_cell(cfg: agents_config.RoutingConfig, task_type: str, **change: Any) -> agents_config.RoutingConfig:
+    cell = replace(cfg.tasks[task_type]["HIGH"], **change)
+    return replace(cfg, tasks={**cfg.tasks, task_type: {**cfg.tasks[task_type], "HIGH": cell}})
+
+
+def test_a_changed_share_changes_the_agent_mix() -> None:
+    cfg = gen.routing()
+    assert gen.agent_mix(_with_cell(cfg, "bug_security", standby_pct=50.0)) != gen.agent_mix(cfg)
+    # another task type that differs gets a row of its own
+    assert "| HIGH, `architecture` |" not in gen.agent_mix(cfg)
+    assert "| HIGH, `architecture` |" in gen.agent_mix(_with_cell(cfg, "architecture", standby_pct=50.0))
+
+
+def test_the_agent_mix_deals_each_tier_in_full_and_keeps_held_models_out() -> None:
+    cfg = gen.routing()
+    for tier in ("HIGH", "MEDIUM", "LOW"):
+        assert sum(gen.tier_shares(cfg, "bug_security", tier).values()) == pytest.approx(100)
+        claude = gen.tier_shares(cfg, "bug_security", tier, lambda arm: not arm.model.startswith("claude-"))
+        assert all(m.startswith("claude-") for m in claude)
+        assert sum(claude.values()) == pytest.approx(100)
+    with pytest.raises(SystemExit, match="no regular model"):
+        gen.tier_shares(cfg, "bug_security", "HIGH", lambda arm: True)
+
+
+def test_the_agent_mix_never_changes_because_a_day_went_by() -> None:
+    """A dated stop is drawn as already passed, however far off, so CI can't go red on a date with no change to a
+    file."""
+    cfg = gen.routing()
+    first, *rest = cfg.tasks["bug_security"]["HIGH"].regular_share
+    far, past = (gen.agent_mix(_with_cell(cfg, "bug_security", regular_share=(replace(first, stop=day), *rest)))
+                 for day in (date(2099, 1, 1), date(2020, 1, 1)))
+    assert far == past != gen.agent_mix(cfg)

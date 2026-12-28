@@ -356,6 +356,88 @@ def test_llm_refiner_valid_accept_and_invalid_fallback(env: Path) -> None:
     assert stored[cid]["remove"] == [{"from": "app/b.py", "to": "app/a.py"}]
 
 
+class _ProviderOutage(Exception):
+    """Stand-in for a provider SDK error that is not OSError or a refinement ValueError."""
+
+
+def test_transient_llm_failure_falls_back_and_keeps_proposals(env: Path) -> None:
+    """A backend error must not abort the batch or drop proposals already refined."""
+    scan_a = structure.scan_sources(ASYMMETRIC_CYCLE)
+    scan_b = structure.scan_sources(SYMMETRIC_CYCLE)
+    _write_report(env, {"repo_a": scan_a, "repo_b": scan_b})
+    cid_a = structure_packs.cycle_id("repo_a", scan_a["cycles"][0]["members"])
+    cid_b = structure_packs.cycle_id("repo_b", scan_b["cycles"][0]["members"])
+    model_name = next(iter(model_registry.REGISTRY.prices))
+    calls = {"n": 0}
+
+    def flaky_llm(_prompt: str) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return json.dumps({
+                "verdict": "fix",
+                "confidence": "high",
+                "note": "Move LIMIT into app/constants.py so app/b.py no longer imports app/a.py.",
+                "why": "Single constant back-edge cleanly extracts to a leaf constants module.",
+                "remove": [{"from": "app/b.py", "to": "app/a.py"}],
+                "add": [
+                    {"from": "app/a.py", "to": "app/constants.py"},
+                    {"from": "app/b.py", "to": "app/constants.py"},
+                ],
+            })
+        raise OSError("connection timed out")
+
+    summary = spin_workflow.run_spin_workflow(env, model=model_name, llm_complete=flaky_llm)
+    cycles = summary["cycles"]
+    assert cycles["generated"] == 2
+    assert cycles["llm_refined"] == 1
+    assert cycles["llm_fallbacks"] == 1
+    assert cycles["persisted"] is True
+    by_id = {item["id"]: item for item in cycles["proposals"]}
+    assert by_id[cid_a]["llm_refined"] is True
+    assert by_id[cid_b]["llm_refined"] is False
+    stored = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert "app/constants.py" in stored[cid_a]["note"]
+    deterministic_b = spin_workflow.solve_cycle_cut(
+        scan_b["cycles"][0]["edges"], members=scan_b["cycles"][0]["members"],
+    )
+    assert deterministic_b is not None
+    assert stored[cid_b]["remove"] == deterministic_b["remove"]
+
+    def provider_down(_prompt: str) -> str:
+        raise _ProviderOutage("provider 503")
+
+    again = spin_workflow.run_spin_workflow(env, force=True, model=model_name, llm_complete=provider_down)
+    assert again["cycles"]["generated"] == 2
+    assert again["cycles"]["llm_refined"] == 0
+    assert again["cycles"]["llm_fallbacks"] == 2
+    assert again["cycles"]["persisted"] is True
+    stored_again = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert cid_a in stored_again and cid_b in stored_again
+
+
+def test_later_candidate_error_still_persists_generated_proposals(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error outside the refiner must not discard proposals already sitting in memory."""
+    scan_a = structure.scan_sources(ASYMMETRIC_CYCLE)
+    scan_b = structure.scan_sources(SYMMETRIC_CYCLE)
+    _write_report(env, {"repo_a": scan_a, "repo_b": scan_b})
+    cid_a = structure_packs.cycle_id("repo_a", scan_a["cycles"][0]["members"])
+    real = spin_workflow.solve_cycle_cut
+    calls = {"n": 0}
+
+    def fail_second(*args: Any, **kwargs: Any):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("later candidate failed")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(spin_workflow, "solve_cycle_cut", fail_second)
+    with pytest.raises(RuntimeError, match="later candidate failed"):
+        spin_workflow.run_spin_workflow(env)
+    stored = load_decisions(structure_proposals.proposals_path(), "proposals")
+    assert cid_a in stored
+    assert stored[cid_a]["remove"]
+
+
 # ── private_import Structural Pack Emitter & Evidence Integration ────────────
 
 

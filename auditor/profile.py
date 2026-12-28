@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from datetime import time as dtime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import yaml
 from argus_cortex.fs import safe_join
@@ -197,6 +198,21 @@ def _norm_db(url: str) -> str:
     return u.replace("postgresql://", "postgresql+psycopg://", 1) if u.startswith("postgresql://") else u
 
 
+def _sqlite_path(url: str) -> Path | None:
+    """Return the filesystem path from a sqlite URL, or None for non-file databases."""
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "sqlite" and not parsed.scheme.lower().startswith("sqlite+"):
+        return None
+    path = unquote(parsed.path)
+    if path in ("", "/:memory:", ":memory:"):
+        return None
+    # SQLAlchemy treats sqlite:///relative.db as relative, while sqlite:////absolute.db is absolute.
+    prefix = f"{parsed.scheme}:///"
+    if url.lower().startswith(prefix.lower()) and not url.lower().startswith((prefix + "/").lower()):
+        path = path.lstrip("/")
+    return Path(path).resolve()
+
+
 def load(directory: str | Path, *, suite_env: dict[str, str] | None = None) -> Profile:
     """Read and validate a profile. Raises ProfileError naming every problem; changes nothing.
 
@@ -242,6 +258,9 @@ def load(directory: str | Path, *, suite_env: dict[str, str] | None = None) -> P
             errors.append(f"profile.yaml: database_url_env names {db_env}, which is unset")
     else:
         db_url = f"sqlite:///{state / 'audit.db'}"
+    db_path = _sqlite_path(db_url)
+    if db_path is not None and _inside(db_path, REPO_ROOT):
+        errors.append(f"profile.yaml: database {db_path} is inside this repo; keep a profile's output outside git")
     suite_db = str(env.get("DATABASE_URL") or "sqlite:///./audit.db")
     if db_url and _norm_db(db_url) == _norm_db(suite_db):
         errors.append("the profile's database is the suite's DATABASE_URL: give it its own")

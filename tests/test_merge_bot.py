@@ -60,7 +60,7 @@ def _never(*_a, **_k):
 
 def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scanner.Pass:
     return merge_bot.run(out, kw.pop("who", WHO), ask=ask, view=lambda u: (views or {}).get(u, GREEN),
-                         **{"now": NOW, **kw})
+                         **{"now": NOW, "files_fn": lambda _u: None, **kw})
 
 
 def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
@@ -313,7 +313,7 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
         out: Path, monkeypatch) -> None:
     from auditor import dev_moved, pack_loop, unblock
 
-    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED, "h3": MERGED})
     _validated(out)
     _follow(out, (1, "a"))
     at = {"head": "h1"}
@@ -333,11 +333,13 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
     rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=2))
     [(body, agent)] = server.validations
     assert agent == GROK and body == {"repo": "a", "patch": MERGED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h2",
-                                      "agent": GROK}
+                                      "agent": GROK, "replay": True}
     assert "validated" in rep.left[_url(1, "a")] and len(server.asked) == 1
     assert _url(1, "a") not in dev_moved.load(out)  # one try: a later push isn't validated as the author
-    merge_bot.run(out, WHO, ask=Server({1: YES}), view=view, now=NOW + timedelta(hours=3))
-    assert len(server.validations) == 1
+    at["head"] = "h3"
+    later = MovedServer()
+    merge_bot.run(out, WHO, ask=later, view=view, now=NOW + timedelta(hours=3))
+    assert later.validations == []
 
 
 @pytest.mark.parametrize(("new", "runs", "why"), [
@@ -441,3 +443,271 @@ def test_an_author_token_that_cant_be_had_counts_as_a_failed_try(out: Path, monk
         rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=n))
         assert "token couldn't be had" in rep.left[_url(1, "a")]
     assert _url(1, "a") not in dev_moved.load(out) and len(server.validations) == dev_moved.TRIES
+
+
+# ── disjoint-file batching (up to MAX_DISJOINT_MERGES_PER_REPO per repo per pass) ───────────────────────────────
+
+
+def test_disjoint_prs_in_same_repo_all_merge_in_one_pass(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {_url(1, "a"): {"a.py"}, _url(2, "a"): {"b.py"}, _url(3, "a"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a"), _url(2, "a"), _url(3, "a")]
+    assert [n for _, n, _ in server.asked] == [1, 2, 3]
+    assert rep.later == {}
+
+
+def test_overlapping_pr_is_deferred_while_disjoint_sibling_still_merges(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {
+        _url(1, "a"): {"shared.py", "a.py"},
+        _url(2, "a"): {"shared.py", "b.py"},
+        _url(3, "a"): {"c.py"},
+    }
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a"), _url(3, "a")]
+    assert [n for _, n, _ in server.asked] == [1, 3]
+    assert "overlaps" in rep.later[_url(2, "a")]
+
+
+def test_disjoint_batch_respects_max_per_repo_cap(out: Path) -> None:
+    assert merge_bot.MAX_DISJOINT_MERGES_PER_REPO == 5
+    _follow(out, *((n, "a") for n in range(1, 7)))
+    files = {_url(n, "a"): {f"mod_{n}.py"} for n in range(1, 7)}
+    server = Server(dict.fromkeys(range(1, 7), YES))
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(n, "a") for n in range(1, 6)]
+    assert [n for _, n, _ in server.asked] == [1, 2, 3, 4, 5]
+    assert "reached 5 disjoint merges" in rep.later[_url(6, "a")]
+
+    with pytest.raises(ValueError, match="max_per_repo"):
+        _run(out, _never, max_per_repo=0)
+
+
+@pytest.mark.parametrize("bad_files", [None, set()])
+def test_unknown_or_empty_changed_files_fails_safe_to_one_merge_per_repo(out: Path, bad_files) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "a"))
+    files = {_url(1, "a"): bad_files, _url(2, "a"): {"b.py"}, _url(3, "a"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server, files_fn=files.get)
+    assert rep.merged == [_url(1, "a")]
+    assert _url(2, "a") in rep.later and _url(3, "a") in rep.later
+
+    # Also fail safe when a later candidate's own file set is unknown, while a third disjoint PR still merges
+    out2 = out / "cand_unknown"
+    (out2 / "pack_loop").mkdir(parents=True)
+    _follow(out2, (1, "a"), (2, "a"), (3, "a"))
+    files2 = {_url(1, "a"): {"a.py"}, _url(2, "a"): bad_files, _url(3, "a"): {"c.py"}}
+    server2 = Server({1: YES, 2: YES, 3: YES})
+    rep2 = _run(out2, server2, files_fn=files2.get)
+    assert rep2.merged == [_url(1, "a"), _url(3, "a")]
+    assert "changed files unknown" in rep2.later[_url(2, "a")]
+
+
+def test_uncertain_merge_halts_further_merges_in_same_repo_even_with_disjoint_files(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "b"))
+    files = {_url(1, "a"): {"a.py"}, _url(2, "a"): {"b.py"}, _url(3, "b"): {"c.py"}}
+    server = Server({1: YES, 2: YES, 3: YES})
+
+    def flaky(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "POST" and body and body["pr"] == 1:
+            raise merge_bot.Unanswered("timed out after POST")
+        return server(method, path, body, agent)
+
+    rep = _run(out, flaky, files_fn=files.get)
+    assert rep.merged == [_url(3, "b")]
+    assert "timed out" in rep.left[_url(1, "a")]
+    assert "just moved" in rep.later[_url(2, "a")]
+
+
+def test_gh_pr_files_parses_renames_and_fails_safe_on_errors_or_truncation(monkeypatch) -> None:
+    import subprocess
+
+    assert merge_bot.gh_pr_files("https://evil.example/acme/a/pull/1") is None
+    assert merge_bot.gh_pr_files("not-a-url") is None
+
+    def _run_returning(rc: int, stdout: str, stderr: str = ""):
+        def fake(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+            assert cmd == ["gh", "api", "repos/acme/a/pulls/7/files?per_page=100"]
+            return subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+        monkeypatch.setattr(merge_bot.subprocess, "run", fake)
+
+    # Normal files + rename (previous_filename included)
+    _run_returning(0, json.dumps([
+        {"filename": "auditor/new.py", "previous_filename": "auditor/old.py"},
+        {"filename": "tests/test_new.py"},
+    ]))
+    assert merge_bot.gh_pr_files(_url(7, "a")) == {"auditor/new.py", "auditor/old.py", "tests/test_new.py"}
+
+    # Truncated (>= 100 files) -> None
+    _run_returning(0, json.dumps([{"filename": f"f{i}.py"} for i in range(100)]))
+    assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+    # Empty, non-zero exit, invalid JSON, subprocess error -> None
+    for rc, out_text in [(0, "[]"), (1, ""), (0, "{not-json"), (0, '[{"filename": ""}]')]:
+        _run_returning(rc, out_text, "err")
+        assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+    def _boom(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="gh", timeout=60)
+
+    monkeypatch.setattr(merge_bot.subprocess, "run", _boom)
+    assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+
+# ── a PR its author's own later session pushed to (auditor/followup_heads.py) ───────────────────────────────────
+
+OPENED, FIXED = _diff("a = 0", "x = 1"), _diff("a = 0", "x = 1", "y = 2")  # a CI fix changed the PR's own lines
+
+
+class NoCredit(MovedServer):
+    """Decide credits no agent until validate_patch has run; its merge is never asked for here."""
+
+    def __call__(self, method: str, path: str, body: dict | None, agent: str) -> dict:
+        assert path == "/audit/validate_patch" or method == "GET"
+        return super().__call__(method, path, body, agent)
+
+
+def _at(head: str):
+    return lambda _u: {**GREEN, "headRefOid": head}
+
+
+def test_what_the_authors_own_sessions_pushed_is_validated_once_as_the_author(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads
+
+    asked = _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h2", agent=GROK, now=NOW)
+    followup_heads.mark(out, url, start="h2", head="h3", agent=GROK, now=NOW)  # a second fix goes on from the first
+    server = NoCredit()
+    rep = merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW)
+    assert server.validations == [({"repo": "a", "patch": FIXED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h3",
+                                    "agent": GROK, "replay": True}, GROK)]
+    assert asked == ["h1", "h3"] and "is validated" in rep.left[url]
+    # once a head, whatever it answered
+    merge_bot.run(out, WHO, ask=Server({1: {"would_merge": False}}), view=_at("h3"), now=NOW + timedelta(hours=1))
+    assert followup_heads.due(out, url, "h3", GROK) == ""
+    # and a later session's push still leads back to the diff the author validated
+    followup_heads.mark(out, url, start="h3", head="h4", agent=GROK, now=NOW)
+    assert followup_heads.due(out, url, "h4", GROK) == "h1"
+
+
+@pytest.mark.parametrize(("start", "head", "ran"), [
+    ("h1", "other", GROK),  # someone pushed after the session: the head isn't the one it left
+    ("other", "h3", GROK),  # someone pushed before it: the author never validated what it started on
+    ("h1", "h3", "claude-code:claude-opus-5.5"),  # the opening diff was validated by another agent
+])
+def test_a_diff_anyone_else_had_a_hand_in_is_never_validated_as_the_author(
+        out: Path, monkeypatch, start: str, head: str, ran: str) -> None:
+    from auditor import followup_heads
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED, "other": _diff("a = 0", "z = 9")})
+    _validated(out, OPENED, agent=ran)
+    _follow(out, (1, "a"))
+    followup_heads.mark(out, _url(1, "a"), start=start, head="h3", agent=GROK, now=NOW)
+    server = NoCredit()
+    server.routes = {1: {"would_merge": False}}
+    merge_bot.run(out, WHO, ask=server, view=_at(head), now=NOW)
+    assert server.validations == []
+
+
+def test_a_full_validator_costs_no_try_and_other_failures_end_after_a_few(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h3", agent=GROK, now=NOW)
+    busy = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch answered 429"))
+    for n in range(5):
+        merge_bot.run(out, WHO, ask=busy, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert len(busy.validations) == 5 and followup_heads.due(out, url, "h3", GROK)
+    down = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch: ConnectionRefusedError"))
+    down.routes = {1: {"would_merge": False}}
+    for n in range(5, 10):
+        merge_bot.run(out, WHO, ask=down, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert len(down.validations) == followup_heads.TRIES
+
+
+@pytest.mark.parametrize("answer", [None, {"passed": False, "failure_summary": ["FAILED t"]},
+                                    merge_bot.Unanswered("POST /audit/validate_patch: TimeoutError")])
+def test_a_dev_merge_by_the_authors_session_is_validated_once_not_once_a_way(out: Path, monkeypatch, answer) -> None:
+    from auditor import dev_moved, followup_heads
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    dev_moved.mark(out, url, "h1", "dev_moved_here", now=NOW)
+    followup_heads.mark(out, url, start="h1", head="h2", agent=GROK, now=NOW)  # the conflict session's own push
+    server = NoCredit(answer)
+    server.routes = {1: {"would_merge": False}}
+    for n in range(3):
+        merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW + timedelta(hours=n))
+    assert len(server.validations) == 1
+
+
+def test_a_suspended_author_costs_no_try(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads, suspension
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h3", agent=GROK, now=NOW)
+    suspension.suspend(reason="too many reverts this week", agent=GROK, output_dir=out)
+    refused = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch answered 423"))
+    refused.routes = {1: {"would_merge": False}}
+    for n in range(4):
+        rep = merge_bot.run(out, WHO, ask=refused, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert refused.validations == [] and "suspended" in rep.left[url]
+    monkeypatch.setattr(suspension, "covering", lambda *_a, **_k: None)  # resumed
+    server = NoCredit()
+    merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW + timedelta(hours=4))
+    assert len(server.validations) == 1
+
+
+@pytest.mark.parametrize("dev_merge", [False, True])
+def test_every_pack_the_opening_diff_was_validated_for_is_sent_again(out: Path, monkeypatch, dev_merge: bool) -> None:
+    """Its packs may have resolved in several runs, one with the shared token: decide counts them all, so a run on the
+    next diff without one of them would be judged at a lower tier."""
+    from auditor import dev_moved, followup_heads, merge_trust
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED if dev_merge else FIXED})
+    for pack, agent in (("p-high", GROK), ("p-shared", ""), ("p-low", GROK)):
+        assert merge_trust.record(out, repo="a", patch=REFUSED, agent=agent, base_sha="b0",
+                                  packs=[{"id": pack, "class": "c"}])
+    _follow(out, (1, "a"))
+    if dev_merge:
+        dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    else:
+        followup_heads.mark(out, _url(1, "a"), start="h1", head="h2", agent=GROK, now=NOW)
+    server = NoCredit()
+    merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
+    ((body, agent),) = server.validations
+    assert body["pack_ids"] == ["p-high", "p-shared", "p-low"] and body["replay"] is True and agent == GROK
+
+
+@pytest.mark.parametrize("dev_merge", [False, True])
+def test_an_opening_diff_two_agents_validated_credits_neither_with_the_next_one(
+        out: Path, monkeypatch, dev_merge: bool) -> None:
+    """Decide credits nobody with a diff two agents validated: a replay of the next one must not pick one of them."""
+    from auditor import dev_moved, followup_heads
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED if dev_merge else FIXED})
+    _validated(out, REFUSED)
+    _validated(out, REFUSED, agent="claude-code:claude-opus-5.5")
+    _follow(out, (1, "a"))
+    if dev_merge:
+        dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    else:
+        followup_heads.mark(out, _url(1, "a"), start="h1", head="h2", agent=GROK, now=NOW)
+    server = NoCredit()
+    server.routes = {1: {"would_merge": False}}
+    merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
+    assert server.validations == []

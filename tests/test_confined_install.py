@@ -104,6 +104,8 @@ def test_confined_install_really_cannot_read_the_tree_or_home(tmp_path, monkeypa
     home_file = next((p for p in Path.home().iterdir() if p.is_file()), None)
     targets = [str(tree / "code.py"), str(Path(netns._SELF).parents[1] / "CLAUDE.md"),
                *([str(home_file)] if home_file else [])]
+    missing = [path for path in targets if not Path(path).is_file()]
+    assert not missing, f"probe targets must exist: {missing}"
     cmd, why = netns.install_wrap([sys.executable, "-c", probe, *targets], rw=[venv])
     assert why == ""
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout

@@ -411,13 +411,25 @@ def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
     import yaml
 
     rules, _ = semgrep_excludes(path)
+    override = os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",")
+    override_rules = set() if not override or override.lower() == "none" else set(override.split(","))
+    config_error = False
     try:
         data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         data = {}
+        config_error = True
     why = {_exclude_entry_name(r, "id", warn=False): str(_dict(r).get("reason") or "").strip()
            for r in data.get("rules") or []}
-    return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
+    def reason(rule: str) -> str:
+        if rule in override_rules:
+            return "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"
+        if why.get(rule):
+            return why[rule]
+        if config_error:
+            return "excluded by semgrep exclude config (config unreadable)"
+        return "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES"
+    return {r: reason(r) for r in rules}
 
 
 def dropped_rules(path: Path | None = None) -> dict[str, str]:

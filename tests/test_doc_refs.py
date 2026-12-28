@@ -547,3 +547,33 @@ def test_a_non_numeric_example_value_still_matches_a_route_parameter() -> None:
     assert _dead("```bash\ncurl -X GET /audit/runs/latest\n```", files=routes) == []
     assert _dead("```bash\ncurl -X GET /audit/runs/latest/missing\n```", files=routes) == [
         "GET /audit/runs/latest/missing"]
+
+
+def test_a_link_resolves_only_against_its_own_base(monkeypatch) -> None:
+    # A non-absolute link resolves from the doc's directory only, never falling back to a same-named file
+    # at the repository root; a leading ``/`` resolves from the repository root only, never the doc's directory.
+    files = {"README.md": "# root\n", "LICENSE": "MIT\n"}
+    ctx = Ctx("demo", Mirrors(), None)
+    valid = "Read [the guide](guide.md) and [the root](../README.md).\n"
+    assert rr.check_doc_refs(DictTree({**REPO, **files, "docs/AGENTS.md": valid}), ctx).status == PASS
+
+    broken = "Read [readme](README.md), [license](./LICENSE) and [guide](docs/guide.md).\n"
+    tree = DictTree({**REPO, **files, "docs/AGENTS.md": broken})
+    assert rr.check_doc_refs(tree, ctx).status == FAIL
+    assert [r["text"] for r in dr.assess(tree, "demo", Mirrors())["dead"]] == [
+        "README.md", "./LICENSE", "docs/guide.md"
+    ]
+
+    def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[dr.Ref]:
+        return [
+            dr.Ref(doc, 1, dr.LINK, "/README.md"),
+            dr.Ref(doc, 2, dr.LINK, "/docs/../README.md"),
+            dr.Ref(doc, 3, dr.LINK, "/guide.md"),
+            dr.Ref(doc, 4, dr.LINK, "/src/demo/_version.py"),
+            dr.Ref(doc, 5, dr.LINK, "/../outside.md"),
+        ]
+
+    monkeypatch.setattr(dr, "extract", extract)
+    got = dr.assess(DictTree({**REPO, **files, "docs/AGENTS.md": "links\n"}), "demo", Mirrors())
+    assert got["unread"] == [] and got["judged"] == 3
+    assert [r["text"] for r in got["dead"]] == ["/guide.md"]

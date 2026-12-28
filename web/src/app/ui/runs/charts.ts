@@ -44,7 +44,7 @@ type Tip = { raw: unknown; dataset: { label?: string } };
 /** `points` in any order; `pipelines` is every pipeline there is (for the colours). `format` says a value in words. */
 export function runSeries(o: { points: readonly RunPoint[]; pipelines: readonly string[]; format: (n: number) => string; tick?: (n: number) => string }): ChartSpec {
   const shown = [...new Set(o.points.map((p) => p.pipeline))].sort();
-  const of = (pipeline: string, failed: boolean) => o.points.filter((p) => p.pipeline === pipeline && p.failed === failed && p.value != null)
+  const of = (pipeline: string, failed: boolean) => o.points.filter((p) => p.pipeline === pipeline && p.failed === failed && p.value != null && Number.isFinite(p.at))
     .sort((a, b) => a.at - b.at).map((p) => ({ x: p.at, y: p.value as number, name: p.name }));
   const axis = timeAxis(o.points.filter((p) => p.value != null).map((p) => p.at));
   const make = () => ({

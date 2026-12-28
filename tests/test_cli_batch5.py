@@ -239,6 +239,22 @@ def test_a_person_only_action_needs_the_admin_login_when_auth_is_on(monkeypatch,
     assert ran == []
 
 
+def _names_of_row(row: tuple[str, str | None, frozenset[str] | None, str | None]) -> list[str]:
+    """The person-only names a single ``cli.PERSON_ONLY`` row stands for, as ``cli._person_only_names`` spells them."""
+    cmd, attr, values, flag = row
+    suffix = f" --{flag.replace('_', '-')}" if flag else ""
+    return [f"{cmd} {value}{suffix}" for value in sorted(values or ())] if attr else [cmd + suffix]
+
+
+def _person_only_row(name: str) -> tuple[str, str | None, frozenset[str] | None, str | None]:
+    """The one ``cli.PERSON_ONLY`` row whose action is *name*. Matching ``row[0] == argv[0]`` alone would hand a
+    command with two person-only actions the first row's flag/attr, so the open form tested would be another
+    action's and the refusal of *name* would never be exercised."""
+    matches = [row for row in cli.PERSON_ONLY if name in _names_of_row(row)]
+    assert len(matches) == 1, f"{name}: {len(matches)} PERSON_ONLY rows"
+    return matches[0]
+
+
 def test_every_person_only_action_has_a_refusal_case() -> None:
     assert sorted(cli._person_only_names()) == sorted(PERSON_ONLY_ARGV)
     parser = cli._build_parser()
@@ -247,7 +263,7 @@ def test_every_person_only_action_has_a_refusal_case() -> None:
         assert cli._person_only_action(args) == name
 
         # Also parse the corresponding open form, so the refusal gate cannot match every invocation.
-        command, attr, values, flag = next(row for row in cli.PERSON_ONLY if row[0] == argv[0])
+        command, attr, values, flag = _person_only_row(name)
         open_argv = list(argv)
         if flag:
             flag_index = open_argv.index("--" + flag.replace("_", "-"))
@@ -262,6 +278,23 @@ def test_every_person_only_action_has_a_refusal_case() -> None:
         else:
             continue  # whole-command actions have no open form to compare
         assert cli._person_only_action(parser.parse_args(open_argv)) == ""
+
+
+def test_the_refusal_row_is_found_by_the_actions_name_not_its_command(monkeypatch) -> None:
+    # One row per action of `chancellor`: a lookup on the command alone finds `reject`'s row for `reopen` too, so the
+    # flag/attr the open form above is built from would belong to another action than the one being tested.
+    reject = ("chancellor", "chancellor_command", frozenset({"reject"}), None)
+    reopen = ("chancellor", "chancellor_command", frozenset({"reopen"}), None)
+    monkeypatch.setattr(cli, "PERSON_ONLY", (reject, reopen))
+    # What the old lookup on the command alone found for every `chancellor` action, `reopen` included:
+    assert next(row for row in cli.PERSON_ONLY if row[0] == PERSON_ONLY_ARGV["chancellor reopen"][0]) is reject
+    assert _person_only_row("chancellor reopen") is reopen
+    assert _person_only_row("chancellor reject") is reject
+
+    # Two rows standing for one action are an ambiguity: the lookup says so rather than take the first row.
+    monkeypatch.setattr(cli, "PERSON_ONLY", (reject, reject))
+    with pytest.raises(AssertionError, match="2 PERSON_ONLY rows"):
+        _person_only_row("chancellor reject")
 
 
 def _choices(command: str, dest: str) -> set[str]:
