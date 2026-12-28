@@ -355,10 +355,10 @@ def _load_via_lifecycle_cost(
 
     joiner = getattr(lifecycle_cost, "join_lifecycle_records", None)
     if callable(joiner):
-        loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
-        sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
-        sample_comps = sample_loader() if callable(sample_loader) else ()
         try:
+            loop_rows, ci_rows = _load_pack_loop_logs(output_dir)
+            sample_loader = getattr(lifecycle_cost, "load_sample_comparisons", None)
+            sample_comps = sample_loader() if callable(sample_loader) else ()
             raw_joined = joiner(loop_rows, ci_rows, index=index, sample_comparisons=sample_comps, since=since, until=until)
         except (OSError, ValueError, TypeError) as exc:
             logger.warning("rankings: lifecycle_cost.join_lifecycle_records failed, using fallback: %s", exc)
