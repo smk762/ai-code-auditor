@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -176,10 +177,10 @@ def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
     assert set(comparisons.models()) <= models
-    text = _flat(tiers)
-    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_SEVERITIES,
-                *pack_loop.SECURITY_CLASSES):
-        assert sev in text, sev
+    shown = {word.lower() for rule in tiers["rules"] for word in re.findall(r"[A-Za-z_]+", rule["when"])}
+    expected = {sev.lower() for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES,
+                                        *pack_loop.LOW_SEVERITIES, *pack_loop.SECURITY_CLASSES)}
+    assert expected <= shown
 
 
 def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:
