@@ -161,10 +161,10 @@ def gh_pr_files(url: str) -> set[str] | None:
         fname = row.get("filename")
         if not isinstance(fname, str) or not fname.strip():
             return None
-        paths.add(fname.strip())
+        paths.add(fname)
         prev = row.get("previous_filename")
         if isinstance(prev, str) and prev.strip():
-            paths.add(prev.strip())
+            paths.add(prev)
     return paths or None
 
 
@@ -425,6 +425,14 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}
     said = before.get("left") or {}
     get_files = files_fn or gh_pr_files
+
+    def _safe_files(pr_url: str) -> set[str] | None:
+        try:
+            return get_files(pr_url)
+        except Exception as exc:
+            logger.warning("%s: changed files for %s failed: %s", who.name, pr_url, exc, exc_info=True)
+            return None
+
     merged_count: dict[str, int] = {}
     touched_files: dict[str, set[str]] = {}
     repo_halted: set[str] = set()
@@ -454,7 +462,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
 
         cand_files: set[str] | None = None
         if merged_count.get(repo, 0) > 0:
-            cand_files = get_files(url)
+            cand_files = _safe_files(url)
             if not cand_files:
                 rep.later[url] = "changed files unknown; waits for next pass"
                 continue
@@ -478,8 +486,10 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
             if uncertain:
                 repo_halted.add(repo)
             elif merged_count[repo] < max_per_repo:
-                merged_files = cand_files if cand_files is not None else get_files(url)
+                merged_files = cand_files if cand_files is not None else _safe_files(url)
                 if not merged_files:
+                    logger.warning("%s: changed files for %s unavailable; halting %s for this pass",
+                                   who.name, url, repo)
                     repo_halted.add(repo)
                 else:
                     touched_files.setdefault(repo, set()).update(merged_files)

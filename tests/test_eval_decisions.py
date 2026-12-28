@@ -201,6 +201,49 @@ def test_undoing_a_saved_rejection_restores_the_status_the_proposal_had(tmp_path
     assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
 
 
+def test_a_missing_base_status_is_not_a_recorded_none(tmp_path: Path) -> None:
+    """A saved decision with no base_status must keep the status it has, and must not record None over it.
+
+    ``base_status`` absent means it was never recorded. A recorded None means the proposal had no status.
+    Lifting a rejection must not confuse the two, and a still-rejected row must not overwrite a recorded value.
+    """
+    # Saved by a caller that kept the decision but never a base_status. Nothing rejects it now.
+    had = {**PROMOTE, "status": "closed", "decision": {"decision": "rejected", "reason": WHY}}
+    _run(tmp_path, had)
+    loaded = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert loaded["status"] == "closed"
+    assert "decision" not in loaded and "base_status" not in loaded
+    assert _cards(tmp_path) == set()  # closed is not pending; a dropped status would show up
+
+    # Rejection still in effect: record the status still on the row, do not invent None.
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": PROMOTE["proposal_id"], "decision": "rejected", "reason": WHY, "basis": {"n": 32},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, had)
+    saved = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert saved[0]["status"] == "rejected" and saved[0]["base_status"] == "closed"
+
+    _run(tmp_path, *saved)  # the original status now lives only in base_status
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed"}
+    assert _cards(tmp_path) == set()
+
+    # A recorded None is the original absence, not a missing key: keep it, and lift back to no status.
+    recorded_none = {**TRIP, "status": "rejected", "base_status": None,
+                     "decision": {"decision": "rejected", "reason": WHY}}
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": TRIP["proposal_id"], "decision": "rejected", "reason": WHY,
+        "basis": {"tripped_at": "2026-12-25", "circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, recorded_none)
+    kept = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert kept["status"] == "rejected" and kept["base_status"] is None
+    _run(tmp_path, kept)
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    lifted = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert "status" not in lifted and "base_status" not in lifted and "decision" not in lifted
+
+
 @pytest.mark.parametrize(("item", "reason", "says"), [
     ("ep-aaaaaaaaaaaa", "no", "at least 20"),
     ("ep-dddddddddddd", WHY, "no proposal"),
@@ -304,11 +347,11 @@ def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(t
     _run(tmp_path, {**PROMOTE, "evidence": {"challenger": {"n_total": 64}}})
     item = f"eval:{PROMOTE['proposal_id']}"
     counsel = json.dumps({"cards": {item: {"why_needed": "Luna is cheaper.", "options": [
-        {"id": "a", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
+        {"id": "approve_proposal", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
     src = chancellor.DefaultChancellorSources(tmp_path, mirrors={}, forge=NoForge())
     (card,) = chancellor.build_digest(tmp_path, sources=src, feed="eval_proposals",
                                       llm_complete=lambda model, prompt: counsel).cards
     assert card.why_needed.startswith("Luna is cheaper.")
     assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
-    assert [o.id for o in card.options] == ["a", "reject_proposal", "decide_later"]
+    assert [o.id for o in card.options] == ["approve_proposal", "reject_proposal", "decide_later"]
     assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")

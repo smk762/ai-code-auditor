@@ -122,12 +122,17 @@ def load_config(path: Path | None = None) -> BoxConfig:
     if not isinstance(enabled, bool):
         raise ValueError(f"agent box config: enabled must be a boolean, got {enabled!r}")
     limits = {k: str(v) for k, v in (raw.get("limits") or {}).items()}
+    raw_egress = raw.get("egress")
+    if raw_egress is not None and not isinstance(raw_egress, (list, tuple)):
+        raise ValueError(f"agent box config: egress must be a list or tuple, got {raw_egress!r}")
+    egress = tuple(str(h).strip().lower() for h in (raw_egress or ()))
+    if any(not host for host in egress):
+        raise ValueError("agent box config: egress must not contain empty or blank hosts")
     return BoxConfig(enabled=enabled, image=str(raw.get("image") or BoxConfig.image),
                      proxy_image=str(raw.get("proxy_image") or BoxConfig.proxy_image),
                      network=str(raw.get("network") or BoxConfig.network),
                      proxy=str(raw.get("proxy") or BoxConfig.proxy), root=str(raw.get("root") or BoxConfig.root),
-                     limits={**BoxConfig().limits, **limits},
-                     egress=tuple(str(h).strip().lower() for h in raw.get("egress") or ()))
+                     limits={**BoxConfig().limits, **limits}, egress=egress)
 
 
 def wanted(cfg: BoxConfig | None = None, environ: Mapping[str, str] | None = None) -> bool:

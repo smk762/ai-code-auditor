@@ -119,8 +119,12 @@ def tier_shares(cfg: RoutingConfig, task_type: str, tier: str,
     slice_pct = cell.standby_pct if standby else 0.0
     out: dict[str, float] = {}
     for pool, part in ((regular, 100.0 - slice_pct), (standby, slice_pct)):
+        if not part:
+            continue
         total = sum(a.share_pct or 0.0 for a in pool)
-        for a in pool if part else ():
+        if total <= 0:
+            raise SystemExit(f"{task_type}/{tier}: pool shares sum to zero: update scripts/render_statecharts.py")
+        for a in pool:
             out[a.model] = out.get(a.model, 0.0) + part * (a.share_pct or 0.0) / total
     return out
 
