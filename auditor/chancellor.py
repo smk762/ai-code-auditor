@@ -899,6 +899,41 @@ def _parse_harness_cmd_args(cmd: str) -> tuple[str, str]:
     return metric, change
 
 
+_ALLOWED_HARNESS_FLAGS = frozenset({
+    "--component", "--change", "--metric", "--direction", "--why",
+    "--rationale", "--repo", "--pr", "--window-days", "--baseline",
+})
+_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
+
+
+def _safe_harness_action(raw_cmd: str) -> str:
+    """Return a shell-safe allowlisted ``ai-audit harness-change add`` command, or ``""`` if untrusted."""
+    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+        return ""
+    try:
+        tokens = shlex.split(raw_cmd)
+    except ValueError:
+        return ""
+    if tokens[:3] != ["ai-audit", "harness-change", "add"]:
+        return ""
+    out = ["ai-audit", "harness-change", "add"]
+    i = 3
+    while i < len(tokens):
+        tok = tokens[i]
+        if "=" in tok and tok.startswith("--"):
+            flag, val = tok.split("=", 1)
+            if flag not in _ALLOWED_HARNESS_FLAGS:
+                return ""
+            out.extend([flag, shlex.quote(val)])
+            i += 1
+        elif tok in _ALLOWED_HARNESS_FLAGS and i + 1 < len(tokens):
+            out.extend([tok, shlex.quote(tokens[i + 1])])
+            i += 2
+        else:
+            return ""
+    return " ".join(out)
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -934,12 +969,15 @@ def _is_harness_pr_recorded(
         if not norm_arg:
             continue
         for row in recorded_rows:
+            row_repo = str(row.get("repo") or "").strip().lower()
+            if row_repo and row_repo != repo_lower:
+                continue
             if str(row.get("metric") or "").strip() != metric:
                 continue
             norm_row = " ".join(str(row.get("change") or "").lower().split())
             if not norm_row:
                 continue
-            if norm_arg == norm_row or norm_arg in norm_row or norm_row in norm_arg:
+            if norm_arg == norm_row:
                 return True
     return False
 
@@ -1557,6 +1595,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         )
     elif item.feed == "unapplied_harness_commands":
         primary_cmd = str(item.metadata.get("primary_command") or "")
+        safe_cmd = _safe_harness_action(primary_cmd)
         pr_num = item.metadata.get("pr_number")
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
@@ -1569,10 +1608,10 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         options = (
             DecisionOption(
                 id="run_command",
-                label="Run extracted harness command now",
+                label="Run extracted harness command now" if safe_cmd else "Review extracted harness command (display-only)",
                 tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
-                recommended=True,
-                action=primary_cmd,
+                recommended=bool(safe_cmd),
+                action=safe_cmd,
             ),
             DecisionOption(
                 id="skip_non_behavioral",

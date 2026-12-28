@@ -769,3 +769,68 @@ def test_a_failed_pack_never_drops_to_a_lower_tier_without_a_last_resort(tmp_pat
         route_task(parse_routing_config(_base_config()), item_id="pack-1", task_type="bug_security", tier="HIGH",
                    raw_severity="HIGH", circuit_store=tmp_path,
                    provider_usable=lambda m: m not in {"claude-opus-5-6", "gemini/gemini-4-neon", CARBON})
+
+
+def test_guarded_work_never_routes_to_public_only_models() -> None:
+    from dataclasses import replace
+
+    from auditor.task_routing import ShareArm, TaskCell
+
+    base = parse_routing_config(_base_config())
+    cfg = replace(
+        base,
+        tasks={
+            "bug_security": {
+                "HIGH": TaskCell(
+                    task_type="bug_security",
+                    tier="HIGH",
+                    salt="guarded-pub",
+                    standby_pct=0.0,
+                    standby=(),
+                    regular_share=(
+                        ShareArm(agent="free-arm", model="openrouter/demo:free", share_pct=99.0),
+                        ShareArm(agent="paid-arm", model="claude-opus-5-6", share_pct=1.0),
+                    ),
+                ),
+            },
+        },
+        trials=(),
+        pinned={},
+        last_resort=(),
+    )
+    for item in (f"pack-{i}" for i in range(20)):
+        tr_sens = route_task(cfg, item_id=item, task_type="bug_security", tier="HIGH", sensitive=True, public_repo=True)
+        assert tr_sens.model == "claude-opus-5-6"
+        tr_crit = route_task(cfg, item_id=item, task_type="bug_security", tier="CRITICAL", raw_severity="CRITICAL", public_repo=True)
+        assert tr_crit.model == "claude-opus-5-6"
+
+
+def test_zero_weights_do_not_raise_zero_division() -> None:
+    from dataclasses import replace
+
+    from auditor.task_routing import ShareArm, TaskCell
+
+    base = parse_routing_config(_base_config())
+    cfg = replace(
+        base,
+        tasks={
+            "bug_security": {
+                "HIGH": TaskCell(
+                    task_type="bug_security",
+                    tier="HIGH",
+                    salt="zero-w",
+                    standby_pct=0.0,
+                    standby=(),
+                    regular_share=(
+                        ShareArm(agent="arm-a", model="claude-opus-5-6", share_pct=0.0),
+                        ShareArm(agent="arm-b", model="claude-sonnet-5-6", share_pct=0.0),
+                    ),
+                ),
+            },
+        },
+        trials=(),
+        pinned={},
+        last_resort=(),
+    )
+    tr = route_task(cfg, item_id="pack-zero", task_type="bug_security", tier="HIGH")
+    assert tr.model in {"claude-opus-5-6", "claude-sonnet-5-6"}
