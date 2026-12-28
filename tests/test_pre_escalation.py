@@ -1647,3 +1647,170 @@ def test_a_raised_pack_nobody_can_take_never_falls_back_to_a_session(tmp_path, m
     monkeypatch.setattr(pack_loop, "route", lambda *_a, **_k: r)
     o = pack_loop.work_one(pick, api=object(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
     assert "no model is left" in o.error and not o.started
+
+
+def _seed_prs_json(out: Path, url: str, *, state: str = "red") -> None:
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(
+        json.dumps({
+            url: {
+                "pack_id": PACK_LOW,
+                "repo": "demo",
+                "checkout": str(out),
+                "branch": "fix/pack-loop-1",
+                "model": "claude-haiku-5-5",
+                "author": "claude-code:claude-haiku-5.5",
+                "fixes": pack_loop.MAX_CI_FIXES,
+                "state": state,
+                "needs_human": False,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_execute_tier_up_close_exception_with_pr_confirmed_closed_records_escalation(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    url = _url(92)
+    _seed_prs_json(out, url)
+    remote_closed = False
+
+    def close_pr_raises(_body: str) -> bool:
+        nonlocal remote_closed
+        remote_closed = True
+        raise TimeoutError("timed out reading close response")
+
+    escalations = pre_escalation.execute_tier_up(
+        out,
+        pr_url=url,
+        author="claude-code:claude-haiku-5.5",
+        model="claude-haiku-5-5",
+        pack_ids=[PACK_LOW],
+        reason="still red after 3 fix attempts",
+        close_pr_fn=close_pr_raises,
+        pr_is_closed_fn=lambda: remote_closed,
+    )
+
+    assert escalations is not None and len(escalations) == 1
+    assert escalations[0].min_severity == "HIGH"
+    assert escalations[0].closed_pr_url == url
+    assert pre_escalation.get_pack_escalation(out, PACK_LOW) is not None
+    saved_prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert saved_prs[url]["state"] == "closed"
+    reloaded = agent_pack.load_pack(out, PACK_LOW)
+    assert reloaded is not None and reloaded["status"] == "open"
+
+
+def test_execute_tier_up_close_exception_with_pr_still_open_returns_none_without_mutating(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    url = _url(93)
+    _seed_prs_json(out, url)
+
+    def close_pr_raises_before_close(_body: str) -> bool:
+        raise TimeoutError("connect timed out before reaching GitHub")
+
+    escalations = pre_escalation.execute_tier_up(
+        out,
+        pr_url=url,
+        author="claude-code:claude-haiku-5.5",
+        model="claude-haiku-5-5",
+        pack_ids=[PACK_LOW],
+        reason="still red after 3 fix attempts",
+        close_pr_fn=close_pr_raises_before_close,
+        pr_is_closed_fn=lambda: False,
+    )
+
+    assert escalations is None
+    assert pre_escalation.get_pack_escalation(out, PACK_LOW) is None
+    saved_prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert saved_prs[url]["state"] == "red"
+    reloaded = agent_pack.load_pack(out, PACK_LOW)
+    assert reloaded is not None and reloaded["status"] == "in_progress"
+
+
+@pytest.mark.parametrize("probe_mode", ["none_fn", "returns_none", "raises"])
+def test_execute_tier_up_close_exception_with_ambiguous_state_records_escalation(
+    tmp_path: Path, probe_mode: str
+) -> None:
+    out = tmp_path / "out"
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    url = _url(94)
+    _seed_prs_json(out, url)
+
+    def close_pr_raises(_body: str) -> bool:
+        raise TimeoutError("network timeout after PATCH")
+
+    if probe_mode == "none_fn":
+        probe = None
+    elif probe_mode == "returns_none":
+        probe = lambda: None
+    else:
+        def _probe_raises() -> bool | None:
+            raise OSError("GitHub unreachable")
+        probe = _probe_raises
+
+    consulted: list[str] = []
+    decision = pre_escalation.evaluate_pre_escalation(
+        out,
+        pr_url=url,
+        head=HEAD_SHA,
+        state="red",
+        reason="still red after 3 fix attempts",
+        author="claude-code:claude-haiku-5.5",
+        model="claude-haiku-5-5",
+        pack_ids=[PACK_LOW],
+        close_pr_fn=close_pr_raises,
+        pr_is_closed_fn=probe,
+        routing_cfg=_routing_cfg(),
+        senior_llm_fn=lambda m, _p: consulted.append(m) or "{}",
+    )
+
+    assert decision.action == "tier_up"
+    assert consulted == []
+    assert pre_escalation.get_pack_escalation(out, PACK_LOW) is not None
+    saved_prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert saved_prs[url]["state"] == "closed"
+    reloaded = agent_pack.load_pack(out, PACK_LOW)
+    assert reloaded is not None and reloaded["status"] == "open"
+
+
+def test_pack_loop_ci_pass_close_pr_raises_after_closing_records_escalation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    _seed_pack(out, PACK_LOW, status="in_progress")
+    url = _url(95)
+    _seed_prs_json(out, url)
+
+    labelled: list[str] = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda u, *_a, **_k: labelled.append(u))
+    monkeypatch.setattr(pack_loop, "_pr_diff_excerpt", lambda *_a, **_k: "")
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a, **_k: "pytest failed")
+
+    def close_pr_raises(_u: str, _co: Path, _body: str) -> bool:
+        raise TimeoutError("timed out after GitHub closed PR")
+
+    res = pack_loop.ci_pass(
+        out,
+        binary="claude",
+        per_pack_usd=3.0,
+        budget_left=lambda *_a: 10.0,
+        view=lambda _u: _red_view(),
+        fixer=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not run fixer")),
+        close_pr=close_pr_raises,
+        senior_llm_fn=lambda *_a: (_ for _ in ()).throw(AssertionError("Option B must not run")),
+        routing_cfg=_routing_cfg(),
+        sync=lambda _r: "",
+    )
+
+    assert [r.action for r in res] == ["tier_up"]
+    assert labelled == []
+    esc = pre_escalation.get_pack_escalation(out, PACK_LOW)
+    assert esc is not None and esc.min_severity == "HIGH"
+    saved_prs = json.loads((out / "pack_loop" / "prs.json").read_text(encoding="utf-8"))
+    assert saved_prs[url]["state"] == "closed"
+    reloaded = agent_pack.load_pack(out, PACK_LOW)
+    assert reloaded is not None and reloaded["status"] == "open"
+

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import inspect
 import json
 import logging
 import os
@@ -467,18 +468,63 @@ def execute_tier_up(
     pack_ids: Sequence[str],
     reason: str,
     close_pr_fn: Callable[[str], bool],
+    pr_is_closed_fn: Callable[[], bool | None] | None = None,
 ) -> list[PackEscalation] | None:
     """Close the PR via *close_pr_fn*, then record ``HIGH`` tier escalations and reset local packs to ``open``.
 
-    Returns ``None`` (without mutating state) if *close_pr_fn* fails to close the PR on GitHub.
+    Returns ``None`` (without mutating state) when *close_pr_fn* returns ``False`` or raises and
+    *pr_is_closed_fn* confirms the PR is still open. If *close_pr_fn* raises and the PR is confirmed
+    closed—or its remote state is ambiguous because no *pr_is_closed_fn* was provided, it returned
+    ``None``, or it raised—records the ``HIGH`` escalations and marks the PR closed so a remotely closed
+    PR cannot silently drop its escalation.
     """
     cleaned_packs = [str(pid).strip() for pid in pack_ids if str(pid).strip()]
     if not cleaned_packs:
         return None
     body = tier_up_comment(author=author, model=model, pack_ids=cleaned_packs, reason=reason, pr_url=pr_url)
-    if not close_pr_fn(body):
-        logger.warning("pre-escalation: Option A could not close %s; falling back", pr_url)
-        return None
+    close_exc: Exception | None = None
+    try:
+        closed = bool(close_pr_fn(body))
+    except Exception as exc:
+        close_exc = exc
+        closed = False
+        logger.warning(
+            "pre-escalation: Option A close_pr_fn raised for %s: %s",
+            pr_url,
+            exc,
+            exc_info=True,
+        )
+
+    if not closed:
+        verified_closed: bool | None = None
+        if pr_is_closed_fn is not None:
+            try:
+                raw_state = pr_is_closed_fn()
+                verified_closed = raw_state if isinstance(raw_state, bool) else None
+            except Exception as verify_exc:
+                logger.warning(
+                    "pre-escalation: could not verify PR state for %s after close failure: %s",
+                    pr_url,
+                    verify_exc,
+                    exc_info=True,
+                )
+                verified_closed = None
+        if close_exc is None:
+            if verified_closed is not True:
+                logger.warning("pre-escalation: Option A could not close %s; falling back", pr_url)
+                return None
+        elif verified_closed is False:
+            logger.warning(
+                "pre-escalation: Option A close_pr_fn raised for %s and PR is still open; falling back",
+                pr_url,
+            )
+            return None
+        elif verified_closed is None:
+            logger.warning(
+                "pre-escalation: Option A close_pr_fn raised for %s and remote state is ambiguous; "
+                "recording HIGH escalations to prevent dropped escalation",
+                pr_url,
+            )
     mark_pr_closed_in_store(output_dir, pr_url)
     escalated_at = utc_now_iso()
     note = f"Escalated to HIGH tier after {author or model} exhausted retries on {pr_url}"
@@ -833,6 +879,7 @@ def evaluate_pre_escalation(
     diff_excerpt: str = "",
     failure_detail: str = "",
     close_pr_fn: Callable[[str], bool] | None = None,
+    pr_is_closed_fn: Callable[[], bool | None] | None = None,
     routing_cfg: Any = None,
     senior_llm_fn: SeniorLlmFn | None = None,
 ) -> PreEscalationDecision:
@@ -850,18 +897,24 @@ def evaluate_pre_escalation(
             routing_cfg=routing_cfg,
         )
         if eligible:
-            escalations = execute_tier_up(
-                output_dir,
-                pr_url=pr_url,
-                author=author,
-                model=model,
-                pack_ids=pack_ids,
-                reason=reason,
-                close_pr_fn=close_pr_fn,
-            )
-            # None means the PR was not closed (close failed, or nothing to re-queue).
-            # A list — even an empty one — means close_pr_fn already abandoned the PR.
-            # Do not fall through to Option B: a retry comment would target that closed PR.
+            tier_up_kwargs: dict[str, Any] = {
+                "pr_url": pr_url,
+                "author": author,
+                "model": model,
+                "pack_ids": pack_ids,
+                "reason": reason,
+                "close_pr_fn": close_pr_fn,
+            }
+            if pr_is_closed_fn is not None:
+                params = inspect.signature(execute_tier_up).parameters
+                if "pr_is_closed_fn" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                ):
+                    tier_up_kwargs["pr_is_closed_fn"] = pr_is_closed_fn
+            escalations = execute_tier_up(output_dir, **tier_up_kwargs)
+            # None means the PR was confirmed not closed (close returned False or failed with PR still open,
+            # or nothing to re-queue). A list — even an empty one — means the PR was closed (or close_pr_fn
+            # raised ambiguously). Do not fall through to Option B: a retry comment would target a closed PR.
             if escalations is not None:
                 recorded = tuple(escalations)
                 detail = (
