@@ -15,10 +15,11 @@ of the pack loop (it parks PRs too, and goes on when the bot is off or its term 
 
 * ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that started after the
   check first failed on the PR (a rerun that fails again doesn't move that). A run from before it proves nothing:
-  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. The PR is marked for
+  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. Nor does it while
+  another check is still running: that may still fail, so the verdict waits. The PR is marked for
   the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
 * ``clear``: nothing is red any more, or dev has passed the red checks since and the branch already holds all of
-  ``dev``, so what is red is its own. The label comes off and the PR is worked like any other.
+  ``dev``, so what is red is its own — and nothing is still running. The label comes off and the PR is worked like any other.
 * ``person``: still blocked :data:`WAIT` after its failure and after the label went on. Somebody has to fix ``dev``,
   so a person is told. Once :data:`NOTICE_AT` PRs of a repo wait for one check, the watchdog says so without that wait
   (:func:`waiting`).
@@ -231,6 +232,9 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
                 and began and failed_at and began > failed_at):
             unmet.append(name)
     if not unmet:
+        # a check still running may fail; don't merge, or clear, until it finishes
+        if running:
+            return "wait", f"{', '.join(running)} still running"
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
         behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
         if behind and behind[0].get("behind_by") == 0:
