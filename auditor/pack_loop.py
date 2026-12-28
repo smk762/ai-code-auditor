@@ -8,7 +8,9 @@ can't resolve before any money is spent:
   no status change for ``stale_days`` and no PR. A stale claim is released (back to ``open``, compare-and-set on its
   current status, with a note) just before its session starts.
 * feedback that says another agent can't or shouldn't fix it (:data:`BLOCKING_FEEDBACK`),
-* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs,
+* :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs. A pack a lower model failed, raised to HIGH, is
+  instead dropped once each model of the HIGH cell, then each ``last_resort`` one, had its one try (:func:`_nobody_left`);
+  one pinned to Opus (security) keeps the plain limit,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
   (no Python or TS/JS project: a CLAUDE.md known gap),
 * a file whose change needs a person and a ``harness-change`` record (:data:`person_packs.HARNESS_PATHS`),
@@ -176,7 +178,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -547,8 +549,9 @@ HOLD_CODES = ("failed", "endpoint", "opt_in", "public", "key", "budget")
 
 
 def had_its_try(model: str, pick: Pick) -> bool:
-    """Whether *model* already had its one try at *pick* since a lower model's failure raised it to HIGH."""
-    return pick.raised and parse_agent(session_agent(model)) in pick.tried_since
+    """Whether *model* already had its one try at *pick* since a lower model's failure raised it to HIGH, in any harness
+    (an interactive agent's try is its model's too)."""
+    return pick.raised and any(pre_escalation.same_agent_or_model(model, agent) for agent in pick.tried_since)
 
 
 def outside_spent(model: str, pick: Pick) -> str:
@@ -835,7 +838,8 @@ def route(
             if not pick.raised:
                 raise
             # somebody was left when it was selected (:func:`_nobody_left`): what changed since mustn't end the run
-            return Route(MODEL, "opus", f"{pick.severity}: raised, and no model is left for it")
+            return Route(MODEL, "opus", f"{pick.severity}: raised, and no model is left for it",
+                         deal={"no_model_left": True})  # no session starts on it (work_one, run)
     if pick.severity in OPUS_SEVERITIES:
         return Route(MODEL, "opus", pick.severity)
     if sec := security_reason(pick, cfg=cfg):
@@ -1412,12 +1416,12 @@ def _post_escalation_failures(output_dir: Path, pack_id: str, esc: pre_escalatio
     return agents
 
 
-def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: Any) -> str:
+def _nobody_left(pick: Pick, out: Path, failures: int, routing_cfg: task_routing.RoutingConfig, *, cfg: Any = None,
+                 hold: Callable[[str, Pick], tuple[str, str]] | None = None) -> str:
     """Why no model may try the raised *pick* again, or "". Each model of the HIGH cell gets one try, then each
     ``last_resort`` one (``config/routing.yaml``). A pack pinned to Opus (security) keeps the plain limit."""
     try:
-        r = route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=out,
-                                   hold=None if routing_cfg is not None else arm_hold_code)
+        r = route_with_task_policy(pick, routing_cfg=routing_cfg, output_dir=out, cfg=cfg, hold=hold)
     except task_routing.NoEligibleModelError:
         return f"raised to HIGH, and no model is left that may have it (tried: {', '.join(pick.tried_since) or 'none'})"
     if r.deal.get("pool") == "pinned" and failures >= MAX_FAILED_ATTEMPTS:
@@ -1448,6 +1452,16 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
 
     def skip(e: dict[str, Any], why: str) -> None:
         skipped.append({"id": str(e.get("id")), "repo": str(e.get("repo")), "why": why})
+
+    @cache
+    def raised_rules() -> tuple[task_routing.RoutingConfig, Any] | None:
+        """The routing and autonomy configs, read once for every raised pack. None when the routing config is broken:
+        that fails the run at the first pack to route, after the clean-up and the CI pass, never here."""
+        try:
+            return _load_task_routing_config(routing_cfg), security_cfg()
+        except (ValueError, OSError):
+            logger.exception("pack-loop: couldn't read the routing config; raised packs aren't checked for who is left")
+            return None
 
     for e in work._index_entries(out):
         pid, repo = str(e.get("id") or ""), str(e.get("repo") or "")
@@ -1516,7 +1530,9 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                           worked=history.worked[pid] + tried.total, was_handed=pid in history.handed,
                           raised=one_each,
                           tried_since=_tried_since(failures, history.paid.get(pid, []), esc) if one_each and esc else ())
-        if one_each and (why := _nobody_left(pick, out, post_esc_fails, routing_cfg)):
+        if one_each and (rules := raised_rules()) and (why := _nobody_left(
+                pick, out, post_esc_fails, rules[0], cfg=rules[1],
+                hold=None if routing_cfg is not None else arm_hold_code)):
             skip(e, why)
             continue
         picks.append(pick)
@@ -2341,7 +2357,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.comparison = ""
         o.route_why += "; not counted: another model had this pack while its own was down"
     # who was left at selection can't start any more. A pack pinned to Opus (security) has two tries: select() counts them
-    if r.tier != "forced" and r.deal.get("pool") != "pinned" and had_its_try(r.model, pick):
+    if r.deal.get("no_model_left") or (
+            r.tier != "forced" and r.deal.get("pool") != "pinned" and had_its_try(r.model, pick)):
         o.error = "no model is left for it tonight: each gets one try at a raised pack"
         return o
     if not outside and o.billing == "plan" and agent_box.wanted():
@@ -4348,6 +4365,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _STOP
             r = None if forced(pick) else handing.get(pick.id) or _route_pick(pick)
             reached.add(pick.id)
+            if r is not None and r.deal.get("no_model_left"):  # a skip, not a session: no provider's miss
+                rep.skipped.append({"id": pick.id, "repo": pick.repo, "why": r.why})
+                return _SKIP
             got = admit(pick, r)
             if isinstance(got, _No) and got.down and r is not None and may_move(pick, r):
                 if pick.id not in handing:

@@ -761,3 +761,11 @@ def test_the_checked_in_config_keeps_carbon_and_fable_to_high(tmp_path: Path) ->
     bad.write_text(raw.replace("gemini/gemini-4-hydrogen", CARBON), encoding="utf-8")
     with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
         pack_loop.route(pick, routing_cfg=bad)
+
+
+def test_a_failed_pack_never_drops_to_a_lower_tier_without_a_last_resort(tmp_path: Path) -> None:
+    _failed_by_luna(tmp_path, "pack-1")
+    with pytest.raises(NoEligibleModelError):
+        route_task(parse_routing_config(_base_config()), item_id="pack-1", task_type="bug_security", tier="HIGH",
+                   raw_severity="HIGH", circuit_store=tmp_path,
+                   provider_usable=lambda m: m not in {"claude-opus-5-6", "gemini/gemini-4-neon", CARBON})
