@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A person's route answers it with
   `X-Person-Only`, and the page forgets the token and asks for a person's.
 
+### Changed
+
+- **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
+  one validation per PR.
+
 ### Removed
 
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the

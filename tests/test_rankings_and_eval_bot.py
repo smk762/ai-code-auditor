@@ -785,6 +785,16 @@ def test_plan_billed_estimates_stay_separate_from_backed_api_usd(tmp_path: Path)
     assert rep["summary"]["total_plan_usd_estimate"] == pytest.approx(11.0)
 
 
+def test_autonomy_lookup_normalizes_requested_severity_for_tier_scan() -> None:
+    units = {
+        "first": {"agent": "agent-a", "tier": "S1", "rank": "merge"},
+        "second": {"agent": "agent-a", "tier": "S2", "rank": "report"},
+    }
+
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+    assert lookup(units, agent="agent-a", model="", severity="s1") == ("merge", 0)
+
+
 def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> None:
     """Real autonomy.json keys use agent/tier and RANKS = ('report', 'pr', 'merge')."""
     rows = [
@@ -812,6 +822,19 @@ def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> Non
     # Pooled across tiers (by="task"): selects the most conservative real rank ("pr" < "merge").
     rep_task = rankings.compute_rankings(tmp_path, by="task")
     assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
+
+
+def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Extremely large JSON integer costs must not crash the public rankings entry point."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-24.jsonl",
+        [_session_row("overflow", agent="agent", model="model", cost_usd=int("9" * 400))],
+    )
+
+    report = rankings.compute_rankings(tmp_path)
+
+    assert report["summary"]["total_lifecycle_usd"] == pytest.approx(0.0)
 
 
 def test_structured_first_classify_task_type_ignores_title_substrings() -> None:

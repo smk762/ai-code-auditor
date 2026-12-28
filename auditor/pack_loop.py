@@ -581,7 +581,9 @@ def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str,
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
     if provider_of(model) == providers.LOCAL:
-        return "budget", "a local model works only packs a person names (--model, --assign)"
+        if not comparisons.sampled_for(pick.id, model):
+            return "budget", "a local model works only packs a person names (--model, --assign, a comparison's fixed sample)"
+        return ("failed", why) if runtime and (why := outside_spent(model, pick)) else ("", "")
     if not is_outside(model):
         return "", ""
     from auditor import fix_loop, model_scope
@@ -1068,7 +1070,8 @@ def exclusive_first(
     known: dict[tuple[Any, ...], tuple[str, str]] = {}
 
     def hold(model: str, pick: Pick) -> tuple[str, str]:  # all arm_hold_code reads of a pick is in the key
-        key = (model, pick.repo, outside_spent(model, pick))
+        # a local model's answer is the pack's own: whether a fixed sample names it
+        key = (model, pick.repo, outside_spent(model, pick), provider_of(model) == providers.LOCAL and pick.id)
         if key not in known:
             known[key] = arm_hold_code(model, pick)
         return known[key]
@@ -1300,7 +1303,7 @@ def _attempts_failed(pack: dict[str, Any], *, outside: bool) -> int:
 class _History:
     """What the run log says of each pack, by id."""
     # the fix loop's paid sessions: one that cost nothing (the provider refused the first turn, the claim was taken)
-    # isn't counted
+    # isn't counted, except a local model's, which are all free
     outside: Counter[str] = field(default_factory=Counter)
     outside_agents: dict[str, set[str]] = field(default_factory=dict)  # and whose they were
     # anyone's sessions, one that cost nothing (a plan session that timed out) too, unless it was turned away before any
@@ -1328,7 +1331,10 @@ def refused_outright(row: dict[str, Any]) -> bool:
     its credit spent, or the account at its usage limit (``model_outage.account_refused``). A fixed sample then hasn't
     used the pack's one attempt. Narrower than :func:`_no_attempt`: a rate limit, a server error, no answer, a key we
     never set, our own budget and a Claude plan's limit are not it, nor is a session that got as far as a second turn,
-    a token, a cost or a PR."""
+    a token, a cost or a PR. A local model's is one its server never answered, whatever the cause (:func:`_no_attempt`):
+    it is off or busy on our side, or the session failed before it began, which says nothing of the model."""
+    if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
+        return not row.get("preflight") and _no_attempt(row)
     got = row.get("tokens")
     did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
@@ -1360,6 +1366,9 @@ def _history(out: Path) -> _History:
                 continue
             pid = str(pick["id"])
             got.worked[pid] += 1
+            if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:  # free, so never a paid one below
+                got.outside[pid] += 1
+                got.outside_agents.setdefault(pid, set()).add(agent_for(str(row["model"]), OUTSIDE_TOOL))
             if not row.get("cost_usd"):
                 continue
             got.paid.setdefault(pid, []).append((str(row.get("started_at") or ""),

@@ -166,7 +166,7 @@ def _safe_float(raw: Any) -> float:
         return 0.0
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return val if math.isfinite(val) and val >= 0.0 else 0.0
 
@@ -608,6 +608,7 @@ def _lookup_autonomy(
 
     candidates = [agent, model]
     if severity:
+        severity = severity.upper()
         for ident in candidates:
             if not ident:
                 continue

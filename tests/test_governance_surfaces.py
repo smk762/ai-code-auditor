@@ -219,6 +219,49 @@ def test_http_rankings_standalone_grouping_and_filters(
     assert r_bad.status_code == 422
 
 
+def test_http_rankings_does_not_classify_substrings_as_special_tasks(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    _seed_pack_loop(tmp_path)
+    with (tmp_path / "pack_loop" / "2026-12-24.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({
+            "pack_id": "pack-recycle",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "recycle cache keys",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+        stream.write(json.dumps({
+            "pack_id": "pack-lifecycle",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "lifecycle hook leak",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+        stream.write(json.dumps({
+            "pack_id": "pack-extraction",
+            "agent": "test-agent",
+            "model": "test-model",
+            "kind": "bughunt",
+            "title": "data extraction timeout",
+            "severity": "LOW",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+        }) + "\n")
+
+    response = open_client.get("/audit/rankings", params={"by": "task", "severity": "LOW"})
+    assert response.status_code == 200, response.text
+    assert {group["key"] for group in response.json()["groups"]} == {"bug_security", "cortex_dedupe"}
+
+
 def test_http_eval_proposals_standalone_read(
     open_client: TestClient,
     tmp_path: Path,
@@ -1120,6 +1163,43 @@ def test_dependency_sweeper_deterministic_pass_and_module_cli(
     assert cli_out["waiting_for_pr_parked"] == ["https://github.com/smk762/repo/pull/12"]
 
 
+def test_dependency_sweeper_preserves_sweep_error_when_failure_recording_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import dev_blocked, governance_surfaces, unblock, waiting_pr
+
+    monkeypatch.setattr(governance_surfaces, "check_standing_agent_runnable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        unblock,
+        "selection",
+        lambda *args, **kwargs: [{"url": "https://github.com/org/repo/pull/1", "head": "abc123"}],
+    )
+    original_error = ValueError("sweep failed")
+    monkeypatch.setattr(dev_blocked, "release", lambda *args, **kwargs: (_ for _ in ()).throw(original_error))
+    monkeypatch.setattr(waiting_pr, "release", lambda *args, **kwargs: {})
+
+    def fail_recording(*args: Any, **kwargs: Any) -> None:
+        raise OSError("recording unavailable")
+
+    monkeypatch.setattr(governance_surfaces, "record_standing_agent_run", fail_recording)
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(ValueError, match="sweep failed") as raised:
+            governance_surfaces.run_dependency_sweeper(
+                tmp_path,
+                record_run=True,
+                now=datetime(2026, 6, 1, 10, 10, tzinfo=UTC),
+            )
+
+    assert raised.value is original_error
+    assert "failed to record dependency sweep failure" in caplog.text
+    assert "recording unavailable" in caplog.text
+
+
 def test_chancellor_records_failed_and_stage1_cost_on_direct_exception_api_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1256,6 +1336,130 @@ def test_chancellor_stage1_spend_exhausting_cap_records_cost_and_stops_agent(
     assert st.status == "stopped"
 
 
+def test_chancellor_injected_completion_callbacks_are_metered_against_spend_cap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Public prescreen_complete/llm_complete overrides must still reduce the standing-agent cap.
+
+    Without metering, actual_cost_usd and the failure-path record stay 0, so a later live run is
+    allowed past the budget.
+    """
+    from datetime import UTC, datetime
+
+    from auditor import standing_agents
+    from auditor.spend_ledger import cost_usd
+
+    now = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    pins = governance_surfaces.resolve_pinned_models()
+    pre_model = pins["chancellor_prescreen"].model
+    counsel_model = pins["chancellor"].model
+    prompt = "prescreen prompt"
+    counsel_prompt = "counsel prompt"
+    counsel_text = "counsel answer"
+    blob = "p" * 100_000
+    pre_usd = round(
+        cost_usd(
+            pre_model,
+            max(1, (len(prompt) + 3) // 4),
+            max(1, (len(blob) + 3) // 4),
+        ),
+        6,
+    )
+    counsel_usd = round(
+        cost_usd(
+            counsel_model,
+            max(1, (len(counsel_prompt) + 3) // 4),
+            max(1, (len(counsel_text) + 3) // 4),
+        ),
+        6,
+    )
+    assert pre_usd > 0.001
+
+    cfg_ok = _write_standing_agents_cfg(tmp_path / "agents_ok.yaml", chancellor_cap=25.0)
+    calls: list[str] = []
+
+    def prescreen(model: str, prompt_text: str) -> str:
+        calls.append(model)
+        return blob
+
+    def counsel(model: str, prompt_text: str) -> str:
+        calls.append(model)
+        return "counsel answer"
+
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Any, **kwargs: Any) -> dict[str, Any]:
+        pre_text = kwargs["prescreen_complete"](kwargs["prescreen_model"], prompt)
+        got_counsel = kwargs["llm_complete"](kwargs["counsel_model"], counsel_prompt)
+        assert pre_text == blob
+        assert got_counsel == counsel_text
+        return {"cards": [{"item_id": "eval:ep-1", "deferred": False}], "deferred_count": 0}
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    digest = governance_surfaces.get_chancellor_digest(
+        tmp_path / "ok",
+        llm=True,
+        dry_run=False,
+        record_run=True,
+        now=now,
+        standing_config_path=cfg_ok,
+        prescreen_complete=prescreen,
+        llm_complete=counsel,
+    )
+    assert calls == [pre_model, counsel_model]
+    assert digest["llm_used"] is True
+    assert digest["actual_cost_usd"] > 0.0
+    assert digest["actual_cost_usd"] == pytest.approx(round(pre_usd + counsel_usd, 6), abs=1e-6)
+    assert digest["standing_agent_record"]["cost_usd"] == pytest.approx(digest["actual_cost_usd"], abs=1e-6)
+
+    # Stage 1 of an injected callback that spends through the remaining cap must stop Stage 2 and
+    # record that spend on the failure path, so the next run is refused.
+    cfg_cap = _write_standing_agents_cfg(tmp_path / "agents_cap.yaml", chancellor_cap=0.001)
+    counsel_calls: list[str] = []
+
+    def capped_prescreen(model: str, prompt_text: str) -> str:
+        return blob
+
+    def capped_counsel(model: str, prompt_text: str) -> str:
+        counsel_calls.append(model)
+        return "should not run"
+
+    out_cap = tmp_path / "cap"
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="counsel refused"):
+        governance_surfaces.get_chancellor_digest(
+            out_cap,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=capped_prescreen,
+            llm_complete=capped_counsel,
+        )
+    assert counsel_calls == []
+    agent = standing_agents.get("chancellor", cfg_cap)
+    rows = standing_agents.runs(agent, out_cap)
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "failed"
+    assert rows[0]["cost_usd"] > 0.001
+    assert rows[0]["cost_usd"] == pytest.approx(pre_usd, abs=1e-5)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="cap"):
+        governance_surfaces.get_chancellor_digest(
+            out_cap,
+            llm=True,
+            dry_run=False,
+            record_run=True,
+            now=now,
+            standing_config_path=cfg_cap,
+            prescreen_complete=capped_prescreen,
+            llm_complete=capped_counsel,
+        )
+
+
 def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1313,3 +1517,63 @@ def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     updated = json.loads(prs_file.read_text(encoding="utf-8"))
     assert updated[released_url]["dev_red"] == []
     assert updated[waiting_url]["dev_red"] == ["ruff"]
+
+
+def test_http_rankings_does_not_double_count_cleanup_spend(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    loop_dir = tmp_path / "pack_loop"
+    loop_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "pack_id": "pack-dup",
+            "agent": "fix-loop:claude-sonnet-5-5",
+            "model": "claude-sonnet-5-5",
+            "task_type": "bug_security",
+            "severity": "HIGH",
+            "outcome": "failed",
+            "cost_usd": 0.20,
+            "pr_url": "https://github.com/acme/demo/pull/7",
+            "started_at": "2026-12-20T00:00:00+00:00",
+        },
+        {
+            "pack_id": "pack-dup",
+            "agent": "fix-loop:claude-sonnet-5-5",
+            "model": "claude-sonnet-5-5",
+            "task_type": "bug_security",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.30,
+            "pr_url": "https://github.com/acme/demo/pull/7",
+            "started_at": "2026-12-21T00:00:00+00:00",
+        },
+    ]
+    (loop_dir / "2026-12-21.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    ci_row = {
+        "pack_id": "pack-dup",
+        "pr_url": "https://github.com/acme/demo/pull/7",
+        "session_kind": "ci",
+        "cost_usd": 0.15,
+    }
+    (loop_dir / "ci-2026-12-21.jsonl").write_text(json.dumps(ci_row) + "\n", encoding="utf-8")
+
+    r = open_client.get("/audit/rankings")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["summary"]["total_cleanup_usd"] == pytest.approx(0.15, abs=1e-4)
+
+
+def test_check_standing_agent_runnable_fails_closed_when_llm_budget_required(tmp_path: Path) -> None:
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="could not be resolved"):
+        governance_surfaces.check_standing_agent_runnable(
+            "nonexistent-agent-id",
+            tmp_path,
+            require_llm_budget=True,
+        )
+    assert governance_surfaces.check_standing_agent_runnable(
+        "nonexistent-agent-id",
+        tmp_path,
+        require_llm_budget=False,
+    ) == (None, None)

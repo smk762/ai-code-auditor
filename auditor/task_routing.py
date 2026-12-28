@@ -189,8 +189,8 @@ class CircuitState:
     tripped: bool
     tripped_at: str = ""
     reason: str = ""
-    metrics: dict[str, Any] = field(default_factory=dict)
-    reset_history: tuple[dict[str, Any], ...] = ()
+    metrics: dict[str, Any] = field(default_factory=dict, hash=False)
+    reset_history: tuple[dict[str, Any], ...] = field(default=(), hash=False)
 
 
 # ── Canonical task & scope classification ────────────────────────────────────
@@ -243,7 +243,10 @@ def _parse_date(raw: Any, where: str, key: str) -> date | None:
 def _parse_number(raw: Any, where: str, *, lo: float, hi: float | None = None, strict_lo: bool = False) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise RoutingConfigError(f"{where}: expected number, got {raw!r}")
-    val = float(raw)
+    try:
+        val = float(raw)
+    except (OverflowError, ValueError):
+        raise RoutingConfigError(f"{where}: number must be finite, got {raw!r}") from None
     if not math.isfinite(val):
         raise RoutingConfigError(f"{where}: number must be finite, got {raw!r}")
     if (strict_lo and val <= lo) or (not strict_lo and val < lo):
