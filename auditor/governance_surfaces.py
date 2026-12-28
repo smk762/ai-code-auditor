@@ -501,11 +501,15 @@ class _FallbackLifecycleRow:
 
 def _classify_task_type(*, kind: str = "", pack_id: str = "", title: str = "") -> str:
     blob = " ".join(part.strip().lower() for part in (kind, pack_id, title) if part)
-    if any(tok in blob for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
+
+    def contains_token(token: str) -> bool:
+        return re.search(rf"\b{re.escape(token)}\b", blob) is not None
+
+    if any(contains_token(tok) for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
         return "module_cycle"
-    if any(tok in blob for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
+    if any(contains_token(tok) for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
         return "cortex_dedupe"
-    if any(tok in blob for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
+    if any(contains_token(tok) for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
         return "architecture"
     return "bug_security"
 
