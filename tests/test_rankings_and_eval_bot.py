@@ -1057,3 +1057,84 @@ def test_a_pack_another_model_resolved_is_no_resolve_of_the_one_that_failed_it(t
     (group,) = rankings.compute_rankings(tmp_path)["groups"]
     (row,) = group["ranked_models"]
     assert (row["n_total"], row["n_resolved"], row["n_success"], row["accuracy_proven"]) == (40, 20, 20, False)
+
+
+def test_fallback_ci_cleanup_not_misattributed_when_pack_has_multiple_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a pack was tried by multiple models, pack_id-only CI rows must not be charged to the latest model."""
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
+    pr_a = "https://github.com/smk762/demo/pull/101"
+    sessions = [
+        _session_row(
+            "multi-1",
+            agent="fix-loop:model-a",
+            model="model-a",
+            severity="MEDIUM",
+            cost_usd=0.10,
+            resolved=False,
+            started_at="2026-12-24T01:00:00+00:00",
+            pr_url=pr_a,
+        ),
+        {
+            **_session_row(
+                "multi-1",
+                agent="fix-loop:model-b",
+                model="model-b",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=False,
+                started_at="2026-12-24T02:00:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "single-1",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.10,
+                resolved=True,
+                started_at="2026-12-24T01:30:00+00:00",
+            ),
+            "pr_url": "",
+        },
+        {
+            **_session_row(
+                "single-1",
+                agent="fix-loop:model-a",
+                model="model-a",
+                severity="MEDIUM",
+                cost_usd=0.05,
+                resolved=True,
+                started_at="2026-12-24T01:45:00+00:00",
+            ),
+            "pr_url": "",
+        },
+    ]
+    ci_rows = [
+        # Ambiguous pack_id-only row on multi-model pack: must remain unattributed.
+        {
+            **_ci_row("multi-1", cost_usd=0.50, started_at="2026-12-24T03:00:00+00:00", model="model-b"),
+            "url": "",
+        },
+        # Unambiguous via matching pr_url: charged to model-a.
+        _ci_row("multi-1", pr_url=pr_a, cost_usd=0.25, started_at="2026-12-24T03:05:00+00:00", model="model-a"),
+        # Unambiguous single-model pack (even with a retry): charged to model-a.
+        {
+            **_ci_row("single-1", cost_usd=0.30, started_at="2026-12-24T03:10:00+00:00", model="model-a"),
+            "url": "",
+        },
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-24.jsonl", sessions)
+    _write_jsonl(tmp_path / "pack_loop" / "ci-2026-12-24.jsonl", ci_rows)
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    assert rep["source"] == "pack_loop_fallback"
+    (group,) = rep["groups"]
+    by_model = {m["model"]: m for m in group["ranked_models"]}
+    assert by_model["model-a"]["initial_usd"] == pytest.approx(0.20)
+    assert by_model["model-a"]["cleanup_usd"] == pytest.approx(0.60)
+    assert by_model["model-b"]["initial_usd"] == pytest.approx(0.10)
+    assert by_model["model-b"]["cleanup_usd"] == pytest.approx(0.0)
