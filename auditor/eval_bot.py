@@ -807,7 +807,8 @@ def _new_evidence(then: Mapping[str, Any], now: Mapping[str, Any]) -> str:
     n0, n1 = then.get("n"), now.get("n")
     if isinstance(n0, int) and isinstance(n1, int) and n1 >= max(n0, 1) * RETURN_SAMPLE_FACTOR:
         return f"its sample grew from {n0} to {n1}"
-    changed = sorted(k for k in now if k != "n" and now[k] != then.get(k))
+    keys = (set(now) | set(then)) - {"n"}
+    changed = sorted(k for k in keys if now.get(k) != then.get(k))
     return f"changed since: {', '.join(changed)}" if changed else ""
 
 

@@ -68,6 +68,7 @@ def test_a_rejection_outlives_the_next_run(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("then", "now", "says"), [
     (PROMOTE, {"challenger": {"n_total": 64}}, "from 32 to 64"),
     (TRIP, {"tripped_at": "2027-01-02", "circuit_reason": "timeouts"}, "tripped_at"),
+    (TRIP, {"tripped_at": "2026-12-25"}, "circuit_reason"),
     (SEED, {"regular_share": ["a", "c"], "candidate_unit_price_usd": 1.0}, "regular_share"),
     (REBALANCE, {"incumbent": {"n_total": 101}, "best_alternative": {"model": "luna"}}, "best_alternative"),
 ])
@@ -80,6 +81,16 @@ def test_it_returns_on_new_evidence_and_says_what_changed(
     (p,) = eval_bot.load_proposals(tmp_path)["proposals"]
     assert p["status"] == "pending" and says in p["returned_because"]
     assert p["returned_because"] in _digest(tmp_path)[f"eval:{then['proposal_id']}"].why_needed
+
+
+def test_removed_evidence_is_new_evidence(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": "ep-removed", "decision": "rejected", "basis": {"circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    proposal = {"proposal_id": "ep-removed", "kind": "unknown_kind"}
+    (result,) = eval_bot.with_decisions(tmp_path, [proposal])
+    assert result["status"] == "pending"
+    assert result["returned_because"] == "changed since: circuit_reason"
 
 
 def test_a_rejected_trip_does_not_hide_one_in_another_tier(tmp_path: Path) -> None:
