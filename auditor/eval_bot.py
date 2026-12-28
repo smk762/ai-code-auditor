@@ -860,18 +860,29 @@ def _last_decisions(output_dir: str | Path) -> dict[str, dict[str, Any]]:
 
 def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """*proposals* with a person's rejections applied: ``status`` ``rejected`` and the ``decision``, or, once there
-    is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had."""
+    is new evidence, ``pending`` with ``returned_because``. Any other proposal keeps what it had. A status this
+    function overwrites is kept in ``base_status`` and put back once no rejection is in effect."""
     last = _last_decisions(output_dir)
     out: list[dict[str, Any]] = []
+    missing = object()
     for p in proposals:
         row = dict(p)
-        if row.pop("decision", None) is not None:  # put on by an earlier read and saved: worked out again here
+        # A decision on the row was put on by an earlier read and saved. Only the status written beside it is
+        # ours; ``base_status`` is what the proposal had before that. Work both out again here.
+        saved_decision = row.pop("decision", None)
+        base_status = row.pop("base_status", missing)
+        if saved_decision is not None:
             row.pop("status", None)
+            if base_status not in (missing, None):
+                row["status"] = base_status
         row.pop("returned_because", None)
         d = last.get(str(row.get("proposal_id") or ""))
         if d is not None and d.get("decision") == "rejected":
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
+            if base_status is missing:
+                base_status = None if saved_decision is not None else row.get("status")
+            row["base_status"] = base_status
             row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             row["status"] = "pending" if why else "rejected"
             if why:
