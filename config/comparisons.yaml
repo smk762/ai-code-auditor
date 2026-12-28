@@ -87,7 +87,8 @@ comparisons:
   # queue. It is worked by hand (`ai-audit compare run low-local-1`): the nightly loop has no budget for a local model,
   # so its packs wait, while Haiku's may go in any night. A person merges every PR. Fourth, so the earlier samples keep
   # their packs. How it is judged, set before the first session:
-  #   early stop  3 or fewer of the local arm's first 10 packs resolved: give the arm a `stop` date
+  #   early stop  3 or fewer of the local arm's first 10 packs resolved: give the arm a `stop` date, here and in
+  #               config/routing.yaml
   #   pass        all worked, the local arm resolved at most 3 fewer than Haiku, and none of its PRs was reverted or
   #               labelled harmful within 7 days of its merge. An equal model passes about 4 times in 5, one that is
   #               20 points worse about 1 in 6.

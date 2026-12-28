@@ -172,8 +172,9 @@ def attempted(output_dir: str | Path, name: str) -> dict[str, str]:
 def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
          comps: list[Comparison] | None = None) -> dict[str, Any]:
     """Per arm: the sample, what sessions worked, what is left, and of that what runs now and why not the rest."""
-    from auditor import work
+    from auditor import local_models, work
     from auditor.pack_loop import CLAIMED, route, select, session_agent
+    from auditor.providers import LOCAL, provider_of
 
     c, comps = _cmp(name, comps)
     if not c.sample:
@@ -209,7 +210,8 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
             r = route(p)
             mine = next((part for part in r.why.split("; ") if part.startswith(f"{name}:")), "")
             if r.comparison == name and r.tier != "opus":
-                why = ""
+                # said here, not a hold: a held arm's packs go on to other models, and a sample's wait for theirs
+                why = local_models.unavailable() if provider_of(r.model) == LOCAL else ""
             elif mine and r.comparison != name:
                 why = "its arm is held: " + mine.split("held: ", 1)[-1]  # e.g. the provider's key isn't in this env
                 # its fix-loop sessions are used up (pack_loop.outside_spent): that arm can't have it; a stopped arm takes nothing new

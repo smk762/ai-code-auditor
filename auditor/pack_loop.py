@@ -1331,11 +1331,14 @@ def refused_outright(row: dict[str, Any]) -> bool:
     its credit spent, or the account at its usage limit (``model_outage.account_refused``). A fixed sample then hasn't
     used the pack's one attempt. Narrower than :func:`_no_attempt`: a rate limit, a server error, no answer, a key we
     never set, our own budget and a Claude plan's limit are not it, nor is a session that got as far as a second turn,
-    a token, a cost or a PR."""
+    a token, a cost or a PR. A local model's is one its server never answered, whatever the cause (:func:`_no_attempt`):
+    it is off or busy on our side, which says nothing of the model."""
     got = row.get("tokens")
     did = row.get("cost_usd") or row.get("pr_url") or (isinstance(got, dict) and any(got.values()))
     if did or not row.get("is_error") or row.get("preflight") or row.get("billing") == "plan" or int(row.get("turns") or 0) > 1:
         return False
+    if provider_of(str(row.get("model") or MODEL)) == providers.LOCAL:
+        return _no_attempt(row)
     if row.get("outage") in (model_outage.NO_CREDIT, model_outage.SPENDING_CAP) or row.get("outage") == model_outage.KEY and row.get("refused"):
         return True  # as read when it ended, from the whole answer; ``refused`` leaves out a key we never set
     said = _ANSWERED.match(error := str(row.get("error") or ""))

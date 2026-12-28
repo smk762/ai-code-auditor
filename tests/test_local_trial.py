@@ -1,10 +1,12 @@
 """A local model in a comparison's fixed sample (#2551): the sample names its packs, and nothing else gives it one."""
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 
 import pytest
+import requests
 
 from auditor import (
     agents_config,
@@ -12,10 +14,13 @@ from auditor import (
     comparison_sample,
     comparisons,
     fix_loop,
+    local_models,
     pack_loop,
     task_routing,
 )
-from tests.test_local_models import MODEL
+from tests.test_fix_loop import RESOLVED, _git
+from tests.test_fix_loop import Api as AuditApi
+from tests.test_local_models import MODEL, URL
 from tests.test_pack_loop import _e, _index
 from tests.test_pack_loop_hand_over import PLAIN, Night
 from tests.test_side_by_side import NAME, _compare
@@ -49,7 +54,9 @@ def _packs(n: int) -> list[dict[str, Any]]:
 def night(request, tmp_path, monkeypatch, set_limits, set_comparisons) -> Night:
     """A drawn sample of 3 packs an arm, from a repo that never opted in to outside models."""
     monkeypatch.setattr("auditor.model_scope.opted_in", lambda _repo, **_k: False)
+    real = fix_loop.run_pack
     got = Night(tmp_path, monkeypatch)
+    got.real_run_pack = real
     set_limits({"spend.pack_loop_night_usd.anthropic": 10})
     set_comparisons(f"comparisons:\n  - name: {NAME}\n    tier: LOW\n{ARMS}")
     _index(got.out, _packs(30))
@@ -63,6 +70,9 @@ def night(request, tmp_path, monkeypatch, set_limits, set_comparisons) -> Night:
     routing.write_text(ROUTING)
     monkeypatch.setenv(task_routing.ROUTING_CONFIG_ENV, str(routing))
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, request.param)
+    monkeypatch.setenv(local_models.URL_VAR, URL)
+    monkeypatch.setattr(local_models, "LOCK_PATH", tmp_path / "lock")
+    monkeypatch.setattr(fix_loop, "with_retries", lambda fn, **_: fn())
     got.dealt = doc["arms"]
     return got
 
@@ -102,9 +112,51 @@ def test_a_compare_run_works_the_local_arms_packs_free_and_the_nightly_leaves_th
         assert r.model == HAIKU and r.comparison != NAME
 
 
+@pytest.mark.parametrize("cause", ["busy", "down", "timeout"])
+def test_a_session_the_server_never_answered_leaves_its_pack_in_the_trial(night, monkeypatch, cause) -> None:
+    real = night.real_run_pack
+    exc = {"down": requests.ConnectionError("no route"), "timeout": requests.Timeout("slow")}.get(cause)
+
+    said = {"busy": "another session is using", "down": "can't be reached", "timeout": "gave no answer"}
+
+    @contextlib.contextmanager
+    def busy(*_a, **_k):
+        raise local_models.Unavailable("another session is using the local model")
+        yield
+
+    def post(*_a, **_k):
+        raise exc
+
+    if exc:
+        monkeypatch.setattr(requests, "post", post)
+    else:
+        monkeypatch.setattr(local_models, "session", busy)
+    monkeypatch.setattr(fix_loop, "run_pack", real)
+    monkeypatch.setattr(fix_loop, "AgentApi", lambda *_a: AuditApi(RESOLVED))
+    for pid in night.dealt[QWEN]:
+        (night.tmp / pid).mkdir()
+        _git(night.tmp / pid, "init", "-q")
+        _git(night.tmp / pid, "commit", "-q", "--allow-empty", "-m", "x")
+    _compare(night)
+    rows = [r for r in night.rows() if r["model"] == MODEL]
+    assert len(rows) == 3 and all(said[cause] in r["error"] for r in rows), rows[0]["error"]
+    pl = comparison_sample.plan(night.out, NAME)
+    assert sorted(pl["runnable"]) == sorted(night.dealt[QWEN]) and not pl["complete"]
+    arm = comparison_report.build(night.out)["comparisons"][0]["arms"][1]
+    assert arm["attempted"] == 0
+
+
+def test_with_no_address_the_plan_says_so_and_the_packs_still_wait_for_the_local_model(night, monkeypatch) -> None:
+    monkeypatch.delenv(local_models.URL_VAR)
+    monkeypatch.delenv("ARGUS_OLLAMA_URL", raising=False)
+    arm = comparison_sample.plan(night.out, NAME)["arms"][QWEN]
+    assert not arm["runnable"] and not arm["never"] and sum(arm["blocked"].values()) == 3
+    assert pack_loop.route(_pick(night, night.dealt[QWEN][0])).model == MODEL
+
+
 def test_the_checked_in_trial_is_the_same_in_both_configs() -> None:
     c = comparisons.by_name("low-local-1")
     assert c is not None and c.sample_ids
     [t] = [t for t in agents_config.load_routing_config().trials if t.name == c.name]
     assert (t.tier, str(t.start), t.sample) == (c.tier, str(c.start), c.sample)
-    assert [(a.agent, a.model) for a in t.arms] == [(a.agent, a.model) for a in c.arms]
+    assert [(a.agent, a.model, a.stop) for a in t.arms] == [(a.agent, a.model, a.stop) for a in c.arms]
