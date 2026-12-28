@@ -286,40 +286,33 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         try:
             forge = api or gh_api
             what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
-            # Keep a stale/optimistic verdict from releasing a still-red PR.  In
-            # particular, a forge can change between the verdict's reads; the
-            # label is the safety barrier against paying for that PR again.
-            if what in ("merge", "clear") and label == pr_labels.BLOCKED_BY_DEV:
-                # Recheck before removing the safety label.  The forge can
-                # change while the first verdict is being assembled; never
-                # release a PR whose current checks are still red on dev.
-                # A waiting-for-pr release has a different cause and must not
-                # be reclassified as dev-blocked merely because the same
-                # check is red on the branch.
+            # The event API is occasionally unavailable; use the local parking timestamp as a fallback.
+            parked_at = when(item.get("parked_at"))
+            if what == "person" and parked_at and now - parked_at < WAIT:
+                what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
+            # Recheck before removing a blocked-by-dev label: the forge can change while the verdict is assembled.
+            # A waiting-for-pr release has a different cause and must not be reclassified here.
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
                 still_external = red_on_dev(url, head, api=forge)
                 if still_external:
-                    what, why = "wait", f"{', '.join(still_external)} still fails on dev"
-            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
-                # Keep the parking label whenever the current red checks still
-                # have a matching failure on dev.  This second, direct guard
-                # also covers a forge whose check ordering changes between the
-                # verdict and the recheck above.
-                current_red = set(red_checks(m.group(1), head, forge))
-                broken = _broken_on_dev(m.group(1), forge)
-                if current_red & broken:
-                    names = ", ".join(sorted(current_red & broken))
-                    what, why = "wait", f"{names} still fails on dev"
+                    behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
+                    if not behind or behind[0].get("behind_by") != 0:
+                        what, why = "wait", f"{', '.join(still_external)} still fails on dev"
             if what == "clear" and red_checks(m.group(1), head, forge):
                 what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            # Only a verdict that has acted on the parked PR may release its
-            # label.  Keep the wait case explicit: a new verdict value must
-            # never accidentally turn a still-blocked PR loose.
-            if what in ("merge", "clear", "person"):
-                (unlabel or partial(_unlabel, label=label))(url)
+            # Only a terminal verdict releases the parking label.  Keep it for ``wait`` or any unfamiliar status;
+            # a parked PR must never become eligible for a paid session while dev is unresolved.  The earlier guard
+            # rechecked blocked-by-dev merge and clear verdicts; this final check also protects a person handoff if
+            # the forge changed while it was being read.
+            if what in {"merge", "clear", "person"}:
+                if label == pr_labels.BLOCKED_BY_DEV and red_on_dev(url, head, api=forge):
+                    what, why = "wait", "dev is still broken while releasing the parked PR"
+                else:
+                    (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
             logger.warning("%s: %s stays parked: %s", label, url, exc, exc_info=True)

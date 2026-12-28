@@ -159,6 +159,48 @@ def _refused(w: dict, code: str, **kw) -> dict:
     return body
 
 
+def test_authed_closes_an_http_error_before_retry_or_reraise() -> None:
+    class Response:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class Source:
+        refreshable = True
+
+        def __init__(self) -> None:
+            self.tokens = iter(("old", "new"))
+            self.invalidated: list[str] = []
+
+        def get(self) -> str:
+            return next(self.tokens)
+
+        def invalidate(self, stale: str) -> None:
+            self.invalidated.append(stale)
+
+    source = Source()
+    response = Response()
+    calls: list[str] = []
+
+    def request(token: str) -> str:
+        calls.append(token)
+        if token == "old":
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", None, response)
+        assert response.closed, "the failed response must be closed before retry"
+        return "ok"
+
+    assert server_merge.GitHubRest(source)._authed(request) == "ok"
+    assert response.closed and calls == ["old", "new"] and source.invalidated == ["old"]
+
+    final = Response()
+    static = server_merge.GitHubRest(server_merge.StaticToken("token"))
+    with pytest.raises(urllib.error.HTTPError):
+        static._authed(lambda _: (_ for _ in ()).throw(
+            urllib.error.HTTPError("u", 401, "Unauthorized", None, final)))
+    assert final.closed
+
+
 def _grant(w: dict, **kw) -> dict:
     now = datetime.now(UTC)
     args = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546, said the owner",
