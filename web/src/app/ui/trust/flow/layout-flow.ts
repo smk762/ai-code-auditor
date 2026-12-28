@@ -73,15 +73,19 @@ export function fold(links: readonly Link[], most = MOST_AGENTS): { links: Link[
 
 /** `room(model)` is the height a model's box needs for its text; the ribbons need no more than their own thickness. */
 export function layout(links: readonly Link[], room: (agent: string) => number = () => 54) {
-  const total = sum(links);
+  // Only a tier with a bar of its own has anywhere to come from: `ids.tier` is built from TIERS, and `fromTier` is
+  // filled per bar. The API sends one of TIERS, but a stored record or an older/newer severity map can hold another
+  // value, and such a link would reach `y1.toFixed(1)` on undefined. One odd row is left out, not thrown on.
+  const drawn = links.filter((f) => (TIERS as readonly string[]).includes(f.tier));
+  const total = sum(drawn);
   const thick = (n: number) => Math.max(THINNEST, (n / (total || 1)) * INK);
   const mean = (agent: string) => { // the model's weighted tier position: ordering by it crosses fewest ribbons
-    const mine = links.filter((f) => f.agent === agent);
+    const mine = drawn.filter((f) => f.agent === agent);
     return mine.reduce((n, f) => n + TIERS.indexOf(f.tier) * f.packs, 0) / (sum(mine) || 1);
   };
-  const agents = [...new Set(links.map((f) => f.agent))];
+  const agents = [...new Set(drawn.map((f) => f.agent))];
   const ids: Record<Column, string[]> = {
-    tier: TIERS.filter((t) => links.some((f) => f.tier === t)),
+    tier: TIERS.filter((t) => drawn.some((f) => f.tier === t)),
     agent: agents.filter((a) => a !== OTHER).sort((a, b) => mean(a) - mean(b) || a.localeCompare(b))
       .concat(agents.includes(OTHER) ? [OTHER] : []),
   };
@@ -89,7 +93,7 @@ export function layout(links: readonly Link[], room: (agent: string) => number =
   const columns = (Object.keys(ids) as Column[]).map((column) => {
     let y = 0;
     const bars = ids[column].map((id): Bar => {
-      const mine = links.filter((f) => f[column] === id);
+      const mine = drawn.filter((f) => f[column] === id);
       const ink = mine.reduce((n, f) => n + thick(f.packs), 0);
       const slot = Math.max(ink, column === "tier" ? TIER_ROOM : room(id));
       const bar = { column, id, packs: sum(mine), x: X[column], y, h: column === "agent" ? slot : ink, slot };
@@ -111,7 +115,7 @@ export function layout(links: readonly Link[], room: (agent: string) => number =
     const at = new Map<Link, number>();
     for (const id of ids[column]) {
       const b = barOf.get(`${column} ${id}`)!;
-      const mine = links.filter((f) => f[column] === id)
+      const mine = drawn.filter((f) => f[column] === id)
         .sort((p, q) => yOf(other, p) - yOf(other, q) || TIERS.indexOf(p.tier) - TIERS.indexOf(q.tier));
       let y = b.y + (b.h - mine.reduce((n, f) => n + thick(f.packs), 0)) / 2;
       for (const f of mine) { at.set(f, y + thick(f.packs) / 2); y += thick(f.packs); }
@@ -121,7 +125,7 @@ export function layout(links: readonly Link[], room: (agent: string) => number =
   const fromTier = ends("tier", "agent"), intoBox = ends("agent", "tier");
 
   const x1 = X.tier + BAR, x2 = X.agent, mid = (x1 + x2) / 2;
-  const ribbons = links.map((f): Ribbon => {
+  const ribbons = drawn.map((f): Ribbon => {
     const y1 = fromTier.get(f)!, y2 = intoBox.get(f)!;
     return {
       key: `${f.tier} ${f.agent}`, hot: { tier: f.tier, agent: f.agent }, tier: f.tier, packs: f.packs, width: thick(f.packs),

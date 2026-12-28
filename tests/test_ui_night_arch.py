@@ -77,6 +77,13 @@ def test_night_takes_outcomes_from_mission_files(nights: Path) -> None:
     assert d["history"][1]["spend"]["calls"] == 0  # its window ends where the next session starts
 
 
+def test_top_findings_name_the_reported_finding_when_the_record_has_none(nights: Path) -> None:
+    # the newest record stores "top": [] although its mission reported a HIGH finding: the API must not say "none"
+    s = ui_night.night_data(nights)["session"]
+    assert s["findings_reported"] == 1
+    assert [(t["repo"], t["severity"], t["title"]) for t in s["top_findings"]] == [("argus-ci", "HIGH", "race in poller")]
+
+
 def test_night_groups_identical_failures(nights: Path) -> None:
     s = ui_night.night_data(nights, "rest-20261112T163016-f89040")["session"]
     assert s["mission_counts"]["FAILED"] == 2

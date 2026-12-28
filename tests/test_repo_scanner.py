@@ -73,3 +73,23 @@ def test_scan_repo_skips_symlinks_that_leave_the_repo(tmp_path: Path) -> None:
     (root / "alias.py").symlink_to(root / "real.py")  # stays inside: kept
     names = {f.name for f in scan_repo(RepoConfig(name="links", path=str(root)))}
     assert names == {"real.py", "alias.py"}
+
+
+@pytest.mark.parametrize("subpath", ["./src", "././src", "src/", "./src/"])
+def test_scanned_paths_normalizes_subpath_prefixes(tmp_path: Path, subpath: str) -> None:
+    """A './' prefix on subpath must not leak into the scope keys, or in-scope files look out of scope."""
+    from auditor.repo_scanner import scanned_paths
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1")
+    repo = RepoConfig(name="sub-prefix", path=str(tmp_path), subpath=subpath)
+    assert scanned_paths(repo) == {"src/main.py"}
+
+
+@pytest.mark.parametrize("subpath", [".", "./", "././"])
+def test_scanned_paths_dot_subpath_means_repo_root(tmp_path: Path, subpath: str) -> None:
+    from auditor.repo_scanner import scanned_paths
+
+    (tmp_path / "app.py").write_text("x = 1")
+    repo = RepoConfig(name="dot-sub", path=str(tmp_path), subpath=subpath)
+    assert scanned_paths(repo) == {"app.py"}

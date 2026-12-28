@@ -51,6 +51,7 @@ MIN_REASON = 20
 DEADLINE = timedelta(days=3)  # an automatic suspension should be lifted by then; past it the watchdog fails
 AUTO_RESUME_BY = "auto:gates-passed"
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
+CLOCK_SKEW = timedelta(minutes=5)  # how far a gate report may be stamped ahead of this clock; not a freshness window
 GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
 
 
@@ -151,7 +152,7 @@ def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetim
     at = _parse_at(gates_report.get("at"))
     if at is None:
         raise ResumeRefused("the gate report has no evaluation time: run a fresh gate evaluation")
-    if now - at > MAX_GATES_AGE or at - now > MAX_GATES_AGE:
+    if now - at > MAX_GATES_AGE or at - now > CLOCK_SKEW:
         raise ResumeRefused(f"the gate report ({at.isoformat()}) is not fresh: run a gate evaluation now")
     since = _parse_at(sus.get("at"))
     if since is None:

@@ -75,7 +75,7 @@ _GC_REOPEN = "reported again after pack GC"
 _NOT_GC_REOPEN = "reported again after pack GC closed it (gc)"
 # Finding kinds a nightly repeat can merge into (agent_pack._NO_TITLE_MATCH_KINDS are never targets)
 _NOT_FINDING = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-                          "module_cycle", "private_import", "readiness", "rule_fix"})
+                          "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 _RUN_STAMP = re.compile(r"-(\d{20})$")      # repo-audit-20261113051906258825
 _EPOCH = re.compile(r"-(\d{10})$")          # merge-<repo>-1794935833
 
@@ -497,7 +497,7 @@ def recurrence(runs: list[ReplayRun], real: list[dict[str, Any]], replayed: list
     for p in real:
         if _run_of(p) not in run_ids or str(p.get("kind") or "") != EMIT_KIND:
             continue
-        gc_reopens += any((note := str(h.get("note") or "")).startswith(_GC_REOPEN) and note != _NOT_GC_REOPEN
+        gc_reopens += sum((note := str(h.get("note") or "")).startswith(_GC_REOPEN) and note != _NOT_GC_REOPEN
                           for h in p.get("status_history") or [] if isinstance(h, dict))
         q = rep_by_id.get(str(p["work_item_id"]))
         if q is None:

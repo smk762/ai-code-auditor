@@ -144,7 +144,7 @@ _PY_LEX = re.compile(r"""(?P<s>[rbuRBUfF]{0,2}(?:'''[\s\S]*?'''|\"\"\"[\s\S]*?\"
                      r"""|"(?:\\.|[^"\\\n])*"))|(?P<c>\#[^\n]*)""")
 _JS_LEX = re.compile(r"""(?P<s>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)"""
                      r"""|(?P<c>//[^\n]*|/\*[\s\S]*?\*/)""")
-_RS_LEX = re.compile(r"""(?P<s>r\#*"[\s\S]*?"\#*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])')"""
+_RS_LEX = re.compile(r"""(?P<s>r(?P<rs_h>\#*)"[\s\S]*?"(?P=rs_h)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])')"""
                      r"""|(?P<c>//[^\n]*|/\*[\s\S]*?\*/)""")
 _GO_LEX = re.compile(r"""(?P<s>`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')|(?P<c>//[^\n]*|/\*[\s\S]*?\*/)""")
 _C_LEX = re.compile(r"""(?P<s>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+')|(?P<c>//[^\n]*|/\*[\s\S]*?\*/)""")
@@ -886,17 +886,19 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
 
 def rank(cands: Iterable[Candidate], *, top: int = TOP_N) -> list[Candidate]:
     """The *top* candidates at ``MIN_SCORE`` or above: highest score, then the most kinds of signal; one per file."""
+    if top <= 0:
+        return []
     ordered = sorted((c for c in cands if c.score >= MIN_SCORE),
                      key=lambda c: (-c.score, -len(c.kinds), c.path, c.line))
     out: list[Candidate] = []
     files: set[str] = set()
     for c in ordered:
+        if len(out) >= top:
+            break
         if c.path in files:
             continue
         files.add(c.path)
         out.append(c)
-        if len(out) >= top:
-            break
     return out
 
 

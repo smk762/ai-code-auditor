@@ -24,7 +24,11 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
   The API then knows which agent made each change and can revoke one agent alone. The pack loop's sessions get
   their own agent's token in their environment (`auditor/pack_loop.py`), for the curl hand-off.
 
-- **Auth.** Read-only tools need no token, like the GET routes they wrap. Tools that change state forward the
+- **Auth.** Read-only tools need no token, like the GET routes they wrap, and their answers are public to anyone
+  who can reach the API: that includes `merge_decide`'s `route` block, which names a person's live merge grant and
+  whether the merge route would merge the PR now (the same facts the trust pages and
+  `/audit/autonomy/grants.json` serve with no auth). Such an answer grants nothing: every step it describes, and
+  `merge_pr` itself, still needs your own agent token. Tools that change state forward the
   connection's `X-API-Token` (or `X-Auth-Code`, or `Authorization: Bearer`) to the route's own check, so without it
   they answer with a message saying the token is missing.
 - **Same rules as HTTP.** Each tool calls the HTTP route in-process: a claim another agent holds is refused, a pack
@@ -50,13 +54,21 @@ prompts as a supported capability; where it offers no way to pick one, paste the
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
+### `agent_rankings(by, task_type, severity, min_sample)`
+
+**Read-only.** Lifecycle economic and accuracy rankings by task_type x severity (usd_per_resolved, resolve_rate, 95% Clopper-Pearson intervals, circuit breaker health, and read-only autonomy context).
+
+### `chancellor_digest(include_deferred, limit)`
+
+**Read-only.** Read the leverage-prioritized Chancellor human decision digest across needs-human PRs, unapplied harness commands, proposed ADRs, pending approvals, and strict-Weismann eval proposals. Read-only; never spends paid LLM tokens.
+
 ### `cleanup_status()`
 
 **Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
 
 ### `merge_decide(repo, pr)`
 
-**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
+**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way. This is a read: it takes no token, and its answer, the person's grant it names included, is public to anyone who can reach the API, like GET /audit/autonomy/grants.json and the trust pages. It grants nothing: merging still needs merge_pr and your own agent token, and route.would_merge only previews what that call would do.
 
 ### `pack_brief(pack_id)`
 
@@ -109,6 +121,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
+
+### `chancellor_defer(item_id, duration, note, clear, fingerprint)`
+
+**Changes state (needs the token).** Record or clear a 'Decide later' snooze on a Chancellor decision card (item_id prefixed with pr:, adr:, harness:, approval:, or eval:). Pass fingerprint to snapshot material state for until-change and smart auto-wake; omitted fingerprints snapshot the live card when present. Person-authenticated write.
 
 ### `cleanup_run(bot)`
 

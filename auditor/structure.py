@@ -235,7 +235,7 @@ class Modules:
 def _own_package(a: str, b: str) -> bool:
     """*b* is the ``__init__.py`` of a package *a* is inside."""
     p = PurePosixPath(b)
-    return p.name == "__init__.py" and p.parent in PurePosixPath(a).parents
+    return p.name == "__init__.py" and p.parent != PurePosixPath(".") and p.parent in PurePosixPath(a).parents
 
 
 # ── the scan ─────────────────────────────────────────────────────────────────
@@ -355,7 +355,7 @@ def scan_sources(sources: dict[str, str]) -> dict[str, Any]:
             if target is None:
                 continue
             loaded = {target, mods.targets(ref, path)[0] or target}  # the package named may re-export the target
-            for init in {f"{d.as_posix()}/__init__.py" for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
+            for init in {PurePosixPath(d / "__init__.py").as_posix() for m in loaded for d in PurePosixPath(m).parents} & set(parsed):
                 if init != target:
                     add_edge(path, init, f"via {target}", ref, implicit=True)
             if not name and ref.bound:
@@ -770,7 +770,9 @@ def scan_mirror(path: Path | None) -> dict[str, Any]:
 
 def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None) -> dict[str, Any]:
-    """Scan every mirror's dev into ``structure.json``. With *repos*, the others keep their last result."""
+    """Scan every mirror's dev into ``structure.json``. With *repos*, the others keep their last result.
+    ``repos=[]`` asks for no repo at all: nothing is scanned and the last report is left as it was (#921: an
+    empty repo set must never read as "no filter")."""
     from auditor.pack_gc import mirror_paths
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -778,10 +780,14 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     paths = mirror_paths(mirrors_path)
     if unknown := sorted(set(repos or ()) - set(paths)):
         raise ValueError(f"no mirror configured for: {', '.join(unknown)}")
+    if repos is not None and not repos:  # an empty set, not "no filter": no scan, no rewritten report
+        last = load_report(out)
+        return last if last is not None else {"at": datetime.now(UTC).isoformat(), "seconds": 0.0,
+                                             "summary": summarize({}), "repos": {}}
     t0 = time.monotonic()
-    prev = ((load_report(out) or {}).get("repos") or {}) if repos else {}
-    results = {name: scan_mirror(p) if not repos or name in repos else prev[name]
-               for name, p in sorted(paths.items()) if not repos or name in repos or name in prev}
+    prev = ((load_report(out) or {}).get("repos") or {}) if repos is not None else {}
+    results = {name: scan_mirror(p) if repos is None or name in repos else prev[name]
+               for name, p in sorted(paths.items()) if repos is None or name in repos or name in prev}
     report = {"at": datetime.now(UTC).isoformat(), "seconds": round(time.monotonic() - t0, 1),
               "summary": summarize(results), "repos": results}
     atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))

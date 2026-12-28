@@ -45,3 +45,28 @@ def test_string_bin_without_a_package_name_adds_no_cli(tmp_path: Path) -> None:
 def test_dict_bin_still_records_each_command_name(tmp_path: Path) -> None:
     got = _surface(tmp_path, {"name": "@acme/my-tool", "bin": {"tool": "./cli.js", "tool-extra": "./x.js"}})
     assert got["cli"] == {"cli:tool", "cli:tool-extra"}
+
+
+def _committed(tmp_path: Path, files: dict[str, str]) -> tuple[str, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True, env=_ENV)
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=_ENV)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True, env=_ENV)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, env=_ENV,
+                         capture_output=True, text=True).stdout.strip()
+    return str(repo), sha
+
+
+def test_non_ascii_paths_are_read_unquoted_from_ls_tree(tmp_path: Path) -> None:
+    """ls-tree without -z C-quotes "pkg/café/helper.py" as "pkg/caf\303\251/helper.py", so the module dir and
+    the route file stop matching; the paths must arrive raw."""
+    path, sha = _committed(tmp_path, {"pkg/café/helper.py": "x = 1\n", "app/café/route.ts": "export {}\n"})
+    got = critical.surface(RepoConfig("svc", path), sha)
+    assert got is not None
+    assert "pkg/café" in got["modules"]
+    assert "file:app/café/route.ts" in got["routes"]

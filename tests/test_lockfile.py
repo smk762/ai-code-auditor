@@ -90,7 +90,17 @@ def test_an_extra_without_its_ruff_pin_is_caught(monkeypatch, extra: str) -> Non
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
 # the Dockerfile's pin, which now installs a hashed set of its own (docker/semgrep-requirements.txt, test_image_tools).
-_UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+_UNLOCKED = re.compile(r"pip install\b(?![^\n;&|]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+
+
+def test_unlocked_install_exemption_does_not_cross_shell_commands(tmp_path: Path) -> None:
+    """An exemption for one chained command must not hide an unlocked install before it."""
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text("run: pip install requests && pip install --no-deps foo\n", encoding="utf-8")
+
+    assert _unlocked_installs([workflow], tmp_path) == [
+        "workflow.yml:1: run: pip install requests && pip install --no-deps foo"
+    ]
 
 
 def _ci_install_files(root: Path) -> list[Path]:
@@ -175,6 +185,22 @@ def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: s
     assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
 
 
+@pytest.mark.parametrize("flags", [["--editable", "--deps-only"], ["--deps-only", "--editable"]])
+def test_the_installer_reads_flags_in_any_order(tmp_path: Path, flags: list[str]) -> None:
+    """Flag order must not change behaviour: ``--editable --deps-only`` once left ``--deps-only`` as an extra name."""
+    log = tmp_path / "log"
+    for tool in ("python", "uv"):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), *flags, "image"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    calls = log.read_text(encoding="utf-8").splitlines()
+    exports = [c for c in calls if c.startswith("uv export --frozen ")]
+    assert len(exports) == 1 and " --extra image " in exports[0] and "--deps-only" not in exports[0], calls
+    assert not [c for c in calls if "--no-deps" in c], calls
+
+
 def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     """A workflow added as ``.yaml`` is still a workflow: an unlocked install there must not pass unseen."""
     wf = tmp_path / ".github" / "workflows"
@@ -188,10 +214,22 @@ def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     assert not any("ok.yml" in line or line.startswith("Dockerfile:") or "notes.txt" in line for line in bad), bad
 
 
+_UV_PIN = re.compile(r'''uv==([^\s\\\\;,#"']+)''')
+
+
+def _uv_pins(text: str) -> list[str]:
+    return [pin.rstrip(".") for pin in _UV_PIN.findall(text)]
+
+
 def test_the_installer_and_the_image_pin_one_uv() -> None:
-    script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
-    image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    script = _uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
+    image = _uv_pins((ROOT / "Dockerfile").read_text(encoding="utf-8"))
     assert script and len(set(script + image)) == 1, (script, image)
+
+
+def test_uv_pin_check_does_not_truncate_pep_440_suffixes() -> None:
+    assert _uv_pins("pip install uv==0.4.1rc1") != _uv_pins("pip install uv==0.4.1")
+    assert _uv_pins("see uv==0.4.1.") == ["0.4.1"]
 
 
 def test_ci_runs_the_suite_in_parallel_workers() -> None:

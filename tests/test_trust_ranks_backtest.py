@@ -39,8 +39,15 @@ def test_binom_cdf_does_not_overflow_for_large_n() -> None:
 
 
 def _obs(rate: float, per_week: float = 100.0) -> object:
-    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
-                       reverted=0, rate=rate, lags=[0.0])
+    n_exposed = 1000
+    failures = round(rate * n_exposed)
+    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=n_exposed, failures=failures,
+                       reverted=0, rate=failures / n_exposed, lags=[0.0])
+
+
+def test_observation_rate_matches_its_failure_count() -> None:
+    observation = _obs(0.0029)
+    assert observation.rate == observation.failures / observation.n_exposed
 
 
 def test_a_non_revert_failure_uses_the_conditional_probability(monkeypatch) -> None:
@@ -95,6 +102,20 @@ def test_a_run_of_no_units_is_rejected_rather_than_promoting_on_day_one() -> Non
     """The same hole at the simulation: run >= 0 holds from day one, so n = 0 reached the rank with no data."""
     with pytest.raises(ValueError, match="at least 1"):
         bt.simulate(_obs(0.0), 0, rule="pr", trials=1)
+
+
+def test_harm_runs_sort_merged_at_by_chronological_time() -> None:
+    data = {
+        "now": "2024-05-10T00:00:00+00:00",
+        "prs": [
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+00:00", "reverted": False,
+             "packs": [{"tier": "LOW", "proven": True}]},
+            {"agent": "opus", "merged_at": "2024-05-01T10:00:00+01:00", "reverted": True,
+             "packs": [{"tier": "LOW", "proven": True}]},
+        ],
+    }
+
+    assert bt.harm_runs(data, "opus", fix_forward=False)["LOW"] == 1
 
 
 def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:

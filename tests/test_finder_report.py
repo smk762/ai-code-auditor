@@ -673,3 +673,33 @@ def test_balance_of_nothing_is_no_difference() -> None:
     assert finder_report.balance(units, [], factors) == neutral
     assert finder_report.balance([], [], factors) == neutral
     assert finder_report.balance(units[:4], units, factors)["risk"]["off"] is False
+
+
+def test_the_to_day_is_the_inclusive_end_day(nights: Nights) -> None:
+    nights.deal(OPUS, 10)
+    assert nights.report(end=date(2027, 1, 2))["to"].startswith("2027-01-02T")
+
+
+def test_report_retains_finding_details_for_consumers(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report's unit records retain parsed findings, not just their severity labels."""
+    [key] = nights.deal(OPUS, 1)
+    with sqlite3.connect(nights.path) as db:
+        db.execute("UPDATE reviews SET response = ? WHERE key = ?", (json.dumps([{
+            "title": "unsafe interpolation", "description": "user input reaches a query", "line": 17,
+            "severity": "HIGH", "recommendation": "use a parameterized query",
+        }]), key))
+
+    seen: list[finder_report.Unit] = []
+    original_arm = finder_report.arm
+
+    def capture_arm(model: str, share_pct: float, units: list[finder_report.Unit], packs: list[Any],
+                    taken_packs: list[Any], usd: float | None, now: float, checked: dict[str, Any]) -> dict[str, Any]:
+        seen.extend(units)
+        return original_arm(model, share_pct, units, packs, taken_packs, usd, now, checked)
+
+    monkeypatch.setattr(finder_report, "arm", capture_arm)
+    nights.report()
+    unit = next(u for u in seen if u.key == key)
+    assert unit.findings[0].title == "unsafe interpolation"
+    assert unit.findings[0].description == "user input reaches a query"
+    assert unit.findings[0].recommendation == "use a parameterized query"

@@ -165,13 +165,25 @@ def test_read_only_never_touches_a_connection_the_session_already_let_go(tmp_pat
     engine = create_engine(f"sqlite:///{tmp_path / 'audit.db'}", poolclass=NullPool)
     Base.metadata.create_all(engine)
     with Session(engine) as s:
-        hr.load_runs(s)
+        s.add(AuditRun(run_id="r", pipeline="repo-audit", status="success", started_at=T0,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW",
+                            title="t", source="llm", created_at=T0))
+        s.commit()
+    with Session(engine) as s:
+        runs = hr.load_runs(s)
+        assert [r.run_id for r in runs] == ["r"]  # the read path really ran
+        assert [(f["file_path"], f["title"]) for f in runs[0].findings] == [("a", "t")]
         s.commit()  # ends the read-only transaction: must not run SQL on the closed connection
     with Session(engine) as s:
         s.execute(FindingRecord.__table__.insert().values(
-            run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW", title="t",
+            run_id="r", repo="x", file_path="b", line=2, finding_type="bug", severity="LOW", title="t2",
             source="llm", created_at=T0))
         s.commit()
+    with Session(engine) as s:
+        rows = s.execute(select(FindingRecord.file_path, FindingRecord.line)
+                         .order_by(FindingRecord.file_path)).all()
+        assert rows == [("a", 1), ("b", 2)]
 
 
 def test_landings_only_read_the_mirrors(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -311,3 +323,22 @@ def test_evaluate_reads_the_replay_report(tmp_path: Path) -> None:
         {"generated_at": datetime.now(UTC).isoformat(), "identity": {"rate": 0.5, "real": 200}}))
     g = {x["id"]: x for x in trust_eval.evaluate(tmp_path, record=False)["gates"]}["replay.identity"]
     assert g["status"] == "fail" and g["informational"] and g["n"] == 200
+
+
+def test_recurrence_counts_each_gc_reopen_event() -> None:
+    run = hr.ReplayRun("run-1", T0, ["x"], [])
+    real = [{
+        "work_item_id": "pack-x-1", "kind": "nightly",
+        "provenance": {"run_id": "run-1"},
+        "status_history": [
+            {"note": "reported again after pack GC (rule: stale)"},
+            {"note": "reported again after pack GC (rule: stale)"},
+            {"note": "reported again after pack GC closed it (gc)"},
+        ],
+        "governance": {},
+    }]
+    replayed = [{"work_item_id": "pack-x-1", "governance": {}}]
+
+    report = hr.recurrence([run], real, replayed)
+
+    assert report["gc_reopens_real"] == 2

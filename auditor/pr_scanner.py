@@ -56,7 +56,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr
+from auditor import agents_config, dev_blocked, limits, local_models, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -87,28 +87,74 @@ class Bot:
 
     @property
     def agent_id(self) -> str:
-        """Its entry in config/standing_agents.yaml."""
-        return self.name.replace("_", "-")
+        """Its canonical hyphenated entry in config/agents.yaml (or legacy config/standing_agents.yaml)."""
+        return agents_config.canonical_agent_id(self.name)
+
+    @property
+    def states(self) -> tuple[str, ...]:
+        """Every unblock state this bot works (``red_ci_bot`` handles both ``red`` and ``test_missing``)."""
+        return STATES_FOR.get(self.name, (self.state,))
 
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
+# Every unblock state each session bot works: red_ci_bot (examiner) works both red CI and missing evidence tests.
+STATES_FOR: dict[str, tuple[str, ...]] = {
+    "conflict_resolution_bot": ("conflict",),
+    "red_ci_bot": ("red", "test_missing"),
+    "review_bot": ("review",),
+}
 # these two run no session: auditor/merge_bot.py, auditor/issues_audit.py
 BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
 
-def bot(name: str, path: Path | None = None) -> Bot:
-    """Bot *name* as ``config/cleanup_crew.yaml`` sets it. ValueError for an unknown one or a bad entry: a bot whose
-    switch can't be read doesn't run."""
-    if name not in BOTS:
-        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
-    data = yaml.safe_load((path or CONFIG).read_text(encoding="utf-8"))
-    entry = (data.get("bots") or {}).get(name) if isinstance(data, dict) else None
+def _bot_from_runtime(legacy_name: str, entry: Any, source: str) -> Bot:
     if not isinstance(entry, dict) or not isinstance(entry.get("enabled"), bool):
-        raise ValueError(f"{name}: config/cleanup_crew.yaml must say enabled: true or false")
+        raise ValueError(f"{legacy_name}: {source} must say enabled: true or false")
     retry, most = entry.get("retry_minutes"), entry.get("max_sessions")
     if type(retry) is not int or retry < 1 or type(most) is not int or not 1 <= most <= 2:
-        raise ValueError(f"{name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)")
-    return Bot(name, BOTS[name], entry["enabled"], timedelta(minutes=retry), most)
+        raise ValueError(
+            f"{legacy_name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)"
+        )
+    return Bot(legacy_name, BOTS[legacy_name], entry["enabled"], timedelta(minutes=retry), most)
+
+
+def _bot_from_agents_cfg(legacy_name: str, cfg_path: Path) -> Bot:
+    cfg = agents_config.load_agents_config(cfg_path)
+    try:
+        agent = cfg.resolve(legacy_name)
+    except KeyError as exc:
+        raise ValueError(f"{legacy_name}: missing from {cfg_path.name}") from exc
+    rt = agent.runtime
+    if rt is None:
+        raise ValueError(f"{legacy_name}: {cfg_path.name} must define a runtime mapping")
+    return _bot_from_runtime(
+        legacy_name,
+        {"enabled": rt.enabled, "retry_minutes": rt.retry_minutes, "max_sessions": rt.max_sessions},
+        cfg_path.name,
+    )
+
+
+def bot(name: str, path: Path | None = None) -> Bot:
+    """Bot *name* as ``config/agents.yaml`` (or fallback ``config/cleanup_crew.yaml``) sets it.
+
+    Accepts both legacy underscore names (``red_ci_bot``) and canonical hyphenated IDs (``red-ci-bot``).
+    ValueError for an unknown one or a bad entry: a bot whose switch can't be read doesn't run.
+    """
+    legacy_name = name if name in BOTS else agents_config.legacy_bot_id(name)
+    if legacy_name not in BOTS:
+        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
+    if path is None:
+        agents_path = agents_config.agents_config_file()
+        if agents_path.exists():
+            return _bot_from_agents_cfg(legacy_name, agents_path)
+        target = CONFIG
+    else:
+        target = Path(path)
+    data = yamlio.safe_load(target.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("agents"), dict):
+        return _bot_from_agents_cfg(legacy_name, target)
+    entry = (data.get("bots") or {}).get(legacy_name) if isinstance(data, dict) else None
+    return _bot_from_runtime(legacy_name, entry, "config/cleanup_crew.yaml")
 
 
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
@@ -236,6 +282,8 @@ def _outside_refusal(repo: str, model: str) -> str:
     if providers.is_free_variant(model):
         return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
     try:
@@ -342,9 +390,10 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
+    state_of_url: dict[str, str] = {}
     followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
-        if item["state"] != who.state:  # another bot's
+        if item["state"] not in who.states:  # another bot's
             continue
         rep.looked_at += 1
         url = item["url"]
@@ -357,7 +406,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             rep.left[url] = REGISTERED_WHY if url not in followed else want[1]
         elif followed.get(url, {}).get("needs_human"):
             rep.left[url] = "handed to a person: the loop sends it no more sessions"
-        elif pack_loop.is_outside(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
+        elif providers.runs_in_fix_loop(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
             rep.left[url] = why
         elif url not in followed and (why := adopt(
                 out, item, want[0], lines=pr_fixes.timelines(out), now=now, write=not dry_run)):
@@ -365,6 +414,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         else:
             sessions.append(url)
             provider_of[url] = pack_loop.provider_of(want[0])
+            state_of_url[url] = str(item["state"])
     for url, why in rep.left.items():
         logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
@@ -372,7 +422,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         for url in [] if rep.requested_by else list(sessions):
             entry = prs.get(url, {})
             # an entry from before the attempts were kept per kind has only the last one's time
-            last_at = (entry.get("attempts_at") or {}).get(pack_loop.COUNTERS[who.state]) if "attempts_at" in entry \
+            counter = pack_loop.COUNTERS[state_of_url.get(url, who.state)]
+            last_at = (entry.get("attempts_at") or {}).get(counter) if "attempts_at" in entry \
                 else entry.get("attempt_at")
             try:
                 last = datetime.fromisoformat(str(last_at or ""))
@@ -418,16 +469,19 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            left_usd = min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            return left_usd if left_usd >= pack_loop.CLAUDE_MIN_FIX_USD else 0.0
 
         with _hold(out, batch[0], fits) as here:
+            if batch is not label_only and here < pack_loop.CLAUDE_MIN_FIX_USD:
+                continue
 
             def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
                 return here
 
             with pack_loop.in_lane(LANE):
                 done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
-                          view=view or pack_loop.gh_view, urls=batch, states_only=[who.state], sync=_no_mirror_fetch)
+                          view=view or pack_loop.gh_view, urls=batch, states_only=list(who.states), sync=_no_mirror_fetch)
         for r in done:
             r.bot = who.name
         rep.ci += done

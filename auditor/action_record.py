@@ -118,6 +118,8 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "DELETE /audit/extraction/{candidate_id}/decision": "decision",
     "POST /audit/cycles/{cycle_id}/decision": "decision",
     "DELETE /audit/cycles/{cycle_id}/decision": "decision",
+    "POST /audit/chancellor/defer": "decision",
+    "POST /audit/chancellor/reject": "decision",
     "POST /audit/cycles/{cycle_id}/proposal": "decision",
     "POST /audit/class-relabel": "label",
     "POST /audit/class-gold": "label",
@@ -253,7 +255,10 @@ def _ts(value: Any) -> datetime | None:
     if value in (None, ""):
         return None
     if isinstance(value, int | float):
-        return datetime.fromtimestamp(float(value), UTC)
+        try:
+            return datetime.fromtimestamp(float(value), UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
     try:
         at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
@@ -314,6 +319,12 @@ def load_ledger(since: datetime, until: datetime, path: str | Path | None = None
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
         if not cols:
+            return None
+        # A ledger without its time or its cost cannot be summed honestly: a NULL cost_usd reads as zero spend in
+        # every total, so that is unreadable, not an empty or zero-cost ledger.
+        if not {"ts", "cost_usd"} <= cols:
+            logger.warning("action record: spend ledger %s has no %s column", db,
+                           " or ".join(c for c in ("ts", "cost_usd") if c not in cols))
             return None
         want = ["rowid", "ts", "lane", "model", "input_tokens", "output_tokens", "cache_write", "cache_read",
                 "cost_usd", "note", "request_key", "agent"]

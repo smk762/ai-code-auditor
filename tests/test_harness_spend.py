@@ -94,6 +94,16 @@ def test_spend_accrues_at_read_time_and_the_log_stays_append_only(tmp_path: Path
         hc.add_spend(tmp_path, "hc-nope", usd=1, note="for nothing at all")
 
 
+def test_a_spend_too_small_to_record_is_refused_not_silently_zero(tmp_path: Path) -> None:
+    c = _add(tmp_path)
+    with pytest.raises(hc.HarnessChangeError, match="0.0001"):
+        hc.add_spend(tmp_path, c["id"], usd=0.00002, note="a per-call API cost under a cent")
+    assert [r["type"] for r in hc.load(tmp_path)] == ["change"]  # nothing was written as $0
+    assert hc.add_spend(tmp_path, c["id"], usd=0.0001, note="the smallest recorded cost")["usd"] == 0.0001
+    with pytest.raises(hc.HarnessChangeError, match="0.0001"):
+        _add(tmp_path, change="a sub-cent spend on the change line", spend_usd=0.00002)
+
+
 def test_reading_never_writes_the_ledger(tmp_path: Path, monkeypatch) -> None:
     missing = tmp_path / "index" / "llm_spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(missing))

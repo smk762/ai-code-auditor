@@ -75,11 +75,15 @@ def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestCli
     rot = api.post(f"/audit/agents/tokens/{res['sha256']}/rotate", headers=_h(SHARED), json={})
     new = rot.json()["token"]
     assert rot.status_code == 200 and rot.headers["cache-control"] == "no-store"
-    api.post("/audit/packs/x/status", headers=_h(new), json={"status": "claimed"})  # a use, logged
+    used = api.post("/audit/packs/x/status", headers=_h(new), json={"status": "claimed"})  # a use, logged
+    assert used.status_code == 404, used.text
     lst = api.get("/audit/agents/tokens.json", headers=_h(SHARED))
+    proc = subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "list"], check=False,
+                          capture_output=True, text=True, cwd=ROOT)
+    assert proc.returncode == 0, proc.stderr
+    assert res["sha256"] in proc.stdout and "box-1" in proc.stdout, proc.stdout
     texts = {"list": lst.text, "log": action_log.log_path().read_text(), "store": agent_tokens.path().read_text(),
-             "cli": subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "list"], check=False,
-                                   capture_output=True, text=True, cwd=ROOT).stdout}
+             "cli": proc.stdout}
     for where, text in texts.items():
         assert tok not in text and new not in text, where
         assert tok[4:20] not in text and new[4:20] not in text, where
@@ -194,6 +198,16 @@ def test_revoke_one_by_sha_all_of_an_agent_or_all_on_a_machine(api: TestClient) 
             agent_tokens.resolve(t)
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={}).status_code == 422
     assert api.post("/audit/agents/tokens/revoke", headers=_h(SHARED), json={"sha_prefix": "abc"}).status_code == 422
+
+
+@pytest.mark.parametrize("grace", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_grace_is_refused_before_the_store_is_touched(grace: float) -> None:
+    old = agent_tokens.add(OPUS, "work", label="box-1")
+    before = agent_tokens.listing()
+    with pytest.raises(ValueError):
+        agent_tokens.rotate(agent_tokens.digest(old)[:12], grace_hours=grace)
+    assert agent_tokens.listing() == before
+    agent_tokens.resolve(old)  # the old token is still live: nothing was revoked
 
 
 def test_rotate_keeps_agent_scope_label_and_expiry_and_the_old_token_works_until_the_grace_ends(
