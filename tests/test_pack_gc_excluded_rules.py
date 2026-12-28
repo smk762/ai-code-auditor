@@ -64,6 +64,7 @@ def test_an_open_pack_from_an_excluded_rule_closes_with_the_rule_and_its_reason(
 
 def test_only_the_scanner_record_counts_and_worked_or_asked_packs_are_left_alone():
     packs = [
+        pack("scanner-rule"),
         pack("llm-about-it", source="llm", finding_id="llm:1", title=f"Excluding {RULE} hides SQL injection",
              description=f"{RULE} is cut repo-wide"),
         pack("other-rule", finding_id="semgrep:python.lang.security.audit.formatted-sql-query:/x/app/db.py:2",
@@ -71,7 +72,9 @@ def test_only_the_scanner_record_counts_and_worked_or_asked_packs_are_left_alone
         pack("asked", kind="ask"),
         pack("claimed", status="claimed"), pack("working", status="in_progress"), pack("fixing", status="unverified"),
     ]
-    assert _plan(packs)["closures"] == []
+    closures = _plan(packs)["closures"]
+    assert [c.pack_id for c in closures] == ["scanner-rule"]
+    assert closures[0].rule == "rule_excluded" and closures[0].to_status == "obsolete"
 
 
 def test_a_wontfix_pack_from_an_excluded_rule_is_not_reopened_when_its_reason_changes():

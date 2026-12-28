@@ -1,4 +1,4 @@
-/*! dh-theme v1.2.12 | Dragonhound Labs light/dark theme, shared across *.dragonhound.dev.
+/*! dh-theme v1.2.14 | Dragonhound Labs light/dark theme, shared across *.dragonhound.dev.
  *
  * Load it as a plain, blocking script in <head>, before the stylesheet if you can:
  *     <meta name="color-scheme" content="light dark">
@@ -10,7 +10,7 @@
  * Model (two-state, system default): no stored value means "follow prefers-color-scheme".
  * Toggling stores an explicit override; toggling back to the system's own scheme clears it.
  * Storage: a "dh-theme" cookie on Domain=.dragonhound.dev (so the choice follows you between
- * dragonhound.dev, studio., lightbox., atlas., cull., realms., safelight., assay., sightline., mask., quarry., proof., iris., retina.), host-only on any other host (localhost, previews).
+ * dragonhound.dev, studio., lightbox., atlas., cull., realms., safelight., assay., sightline., mask., quarry., proof., vramstoker., retina.), host-only on any other host (localhost, previews).
  * The cookie is set only when someone uses the toggle. A legacy localStorage "theme" value
  * (the landing page's old key) is read once and migrated. Where the cookie can't be stored (cookies
  * blocked, an opaque-origin frame, a rejected Domain), that key holds the choice instead, and a
@@ -27,7 +27,8 @@
  *
  * Demo strip: data-dh-site="<site>" on <html> or on a .dh-strip puts aria-current="page" on that site's
  * strip link (dh-strip.css shows the visual state from the same attribute, also without JS) and, where the
- * link list scrolls (phones, 1.2.5), scrolls that link into view.
+ * link list scrolls (phones, 1.2.5), scrolls that link into view. The mark follows the attribute: change it and
+ * the mark moves, remove it and no link is marked (1.2.13).
  */
 (() => {
   const root = document.documentElement;
@@ -48,9 +49,9 @@
   };
   const markStrip = (nav) => {
     const site = nav.getAttribute("data-dh-site") || root.getAttribute("data-dh-site");
-    if (!site) return;
+    // No site named (the attribute was never set, or a host page took it away, 1.2.13): no link is the current page.
     nav.querySelectorAll("a[data-dh-site]").forEach((a) => {
-      if (a.getAttribute("data-dh-site") === site) { a.setAttribute("aria-current", "page"); reveal(a); }
+      if (site && a.getAttribute("data-dh-site") === site) { a.setAttribute("aria-current", "page"); reveal(a); }
       else if (a.getAttribute("aria-current") === "page") a.removeAttribute("aria-current");
     });
   };

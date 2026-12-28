@@ -123,6 +123,12 @@ def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_p
     assert timers._stats("ai-audit-unknown", tmp_path) == {}
 
 
+def test_stats_rejects_external_links_at_the_producer(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out: {"summary": "unsafe", "link": "//elsewhere.example/x"})
+    snap = timers.collect(tmp_path, runner=_runner({"ai-audit-batch.service": {"ActiveState": "inactive"}}, {}), unit_dir=_units(tmp_path))
+    assert next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")["stats"] == {"summary": "unsafe"}
+
+
 def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 

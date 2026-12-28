@@ -128,6 +128,31 @@ def test_references_skip_definition_comments_imports_and_vendored(repo: Path) ->
     assert refs["tests"] == ["tests/test_lib.py"]
 
 
+def test_star_unpacking_in_python_counts_as_a_use_but_jsdoc_continuation_does_not(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-fde7255151: every line starting with '*' was dropped as a JSDoc continuation, so a
+    Python star-unpacking use (a wrapped list literal) vanished from ``callers``; '*' is a comment only in the
+    languages with C-style block comments."""
+    root = _git_repo(tmp_path, {
+        "lib.py": "def push_all(items):\n    return list(items)\n",
+        "use.py": ("from lib import push_all\n\n\n"
+                   "def gather(items):\n"
+                   "    return [\n"
+                   "        *push_all(items),\n"
+                   "    ]\n"),
+        "web/price.ts": "export function formatPrice(c: number): string {\n  return String(c);\n}\n",
+        "web/doc.ts": ("/**\n"
+                       " * formatPrice is documented here\n"
+                       " */\n"
+                       "export const label = (c: number) => formatPrice(c);\n"),
+    })
+    refs = callers.find_references(root, "push_all")
+    assert refs["callers"] == ["use.py:6: *push_all(items),"], refs
+    assert refs["callers_total"] == 1
+    ts = callers.find_references(root, "formatPrice")
+    assert [c.split(":")[0] for c in ts["callers"]] == ["web/doc.ts"], ts
+    assert ts["callers_total"] == 1
+
+
 def test_a_subclass_counts_as_a_use(repo: Path) -> None:
     assert [c.split(":")[0] for c in callers.find_references(repo, "Store")["callers"]] == ["app.py"]
 
@@ -238,3 +263,17 @@ def test_a_name_inside_a_multi_line_import_is_not_a_caller(tmp_path: Path) -> No
         "run(\n    resolve_target,\n)\n")
     refs = callers.find_references(tmp_path, "resolve_target")
     assert refs["callers"] == ["uses.py:6: resolve_target,", "uses.py:9: resolve_target,"], refs
+
+
+def test_a_bracket_in_the_opening_lines_comment_still_opens_the_import(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-bbf29f6ecd: `[^)]*$` stopped at a `)` inside the opening line's trailing comment,
+    so the import's names below it were not tied to that import and counted as callers."""
+    (tmp_path / "lib.py").write_text("def resolve_target(name):\n    return name\n")
+    (tmp_path / "only_imports.py").write_text(
+        "from lib import (  # see RFC (1234)\n    Store,\n    resolve_target,\n)\n"
+        "from lib import (  # see https://example.com/x)\n    resolve_target,\n)\n")
+    (tmp_path / "only_imports.ts").write_text(
+        "import {  // a { in a comment\n  resolve_target,\n} from './lib'\n")
+    (tmp_path / "uses.py").write_text("print(resolve_target('x'))\n")
+    refs = callers.find_references(tmp_path, "resolve_target")
+    assert refs["callers"] == ["uses.py:1: print(resolve_target('x'))"], refs

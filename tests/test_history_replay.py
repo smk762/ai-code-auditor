@@ -165,13 +165,25 @@ def test_read_only_never_touches_a_connection_the_session_already_let_go(tmp_pat
     engine = create_engine(f"sqlite:///{tmp_path / 'audit.db'}", poolclass=NullPool)
     Base.metadata.create_all(engine)
     with Session(engine) as s:
-        hr.load_runs(s)
+        s.add(AuditRun(run_id="r", pipeline="repo-audit", status="success", started_at=T0,
+                       metadata_json={"scanned_repos": ["x"]}))
+        s.add(FindingRecord(run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW",
+                            title="t", source="llm", created_at=T0))
+        s.commit()
+    with Session(engine) as s:
+        runs = hr.load_runs(s)
+        assert [r.run_id for r in runs] == ["r"]  # the read path really ran
+        assert [(f["file_path"], f["title"]) for f in runs[0].findings] == [("a", "t")]
         s.commit()  # ends the read-only transaction: must not run SQL on the closed connection
     with Session(engine) as s:
         s.execute(FindingRecord.__table__.insert().values(
-            run_id="r", repo="x", file_path="a", line=1, finding_type="bug", severity="LOW", title="t",
+            run_id="r", repo="x", file_path="b", line=2, finding_type="bug", severity="LOW", title="t2",
             source="llm", created_at=T0))
         s.commit()
+    with Session(engine) as s:
+        rows = s.execute(select(FindingRecord.file_path, FindingRecord.line)
+                         .order_by(FindingRecord.file_path)).all()
+        assert rows == [("a", 1), ("b", 2)]
 
 
 def test_landings_only_read_the_mirrors(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

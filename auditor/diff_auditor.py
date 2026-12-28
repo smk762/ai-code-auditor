@@ -112,9 +112,16 @@ def blind_reason(result: DiffAuditResult, root: Path, *, waiting: set[str] | fro
     importers are mostly cached reviews, which would make a change whose own code went unreviewed look
     audited (#287, #289). Files in *waiting* (their reviews are in a batch still running: ``pending_files``) are
     judged as reviewed here: the caller reports the result as waiting on them, not as blind."""
-    unreviewed = set(result.unreviewed_files) - set(waiting)
-    unit_files = {u.file_path for u in result.units_analyzed}
-    changed = {str(Path(root) / p) for p in result.impact.directly_changed}
+    checkout = root.resolve()
+
+    def canonical(path: str) -> str:
+        candidate = Path(path)
+        return str((candidate if candidate.is_absolute() else checkout / candidate).resolve())
+
+    unreviewed = {canonical(path) for path in result.unreviewed_files}
+    unreviewed -= {canonical(path) for path in waiting}
+    unit_files = {canonical(u.file_path) for u in result.units_analyzed}
+    changed = {canonical(path) for path in result.impact.directly_changed}
     changed_with_units = changed & unit_files
     blind = changed_with_units & unreviewed
     if blind:
@@ -125,8 +132,8 @@ def blind_reason(result: DiffAuditResult, root: Path, *, waiting: set[str] | fro
     if not unit_files:
         # No unit at all: nothing was reviewed. Only a change with no content left to read (deleted files,
         # pure renames, binary files) has nothing to review.
-        with_content = {fd.new_path for fd in getattr(result, "file_diffs", None) or []
-                        if fd.hunks and not fd.is_deleted and fd.new_path in result.impact.directly_changed}
+        with_content = {canonical(fd.new_path) for fd in getattr(result, "file_diffs", None) or []
+                        if fd.hunks and not fd.is_deleted and canonical(fd.new_path) in changed}
         if with_content:
             return f"no code unit was reviewed for the {len(with_content)} changed file(s) with content"
     return ""

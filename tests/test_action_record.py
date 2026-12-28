@@ -436,3 +436,13 @@ def test_a_ledger_missing_its_spend_columns_is_unreadable_not_zero_spend(tmp_pat
     conn.commit()
     conn.close()
     assert action_record.load_ledger(SINCE, UNTIL, db, profile="") is None
+
+
+
+def test_a_millisecond_epoch_session_start_does_not_crash_the_build() -> None:
+    # A pack-loop run line whose started_at is a JS Date.now() millisecond epoch: datetime.fromtimestamp raises on it,
+    # and one such line must not take down the whole records build.
+    fx = _fixture()
+    fx["loop_runs"][0]["started_at"] = 1.7e12
+    recs, _ = _build(fx)
+    assert recs and not any(r.session_id == SID for r in recs)  # the run is missing, the other records still build

@@ -90,6 +90,21 @@ def test_merge_app_bypass_is_pull_requests_only_and_the_push_gap_is_stated() -> 
     assert "direct push" in gap and "reconciliation" in gap and "merges" in gap
 
 
+def test_trust_results_are_a_dated_snapshot_with_its_command_not_live_status() -> None:
+    """The gate table is one dated evaluation whose report is not published, so the README must say so and
+    name the command that regenerates it (pack 384d37328c)."""
+    assert "**Current results**" not in README
+    summary = README.split("**Results on one date, not live status:**", 1)[1].split("\n\n", 1)[0]
+    assert "ai-audit eval trust" in summary and "2026-12-20" in summary
+    assert "not published" in summary
+    section = README.split("## How it checks itself", 1)[1].split("\n## ", 1)[0]
+    head = section.split("| Gate |", 1)[0]
+    assert "Snapshot, not live status" in head
+    assert "2026-12-20 19:00 UTC" in head
+    assert "regenerate with `ai-audit eval trust`" in head
+    assert "cannot be rebuilt from this repository" in head
+
+
 def test_go_and_cargo_network_opt_in_is_stated_as_keeping_the_file_sandbox() -> None:
     """The network switch lifts only the network namespace for go/cargo test: Landlock still confines them
     (``validator._exec_confined``, ``netns.plan_for``). The README must not say they run with no sandbox

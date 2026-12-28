@@ -34,6 +34,7 @@ MESSAGE_LIMIT = 4000
 FILES_LIMIT = 100
 TITLE_LIMIT = 200
 PACKS_LIMIT = 20
+COMMITS_LIMIT = 30
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 _FILE_RE = re.compile(r"^diff --git a/.* b/(.*)$")
 _PACK_LINE = re.compile(r"^Pack:[ \t]*(pack-[a-z0-9][a-z0-9-]*)[ \t]*$", re.MULTILINE | re.IGNORECASE)
@@ -209,6 +210,43 @@ def _title(output_dir: Path, pack_id: str) -> str:
     return str(((load_pack(output_dir, pack_id) or {}).get("narrative") or {}).get("title") or "")[:TITLE_LIMIT]
 
 
+def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
+               mirrors: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+    """The PR's own commits that fix packs (their ``Pack:`` trailers), oldest first, each with the files it changes.
+    A hand-off asks for one commit per root cause, so this is what a label can name. Empty where the mirror can't say."""
+    from auditor.repo_paths import mirror_paths
+
+    out = Path(output_dir)
+    listed, _ = _pr_facts(out, str(candidate.get("pr") or ""))
+    merge_sha = str(listed.get("merge_sha") or "").lower()
+    path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
+    if not path or not _SHA_RE.fullmatch(merge_sha):
+        return []
+    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", f"--max-count={COMMITS_LIMIT}", "--name-only",
+               "-z", "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
+    got = []
+    for chunk in (raw or "").split("\x01")[1:]:
+        sha, subject, message, names = (chunk.split("\x02", 3) + ["", "", ""])[:4]
+        if ids := list(dict.fromkeys(_PACK_LINE.findall(message)))[:PACKS_LIMIT]:
+            got.append({"sha": sha, "subject": subject[:TITLE_LIMIT], "packs": ids,
+                        "files": [n.strip("\n") for n in names.split("\0") if n.strip("\n")]})
+    return got
+
+
+def full_fix(candidates: list[dict[str, Any]], candidate_id: str, fix: str, output_dir: str | Path, *,
+             mirrors: dict[str, Path] | None = None) -> str:
+    """The full sha of the PR commit a label names, from that sha or a prefix of 7 or more. "" when none is named.
+    Raises ValueError for anything but one of the candidate's PR's pack commits."""
+    fix = str(fix or "").strip().lower()
+    if not fix:
+        return ""
+    match = [c["sha"] for row in candidates if row["id"] == candidate_id
+             for c in pr_commits(row, output_dir, mirrors=mirrors) if len(fix) >= 7 and c["sha"].startswith(fix)]
+    if len(match) != 1:
+        raise ValueError(f"fix must be one of the PR's pack commits, got {fix!r}")
+    return str(match[0])
+
+
 def context(candidate: dict[str, Any], output_dir: str | Path, *,
             mirrors: dict[str, Path] | None = None, unread_as_none: bool = False) -> dict[str, Any]:
     """Everything above for one candidate (a row of ``harm_labels.candidates``). What can't be read (no mirror, a
@@ -241,6 +279,9 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
               "later": str((back.get(pid) or {}).get("later") or ""),
               "later_in_commit": str((back.get(pid) or {}).get("later") or "") in later_ids}
              for pid in [str(x) for x in row.get("packs") or listed.get("pack_ids") or []][:PACKS_LIMIT]]
+    later_names = {f for f, _ in later or ()}
+    commits = [{"sha": c["sha"], "subject": c["subject"], "packs": c["packs"],
+                "shared": len(later_names & set(c["files"]))} for c in pr_commits(candidate, out, mirrors=mirrors)]
     if len(message) > MESSAGE_LIMIT:
         message = message[:MESSAGE_LIMIT] + f"\n… cut at {MESSAGE_LIMIT} characters"
     return {
@@ -248,6 +289,7 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
         "named": untrusted.block(named(message, int(candidate.get("number") or 0), str(listed.get("slug") or ""))),
         "message": untrusted.block(message),
         "packs": packs,
+        "commits": commits,
         "later_packs": [{"id": pid, "title": _title(out, pid)} for pid in later_ids],
         "shared_files": sorted(shared)[:FILES_LIMIT],
         "pr_files": (None if unread_as_none else 0) if pr is None else len(pr),

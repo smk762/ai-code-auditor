@@ -44,3 +44,15 @@ def test_bare_annotation_is_ignored():
 
 def test_plain_all_unchanged():
     assert sources.file_structure(PY, "__all__ = ['x', 'y']\n")["exports"] == ["x", "y"]
+
+
+def test_the_structure_block_renders_exports_as_documented(tmp_path: Path):
+    # the header says `null`, so an empty declaration must not reach the model as the Python repr `None`
+    from auditor.config import RepoConfig
+
+    (tmp_path / "app.py").write_text("import os\n\n\ndef main():\n    return os\n", encoding="utf-8")
+    (tmp_path / "lib.py").write_text("__all__ = ['a', 'b']\n", encoding="utf-8")
+    block = sources.structure_block(RepoConfig("svc", str(tmp_path)))
+    assert "- exports: null" in block
+    assert "- exports: a, b" in block
+    assert "None" not in block and "['a', 'b']" not in block

@@ -27,7 +27,10 @@ def _type(schema: dict[str, Any]) -> str:
         return " | ".join(f'"{v}"' for v in schema["enum"])
     if "anyOf" in schema:
         return " | ".join(dict.fromkeys(_type(s) for s in schema["anyOf"] if s.get("type") != "null"))
-    kind = str(schema.get("type") or "any")
+    kind = schema.get("type") or "any"
+    if isinstance(kind, list):  # a multi-type, as JSON Schema allows: read it as the anyOf branch reads one
+        return " | ".join(dict.fromkeys(_type({**schema, "type": t}) for t in kind if t != "null")) or "any"
+    kind = str(kind)
     if kind == "array":
         return f"list of {_type(schema.get('items') or {})}"
     if kind == "object" and isinstance(schema.get("additionalProperties"), dict):

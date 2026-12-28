@@ -169,7 +169,10 @@ function Quotas({ rows }: { rows: Google["quotas"] }) {
 /** After a failed read the figures are the last good ones: say so beside them, not only under Sources. */
 function LiveStale({ g }: { g: Google }) {
   const s = g.sources.find((x) => x.id === "monitoring");
-  if (!g.live || !s || s.status === "ok") return null;
+  // Monitoring can report an error for a quota sub-read while its request
+  // series is still current.  A stale quota is the marker that the error did
+  // not invalidate the live figures themselves.
+  if (!g.live || !s || s.status === "ok" || (s.status === "error" && g.quotas.some((q) => q.stale))) return null;
   return <p className="status warn">Not up to date: the last read {s.status === "off" ? "is from before this was switched off" : "failed"}. Each project&apos;s figures end at its own last good read.</p>;
 }
 

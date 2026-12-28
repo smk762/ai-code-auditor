@@ -32,6 +32,8 @@ GREP_TIMEOUT_S = 20
 _TS_SCAN_LINES = 300
 
 _SOURCE_GLOBS = ("*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs")
+# Languages whose block comments open with '/*' and continue with a leading '*': only there is '*' a comment.
+_C_BLOCK_COMMENT_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 _EXCLUDES = (":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/dist/**", ":(exclude,glob)**/build/**",
              ":(exclude,glob)**/.venv/**", ":(exclude,glob)**/vendor/**", ":(exclude,glob)**/*.min.js")
 _IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
@@ -158,7 +160,14 @@ _NAMES_ONLY = re.compile(r"^[\w$\s,]*(?:(?:#|//).*)?$")
 # The line that opens one: ``from x import (``, ``import {``, ``import type {``, ``export {``, not yet closed.
 _IMPORT_OPEN = re.compile(r"^\s*(?:from\b[^#]*\bimport\s*\([^)]*$"
                           r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
+# A trailing comment on that line: a paren or brace in it doesn't close the import.
+_COMMENT_TAIL = re.compile(r"(?:#|//).*$")
 IMPORT_LOOKBACK = 200  # lines searched upwards for the opening line
+
+
+def _import_open(line: str) -> bool:
+    """Whether *line* opens a multi-line import: the comment's own brackets are not part of the import's."""
+    return bool(_IMPORT_OPEN.match(_COMMENT_TAIL.sub("", line)))
 
 
 def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str, list[str]]) -> bool:
@@ -173,7 +182,7 @@ def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str,
             files[path] = []
     lines = files[path]
     for i in range(min(num - 2, len(lines) - 1), max(-1, num - 2 - IMPORT_LOOKBACK), -1):
-        if _IMPORT_OPEN.match(lines[i]):
+        if _import_open(lines[i]):
             return True
         if not _NAMES_ONLY.match(lines[i]):
             return False
@@ -195,7 +204,10 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     files: dict[str, list[str]] = {}
     for path, num, src in hits:
         stripped = src.strip()
-        if stripped.startswith(("#", "//", "*", "/*")) or defn.search(src):
+        # '*' and '/*' open a C-style comment and continue one; in Python '*' starts an unpacking or a wrapped
+        # expression, so there it is a real use (# alone marks a comment).
+        comments = ("#", "//", "*", "/*") if Path(path).suffix in _C_BLOCK_COMMENT_SUFFIXES else ("#",)
+        if stripped.startswith(comments) or defn.search(src):
             continue
         if is_test_path(path):
             if path not in tests:

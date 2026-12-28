@@ -274,6 +274,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
             pack = build_pack(repo, c, sha, public_base_url=public_base_url, run_id=run_id)
             if _material(existing[pid]) != _material(pack.to_dict()):
                 write_pack(pack, out)  # carries the status over
+                refresh_pack_rag(out, load_pack(out, pid))  # the RAG doc shows the new text, with the kept status
                 changed = True
         for pid in p["open"]:
             repo, c, sha = wanted[pid]

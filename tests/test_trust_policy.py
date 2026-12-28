@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -153,11 +154,16 @@ def test_every_token_scope_work_route_and_model_cap_is_shown(policy: dict) -> No
     assert {r["model"]: r["max_scope"] for r in t["max_scope_by_model"]} == limits.max_scope_by_model()
 
 
-def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+def test_every_evidence_kind_has_needs(policy: dict) -> None:
     assert set(trailers.EVIDENCE_NEEDS) == set(trailers.EVIDENCE_KINDS)
     shown = policy["defines"]["evidence_kinds"]
     assert [e["kind"] for e in shown] == list(trailers.EVIDENCE_KINDS)
     assert all(e["needs"] for e in shown)
+
+
+def test_every_evidence_kind_has_a_description(policy: dict) -> None:
+    """Keep the historical test id while the assertion is named for its field."""
+    test_every_evidence_kind_has_needs(policy)
 
 
 def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict) -> None:
@@ -176,10 +182,10 @@ def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
     assert set(comparisons.models()) <= models
-    text = _flat(tiers)
-    for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES, *pack_loop.LOW_SEVERITIES,
-                *pack_loop.SECURITY_CLASSES):
-        assert sev in text, sev
+    shown = {word.lower() for rule in tiers["rules"] for word in re.findall(r"[A-Za-z_]+", rule["when"])}
+    expected = {sev.lower() for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES,
+                                        *pack_loop.LOW_SEVERITIES, *pack_loop.SECURITY_CLASSES)}
+    assert expected <= shown
 
 
 def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:

@@ -43,6 +43,10 @@ class DeferralError(ValueError):
     """Raised when a deferral request carries an invalid item ID or preset duration."""
 
 
+class DeferralStoreError(RuntimeError):
+    """Raised when an existing deferrals store cannot be read or parsed and must not be overwritten."""
+
+
 @dataclass(frozen=True)
 class DeferralRecord:
     """One persisted "Decide later" deferral record with its material state snapshot."""
@@ -134,20 +138,50 @@ def _locked(output_dir: str | Path) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _read_raw(path: Path) -> dict[str, DeferralRecord]:
+def _read_raw(path: Path, *, strict: bool = True) -> dict[str, DeferralRecord]:
+    """Load deferral records from *path*.
+
+    A missing file returns ``{}``. When *strict* is ``True`` (the default, used by write paths),
+    an unreadable, corrupt, or malformed existing store raises :class:`DeferralStoreError` so a
+    subsequent save can never overwrite existing deferrals with an empty mapping. Read-only
+    callers pass ``strict=False`` to log a warning and fall back to ``{}``.
+    """
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    # ValueError covers JSONDecodeError and UnicodeDecodeError; deep nesting raises RecursionError.
+    except (OSError, ValueError, RecursionError) as exc:
+        if strict:
+            raise DeferralStoreError(f"chancellor deferrals unreadable at {path}: {exc}") from exc
         logger.warning("chancellor deferrals unreadable at %s: %s", path, exc)
         return {}
-    items = raw.get("deferrals") if isinstance(raw, dict) else None
-    if not isinstance(items, Mapping):
+
+    if not isinstance(raw, dict):
+        msg = f"chancellor deferrals malformed at {path}: expected JSON object, got {type(raw).__name__}"
+        if strict:
+            raise DeferralStoreError(msg)
+        logger.warning("%s", msg)
         return {}
+
+    items = raw.get("deferrals")
+    if not isinstance(items, Mapping):
+        msg = f"chancellor deferrals malformed at {path}: 'deferrals' is {type(items).__name__}, expected JSON object"
+        if strict:
+            raise DeferralStoreError(msg)
+        logger.warning("%s", msg)
+        return {}
+
     out: dict[str, DeferralRecord] = {}
     for key, val in items.items():
         if not isinstance(val, Mapping):
+            msg = (
+                f"chancellor deferrals malformed at {path}: "
+                f"entry {key!r} is {type(val).__name__}, expected JSON object"
+            )
+            if strict:
+                raise DeferralStoreError(msg)
+            logger.warning("%s", msg)
             continue
         rec = DeferralRecord.from_dict({"item_id": key, **val})
         if rec.item_id:
@@ -164,9 +198,13 @@ def _write_raw(path: Path, records: Mapping[str, DeferralRecord], *, updated_at:
     atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def list_deferrals(output_dir: str | Path) -> dict[str, DeferralRecord]:
-    """Return all stored deferrals keyed by canonical ``item_id``."""
-    return _read_raw(_store_path(output_dir))
+def list_deferrals(output_dir: str | Path, *, strict: bool = False) -> dict[str, DeferralRecord]:
+    """Return all stored deferrals keyed by canonical ``item_id``.
+
+    By default (``strict=False``), read-only callers log a warning and return ``{}`` when the
+    store cannot be read; pass ``strict=True`` to raise :class:`DeferralStoreError` instead.
+    """
+    return _read_raw(_store_path(output_dir), strict=strict)
 
 
 def defer_item(

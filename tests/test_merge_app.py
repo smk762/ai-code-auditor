@@ -735,3 +735,12 @@ def test_github_app_hub_joins_subpath_base_and_refuses_cross_origin_redirect() -
     assert seen[2] == ("primary", "/api/v3/app", "Bearer secret-jwt")
     assert [auth for tag, _p, auth in seen if tag == "other"] == [None]
     assert [auth for _tag, p, auth in seen if p == "/outside-api"] == [None]
+
+
+def test_an_installation_id_alone_is_not_configured_so_settings_are_none(monkeypatch) -> None:
+    # settings_from_env's docstring: None when neither the ID nor the key file is set. An installation ID
+    # alone is not an App configuration, so it must not come back as a populated AppSettings.
+    for name in merge_app.APP_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(merge_app.APP_INSTALLATION_ENV, "12345")
+    assert merge_app.settings_from_env() is None

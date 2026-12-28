@@ -189,9 +189,19 @@ def test_a_trial_that_is_off_resumes_nothing_and_a_bad_log_never_stops_the_api(
     jobs = _restarted(monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
     assert pr_audit.resume(tmp_path) == [] and not jobs
-    monkeypatch.setattr(pr_audit, "resume", _never)
+    # a corrupt log, read by the real resume when the API starts: bad lines are skipped, queued PRs are resumed
+    jobs = _restarted(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    pr_audit.path(tmp_path).write_bytes(
+        b'{"agent":"a","arm":"audited","kind":"queued","pack_backed":false,"pr":1,"repo":"lantern"}\n'
+        b'{"kind":"dealt","pr":1,"repo":"lantern"}\n'
+        b'{"agent":"a","arm":"control","kind":"queued","pack_backed":false,"pr":2,"repo":"lantern"}\n'
+        b'{not json\n'
+        b'\xff\n')
     with TestClient(audit_api.app) as client:
         assert client.get("/audit/house-rules").status_code == 200
+    assert [j[2] for j in jobs] == [("lantern", 1), ("lantern", 2)]
+    assert pr_audit.resume(tmp_path) == []  # already queued by startup
 
 
 # ── what is reviewed ─────────────────────────────────────────────────────────
@@ -309,8 +319,15 @@ def test_an_unreviewed_changed_file_fails_the_audit(forge, monkeypatch: pytest.M
 
 def test_a_pull_request_is_never_fetched_into_the_mirror(forge) -> None:
     base = validate_base.resolve_base(forge.mirror, output_dir=forge.out, fetch=False)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="fetch disabled"):
         validate_base.fetch_pull(base, forge.mirror, 7, forge.out)
+
+    ref = subprocess.run(["git", "-C", str(forge.mirror), "rev-parse", "--verify", "refs/pull/7/head"],
+                        capture_output=True, text=True)
+    obj = subprocess.run(["git", "-C", str(forge.mirror), "cat-file", "-e", f"{forge.head}^{{commit}}"],
+                        capture_output=True, text=True)
+    assert ref.returncode != 0
+    assert obj.returncode != 0
 
 
 # ── the hand-off and its answers ─────────────────────────────────────────────

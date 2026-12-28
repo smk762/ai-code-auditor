@@ -1162,6 +1162,7 @@ def test_only_xai_is_sent_a_conversation_id(model: str, monkeypatch, set_limits)
 
 def test_a_handler_keyerror_stays_in_the_session() -> None:
     class Chat:
+        model = "xai/grok-4.7"
         turns = 0
         spent = 0.0
         budget_usd = 1.0
