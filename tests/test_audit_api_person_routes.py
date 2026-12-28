@@ -100,6 +100,7 @@ def _admin_scope_says_never(text: str) -> None:
     head, sep, forbidden = text.partition("never ")
     assert sep, text
     assert forbidden.rstrip().endswith("."), text
+    assert forbidden.rstrip().count(".") == 1, text
     for what in ADMIN_FORBIDDEN:
         assert what in forbidden, what
         assert what not in head, what
@@ -107,6 +108,12 @@ def _admin_scope_says_never(text: str) -> None:
 
 def test_the_scope_text_says_admin_never_takes_a_persons_action() -> None:
     _admin_scope_says_never(agent_tokens.SCOPE_PERMITS["admin"])
+
+
+def test_admin_scope_check_rejects_a_permit_after_the_never_clause() -> None:
+    text = agent_tokens.SCOPE_PERMITS["admin"] + " Admins may purge runs."
+    with pytest.raises(AssertionError):
+        _admin_scope_says_never(text)
 
 
 def test_the_admin_scope_check_fails_when_the_text_permits_those_actions(monkeypatch) -> None:
