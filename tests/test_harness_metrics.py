@@ -272,6 +272,15 @@ def test_a_baseline_of_too_few_days_is_a_persons_to_judge(tmp_path: Path) -> Non
     assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
 
 
+def test_a_day_straddling_the_logs_start_is_not_a_day(tmp_path: Path) -> None:
+    """The first rows fall halfway through a day. Counted whole, that truncated day would make three and the nightly
+    would judge; two whole days are still a person's."""
+    _days(tmp_path, T0 - 3 * DAY + timedelta(hours=12), [0.5, 0.5, 0.5])
+    _days(tmp_path, T0, [0.9] * 7)
+    _add(tmp_path)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
+
+
 def _transcript(out: Path, name: str, at: datetime, command: str = "", result: str = "") -> None:
     d = out / "pack_loop" / "transcripts"
     d.mkdir(parents=True, exist_ok=True)

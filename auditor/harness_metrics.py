@@ -252,7 +252,9 @@ def _days(logs: Logs, name: str, since: datetime, until: datetime) -> list[list[
     later one with no rows is."""
     kind, day = METRICS[name].kind, timedelta(days=1)
     starts = [since + i * day for i in range((until - since) // day)]
-    return [getattr(logs, kind)(at, at + day) for at in starts if logs.covers(kind, at + day - timedelta(microseconds=1))]
+    # both ends: a day the log begins partway through is a truncated sample, not a day
+    return [getattr(logs, kind)(at, at + day) for at in starts
+            if logs.covers(kind, at) and logs.covers(kind, at + day - timedelta(microseconds=1))]
 
 
 def _enough(days: list[list[Row]]) -> bool:
