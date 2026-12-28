@@ -911,23 +911,23 @@ def _safe_harness_action(raw_cmd: str) -> str:
     if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
         return ""
     try:
-        tokens = shlex.split(raw_cmd)
+        parts = shlex.split(raw_cmd)
     except ValueError:
         return ""
-    if tokens[:3] != ["ai-audit", "harness-change", "add"]:
+    if parts[:3] != ["ai-audit", "harness-change", "add"]:
         return ""
     out = ["ai-audit", "harness-change", "add"]
     i = 3
-    while i < len(tokens):
-        tok = tokens[i]
-        if "=" in tok and tok.startswith("--"):
-            flag, val = tok.split("=", 1)
+    while i < len(parts):
+        part = parts[i]
+        if "=" in part and part.startswith("--"):
+            flag, val = part.split("=", 1)
             if flag not in _ALLOWED_HARNESS_FLAGS:
                 return ""
             out.extend([flag, shlex.quote(val)])
             i += 1
-        elif tok in _ALLOWED_HARNESS_FLAGS and i + 1 < len(tokens):
-            out.extend([tok, shlex.quote(tokens[i + 1])])
+        elif part in _ALLOWED_HARNESS_FLAGS and i + 1 < len(parts):
+            out.extend([part, shlex.quote(parts[i + 1])])
             i += 2
         else:
             return ""
