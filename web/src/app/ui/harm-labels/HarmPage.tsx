@@ -1,11 +1,11 @@
 "use client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
 import { type Column, DataTable } from "@/components/DataTable";
 import { FoldCard, InfoTip } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { send, useApi } from "@/lib/api";
-import { int, pct, plural, words } from "@/lib/format";
+import { int, pct, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { Code, LabelPage, Meta, numbered } from "../labelling/LabelPage";
 import { useLabelQueue } from "../labelling/queue";
@@ -29,9 +29,6 @@ export function HarmPage() {
   const score = useApi("/audit/trust/harm-council.json");
   const [picked, setPicked] = useState<Record<string, string>>({}); // item → the commit the label is about
   const fix = picked[id] ?? c?.fix ?? "";
-  // A focused radio turns the label keys off, so a click gives the focus up. Arrow keys click a radio too: those keep
-  // it, or the next arrow would move to another item.
-  const byKey = useRef(false);
   const save = (of: string, label: string, note: string) => post(of, label, note, of === id ? fix : picked[of] ?? "");
   return (
     <LabelPage q={q} title="Did the PR break something that worked?" error={error} clears={false} notes save={save}
@@ -74,13 +71,11 @@ export function HarmPage() {
         {(x?.commits.length ?? 0) > 1 && <fieldset>
           <legend>Which of the PR&apos;s commits is this about? (optional, saved with the label)</legend>
           {[{ sha: "", subject: "The whole PR, or not sure", packs: [], shared: 0 }, ...x!.commits].map((m) => (
-            <label key={m.sha} style={{ display: "block" }} onPointerDown={() => { byKey.current = false; }}>
+            <label key={m.sha} style={{ display: "block" }}>
               <input type="radio" name="fix" checked={fix === m.sha}
-                onChange={() => setPicked({ ...picked, [id]: m.sha })}
-                onKeyDown={() => { byKey.current = true; }}
-                onClick={(e) => { if (!byKey.current) e.currentTarget.blur(); }} />{" "}
+                onChange={(e) => { setPicked({ ...picked, [id]: m.sha }); e.target.blur(); }} />{" "}
               {m.sha && <span className="mono">{m.sha.slice(0, 12)} </span>}{m.subject}
-              {m.sha && <span className="muted"> · {plural(m.packs.length, "pack")}{!!x!.later_files && `, ${plural(m.shared, "file")} the later commit also changes`}</span>}
+              {m.sha && <span className="muted"> · {int(m.packs.length)} packs, {int(m.shared)} files the later commit also changes</span>}
             </label>
           ))}
         </fieldset>}

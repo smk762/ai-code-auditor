@@ -213,9 +213,3 @@ def test_the_prs_pack_commits_are_listed_oldest_first_with_their_files(tmp_path:
             harm_context.full_fix(rows, cid, wrong, out, mirrors={"demo": repo})
     assert harm_labels.add(cid, "harmful", by="token", fix=full, output_dir=out)["fix"] == second
     assert harm_labels.candidates(out)[0]["fix"] == second
-
-    # the sha a label already holds is kept when the mirror can no longer list it; an unknown candidate is named
-    saved = harm_labels.candidates(out)
-    assert harm_context.full_fix(saved, cid, second, out, mirrors={}) == second
-    with pytest.raises(ValueError, match="no fix-forward candidate"):
-        harm_context.full_fix(saved, f"{url}@0000000", second, out, mirrors={"demo": repo})

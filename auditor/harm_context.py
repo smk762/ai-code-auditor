@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import secrets
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -139,18 +138,13 @@ def _section_path(lines: list[str]) -> str:
     return _parse_header_path(lines[0]) if lines else ""
 
 
-def _utf8(text: str) -> str:
-    """*text* with each byte that isn't UTF-8 (kept as a surrogate) replaced: JSON can't carry a surrogate."""
-    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-
-
-def _git(path: Path, *args: str, errors: str = "replace") -> str | None:
+def _git(path: Path, *args: str) -> str | None:
     try:
         got = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=20, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("git %s failed in %s: %s", args[0] if args else "", path, exc)
         return None
-    return got.stdout.decode("utf-8", errors) if got.returncode == 0 else None
+    return got.stdout.decode("utf-8", "replace") if got.returncode == 0 else None
 
 
 def split_files(diff: str) -> list[tuple[str, str]]:
@@ -228,16 +222,13 @@ def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
     path = (mirrors if mirrors is not None else mirror_paths()).get(str(candidate.get("repo") or ""))
     if not path or not _SHA_RE.fullmatch(merge_sha):
         return []
-    sep = secrets.token_hex(16)  # a message or a file name can hold any control character, but not this
-    # ``--grep``, so the limit counts pack commits: without it, it drops the oldest before the trailers are read
-    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", "--regexp-ignore-case",
-               "--grep=^Pack:[[:space:]]*pack-", f"--max-count={COMMITS_LIMIT}", "--name-only", "-z",
-               f"--format={sep}%H{sep}%s{sep}%B{sep}", f"{merge_sha}^1..{merge_sha}", "--", errors="surrogateescape")
-    fields = iter((raw or "").split(sep)[1:])
+    raw = _git(path, "log", "--reverse", "--no-merges", "--no-color", f"--max-count={COMMITS_LIMIT}", "--name-only",
+               "-z", "--format=%x01%H%x02%s%x02%B%x02", f"{merge_sha}^1..{merge_sha}", "--")
     got = []
-    for sha, subject, message, names in zip(fields, fields, fields, fields, strict=False):
+    for chunk in (raw or "").split("\x01")[1:]:
+        sha, subject, message, names = (chunk.split("\x02", 3) + ["", "", ""])[:4]
         if ids := list(dict.fromkeys(_PACK_LINE.findall(message)))[:PACKS_LIMIT]:
-            got.append({"sha": sha, "subject": _utf8(subject)[:TITLE_LIMIT], "packs": ids,
+            got.append({"sha": sha, "subject": subject[:TITLE_LIMIT], "packs": ids,
                         "files": [n.strip("\n") for n in names.split("\0") if n.strip("\n")]})
     return got
 
@@ -245,18 +236,12 @@ def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
 def full_fix(candidates: list[dict[str, Any]], candidate_id: str, fix: str, output_dir: str | Path, *,
              mirrors: dict[str, Path] | None = None) -> str:
     """The full sha of the PR commit a label names, from that sha or a prefix of 7 or more. "" when none is named.
-    The sha the candidate's label already holds is taken as it is. Raises ValueError for an unknown candidate, or
-    anything else that isn't one of its PR's pack commits."""
+    Raises ValueError for anything but one of the candidate's PR's pack commits."""
     fix = str(fix or "").strip().lower()
     if not fix:
         return ""
-    row = next((c for c in candidates if c["id"] == candidate_id), None)
-    if row is None:
-        raise ValueError(f"no fix-forward candidate {candidate_id!r} in the trust report")
-    if fix == row.get("fix"):  # checked when saved: a mirror that can't list it now must not block a relabel
-        return fix
-    match = [c["sha"] for c in pr_commits(row, output_dir, mirrors=mirrors)
-             if len(fix) >= 7 and c["sha"].startswith(fix)]
+    match = [c["sha"] for row in candidates if row["id"] == candidate_id
+             for c in pr_commits(row, output_dir, mirrors=mirrors) if len(fix) >= 7 and c["sha"].startswith(fix)]
     if len(match) != 1:
         raise ValueError(f"fix must be one of the PR's pack commits, got {fix!r}")
     return str(match[0])
@@ -306,7 +291,7 @@ def context(candidate: dict[str, Any], output_dir: str | Path, *,
         "packs": packs,
         "commits": commits,
         "later_packs": [{"id": pid, "title": _title(out, pid)} for pid in later_ids],
-        "shared_files": [_utf8(f) for f in sorted(shared)[:FILES_LIMIT]],
+        "shared_files": sorted(shared)[:FILES_LIMIT],
         "pr_files": (None if unread_as_none else 0) if pr is None else len(pr),
         "later_files": (None if unread_as_none else 0) if later is None else len(later),
         "pr_diff": untrusted.block(ordered(pr or [], shared)),

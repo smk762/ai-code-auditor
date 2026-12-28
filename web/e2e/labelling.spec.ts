@@ -198,28 +198,6 @@ test.describe("notes", () => {
     await expect(answer(page)).toContainText("broke the order");
   });
 
-  test("the PR's commit is picked by mouse or arrow keys without leaving the item", async ({ page, api }) => {
-    const body = fixture<{ items: { context: { commits: unknown[] } }[] }>("labelling/harm.json");
-    const commits = ["a", "b"].map((s) => ({ sha: s.repeat(40), subject: `fix ${s}`, packs: ["pack-forge-0000000001"], shared: 1 }));
-    body.items[0]!.context.commits = commits;
-    await page.route(/harm-candidates\.json\?.*id=/, (r) => r.fulfill({ json: { ...body, items: [body.items[0]] } }));
-    api.answer("/audit/trust/harm-labels", { json: saved });
-    await page.goto("/ui/harm-labels");
-    const radio = (name: RegExp) => item(page).getByRole("radio", { name });
-    await item(page).getByText("fix a").click();
-    await expect(radio(/fix a/)).toBeChecked();
-    await expect(radio(/fix a/)).not.toBeFocused(); // the label keys work again
-    await radio(/fix a/).focus();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.press("ArrowRight");
-    await expect(radio(/fix b/)).toBeChecked();
-    await expect(radio(/fix b/)).toBeFocused();
-    await choice(page, /Harmful/).click();
-    await expect.poll(() => api.sent.length).toBe(1);
-    expect(api.sent[0]).toMatchObject({ fix: "b".repeat(40) });
-  });
-
   test("a label on an introduced finding reads the sample and its precision again", async ({ page, api }) => {
     api.answer("/audit/introduced-labels", { json: { ...saved, label: "real", repo: "forge", severity: "HIGH", pr: 3, side: "agent" } });
     await page.goto("/ui/introduced-labels?size=80");
