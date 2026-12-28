@@ -319,7 +319,7 @@ def _records_from_lifecycle_report(
         rec = _normalize_lifecycle_item(row, index)
         if rec is None:
             continue
-        if rec.started_at and not _within_window(rec.started_at, since=since, until=until):
+        if not _within_window(rec.started_at, since=since, until=until):
             continue
         records.append(rec)
     return records
