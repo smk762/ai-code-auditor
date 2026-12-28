@@ -302,7 +302,7 @@ def get_consult(output_dir: str | Path | None, pr_url: str) -> SeniorConsult | N
     if output_dir is None or not pr_url:
         return None
     entry = load_store(output_dir)["consults"].get(pr_url)
-    if not isinstance(entry, Mapping):
+    if not isinstance(entry, Mapping) or entry.get("status") == "pending":
         return None
     raw_verdict = str(entry.get("verdict") or "escalate_human")
     verdict: SeniorVerdict = "retry_in_family" if raw_verdict == "retry_in_family" else "escalate_human"
@@ -316,6 +316,29 @@ def get_consult(output_dir: str | Path | None, pr_url: str) -> SeniorConsult | N
         cost_usd=float(entry.get("cost_usd") or 0.0),
         at=str(entry.get("at") or ""),
     )
+
+
+def _claim_consult(output_dir: str | Path, pr_url: str) -> bool:
+    """Atomically claim *pr_url* before calling the senior LLM; return ``False`` if already claimed or recorded."""
+    path = _store_path(output_dir)
+    with _store_locked(path):
+        store = _read_store_unlocked(path)
+        if pr_url in store["consults"]:
+            return False
+        store["consults"][pr_url] = {"status": "pending", "at": utc_now_iso()}
+        _write_store_unlocked(path, store)
+    return True
+
+
+def _release_consult_claim(output_dir: str | Path, pr_url: str) -> None:
+    """Release an in-flight pending claim for *pr_url* after a failed or empty consult."""
+    path = _store_path(output_dir)
+    with _store_locked(path):
+        store = _read_store_unlocked(path)
+        entry = store["consults"].get(pr_url)
+        if isinstance(entry, Mapping) and entry.get("status") == "pending":
+            store["consults"].pop(pr_url, None)
+            _write_store_unlocked(path, store)
 
 
 def record_consult(output_dir: str | Path, consult: SeniorConsult) -> SeniorConsult:
@@ -803,62 +826,69 @@ def consult_senior(
     senior_llm_fn: SeniorLlmFn | None = None,
 ) -> SeniorConsult | None:
     """Run at most 1 read-only senior counsel call for *pr_url* and persist the result."""
-    if get_consult(output_dir, pr_url) is not None:
+    if not _claim_consult(output_dir, pr_url):
         return None
-    model, effort = pinned_senior_model(routing_cfg)
-    prompt = build_senior_prompt(
-        pr_url=pr_url,
-        state=state,
-        reason=reason,
-        pack_ids=pack_ids,
-        diff_excerpt=diff_excerpt,
-        failure_detail=failure_detail,
-    )
-    cost_usd = 0.0
-    raw_reply: Any = None
-    if senior_llm_fn is not None:
-        try:
-            got = senior_llm_fn(model, prompt)
-        except Exception as exc:
-            logger.warning("pre-escalation: injected senior_llm_fn failed for %s: %s", pr_url, exc, exc_info=True)
-            return None
-        if isinstance(got, tuple) and len(got) == 2:
-            raw_reply, cost_usd = got[0], float(got[1] or 0.0)
-        else:
-            raw_reply = got
-    else:
-        live = _call_live_senior_llm(
-            model, prompt, effort=effort, pr_url=pr_url, pack_id=pack_ids[0] if pack_ids else ""
-        )
-        if live is None:
-            return None
-        raw_reply, cost_usd = live
-
-    parsed = parse_senior_response(raw_reply)
-    if parsed is None:
-        logger.warning(
-            "pre-escalation: senior response for %s could not be parsed: %s",
-            pr_url,
-            _parse_failure_reason(raw_reply),
-        )
-        return None
-    verdict, diagnosis, fix_hint = parsed
-    if state not in IN_FAMILY_RETRYABLE_STATES:
-        verdict = "escalate_human"
-        fix_hint = ""
-    return record_consult(
-        output_dir,
-        SeniorConsult(
+    recorded = False
+    try:
+        model, effort = pinned_senior_model(routing_cfg)
+        prompt = build_senior_prompt(
             pr_url=pr_url,
-            head=head,
-            verdict=verdict,
-            diagnosis=diagnosis,
-            fix_hint=fix_hint,
-            model=model,
-            cost_usd=cost_usd,
-            at=utc_now_iso(),
-        ),
-    )
+            state=state,
+            reason=reason,
+            pack_ids=pack_ids,
+            diff_excerpt=diff_excerpt,
+            failure_detail=failure_detail,
+        )
+        cost_usd = 0.0
+        raw_reply: Any = None
+        if senior_llm_fn is not None:
+            try:
+                got = senior_llm_fn(model, prompt)
+            except Exception as exc:
+                logger.warning("pre-escalation: injected senior_llm_fn failed for %s: %s", pr_url, exc, exc_info=True)
+                return None
+            if isinstance(got, tuple) and len(got) == 2:
+                raw_reply, cost_usd = got[0], float(got[1] or 0.0)
+            else:
+                raw_reply = got
+        else:
+            live = _call_live_senior_llm(
+                model, prompt, effort=effort, pr_url=pr_url, pack_id=pack_ids[0] if pack_ids else ""
+            )
+            if live is None:
+                return None
+            raw_reply, cost_usd = live
+
+        parsed = parse_senior_response(raw_reply)
+        if parsed is None:
+            logger.warning(
+                "pre-escalation: senior response for %s could not be parsed: %s",
+                pr_url,
+                _parse_failure_reason(raw_reply),
+            )
+            return None
+        verdict, diagnosis, fix_hint = parsed
+        if state not in IN_FAMILY_RETRYABLE_STATES:
+            verdict = "escalate_human"
+            fix_hint = ""
+        result = record_consult(
+            output_dir,
+            SeniorConsult(
+                pr_url=pr_url,
+                head=head,
+                verdict=verdict,
+                diagnosis=diagnosis,
+                fix_hint=fix_hint,
+                model=model,
+                cost_usd=cost_usd,
+                at=utc_now_iso(),
+            ),
+        )
+        recorded = True
+        return result
+    finally:
+        if not recorded:
+            _release_consult_claim(output_dir, pr_url)
 
 
 # ── Unified Option A + Option B gate ─────────────────────────────────────────

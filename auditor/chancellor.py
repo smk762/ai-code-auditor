@@ -1186,7 +1186,7 @@ def _collect_unapplied_harness_commands(
                 repo=pr.repo,
                 title=f"Unapplied harness command from merged PR #{pr.number}: {pr.title}",
                 url=pr.url,
-                summary=f"Command ready to run: {primary_cmd}",
+                summary=f"Unrecorded command: {primary_cmd}",
                 fingerprint={
                     "pr_number": pr.number,
                     "commands_count": len(commands),
@@ -1623,7 +1623,7 @@ def _decide_later_option(item_id: str) -> DecisionOption:
             "reverts, post-merge drift, or increased unblock leverage."
         ),
         recommended=False,
-        action=f"ai-audit chancellor defer {item_id} --for 7d",
+        action=shlex.join(["ai-audit", "chancellor", "defer", item_id, "--for", "7d"]),
     )
 
 
@@ -1635,7 +1635,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         reasons = item.metadata.get("human_reasons") or []
         reason_text = ", ".join(reasons) if reasons else "needs-human"
         slug = str(item.metadata.get("slug") or item.repo)
-        num = item.metadata.get("number")
+        num = str(item.metadata.get("number") or "")
         if item.blocks_count > 0:
             why = (
                 f"PR {item.repo}#{num} is held on `{reason_text}` and currently blocks "
@@ -1654,21 +1654,21 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Review & lift hold / approve PR",
                 tradeoffs="Unblocks merge immediately once CI is green; requires human sign-off on sensitive changes.",
                 recommended=True,
-                action=f"gh pr review {num} -R {slug} --approve",
+                action=shlex.join(["gh", "pr", "review", num, "-R", slug, "--approve"]),
             ),
             DecisionOption(
                 id="request_changes",
                 label="Request changes with guidance",
                 tradeoffs="Keeps PR open for another agent or human pass; delays downstream PRs.",
                 recommended=False,
-                action=f"gh pr review {num} -R {slug} --request-changes -b '<guidance>'",
+                action=shlex.join(["gh", "pr", "review", num, "-R", slug, "--request-changes", "-b", "<guidance>"]),
             ),
             DecisionOption(
                 id="close_pr",
                 label="Close PR as superseded or unwanted",
                 tradeoffs="Clears the queue immediately; any dependent PRs must be repointed.",
                 recommended=False,
-                action=f"gh pr close {num} -R {slug}",
+                action=shlex.join(["gh", "pr", "close", num, "-R", slug]),
             ),
             decide_later,
         )
@@ -1680,15 +1680,25 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
             "that has not been recorded in harness_changes.jsonl."
         )
-        counsel = (
-            "Run the extracted command now so the nightly observation window and baseline start cleanly "
-            "before later changes confound the metric."
-        )
+        if safe_cmd:
+            counsel = (
+                "Run the extracted command now so the nightly observation window and baseline start cleanly "
+                "before later changes confound the metric."
+            )
+        else:
+            counsel = (
+                "The command in the PR is not a plain `ai-audit harness-change add`, so it is not offered to run. "
+                "Read it in the PR and decide by hand."
+            )
         options = (
             DecisionOption(
                 id="run_command",
                 label="Run extracted harness command now" if safe_cmd else "Review extracted harness command (display-only)",
-                tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
+                tradeoffs=(
+                    "Records baseline immediately while metrics are fresh; takes seconds."
+                    if safe_cmd
+                    else "Anyone who can write on the PR can put a command there; reading it first takes a minute."
+                ),
                 recommended=bool(safe_cmd),
                 action=safe_cmd,
             ),
@@ -1697,7 +1707,9 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Skip if refactor-only (no behavioral harness change)",
                 tradeoffs="Avoids cluttering harness_changes.jsonl, but leaves no baseline if behavior shifted.",
                 recommended=False,
-                action=f"ai-audit chancellor defer {item.item_id} --for until-change --note 'refactor only'",
+                action=shlex.join(
+                    ["ai-audit", "chancellor", "defer", item.item_id, "--for", "until-change", "--note", "refactor only"]
+                ),
             ),
             decide_later,
         )
@@ -1795,7 +1807,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Reject routing proposal",
                 tradeoffs="Keeps current routing unchanged.",
                 recommended=False,
-                action=f'ai-audit chancellor reject {item.item_id} --why "<reason>"',
+                action=shlex.join(["ai-audit", "chancellor", "reject", item.item_id, "--why", "<reason>"]),
             ),
             decide_later,
         )

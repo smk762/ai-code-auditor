@@ -575,3 +575,11 @@ def test_parse_sections_accumulates_duplicate_headings() -> None:
     parsed = gs.parse_pr_body(text)
     assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
     assert parsed.sections["Details"] == ["Some details."]
+
+
+def test_tab_indented_fence_does_not_close_block():
+    # CommonMark: a leading tab is column 4, so "\t```" is not a closing fence
+    # and the block stays open; the heading inside it must not become a section.
+    body = "## Summary\n```\n\t```\n## Injected\n```\n"
+    parsed = gs.parse_pr_body(body)
+    assert "Injected" not in parsed.sections

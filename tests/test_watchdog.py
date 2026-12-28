@@ -773,3 +773,11 @@ def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_p
     with ci.open("a") as fh:
         fh.write(row("20T11:00", cost_usd=0.1))
     assert failing() == {}
+
+
+def test_merges_unidentified_no_repo_pr_distinct_alert_keys() -> None:
+    [check_a] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "alice"}])
+    [check_b] = _merges(T0, flagged=[{"category": "identity_unlogged", "merge_sha": None, "merged_by": "bob"}])
+    assert check_a.alert_key != check_b.alert_key
+    assert "None#None" not in (check_a.alert_key or "")
+    assert "None#None" not in (check_b.alert_key or "")

@@ -201,6 +201,49 @@ def test_undoing_a_saved_rejection_restores_the_status_the_proposal_had(tmp_path
     assert _cards(tmp_path) == {"eval:ep-bbbbbbbbbbbb"}
 
 
+def test_a_missing_base_status_is_not_a_recorded_none(tmp_path: Path) -> None:
+    """A saved decision with no base_status must keep the status it has, and must not record None over it.
+
+    ``base_status`` absent means it was never recorded. A recorded None means the proposal had no status.
+    Lifting a rejection must not confuse the two, and a still-rejected row must not overwrite a recorded value.
+    """
+    # Saved by a caller that kept the decision but never a base_status. Nothing rejects it now.
+    had = {**PROMOTE, "status": "closed", "decision": {"decision": "rejected", "reason": WHY}}
+    _run(tmp_path, had)
+    loaded = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert loaded["status"] == "closed"
+    assert "decision" not in loaded and "base_status" not in loaded
+    assert _cards(tmp_path) == set()  # closed is not pending; a dropped status would show up
+
+    # Rejection still in effect: record the status still on the row, do not invent None.
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": PROMOTE["proposal_id"], "decision": "rejected", "reason": WHY, "basis": {"n": 32},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, had)
+    saved = eval_bot.load_proposals(tmp_path)["proposals"]
+    assert saved[0]["status"] == "rejected" and saved[0]["base_status"] == "closed"
+
+    _run(tmp_path, *saved)  # the original status now lives only in base_status
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    assert _status(tmp_path) == {"ep-aaaaaaaaaaaa": "closed"}
+    assert _cards(tmp_path) == set()
+
+    # A recorded None is the original absence, not a missing key: keep it, and lift back to no status.
+    recorded_none = {**TRIP, "status": "rejected", "base_status": None,
+                     "decision": {"decision": "rejected", "reason": WHY}}
+    (tmp_path / eval_bot.DECISIONS_FILENAME).write_text(json.dumps({
+        "proposal_id": TRIP["proposal_id"], "decision": "rejected", "reason": WHY,
+        "basis": {"tripped_at": "2026-12-25", "circuit_reason": "timeouts"},
+    }) + "\n", encoding="utf-8")
+    _run(tmp_path, recorded_none)
+    kept = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert kept["status"] == "rejected" and kept["base_status"] is None
+    _run(tmp_path, kept)
+    (tmp_path / eval_bot.DECISIONS_FILENAME).unlink()
+    lifted = eval_bot.load_proposals(tmp_path)["proposals"][0]
+    assert "status" not in lifted and "base_status" not in lifted and "decision" not in lifted
+
+
 @pytest.mark.parametrize(("item", "reason", "says"), [
     ("ep-aaaaaaaaaaaa", "no", "at least 20"),
     ("ep-dddddddddddd", WHY, "no proposal"),

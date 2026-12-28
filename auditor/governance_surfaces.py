@@ -262,12 +262,14 @@ def check_standing_agent_runnable(
 
     A ``waiting`` agent (``started`` in the future, e.g. ``2027-01-01`` in ``config/agents.yaml``) is
     permitted to run manually without failing; recording skips cleanly until ``started`` arrives.
+    An unregistered agent has no spend cap to check: refused with *require_llm_budget*, else ``(None, None)``.
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
     if agent is None or st is None:
         if require_llm_budget:
             raise StandingAgentRefusedError(
-                f"standing agent {agent_id!r} could not be resolved; paid LLM calls are forbidden"
+                f"standing agent {agent_id!r} is not registered: its spend cap could not be resolved; "
+                "paid LLM calls are forbidden"
             )
         return None, None
     if st.status in ("stopped", "ended", "expired"):
@@ -523,14 +525,27 @@ def _meter_injected_completion(
                 f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
                 f"reached remaining cap ${max_run_usd:.4f}"
             )
-        result = callback(model, prompt)
-        text = _completion_text(result)
-        # A caller can under-report (or return only text). Charge at least the visible-text price,
-        # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
-        usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
-        costs[bucket] = round(costs[bucket] + usd, 6)
-        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
-        return text
+
+        def record(usd: float) -> None:
+            costs[bucket] = round(costs[bucket] + usd, 6)
+            costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+
+        completed = False
+        try:
+            result = callback(model, prompt)
+            text = _completion_text(result)
+            # A caller can under-report (or return only text). Charge at least the visible-text price,
+            # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
+            usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
+            completed = True
+            return text
+        finally:
+            # A provider may have billed before an injected callback raises. The prompt is the only
+            # visible usage available on this failure path, so charge its conservative estimate.
+            if not completed:
+                usd = _estimate_completion_usd(model, prompt, "")
+            record(usd)
+
 
     return wrapped
 
@@ -1922,7 +1937,7 @@ def run_dependency_sweeper(
     out_dir = Path(output_dir)
     at = now or datetime.now(UTC)
 
-    if not dry_run and record_run:
+    if not dry_run:
         check_standing_agent_runnable(
             DEPENDENCY_SWEEPER_AGENT_ID,
             out_dir,

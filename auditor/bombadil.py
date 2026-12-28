@@ -125,10 +125,7 @@ class Workflow:
     @property
     def spec_for_replay(self) -> str:
         """The spec path the replay is run with, from the workflow's working directory."""
-        spec = posixpath.normpath(self.spec or "bombadil/spec.ts")
-        workdir = posixpath.normpath(self.workdir).rstrip("/") if self.workdir else ""
-        prefix = f"{workdir}/" if workdir and workdir != "." else ""
-        return spec[len(prefix):] if prefix and spec.startswith(prefix) else spec
+        return posixpath.relpath(self.spec or "bombadil/spec.ts", self.workdir or ".")
 
 
 @dataclass
