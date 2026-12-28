@@ -2340,7 +2340,8 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     if pick.was_handed and r.comparison and not _in_fixed_sample(r):  # a sample counts each pack it holds, once
         o.comparison = ""
         o.route_why += "; not counted: another model had this pack while its own was down"
-    if r.tier != "forced" and had_its_try(r.model, pick):  # who was left at selection can't start any more
+    # who was left at selection can't start any more. A pack pinned to Opus (security) has two tries: select() counts them
+    if r.tier != "forced" and r.deal.get("pool") != "pinned" and had_its_try(r.model, pick):
         o.error = "no model is left for it tonight: each gets one try at a raised pack"
         return o
     if not outside and o.billing == "plan" and agent_box.wanted():
