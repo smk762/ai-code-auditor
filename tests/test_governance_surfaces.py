@@ -1460,6 +1460,47 @@ def test_chancellor_injected_completion_callbacks_are_metered_against_spend_cap(
         )
 
 
+def test_injected_completion_failure_still_records_prompt_spend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import standing_agents
+    from auditor.spend_ledger import cost_usd
+
+    prompt = "a prompt that was sent"
+    pins = governance_surfaces.resolve_pinned_models()
+    model = pins["chancellor_prescreen"].model
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=25.0)
+    fake_chancellor = types.ModuleType("auditor.chancellor")
+
+    def fake_build_digest(output_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        kwargs["prescreen_complete"](kwargs["prescreen_model"], prompt)
+        raise AssertionError("the failing callback should have raised")
+
+    def billed_then_fails(model_name: str, prompt_text: str) -> str:
+        raise TimeoutError("provider timed out after billing")
+
+    setattr(fake_chancellor, "build_digest", fake_build_digest)
+    monkeypatch.setitem(sys.modules, "auditor.chancellor", fake_chancellor)
+
+    with pytest.raises(TimeoutError, match="after billing"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path / "out",
+            llm=True,
+            record_run=True,
+            now=datetime(2026, 6, 1, 9, 30, tzinfo=UTC),
+            standing_config_path=cfg_path,
+            prescreen_complete=billed_then_fails,
+        )
+
+    rows = standing_agents.runs(standing_agents.get("chancellor", cfg_path), tmp_path / "out")
+    assert rows[0]["cost_usd"] == pytest.approx(
+        cost_usd(model, max(1, (len(prompt) + 3) // 4), 0), abs=1e-6
+    )
+    assert rows[0]["cost_usd"] > 0.0
+
+
 def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
