@@ -10,22 +10,20 @@ The lifecycle's states, which of them a claim may take, which are offered and wh
 rendering fails when a status has no words or an edge names one that doesn't exist. Each decision step carries the
 line of code it stands for: rendering fails when that line is gone or the steps no longer run in that order.
 
-The agent mix's models and shares come from the checked-in ``config/comparisons.yaml`` and ``config/models.yaml``,
-through the pack loop's own ``comparisons.tier_mix``. They are read as they stand once every start and stop date in
-the file has passed, so the doc changes only when a file does, never because a day went by.
+The agent mix's models and shares come from the checked-in ``config/routing.yaml`` (what the pack loop routes by with
+``AI_AUDIT_USE_TASK_ROUTING`` on) and ``config/models.yaml``. They are read as they stand once every start and stop
+date in the file has passed, so the doc changes only when a file does, never because a day went by. The shares are
+worked out here; ``tests/test_statecharts.py`` deals packs through the pack loop's own router and compares.
 """
 from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from dataclasses import replace
-from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from auditor.comparisons import Arm, Comparison
-    from auditor.model_registry import Mix
+    from auditor.agents_config import RoutingArm, RoutingConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -94,33 +92,41 @@ def _short(model: str) -> str:
 
 
 def _pct(share: float) -> str:
-    return f"{share:.0f}%" if share >= 1 else "under 1%"
+    return f"{share:.1f}".removesuffix(".0") + "%" if share >= 1 else "under 1%"
 
 
-def _shares(mix: Mix, sep: str) -> str:
+def _shares(mix: dict[str, float], sep: str) -> str:
     """*mix*'s models with their shares, largest first (a tie keeps the config's order)."""
-    return sep.join(f"{_short(a.model)} {_pct(a.share_pct)}" for a in sorted(mix.arms, key=lambda a: -a.share_pct))
+    return sep.join(f"{_short(m)} {_pct(share)}" for m, share in sorted(mix.items(), key=lambda kv: -kv[1]))
 
 
-def settled(comps: list[Comparison]) -> date:
-    """The day from which no date in *comps* changes the deal any more: its latest start or stop."""
-    days = [d for c in comps for d in (c.start, *(a.stop for a in c.arms)) if d]
-    return max(days, default=date.min)
+def routing() -> RoutingConfig:
+    """The checked-in routing file, never a profile's own."""
+    from auditor import agents_config
+
+    return agents_config.load_routing_config(ROOT / "config" / "routing.yaml")
 
 
-def tier_shares(tier: str, comps: list[Comparison], held: Callable[[Arm], bool] = lambda arm: False) -> Mix:
-    """Who works *tier*'s packs, by the pack loop's own rule, once every date in *comps* has passed. An arm *held* back
-    passes its packs on, exactly as a stopped one does."""
-    from auditor import comparisons, model_registry
+def tier_shares(cfg: RoutingConfig, task_type: str, tier: str,
+                held: Callable[[RoutingArm], bool] = lambda arm: False) -> dict[str, float]:
+    """The part of *tier*'s *task_type* packs each model is dealt, as ``task_routing.route_task`` deals them: the
+    standby slice, then the regular shares. A model that is stopped, or *held* back from the repo, passes its packs to
+    the others of its pool, and a standby pool with nobody left passes its slice to the regular shares."""
+    cell = cfg.policy_for(task_type, tier)
+    regular, standby = ([a for a in pool if not (a.stop or held(a))] for pool in (cell.regular_share, cell.standby))
+    if not regular:
+        raise SystemExit(f"{task_type}/{tier}: no regular model is left: update scripts/render_statecharts.py")
+    slice_pct = cell.standby_pct if standby else 0.0
+    out: dict[str, float] = {}
+    for pool, part in ((regular, 100.0 - slice_pct), (standby, slice_pct)):
+        total = sum(a.share_pct or 0.0 for a in pool)
+        for a in pool if part else ():
+            out[a.model] = out.get(a.model, 0.0) + part * (a.share_pct or 0.0) / total
+    return out
 
-    shown = [replace(c, arms=tuple(replace(a, stop=date.min) if held(a) else a for a in c.arms)) for c in comps]
-    return comparisons.tier_mix(tier, model_registry.REGISTRY.pack_loop_tiers[tier], today=settled(comps),
-                                comparisons=shown)
 
-
-def agent_mix(comps: list[Comparison] | None = None) -> str:
+def agent_mix(cfg: RoutingConfig | None = None) -> str:
     from auditor import (
-        comparisons,
         model_registry,
         model_scope,
         pack_loop,
@@ -128,29 +134,38 @@ def agent_mix(comps: list[Comparison] | None = None) -> str:
         providers,
     )
 
-    in_order("auditor/pack_loop.py", "route", ["use_task_routing()", "in OPUS_SEVERITIES", "security_reason(",
-                                               "get_pack_escalation(", "comparisons.walk(", "TIER_MODEL[tier]"])
+    in_order("auditor/pack_loop.py", "route", ["use_task_routing()", "route_with_task_policy("])
+    in_order("auditor/pack_loop.py", "route_with_task_policy", ["in OPUS_SEVERITIES", "security_reason(",
+                                                                "get_pack_escalation(", "task_routing.route_task("])
+    in_order("auditor/task_routing.py", "route_task", ["in cfg.trials", "in cell.standby", "in cell.regular_share",
+                                                       "split_point < standby_cutoff", "in cfg.last_resort"])
     in_order("auditor/pre_escalation.py", "evaluate_pre_escalation", ["can_tier_up(", "execute_tier_up(",
                                                                       "consult_senior("])
     in_order("auditor/unblock.py", "may_take", ["may_push_commits(", "== 'review'", "LISTED_MODELS"])
     registry = model_registry.REGISTRY
-    if comps is None:
-        comps = comparisons.load(ROOT / comparisons.CONFIG_PATH)
+    if cfg is None:
+        cfg = routing()
     finders = {job: registry.jobs[job].mix for job in ("batch_review", "weekly_hunt")}
-    found = {_shares(mix, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
+    found = {_shares({a.model: a.share_pct for a in mix.arms}, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
     if len(found) != 1:
         raise SystemExit("the nightly review and the weekly hunt no longer share a mix: update "
                          "scripts/render_statecharts.py")
     top = _short(registry.pack_loop_tiers["HIGH"])
     senior = _short(pre_escalation.pinned_senior_model(ROOT / "config" / "routing.yaml")[0])
 
-    def public_only(arm: Arm) -> bool:
+    def public_only(arm: RoutingArm) -> bool:
         return providers.provider_of(arm.model) in model_scope.PUBLIC_ONLY
 
-    def outside(arm: Arm) -> bool:
+    def outside(arm: RoutingArm) -> bool:
         return providers.provider_of(arm.model) != model_scope.ANTHROPIC
 
-    tiers = [t for t in ("HIGH", "MEDIUM", "LOW") if t in registry.pack_loop_tiers]
+    tiers = ("HIGH", "MEDIUM", "LOW")
+    main, *others = cfg.tasks  # the chart draws the first task type: bugs and security, nearly every pack
+
+    def row(task_type: str, tier: str) -> str:
+        return " | ".join(_shares(tier_shares(cfg, task_type, tier, held), ", ")
+                          for held in (lambda arm: False, public_only, outside))
+
     lines = [
         "flowchart LR",
         '    scan["Scanners<br/>no model"] --> pack["Pack"]',
@@ -160,7 +175,7 @@ def agent_mix(comps: list[Comparison] | None = None) -> str:
         "    TOP --> validate",
     ]
     for t in tiers:
-        lines += [f'    router -- {t} --> {t}["{_shares(tier_shares(t, comps), "<br/>")}"]', f"    {t} --> validate"]
+        lines += [f'    router -- {t} --> {t}["{_shares(tier_shares(cfg, main, t), "<br/>")}"]', f"    {t} --> validate"]
     lines += [
         '    validate{"validate_patch<br/>no model"} -- proven --> pr["Pull request"]',
         '    pr -- "red CI or a conflict" --> crew["Fix session<br/>the PR author\'s model"]',
@@ -179,15 +194,16 @@ def agent_mix(comps: list[Comparison] | None = None) -> str:
     ]
     rows = ["| Tier | Public repo | Private repo, outside models allowed | Outside models not allowed |",
             "|---|---|---|---|"]
-    rows += [f"| {t} | {_shares(tier_shares(t, comps), ', ')} | {_shares(tier_shares(t, comps, public_only), ', ')} | "
-             f"{_shares(tier_shares(t, comps, outside), ', ')} |" for t in tiers]
-    day = settled(comps)
-    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stopped(day))})"
-              for c in comps if c.sample]
+    rows += [f"| {t} | {row(main, t)} |" for t in tiers]
+    rows += [f"| {t}, `{o}` | {row(o, t)} |" for t in tiers for o in others if row(o, t) != row(main, t)]
+    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials]
     notes = [(f"A PR gets at most {pack_loop.MAX_CI_FIXES} CI fixes, {pack_loop.MAX_CONFLICTS} conflict fixes and "
               f"{pack_loop.MAX_REVIEWS} reviews before it moves up or goes to a person.")]
     if trials:
         notes.append(f"Fixed-sample trials take their own packs first, outside these shares: {'; '.join(trials)}.")
+    if cfg.last_resort:
+        notes.append(f"A pack a lower model failed goes to {' or '.join(_short(a.model) for a in cfg.last_resort)} only "
+                     "when no other model of HIGH may have it.")
     notes.append("By hand, these models may also work packs or review: "
                  f"{', '.join(name for name, _, _ in registry.listed_models)}.")
     return "```mermaid\n" + "\n".join(lines) + "\n```\n\n" + "\n".join(rows) + "\n\n" + "\n\n".join(notes) + "\n"
@@ -300,8 +316,9 @@ longer in the code in this order.
 ## Agent mix
 
 Who finds, fixes, reviews and merges. Each share is the part of a tier's packs a model is dealt, from
-`config/comparisons.yaml` and `config/models.yaml`, once every start and stop date in them has passed. Spend caps, a
-provider that is down and `AI_AUDIT_ROUTING_MODE` (which can switch the router to `config/routing.yaml`) are not in it.
+`config/routing.yaml` and `config/models.yaml`, once every start and stop date in them has passed. The pack loop reads
+`config/routing.yaml` only with `AI_AUDIT_USE_TASK_ROUTING` on; without it, `config/comparisons.yaml` deals the packs and
+these shares don't apply. Spend caps and a provider that is down are not in it.
 The chart shows a public repo; the table shows the others.
 
 {agent_mix()}
