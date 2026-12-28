@@ -1200,6 +1200,36 @@ def test_dependency_sweeper_preserves_sweep_error_when_failure_recording_fails(
     assert "recording unavailable" in caplog.text
 
 
+def test_dependency_sweeper_checks_runnable_when_record_run_is_false(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from auditor import dev_blocked, governance_surfaces, unblock, waiting_pr
+
+    checked: list[tuple[str, bool]] = []
+
+    def fake_check(agent_id: str, output_dir: Path, *, require_llm_budget: bool, **kwargs: Any) -> None:
+        checked.append((agent_id, require_llm_budget))
+        raise RuntimeError("standing agent disabled")
+
+    monkeypatch.setattr(governance_surfaces, "check_standing_agent_runnable", fake_check)
+    monkeypatch.setattr(unblock, "selection", lambda *args, **kwargs: [])
+    monkeypatch.setattr(dev_blocked, "release", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not release")))
+    monkeypatch.setattr(waiting_pr, "release", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not release")))
+
+    with pytest.raises(RuntimeError, match="standing agent disabled"):
+        governance_surfaces.run_dependency_sweeper(
+            tmp_path,
+            dry_run=False,
+            record_run=False,
+            now=datetime(2026, 6, 1, 10, 10, tzinfo=UTC),
+        )
+
+    assert checked == [(governance_surfaces.DEPENDENCY_SWEEPER_AGENT_ID, False)]
+
+
 def test_chancellor_records_failed_and_stage1_cost_on_direct_exception_api_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
