@@ -99,3 +99,18 @@ def test_run_leaves_process_environment_and_cwd_unchanged(tmp_path: Path, monkey
 
     assert dict(os.environ) == env_before
     assert os.getcwd() == cwd_before
+
+
+def test_scoped_process_restores_environment_when_chdir_fails(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-cae616a2aa: failed chdir must not leak scoped env vars."""
+    import os
+
+    m = _mod()
+    env_before, cwd_before = dict(os.environ), os.getcwd()
+
+    with pytest.raises(FileNotFoundError):
+        with m.scoped_process({"AI_AUDIT_SCOPED_PROCESS_TEST": "leaked"}, tmp_path / "missing"):
+            pass
+
+    assert dict(os.environ) == env_before
+    assert os.getcwd() == cwd_before
