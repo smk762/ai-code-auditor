@@ -1430,3 +1430,31 @@ def test_a_model_never_starts_a_second_try_at_a_raised_pack(tmp_path, monkeypatc
 
     o = pack_loop.work_one(pick, api=Refuses(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
     assert "no model is left" in o.error and not o.started
+
+
+def test_a_try_in_another_harness_is_the_models_one_try(tmp_path, monkeypatch, set_limits):
+    _, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    failed("antigravity:gemini-4-neon")
+    [pick] = chosen()[0]
+    assert pack_loop.had_its_try("gemini/gemini-4-neon", pick)
+    assert not pack_loop.had_its_try("gemini/gemini-4-carbon", pick)
+
+
+def test_a_broken_routing_config_does_not_fail_the_selection(tmp_path, monkeypatch, set_limits):
+    out, _, _ = _raised(tmp_path, monkeypatch, set_limits)
+    bad = tmp_path / "routing.yaml"
+    bad.write_text("version: 7\n")
+    picks, _ = pack_loop.select(out, now=RAISED_AT + timedelta(days=2), checkout_map={"demo": tmp_path / "demo"},
+                                routing_cfg=bad)
+    assert [p.id for p in picks] == [PACK_LOW]
+
+
+def test_a_raised_pack_nobody_can_take_never_falls_back_to_a_session(tmp_path, monkeypatch, set_limits):
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    [pick] = chosen()[0]
+    # everyone is ruled out after the selection, though Opus had no try
+    r = pack_loop.route(pick, output_dir=out, hold=lambda _model, _pick: ("key", "down"))
+    assert r.deal.get("no_model_left")
+    monkeypatch.setattr(pack_loop, "route", lambda *_a, **_k: r)
+    o = pack_loop.work_one(pick, api=object(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "no model is left" in o.error and not o.started

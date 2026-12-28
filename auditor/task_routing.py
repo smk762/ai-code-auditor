@@ -1274,7 +1274,7 @@ def route_task(
 
     # All regular_share models in this cell were ineligible -> climb to highest-tier approved non-PUBLIC_ONLY model.
     primary_model = primary_arm.model if primary_arm is not None else cell.regular_share[0].model
-    if last_models and escalation is not None:
+    if escalation is not None:
         # the cell's standby models are others that may have it, also outside their slice
         if eligible_standby and effective_standby_pct > 0.0:
             standby_point = hash_deal.point(f"{cell.salt}:standby", item_id)
