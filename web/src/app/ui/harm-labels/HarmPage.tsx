@@ -40,6 +40,7 @@ export function HarmPage() {
           <dt>Harmful</dt><dd>The PR broke something that worked, and the later commit repairs it. This demotes the agent&apos;s unit<InfoTip term="unit" /> one rank<InfoTip term="rank" /> and restarts its harm run<InfoTip term="harm_run" />.</dd>
           <dt>Incomplete</dt><dd>The PR only partly fixed its own bug and the later commit finishes the job. Counts for nothing under harm.</dd>
           <dt>False match</dt><dd>The later commit isn&apos;t about this PR. Counts for nothing.</dd>
+          <dt>Deferred</dt><dd>What the later commit fixes was known and written down before the merge (a review, an issue) and left for it on purpose. Counts for nothing.</dd>
         </dl>
         <p>An unlabelled candidate<InfoTip term="harm_candidate" /> on a verified PR<InfoTip term="verified_pr" /> holds a promotion back and never demotes. The latest label wins; every label is kept. The rule: <AppLink href="/ui/trust/policy">Trust policy</AppLink>.</p>
         <p>A council of models answers the same question for each item. Its answers stay hidden until you have labelled the item, they decide nothing, and how often they match your first label is counted below.</p>

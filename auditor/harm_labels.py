@@ -12,6 +12,8 @@ Label           Meaning                                                       Un
 ``incomplete``  The PR only partly fixed its own bug; the later commit         nothing (effectiveness covers it)
                 finishes the job
 ``false_match`` The later commit isn't about this PR at all                   nothing
+``deferred``    What the later commit fixes was known and written down        nothing
+                before the merge, and left for it on purpose
 ==============  ============================================================  ===================================
 
 An unlabelled candidate on a verified PR is **pending**: it blocks promotion while it waits, and never demotes.
@@ -37,12 +39,16 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-LABELS = ("harmful", "incomplete", "false_match")
+LABELS = ("harmful", "incomplete", "false_match", "deferred")
+# What the model council may answer. Not ``deferred``: that turns on a review or an issue the council
+# is never shown.
+COUNCIL_LABELS = LABELS[:3]
 HARMFUL = "harmful"
 LABEL_TEXT = {
     "harmful": "Harmful: the PR broke something that worked",
     "incomplete": "Incomplete: the PR only partly fixed its own bug",
     "false_match": "False match: the later commit isn't about this PR",
+    "deferred": "Deferred: known before the merge and left for a follow-up on purpose",
 }
 LOG_NAME = "harm_labels.jsonl"
 TRUST_REPORT_NAME = "trust.json"

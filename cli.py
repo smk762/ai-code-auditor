@@ -450,11 +450,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     hl = sub.add_parser(
         "harm-label",
-        help="Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person)",
+        help="Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match/deferred (a person)",
     )
     hl.add_argument("action", choices=["list", "add"], help="list: candidates waiting for a label; add: label one")
     hl.add_argument("id", nargs="?", default="", help="add: the candidate id (<PR url>@<sha>, from list)")
-    hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete or false_match")
+    hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete, false_match or deferred")
     hl.add_argument("--note", default="", help="add: why (optional)")
     hl.add_argument("--fix", default="", help="add: the PR's commit the label is about, when it has several (optional)")
     hl.add_argument("--all", action="store_true", help="list: labelled candidates too")
