@@ -20,7 +20,11 @@ permissions:
 jobs:
   status:
     name: Set the pre-merge review status
-    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    # A comment counts only through its marker, so one without it (before and after an edit) can't change the status.
+    if: >-
+      github.event_name == 'pull_request' || (github.event.issue.pull_request &&
+      (contains(github.event.comment.body, 'pre-merge-review') ||
+      contains(github.event.changes.body.from, 'pre-merge-review')))
     runs-on: ubuntu-latest
     steps:
       # dev's checker, never the PR's: a PR that edits auditor/pre_merge_review.py can't pass itself

@@ -201,6 +201,11 @@ def run(review_plan: Plan | None = None) -> None:
     from auditor.trust_metrics import refresh_quietly as refresh_trust
 
     logger.info("pack gc: %s", pack_gc(cfg.output_dir))
+    # The repos' own nightly Bombadil runs, as findings on the run just recorded and packs for tonight's loop
+    # (auditor/bombadil_nightly.py). Bounded in time; no model call.
+    from auditor.bombadil_nightly import run_quietly as ingest_bombadil
+
+    logger.info("bombadil: %s", ingest_bombadil(cfg.output_dir))
     # Classes onto new packs (#53): only re-asks packs whose text changed; the classes lane caps it.
     from auditor.pack_classes import run_quietly as classify_packs
 
@@ -236,9 +241,11 @@ def run(review_plan: Plan | None = None) -> None:
     logger.info("structure: %s", scanned)
     if scanned and not scanned.get("error"):
         from auditor.structure_packs import sync_packs as sync_cycle_packs
+        from conductor.publish import public_base_url
 
         try:
-            logger.info("cycle packs: %s", sync_cycle_packs(cfg.output_dir))
+            # Its full index rebuild is the nightly repair for an index that drifted from the pack files.
+            logger.info("cycle packs: %s", sync_cycle_packs(cfg.output_dir, public_base_url=public_base_url()))
         except Exception as exc:  # noqa: BLE001 — reported, not fatal
             logger.warning("cycle packs not synced: %s", exc)
     # The night's packs exist: start the pack loop now, beside the tail below (auditor/night_start.py). Nothing

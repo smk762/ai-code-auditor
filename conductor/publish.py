@@ -88,6 +88,17 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     _atomic_write_text(path, payload)
 
 
+def _exclusive_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _exclusive_write_json(path: Path, data: dict[str, Any]) -> None:
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    _exclusive_write_text(path, payload)
+
+
 def count_words(text: str) -> int:
     return len(_WORD_RE.findall(text or ""))
 
@@ -158,15 +169,23 @@ def publish_status(
         # a rerun) must not replace each other's archived snapshot.
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")
         arch = root / "archive"
-        archive_json = arch / f"{stamp}.json"
-        archive_md = arch / f"{stamp}.md"
-        n = 1
-        while archive_json.exists() or archive_md.exists():
-            archive_json = arch / f"{stamp}-{n}.json"
-            archive_md = arch / f"{stamp}-{n}.md"
-            n += 1
-        _atomic_write_json(archive_json, data)
-        _atomic_write_text(archive_md, markdown.rstrip() + "\n")
+        n = 0
+        while True:
+            suffix = "" if n == 0 else f"-{n}"
+            archive_json = arch / f"{stamp}{suffix}.json"
+            archive_md = arch / f"{stamp}{suffix}.md"
+            json_created = False
+            try:
+                _exclusive_write_json(archive_json, data)
+                json_created = True
+                _exclusive_write_text(archive_md, markdown.rstrip() + "\n")
+                break
+            except FileExistsError:
+                # Do not leave a half-created archive behind when its sibling
+                # was claimed by another publisher.
+                if json_created:
+                    archive_json.unlink()
+                n += 1
 
     return PublishResult(
         json_path=json_path,

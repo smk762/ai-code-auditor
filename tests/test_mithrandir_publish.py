@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -168,6 +169,57 @@ def test_two_publishes_in_one_minute_keep_both_archives(tmp_path: Path, monkeypa
     assert first.archive_md != second.archive_md
     assert first.archive_md.read_text(encoding="utf-8") != second.archive_md.read_text(encoding="utf-8")
     assert len(list((tmp_path / "mithrandir" / "archive").glob("*.json"))) == 2
+
+
+def test_archive_retries_after_exclusive_name_collision(tmp_path: Path, monkeypatch):
+    import conductor.publish as publish_mod
+
+    frozen = datetime(2026, 11, 18, 2, 30, 15, 123456, tzinfo=timezone.utc)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(publish_mod, "datetime", _Frozen)
+    first_name = frozen.strftime("%Y-%m-%dT%H-%M-%S-%f")
+    archive = tmp_path / "mithrandir" / "archive"
+    archive.mkdir(parents=True)
+    (archive / f"{first_name}.json").write_text('{"publisher":"other"}\n', encoding="utf-8")
+
+    result = publish_status(_sample_status(), "Completed.", output_dir=tmp_path)
+
+    assert result.archive_json.name == f"{first_name}-1.json"
+    assert json.loads((archive / f"{first_name}.json").read_text()) == {"publisher": "other"}
+
+
+def test_concurrent_publishes_keep_every_archive(tmp_path: Path, monkeypatch):
+    import conductor.publish as publish_mod
+
+    frozen = datetime(2026, 11, 18, 2, 30, 15, 123456, tzinfo=timezone.utc)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(publish_mod, "datetime", _Frozen)
+    start = threading.Barrier(12)
+    results = []
+
+    def publish_one(index: int):
+        start.wait()
+        results.append(publish_status(_sample_status(), f"Run {index}.", output_dir=tmp_path))
+
+    threads = [threading.Thread(target=publish_one, args=(index,)) for index in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 12
+    assert len({result.archive_json for result in results}) == 12
+    assert len(list((tmp_path / "mithrandir" / "archive").glob("*.json"))) == 12
 
 
 def test_unset_public_base_url_gives_relative_links_not_a_built_in_host(monkeypatch) -> None:

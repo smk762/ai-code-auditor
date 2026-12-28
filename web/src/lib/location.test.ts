@@ -6,7 +6,7 @@ function fakeWindow(start: string) {
   const entries = [start];
   let at = 0;
   const listeners = new Set<() => void>();
-  const location = { pathname: "/ui/kit", get search() { const q = entries[at]?.split("?")[1]; return q ? `?${q}` : ""; } };
+  const location = { pathname: "/ui/kit", hash: "", get search() { const q = entries[at]?.split("?")[1]; return q ? `?${q}` : ""; } };
   return {
     entries, location, now: () => entries[at],
     addEventListener: (_: string, f: () => void) => listeners.add(f),
@@ -18,6 +18,21 @@ function fakeWindow(start: string) {
     },
   };
 }
+
+describe("write() keeps the fragment", () => {
+  it("keeps window.location.hash when it changes the query", () => {
+    const urls: string[] = [];
+    const set = (_: unknown, __: string, url: string) => { urls.push(url); };
+    vi.stubGlobal("window", {
+      location: { pathname: "/ui/kit", search: "?sort=name", hash: "#row-3" },
+      history: { pushState: set, replaceState: set },
+    });
+    write({ sort: "cost" }, false);
+    write({ data: "repos" }, true);
+    vi.unstubAllGlobals();
+    expect(urls).toEqual(["/ui/kit?sort=cost#row-3", "/ui/kit?sort=name&data=repos#row-3"]);
+  });
+});
 
 describe("going back, then changing the address at once", () => {
   let win: ReturnType<typeof fakeWindow>;
@@ -40,7 +55,9 @@ describe("going back, then changing the address at once", () => {
   });
 
   it("goes back once for two closes, and stops holding changes when there was nothing to go back to", () => {
+    const goBack = vi.spyOn(win.history, "back");
     back(); back();
+    expect(goBack).toHaveBeenCalledTimes(1); // the second close does not go back again
     write({ sort: "cost" }, false);
     expect(win.now()).toBe("/ui/kit?sort=name"); // held
     vi.advanceTimersByTime(1000);

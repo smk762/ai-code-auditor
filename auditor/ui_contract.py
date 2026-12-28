@@ -8,7 +8,8 @@ its route names: the tests run it on every answer a tagged route gives (``tests/
 from __future__ import annotations
 
 import json
-from typing import Any
+from types import UnionType
+from typing import Any, Union, get_args, get_origin
 
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
@@ -16,6 +17,7 @@ from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 from starlette.routing import Match
 
+from auditor.api_models import Shape
 from auditor.routes import UI_TAG
 
 
@@ -31,6 +33,22 @@ def document(app: FastAPI) -> dict[str, Any]:
 def model_of(route: APIRoute) -> Any:
     """What a route documents for its 200: a model, a union of them, or None."""
     return (route.responses.get(200) or {}).get("model") or route.response_model
+
+
+def refusal_problems(routes: list[APIRoute], passthrough: frozenset[type] = frozenset()) -> list[str]:
+    """Why each route's 200 may let an extra key through, or [] when none does. The outer type must be a Shape or a
+    union of Shapes (a container is not judged by its element), and each Shape must forbid extra keys unless it is
+    in ``passthrough``."""
+    problems: list[str] = []
+    for r in routes:
+        model = model_of(r)
+        members = get_args(model) if get_origin(model) in (Union, UnionType) else (model,)
+        for m in members:
+            if get_origin(m) is not None or not (isinstance(m, type) and issubclass(m, Shape)):
+                problems.append(f"{r.path}: {m!r} is not a Shape")
+            elif m.model_config.get("extra") != "forbid" and m not in passthrough:
+                problems.append(f"{r.path}: {m.__name__} accepts extra keys")
+    return problems
 
 
 def route_for(app: FastAPI, method: str, path: str) -> APIRoute | None:

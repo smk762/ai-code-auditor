@@ -232,3 +232,19 @@ def test_a_held_check_is_reported_but_opens_no_pack(tmp_path: Path, caps) -> Non
     caps["readiness.pack_checks_held"] = held
     _write_report(tmp_path, {"demo": {"ci_type_check": PASS}})
     assert rp.sync_packs(tmp_path)["resolve"] == 1 and _status(tmp_path, "demo", "ci_type_check") == "resolved"
+
+
+def test_a_refreshed_pack_re_sends_its_rag_entry(tmp_path: Path, caps, monkeypatch) -> None:
+    """A pack rewritten with new check text must also refresh its RAG doc, or agents keep the old text."""
+    _write_report(tmp_path, {"demo": {"ci_tests": FAIL}})
+    rp.sync_packs(tmp_path)
+    sent: list[dict] = []
+    monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda out, updated: sent.append(updated))
+    report = json.loads((tmp_path / rr.REPORT_NAME).read_text())
+    report["repos"]["demo"]["checks"][0]["detail"] = "fresh detail from tonight"
+    (tmp_path / rr.REPORT_NAME).write_text(json.dumps(report))
+    again = rp.sync_packs(tmp_path)
+    assert again["refresh"] == 1 and again["open"] == 0
+    pid = rp.pack_id("demo", "ci_tests")
+    assert [s["work_item_id"] for s in sent] == [pid]
+    assert sent[0]["governance"]["readiness"]["detail"] == "fresh detail from tonight"

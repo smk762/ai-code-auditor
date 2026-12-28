@@ -79,13 +79,10 @@ def fetch_repo_awareness(
     if not (repo_path / ".git").exists():
         return RepoAwareness(repo=name, error="not a git repo")
     try:
-        # Prefer remote-derived owner/name for gh
+        # Prefer remote-derived owner/name for gh; without one it resolves from the git remotes in cwd
         repo_arg: list[str] = []
         if repo_slug and "/" in repo_slug:
             repo_arg = ["--repo", repo_slug]
-        else:
-            # Let gh resolve from git remotes in cwd
-            repo_arg = []
 
         prs = _gh_json(
             [

@@ -155,9 +155,6 @@ class MergeJobStatus:
     error: str = ""
     result: dict[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 def verify_github_signature(body: bytes, signature_header: str | None, secret: str) -> bool:
     """Validate ``X-Hub-Signature-256`` against *secret*. Fails closed: with no secret nothing
@@ -330,7 +327,11 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
     if not isinstance(last, dict):
         last = {}
     now = time.time()
-    if last.get("reason") != reason or now - float(last.get("at") or 0) >= LLM_ALERT_EVERY_S:
+    try:
+        last_at = float(last.get("at") or 0)
+    except (TypeError, ValueError):
+        last_at = 0
+    if last.get("reason") != reason or now - last_at >= LLM_ALERT_EVERY_S:
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
                    "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
         try:
@@ -775,29 +776,11 @@ def _append_report_rows(output_dir: str | Path, rows: list[dict[str, Any]]) -> N
         fh.write(text)
 
 
-def load_report_rows(output_dir: str | Path) -> list[dict[str, Any]]:
-    """The merge refreshes' pre-existing findings kept as report rows (:data:`REPORT_ROWS_LOG`), oldest first."""
-    path = Path(output_dir) / REPORT_ROWS_LOG
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except FileNotFoundError:
-        return []
-    rows = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
-
-
 def record_merge_audit(output_dir: str | Path, row: dict[str, Any]) -> None:
     """Append one audited merge refresh to ``<output_dir>/merge_audits.jsonl`` (#617): the denominator of
     "introduced findings per merge", which packs alone can't give (a clean merge writes none). A refresh
     may cover several merges the debounce coalesced. A failed write is logged, never raised."""
-    line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **row}, sort_keys=True)
+    line = json.dumps({**row, "at": datetime.now(timezone.utc).isoformat()}, sort_keys=True)
     try:
         with (Path(output_dir) / MERGE_AUDITS_LOG).open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
@@ -996,9 +979,6 @@ class MergeHookScheduler:
     def _arm_ready(self, repo: str) -> None:
         if repo not in self._ready:
             self._ready.append(repo)
-        st = self._statuses.get(repo)
-        if st:
-            st.state = "pending"
         self._kick_worker()
 
     def _kick_worker(self) -> None:

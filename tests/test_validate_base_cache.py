@@ -91,6 +91,7 @@ def test_any_change_in_commit_project_selection_env_isolation_or_validator_is_an
     runs = _runs(tmp_path)
     key = runs.key(project=".", only=None, python=Path("py"), plan=PLAN)
     assert key and key == _runs(tmp_path).key(project=".", only=None, python=Path("py"), plan=PLAN)
+    assert key == runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=[])  # as before splits had a key
     others = {
         "commit": _runs(tmp_path, "b" * 40).key(project=".", only=None, python=Path("py"), plan=PLAN),
         "repo": BaseRuns(tmp_path, "other", SHA).key(project=".", only=None, python=Path("py"), plan=PLAN),
@@ -102,6 +103,8 @@ def test_any_change_in_commit_project_selection_env_isolation_or_validator_is_an
                                                                                              note="allowed")),
         "filesystem": runs.key(project=".", only=None, python=Path("py"), plan=SimpleNamespace(isolate=True, fs=False,
                                                                                                 note="")),
+        "split": runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=["-n", "6"]),
+        "worker count": runs.key(project=".", only=None, python=Path("py"), plan=PLAN, split=["-n", "4"]),
     }
     monkeypatch.setattr(validate_base_cache, "validator_version", lambda: "changed")
     others["validator"] = runs.key(project=".", only=None, python=Path("py"), plan=PLAN)
@@ -285,8 +288,9 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     broken = FIX.replace("+    return a + b\n", "+    return a * b\n") + NEW_TEST
     three = post(second_tok, other, broken)
     assert not three["passed"] and "test_add" in " ".join(three["failure_summary"]), three
-    assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken),
-                                    merge_trust.context_fingerprint(broken))) == 0
+    bpr = pr_diff(Path(mono["out"]).parent / "mono", broken)
+    assert merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(bpr),
+                                merge_trust.context_fingerprint(bpr)) == []
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
@@ -300,24 +304,59 @@ def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
     assert not (Path(mono["out"]) / validate_base_cache.DIR_NAME).exists()
 
 
-def test_the_validator_version_changes_with_the_validator(tmp_path, monkeypatch) -> None:
-    validate_base_cache.validator_version.cache_clear()
-    before = validate_base_cache.validator_version()
+def test_validator_version_is_the_code_loaded_not_what_is_on_disk_later(tmp_path) -> None:
+    # pack-ai-code-auditor-39a3090395: the process loaded validator.py at import; an edit before the first call
+    # must not label this process's runs with the edited code's hash.
+    import hashlib
+    import importlib.util
+    import sys
+    src_dir = Path(validate_base_cache.__file__).parent
+    names = ("validator.py", "netns.py", "validate_base_cache.py")
+    for name in names:
+        (tmp_path / name).write_bytes((src_dir / name).read_bytes())
+    loaded = hashlib.sha256()
+    for name in names:
+        loaded.update((tmp_path / name).read_bytes())
+    expected = loaded.hexdigest()[:16]
+
+    mod_name = "validate_base_cache_loaded_copy"
+    spec = importlib.util.spec_from_file_location(mod_name, tmp_path / "validate_base_cache.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        (tmp_path / "validator.py").write_bytes(b"# edited after this process loaded it\n")
+        assert mod.validator_version() == expected
+    finally:
+        sys.modules.pop(mod_name, None)
+
+
+def test_the_validator_version_changes_with_the_validator(monkeypatch) -> None:
+    before = validate_base_cache.hash_validator_sources()
     assert len(before) == 16
-    validate_base_cache.validator_version.cache_clear()
     real = Path.read_bytes
     monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == "validator.py" else b""))
-    try:
-        assert validate_base_cache.validator_version() != before
-    finally:
-        validate_base_cache.validator_version.cache_clear()
+    assert validate_base_cache.hash_validator_sources() != before
 
 
 def test_validator_version_joins_module_files_with_safe_join() -> None:
     # pack-ai-code-auditor-4a8eea744b
     import inspect
-    src = inspect.getsource(validate_base_cache.validator_version)
+    src = inspect.getsource(validate_base_cache.hash_validator_sources)
     assert "safe_join" in src
-    validate_base_cache.validator_version.cache_clear()
     assert len(validate_base_cache.validator_version()) == 16
 
+
+def test_a_note_of_timed_out_runs_is_no_kept_run_and_only_two_with_as_much_time_count(tmp_path: Path) -> None:
+    runs = validate_base_cache.BaseRuns(tmp_path, "demo", "a" * 40)
+    runs.timed_out("", 100, took_s=100)
+    assert not list(tmp_path.iterdir()) and not runs.will_time_out("", 1)
+    runs.timed_out("k", 100, took_s=100)
+    runs.timed_out("k", 100, took_s=60)  # beside the first, under the same load
+    assert not runs.will_time_out("k", 100)
+    runs.timed_out("k", 90, took_s=-1)  # begun after they ended
+    assert runs.will_time_out("k", 90) and not runs.will_time_out("k", 100) and not runs.will_time_out("other", 1)
+    assert runs.get("k") is None and runs.skipped == 1 and runs.stored == 0
+    for damaged in ("{", "[]", '{"key": "k", "runs": [1]}', '{"key": "other", "runs": []}'):
+        (tmp_path / "k.timeouts.json").write_text(damaged, encoding="utf-8")
+        assert not runs.will_time_out("k", 1)

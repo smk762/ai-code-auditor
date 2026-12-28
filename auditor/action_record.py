@@ -118,6 +118,8 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "DELETE /audit/extraction/{candidate_id}/decision": "decision",
     "POST /audit/cycles/{cycle_id}/decision": "decision",
     "DELETE /audit/cycles/{cycle_id}/decision": "decision",
+    "POST /audit/chancellor/defer": "decision",
+    "POST /audit/chancellor/reject": "decision",
     "POST /audit/cycles/{cycle_id}/proposal": "decision",
     "POST /audit/class-relabel": "label",
     "POST /audit/class-gold": "label",
@@ -135,6 +137,7 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/tag": "tag",
     "POST /audit/prs/opened": "pr_open",
     "POST /audit/prs/reviewed": "pr_review",
+    "POST /audit/prs/audit/answers": "pr_review",
     "POST /audit/pr-body": "pr_open",
     "POST /audit/issue-body": "pr_open",
     "POST /audit/work/unblock/{repo}/{pr}/claim": "unblock",
@@ -168,7 +171,7 @@ STATUS_TYPES: dict[str, ActionType] = {
 # Every spend-ledger lane and the action its calls are. A lane missing here fails
 # test_action_record::test_every_ledger_lane_has_an_action_type.
 LANE_TYPES: dict[str, ActionType] = {
-    "audit": "scan", "audit_batch": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
+    "audit": "scan", "audit_batch": "scan", "pr_audit": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
     "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "taste": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
     "conductor": "conductor", "pack_loop": "session", "pr_scanner": "session",
     "issues_audit": "judge", "harm_council": "judge",
@@ -252,7 +255,10 @@ def _ts(value: Any) -> datetime | None:
     if value in (None, ""):
         return None
     if isinstance(value, int | float):
-        return datetime.fromtimestamp(float(value), UTC)
+        try:
+            return datetime.fromtimestamp(float(value), UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
     try:
         at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
@@ -283,7 +289,9 @@ def load_ci_runs(output_dir: Path) -> list[dict[str, Any]]:
         for line in lines:
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
+                # RecursionError: json.loads on a pathologically nested line (thousands of brackets), which is
+                # not a ValueError: skipping only that line keeps one bad row from losing every CI log.
                 continue
             if isinstance(row, dict):
                 out.append(row)
@@ -311,6 +319,12 @@ def load_ledger(since: datetime, until: datetime, path: str | Path | None = None
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
         if not cols:
+            return None
+        # A ledger without its time or its cost cannot be summed honestly: a NULL cost_usd reads as zero spend in
+        # every total, so that is unreadable, not an empty or zero-cost ledger.
+        if not {"ts", "cost_usd"} <= cols:
+            logger.warning("action record: spend ledger %s has no %s column", db,
+                           " or ".join(c for c in ("ts", "cost_usd") if c not in cols))
             return None
         want = ["rowid", "ts", "lane", "model", "input_tokens", "output_tokens", "cache_write", "cache_read",
                 "cost_usd", "note", "request_key", "agent"]

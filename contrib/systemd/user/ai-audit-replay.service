@@ -4,6 +4,9 @@ Documentation=file://%h/ai-code-auditor/CLAUDE.md
 
 [Service]
 Type=oneshot
+# Yields to interactive work when the host is busy; alone, it runs as fast as before.
+Nice=10
+CPUWeight=20
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 # Reads the audit DB and the packs, writes only reports/history_replay.json (no model call, no

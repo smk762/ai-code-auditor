@@ -29,6 +29,11 @@ def _lost(before: dict[str, str], after: dict[str, str], **sides: dict[str, str]
     ("a.test.ts", "it.skip(\"does x\", f);\ntest.todo(\"y\");\n", set()),  # a skipped one no longer runs
     ("a.test.ts", "it.each([\n  [1, \"a)\"], // don't\n  [2, `b`],\n])(\"adds %i\", f);\n", {"adds %i"}),
     ("a.test.ts", "it.each(Object.entries(d()))(\"x %s\", f);\nit.skipIf(!ok(1))(\"y\", f);\n", {"x %s", "y"}),
+    ("a.test.ts",
+     "it.skipIf((/)/).test(s))(\"paren in regex\", f);\n"
+     "it.each([[/don't/], [/http:\\/\\//], [/[/)]\\]/i]])(\"regex table %s\", f);\n"
+     "it.skipIf(a / b / c > 1)(\"division\", f);\n",
+     {"paren in regex", "regex table %s", "division"}),
     ("a.test.ts", "it.each`\n a | b\n ${1} | ${f(\")\")}\n`(\"t $a\", f);\n", {"t $a"}),
     ("a.test.ts", "it(relative(ROOT, file), () => {\n});\n", {"relative(ROOT, file), () => {"}),
     ("a.test.ts", "it.each([\n" + "  [1, 2],\n" * 900 + "])(\"long\", f);\n", {"it.each(["}),
@@ -105,3 +110,9 @@ def test_hostile_files_are_read_in_time(text: str) -> None:
 def test_a_tree_git_cannot_read_is_an_error_never_nothing_lost(tmp_path: Path) -> None:
     with pytest.raises(subprocess.CalledProcessError):
         lost_tests.in_worktree(tmp_path)
+
+
+def test_a_table_followed_by_a_gap_longer_than_200_characters_still_names_its_test() -> None:
+    # the whitespace after `.each(table)` is skipped past in full, however many blank lines separate it from the title
+    text = "it.each([[1]])" + "\n" * 300 + "(\"after blank lines\", f);\n"
+    assert lost_tests.names("a.test.ts", text) == ["after blank lines"]

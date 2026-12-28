@@ -112,3 +112,10 @@ def test_tool_path_rejects_paths_and_traversal_segments(tmp_path) -> None:
     exe.chmod(0o755)
     assert static_tools.tool_path(str(exe)) is None
     assert static_tools.tool_path("../tool_bin") is None
+
+
+def test_recorded_rule_fallback_on_malformed_finding_id() -> None:
+    assert static_tools.recorded_rule("semgrep", "semgrep:rule", "my.rule.id") == "my.rule.id"
+    assert static_tools.recorded_rule("bandit", "bandit:B602", "B602") == ""
+    assert static_tools.recorded_rule("semgrep", "semgrep:rule:a.py", "my.rule.id") == "rule"
+

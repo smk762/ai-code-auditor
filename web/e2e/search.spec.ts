@@ -76,12 +76,24 @@ test("opening a second page keeps the first in the recent list", async ({ page }
 });
 
 test("Enter pressed before the answer waits for it, and never opens a row of the query before", async ({ page }) => {
+  let releasePool!: () => void;
+  let poolRequested!: () => void;
+  const poolAnswer = new Promise<void>((resolve) => { releasePool = resolve; });
+  const poolRequest = new Promise<void>((resolve) => { poolRequested = resolve; });
+  await page.route(/\/audit\/search(?:\?|$)/, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("q") === "pool") {
+      poolRequested();
+      await poolAnswer;
+    }
+    await route.fallback();
+  });
   await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("pool");
-  await expect(page.getByRole("option", { name: "Packs: Connection pool leaks a file" })).toBeVisible();
+  await poolRequest;
   await box(page).fill("0001");
   await page.keyboard.press("Enter");
+  releasePool();
   await expect(page).toHaveURL(/\/ui\/runs\/repo-audit-0001$/);
 });
 
@@ -113,6 +125,17 @@ test("Enter on a word that could start a filter opens the page; Tab completes th
   await expect(page.getByRole("option", { name: "Pages: Repos" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Tab");
   await expect(box(page)).toHaveValue("repo:");
+});
+
+test("Enter on a word that could start a filter presses enter to open the page", async ({ page, api }) => {
+  api.answer("/audit/jump.json", { json: { q: "repo", items: [], complete: ["repo:"], did_you_mean: "", errors: [] } });
+  await open(page, "/ui/runs");
+  await page.keyboard.press("Control+k");
+  await box(page).fill("repo");
+  await expect(page.getByRole("option", { name: "repo:", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Pages: Repos" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/ui\/repos/);
 });
 
 test("closing the box gives the focus back", async ({ page }) => {

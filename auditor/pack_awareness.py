@@ -121,7 +121,10 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    **fails on `dev` and passes with your fix** (validate_patch runs it on both trees); add
    `"way_in":"<where the failing input comes from, and the code that lets it through>"`. Otherwise
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
-   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
+   can exercise it, do not waive your own evidence: for a bug or security pack,
+   `"evidence_waiver":"<why>"` resolves it only after a human reviewer signs off on the reason
+   (recorded and counted), so leave the pack `unverified` and ask for that review.
+   Add `"agent":"<tool>:<model>"`
    (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
    Already fixed on `dev`? Validate the fixing commit: its diff as `patch`, its parent as `"base_ref"`.
    Behaviour that differs by Python version? Add `"python":"3.12"` (a version the repo's CI tests) to run on it.
@@ -256,8 +259,6 @@ def _splice_pr(existing: str, section: str) -> str:
 
 def render_issue_form() -> str:
     """A GitHub issue form whose answers parse by heading (``trailers.issue_fields``)."""
-    import json
-
     from auditor.finding_class import taxonomy
 
     classes = [*taxonomy().ids, "logic_error", "other / unsure"]
@@ -482,12 +483,13 @@ def _without(entries: object, module: str) -> list:
 
 def merge_guard_hook(settings: dict, command: str) -> dict:
     """*settings* with exactly one guard-hook entry under ``hooks.PostToolUse`` (ours replaced, every
-    other entry, hook and key kept as it was)."""
+    other entry, hook and key kept as it was). ``asyncRewake``: the check runs in the background, so an edit doesn't
+    wait for semgrep, and its exit 2 still shows the agent the hits. Plain ``async`` would drop them."""
     out = dict(settings)
     hooks = dict(out.get("hooks") or {})
     post = _without(hooks.get("PostToolUse") or [], HOOK_MODULE)
     post.append({"matcher": HOOK_MATCHER,
-                 "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S}]})
+                 "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S, "asyncRewake": True}]})
     hooks["PostToolUse"] = post
     out["hooks"] = hooks
     return out
@@ -531,8 +533,9 @@ def _rule_matches(pattern: str, parts: list[str], *, is_dir: bool) -> bool:
 def _ignored(root: Path, rel: str) -> bool | None:
     """Whether the ignore files ignore *rel*, by gitignore's rules (textually; nothing here runs git):
     patterns anchor to their file's directory, the last matching line wins, ``!`` re-includes, and
-    nothing re-includes a file whose directory is ignored. None when the repo has no ``.git`` directory
-    to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
+    nothing re-includes a file whose directory is ignored. None when *rel* is not ignored and the repo
+    has no ``.git`` directory to hold a local exclude (a worktree or submodule's ``.git`` is a file);
+    an ignored *rel* is True even then."""
     rules: list[tuple[list[str], str]] = []  # (base parts, pattern), in git's precedence: lowest first
     for base, f in (([], root / ".git" / "info" / "exclude"), ([], root / ".gitignore"),
                     ([".claude"], root / ".claude" / ".gitignore")):

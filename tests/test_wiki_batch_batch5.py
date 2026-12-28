@@ -100,11 +100,22 @@ def test_two_runners_harvesting_one_batch_charge_each_reply_once(tmp_path: Path,
     a._harvest = lambda *args, **kw: False  # submitted, harvested later
     a._run_batch("t", [_req(1)], StageStats())
     runners = [Runner(tmp_path, client=fake, poll_s=0) for _ in range(2)]
-    threads = [threading.Thread(target=r.harvest_pending) for r in runners]
+    errors: list[BaseException] = []  # an exception on a worker thread would otherwise vanish with it
+
+    def harvest(runner: Runner) -> None:
+        try:
+            runner.harvest_pending()
+        except BaseException as exc:  # SystemExit too: a crashed runner must fail the test
+            errors.append(exc)
+            raise
+
+    threads = [threading.Thread(target=harvest, args=(r,)) for r in runners]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads), "a runner is still blocked after the 10s join"
+    assert not errors, f"a runner raised on its worker thread: {errors!r}"
     assert len(ledger.charges) == 1  # was 2
 
 

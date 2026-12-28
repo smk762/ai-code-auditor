@@ -347,3 +347,10 @@ def test_revoking_by_label_is_stripped_like_the_agent_filter() -> None:
     assert agent_tokens.revoke(label=" box-a ") == 1
     with pytest.raises(agent_tokens.TokenRefused):
         agent_tokens.resolve(tok)
+
+
+@pytest.mark.parametrize("days", [float("nan"), float("inf"), 1e12])
+def test_a_non_finite_or_huge_expiry_is_refused_as_value_error(days: float) -> None:
+    with pytest.raises(ValueError, match="expires_days"):
+        agent_tokens.add("claude-code:claude-opus-5.5", "work", expires_days=days)
+    assert not agent_tokens.path().exists() or agent_tokens.listing() == []

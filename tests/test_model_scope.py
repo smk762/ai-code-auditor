@@ -80,6 +80,9 @@ def _scan_client(provider: str, endpoint: str, monkeypatch: pytest.MonkeyPatch) 
     ("openai-compatible", "http://localhost:8000/v1/chat/completions", "local"),
     ("openai-compatible", "http://127.0.0.1:8000/v1", "local"),
     ("openai-compatible", "http://192.168.1.20:8000/v1", "local"),
+    ("openai-compatible", "::1", "local"),
+    ("openai-compatible", "fe80::1", "local"),
+    ("openai-compatible", "[::1]:8000", "local"),
     ("openai-compatible", "https://api.openai.com/v1/chat/completions", "outside"),
     ("openai-compatible", "http://gpu-node:8000/v1", "outside"),  # a hostname could be anywhere
     ("openai-compatible", "", "outside"),
@@ -130,6 +133,15 @@ def test_a_suite_call_is_allowed_only_when_every_repo_opted_in(repos) -> None:
     assert model_scope.refusal([], "openai")
     repos({OPEN: "true", "argus-other": "true"})
     assert model_scope.refusal(None, "openai") is None
+
+
+def test_an_empty_repo_name_is_a_suite_call_like_none(repos) -> None:
+    """An empty string names no repo: it is a suite call, not a refusal for "(unnamed repo)"."""
+    assert "suite call" in (model_scope.refusal("", "openai") or "")
+    assert model_scope.refusal("", "openai")
+    repos({OPEN: "true", "argus-other": "true"})
+    assert model_scope.refusal("", "openai") is None
+    assert model_scope.refusal([""], "openai") is None
 
 
 def test_anthropic_and_local_are_always_allowed(repos) -> None:

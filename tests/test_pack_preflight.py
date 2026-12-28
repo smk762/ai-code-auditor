@@ -94,14 +94,66 @@ def test_what_the_mirror_cant_prove_runs(tmp_path):
     assert pack_preflight.Preflight(out, mirror_dirs={"r": gone})("no-such-pack", "open") == ""
 
 
-def test_a_check_that_fails_runs_the_session(tmp_path, monkeypatch):
+def test_a_check_that_fails_runs_the_session(tmp_path, monkeypatch, caplog):
     out = tmp_path / "out"
     pf = pack_preflight.Preflight(out, mirror_dirs={})
+    asked: list[tuple] = []
 
-    def boom(*_a):
+    def boom(*args, **kwargs):
+        asked.append((args, kwargs))
         raise RuntimeError("git exploded")
     monkeypatch.setattr(pf, "why_skip", boom)
-    assert pf("p", "open") == ""
+    with caplog.at_level("ERROR", logger="auditor.pack_preflight"):
+        assert pf("p", "open") == ""
+    # the empty reason came from the injected failure, not from a check that was never asked or that skipped early
+    assert asked == [(("p", "open"), {})], "why_skip was not the check that ran"
+    ran = [r for r in caplog.records if r.levelname == "ERROR" and "pre-flight failed for p" in r.getMessage()]
+    assert ran and "running the session" in ran[0].getMessage()  # the session it says runs is the observable effect
+    assert ran[0].exc_info and str(ran[0].exc_info[1]) == "git exploded"  # the failure logged is the one injected
+
+
+def test_a_pre_flight_that_raises_runs_the_session_through_the_loop(tmp_path, monkeypatch, caplog):
+    """Seeded: the pre-flight itself blows up for both picks. The loop still runs their sessions, pays for them and
+    logs no skip: the injected failure is why_skip's, and the session hook is what ran (pack_loop.run line 3374)."""
+    out = tmp_path / "out"
+    m = _mirror(tmp_path, after={"app.py": "def handler(req):\n    return forward(req, KEY)\n"})
+    ids = ("p0", "p1")
+    for pid in ids:
+        _pack(out, pid)
+    entries = [{"id": pid, "repo": "r", "kind": "nightly", "status": "open", "severity": "MEDIUM",
+                "score": 1 - i / 10, "file_path": "/home/x/mirrors/r/pkg/m.py"} for i, pid in enumerate(ids)]
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": entries}))
+    co = tmp_path / "co"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    worked: list[str] = []
+
+    def worker(pick, **_kw):
+        worked.append(pick.id)
+        return pack_loop.Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(), cost_usd=1.0,
+                                 status_after="resolved")
+
+    pf = pack_preflight.Preflight(out, mirror_dirs={"r": m})
+    asked: list[str] = []
+
+    def boom(pack_id, *_a, **_kw):
+        asked.append(pack_id)
+        raise RuntimeError("git exploded")
+    monkeypatch.setattr(pf, "why_skip", boom)
+    orig = pack_loop.checkouts
+    pack_loop.checkouts = lambda: {"r": co}
+    try:
+        with caplog.at_level("ERROR", logger="auditor.pack_preflight"):
+            rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=2, budget_usd=100,
+                                per_pack_usd=5, ci=lambda *_a, **_k: [], worker=worker, holds=pf,
+                                month_left=lambda: 100.0)
+    finally:
+        pack_loop.checkouts = orig
+    assert worked == ["p0", "p1"]  # the session hook ran for both: the failing check skipped nothing
+    assert rep.preflight == [] and rep.spent == 2.0
+    assert set(asked) == set(ids)
+    failed = [r for r in caplog.records if r.levelname == "ERROR" and "pre-flight failed for" in r.getMessage()]
+    assert failed and all("running the session" in r.getMessage() for r in failed)
 
 
 def test_the_loop_skips_a_pick_that_fails_pre_flight_without_a_session(tmp_path):

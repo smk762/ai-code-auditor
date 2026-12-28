@@ -140,6 +140,18 @@ def test_the_text_states_the_loop_its_stop_conditions_and_the_one_way_to_merge()
             clear_packs.instructions("https://api.example", **bad)
 
 
+def test_the_one_at_a_time_loop_keeps_the_single_pack_call_and_its_step_numbers() -> None:
+    """The several-packs note is for a fix that covers several packs (step 4 allows those in one file); a lone pack is
+    still sent as ``pack_id``, and the steps the loop's text names by number stay where they were."""
+    lines = clear_packs.instructions("https://api.example", repo=REPO)["prompt"].splitlines()
+    fix, validate = (next(ln for ln in lines if ln.startswith(f"{n}. ")) for n in (4, 5))
+    assert "Packs in the same file may be one fix; claim them all." in fix
+    assert any("Work one pack at a time" in ln and "step 4 lets you fix with it" in ln for ln in lines)
+    assert validate.startswith("5. Validate: ") and "open the PR as a draft" in validate
+    single, several = validate.index('"pack_id": "<id>"}'), validate.index("When one patch fixes several packs")
+    assert single < several < validate.index("A pass with evidence resolves the pack")
+
+
 def test_the_route_the_prompt_and_the_page_serve_one_text(tmp_path, mirrored, monkeypatch) -> None:
     _client(tmp_path, monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")

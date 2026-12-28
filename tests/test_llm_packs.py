@@ -173,3 +173,54 @@ def test_litellm_path_maps_effort_for_openai_reasoning(ledger_env: Path, monkeyp
 def test_openai_error_carries_the_api_message(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RuntimeError, match="Unsupported parameter"):
         _openai_body(monkeypatch, "openai/gpt-5", status=400)
+
+
+def test_claude_tool_turn_holds_worst_case_and_records_post_send_failures(
+    ledger_env: Path, set_limits
+) -> None:
+    import anthropic
+    import httpx
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    seen_reserved: list[float] = []
+
+    def fail_after_send(exc: Exception):
+        def create(**kw: Any) -> Any:
+            seen_reserved.append(get_ledger().reserved("hunter_weekly"))
+            raise exc
+
+        ns = SimpleNamespace(messages=SimpleNamespace(create=create))
+        ns.with_options = lambda **_: ns
+        return ns
+
+    for first, exc in (
+        (False, anthropic.APITimeoutError(request=req)),
+        (True, anthropic.APIStatusError("server error", response=httpx.Response(500, request=req), body=None)),
+    ):
+        before = len(get_ledger().rows_since(0))
+        with pytest.raises(type(exc)):
+            cl.tool_turn(fail_after_send(exc), model="claude-opus-5-5", system="sys",
+                         messages=[{"role": "user", "content": "hunt"}], tools=[], max_tokens=1000,
+                         lane="hunter_weekly", note="t1", first=first)
+        rows = get_ledger().rows_since(0)
+        assert len(rows) == before + 1 and rows[-1][5] == 1000 and rows[-1][7] > 0
+        assert seen_reserved[-1] > 0 and get_ledger().reserved("hunter_weekly") == 0
+
+    # A failure proven never_sent (401) charges nothing, and a lane under the worst-case hold refuses before sending.
+    before = len(get_ledger().rows_since(0))
+    unauth = anthropic.APIStatusError("bad key", response=httpx.Response(401, request=req), body=None)
+    with pytest.raises(anthropic.APIStatusError):
+        cl.tool_turn(fail_after_send(unauth), model="claude-opus-5-5", system="sys",
+                     messages=[{"role": "user", "content": "hunt"}], tools=[], max_tokens=1000,
+                     lane="hunter_weekly", first=True)
+    assert len(get_ledger().rows_since(0)) == before
+
+    spent = get_ledger().spent("hunter_weekly")
+    set_limits({"spend.lanes.hunter_weekly_usd": spent + 0.001})  # positive remaining, but below 1000 Opus output tokens ($0.02)
+    sent = []
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: sent.append(kw)))
+    with pytest.raises(BudgetExceeded):
+        cl.tool_turn(client, model="claude-opus-5-5", system="sys",
+                     messages=[{"role": "user", "content": "hunt"}], tools=[], max_tokens=1000,
+                     lane="hunter_weekly")
+    assert sent == []

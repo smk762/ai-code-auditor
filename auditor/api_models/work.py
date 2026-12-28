@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from pydantic import Field
+
 from auditor.api_models import Shape
 
 Group = Literal["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"]
@@ -134,7 +136,7 @@ class UnblockItem(Shape):
     url: str
     repo: str
     number: int
-    state: Literal["red", "conflict", "review"]
+    state: Literal["red", "conflict", "test_missing", "review"]
     branch: str
     author: str
     source: Literal["pack_loop", "registered"]
@@ -143,6 +145,8 @@ class UnblockItem(Shape):
     why: str
     lease: PrLease | None
     steps: list[str]
+    blocks_count: int = 0
+    blocks_prs: list[str] = Field(default_factory=list)
 
 
 class Unblock(Shape):

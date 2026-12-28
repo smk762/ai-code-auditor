@@ -53,6 +53,7 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     from auditor.locks import lock_key
     from auditor.spend_ledger import SpendLedger
 
+    monkeypatch.delenv(profile.PROFILE_ENV, raising=False)
     before = dict(os.environ)
     assert profile.apply_from_env() is None
     assert dict(os.environ) == before
@@ -69,6 +70,12 @@ def test_without_a_profile_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> N
     assert SpendLedger.scope() == "" and profile.name() == ""
 
 
+def test_no_profile_check_ignores_an_ambient_profile_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shell or runner that already exports AI_AUDIT_PROFILE_DIR must not change the no-profile check.
+    monkeypatch.setenv(profile.PROFILE_ENV, str(make_profile(tmp_path)))
+    test_without_a_profile_nothing_changes(monkeypatch)
+
+
 # ── every reader goes through the profile ────────────────────────────────────
 
 # Files that name a repo-set file by path on purpose, and why.
@@ -77,8 +84,7 @@ _READS_THE_SUITE_ON_PURPOSE = {
     "auditor/autonomy.py": "CONFIG_PATH is the default's path, passed to config_path; and the suite's irreversible floor",
     "auditor/git_ops.py": "scan_source_paths protects the suite's mirrors and the profile's",
     "scripts/build_example_reports.py": "writes a throwaway workspace's own config",
-    "auditor/person_packs.py": "HARNESS_PATHS are globs on a pack's file in a scanned repo, so the loop skips packs that "
-                               "change the harness; it reads nothing",
+    "auditor/protected_paths.py": "globs on the paths a PR or a pack touches, in any repo; it reads nothing",
 }
 
 
@@ -116,7 +122,7 @@ def test_activation_moves_every_state_path_and_blanks_every_outbound_target(
 
     suite = {
         "DATABASE_URL": "postgresql://audit:pw@db.example.invalid:5432/ai_audit",
-        "AI_AUDIT_OUTPUT_DIR": "/srv/suite/reports", "AI_AUDIT_GRAPH_DB_PATH": "/srv/suite/graph.db",
+        "AI_AUDIT_OUTPUT_DIR": "/srv/suite/reports",
         "AI_AUDIT_LLM_CACHE_PATH": "/srv/suite/cache.db", "AI_AUDIT_EVAL_DIR": "/srv/suite/eval",
         "AI_AUDIT_AUTONOMY_CONFIG": "config/autonomy.yaml",
         "AI_AUDIT_PUBLIC_BASE_URL": "http://suite.example.invalid:8765",
@@ -146,7 +152,7 @@ def test_activation_moves_every_state_path_and_blanks_every_outbound_target(
     assert not leaked
     cfg = load_ecosystem_config()
     assert [r.name for r in cfg.repos] == ["acme-app"]
-    for loc in (cfg.output_dir, cfg.graph_db_path, cfg.embedding_index_path, cfg.architecture_memory_path):
+    for loc in (cfg.output_dir, cfg.embedding_index_path, cfg.architecture_memory_path):
         assert Path(loc).is_relative_to(p.state_dir)
 
 
@@ -203,7 +209,7 @@ def test_a_profile_run_writes_only_under_its_state_dir(tmp_path: Path, monkeypat
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
-    suite_dirs = [ROOT / d for d in ("reports", "index", "graph", "rules", "memory", "config")]
+    suite_dirs = [ROOT / d for d in ("reports", "index", "rules", "memory", "config")]
     before = _tree(suite_dirs)
 
     repo_run()
@@ -263,6 +269,21 @@ def _bad_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         tmp_path, "samerag", profile_yaml={"rag": {"collection": "audit_docs", "ingest_url_env": "X"}})
     yield "not a profile name", make_profile(tmp_path, "Not_A_Name")
     yield "the checked-in example, in place", ROOT / "contrib" / "profiles" / "example"
+
+
+def test_sqlite_tilde_path_is_checked_as_sqlite_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PROFILE_DB", "sqlite:///~/data/app.db")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
+
+
+def test_sqlite_database_inside_repo_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.setenv("PROFILE_DB", f"sqlite:///{ROOT / 'reports' / 'audit.db'}")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
 
 
 def test_a_bad_profile_is_an_error_never_the_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -689,10 +710,12 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-merge-poll",
                                                                                  "ai-audit-watchdog",
                                                                                  "ai-audit-provider-usage",
+                                                                                 "ai-audit-pr-state",
                                                                                  "ai-audit-conflict-resolution-bot",
                                                                                  "ai-audit-red-ci-bot",
                                                                                  "ai-audit-review-bot",
-                                                                                 "ai-audit-merge-bot"}
+                                                                                 "ai-audit-merge-bot",
+                                                                                 "ai-audit-dependency-sweeper"}
     assert timers <= {b.name for b in profile.busy_windows()}  # these run all day, a pass at a time
 
 
@@ -718,6 +741,13 @@ def test_a_gpu_window_in_minutes_is_read(tmp_path: Path) -> None:
         {"name": "x", "start": "14:00", "duration": "soon"}]}))
     with pytest.raises(ProfileError, match="duration"):
         profile.busy_windows(tmp_path)
+
+
+def test_empty_yaml_configs_are_treated_as_absent(tmp_path: Path) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/rest_windows.yaml").write_text("")
+    (tmp_path / "config/gpu_lease.yaml").write_text("")
+    assert profile.busy_windows(tmp_path) == []
 
 
 def test_a_uid_with_no_passwd_entry_still_runs_the_check(monkeypatch) -> None:

@@ -168,10 +168,15 @@ PERSON_ONLY_ARGV = {
     "approve-extraction": ["approve-extraction", "--candidate-id", "ext-1"],
     "prompt-gate --waive": ["prompt-gate", "reports/model_eval/x", "--waive", "u::i=a reason of twenty characters"],
     "wiki refresh --ignore-pause": ["wiki", "refresh", "--ignore-pause"],
+    "chancellor reject": ["chancellor", "reject", "eval:ep-1", "--why", "a reason of twenty characters"],
+    "chancellor reopen": ["chancellor", "reopen", "eval:ep-1"],
 }
-# The rest of each person-only command group: reads, plus `autonomy suspend` (stopping is the safe direction).
+# The rest of each person-only command group: reads, `autonomy suspend` (stopping is the safe direction), and a
+# Chancellor snooze, which an agent may also set over MCP (`chancellor_defer`).
 OPEN_ACTIONS = {"merge-grant": {"list"}, "tag-grant": {"list"}, "agent-token": {"list"}, "harm-label": {"list"},
-                "autonomy": {"suspend", "suspensions"}, "credit": {"show"}}
+                "autonomy": {"suspend", "suspensions"}, "credit": {"show"}, "chancellor": {"digest", "defer", "undefer"}}
+# What an open action can't be typed without.
+OPEN_ARGS = {("chancellor", "defer"): ["eval:ep-1"], ("chancellor", "undefer"): ["eval:ep-1"]}
 # What a person-only action writes: a call to any of these from cli.py must sit in a gated command's handler.
 PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "revoke"): "merge-grant",
                       ("tag_grants", "add"): "tag-grant", ("tag_grants", "revoke"): "tag-grant",
@@ -181,7 +186,8 @@ PERSON_ONLY_WRITES = {("merge_grants", "add"): "merge-grant", ("merge_grants", "
                       ("provider_credit", "record"): "credit", ("extraction", "decide"): "approve-extraction"}
 # Person-only actions whose effect is a call this list can't name as a write (a waiver, a spend past a pause):
 # mocked so a case that slips through records a run instead of doing it.
-OTHER_RUNS = {("auditor.prompt_gate", "main"): 0, ("wiki.refresh", "refresh"): {}}
+OTHER_RUNS = {("auditor.prompt_gate", "main"): 0, ("wiki.refresh", "refresh"): {},
+              ("auditor.governance_surfaces", "run_cli"): None}
 
 
 def _writes_recorded(monkeypatch) -> list:
@@ -233,11 +239,62 @@ def test_a_person_only_action_needs_the_admin_login_when_auth_is_on(monkeypatch,
     assert ran == []
 
 
+def _names_of_row(row: tuple[str, str | None, frozenset[str] | None, str | None]) -> list[str]:
+    """The person-only names a single ``cli.PERSON_ONLY`` row stands for, as ``cli._person_only_names`` spells them."""
+    cmd, attr, values, flag = row
+    suffix = f" --{flag.replace('_', '-')}" if flag else ""
+    return [f"{cmd} {value}{suffix}" for value in sorted(values or ())] if attr else [cmd + suffix]
+
+
+def _person_only_row(name: str) -> tuple[str, str | None, frozenset[str] | None, str | None]:
+    """The one ``cli.PERSON_ONLY`` row whose action is *name*. Matching ``row[0] == argv[0]`` alone would hand a
+    command with two person-only actions the first row's flag/attr, so the open form tested would be another
+    action's and the refusal of *name* would never be exercised."""
+    matches = [row for row in cli.PERSON_ONLY if name in _names_of_row(row)]
+    assert len(matches) == 1, f"{name}: {len(matches)} PERSON_ONLY rows"
+    return matches[0]
+
+
 def test_every_person_only_action_has_a_refusal_case() -> None:
     assert sorted(cli._person_only_names()) == sorted(PERSON_ONLY_ARGV)
-    for name, argv in PERSON_ONLY_ARGV.items():  # each case is the action it names, and the open form is not
-        args = cli._build_parser().parse_args(argv)
+    parser = cli._build_parser()
+    for name, argv in PERSON_ONLY_ARGV.items():
+        args = parser.parse_args(argv)
         assert cli._person_only_action(args) == name
+
+        # Also parse the corresponding open form, so the refusal gate cannot match every invocation.
+        command, attr, values, flag = _person_only_row(name)
+        open_argv = list(argv)
+        if flag:
+            flag_index = open_argv.index("--" + flag.replace("_", "-"))
+            del open_argv[flag_index]
+            if flag_index < len(open_argv) and not open_argv[flag_index].startswith("--"):
+                del open_argv[flag_index]
+        elif attr:
+            for action in sorted(OPEN_ACTIONS[command]):
+                opened = parser.parse_args([command, action, *OPEN_ARGS.get((command, action), [])])
+                assert cli._person_only_action(opened) == "", (command, action)
+            continue
+        else:
+            continue  # whole-command actions have no open form to compare
+        assert cli._person_only_action(parser.parse_args(open_argv)) == ""
+
+
+def test_the_refusal_row_is_found_by_the_actions_name_not_its_command(monkeypatch) -> None:
+    # One row per action of `chancellor`: a lookup on the command alone finds `reject`'s row for `reopen` too, so the
+    # flag/attr the open form above is built from would belong to another action than the one being tested.
+    reject = ("chancellor", "chancellor_command", frozenset({"reject"}), None)
+    reopen = ("chancellor", "chancellor_command", frozenset({"reopen"}), None)
+    monkeypatch.setattr(cli, "PERSON_ONLY", (reject, reopen))
+    # What the old lookup on the command alone found for every `chancellor` action, `reopen` included:
+    assert next(row for row in cli.PERSON_ONLY if row[0] == PERSON_ONLY_ARGV["chancellor reopen"][0]) is reject
+    assert _person_only_row("chancellor reopen") is reopen
+    assert _person_only_row("chancellor reject") is reject
+
+    # Two rows standing for one action are an ambiguity: the lookup says so rather than take the first row.
+    monkeypatch.setattr(cli, "PERSON_ONLY", (reject, reject))
+    with pytest.raises(AssertionError, match="2 PERSON_ONLY rows"):
+        _person_only_row("chancellor reject")
 
 
 def _choices(command: str, dest: str) -> set[str]:

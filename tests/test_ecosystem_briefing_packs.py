@@ -35,17 +35,10 @@ def test_overview_unchanged_when_everything_fits(monkeypatch):
     assert sum(ln.startswith("- **") for ln in out.splitlines()) == 2
 
 
-class _Graph:
-    def query_dependencies(self, name):
-        return [f"dep-{i:03d}" for i in range(400)]
-
-    def query_callers(self, name):
-        return ["caller-a"]
-
-
 def test_repo_briefing_keeps_security_notes(monkeypatch, tmp_path):
     monkeypatch.setattr(eb, "_get_repo_roles", lambda: {"agent-composer": {"label": "RAG", "role": "chat"}})
-    out = eb.build_repo_briefing("agent-composer", tmp_path, graph=_Graph(), max_chars=1200)
+    (tmp_path / "app.py").write_text("".join(f'@app.get("/{i:02d}{"x" * 200}")\n' for i in range(12)))
+    out = eb.build_repo_briefing("agent-composer", tmp_path, max_chars=1200)
     assert len(out) <= 1200
     assert "Security context:" in out
     for note in eb._SECURITY_NOTES["agent-composer"]:

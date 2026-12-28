@@ -7,5 +7,7 @@
   "mcp.json": "/audit/mcp.json",
   "opened.json": "/audit/prs/opened.json",
   "fixes.json": "/audit/prs/fixes.json",
-  "handoff.json": "/audit/prs/opened/handoff?repo=lantern&pr=210"
+  "handoff.json": "/audit/prs/opened/handoff?repo=lantern&pr=210",
+  "pr-audit.json": "/audit/prs/audit.json",
+  "pr-audit-handoff.json": "/audit/prs/audit/handoff?repo=lantern&pr=210"
 }

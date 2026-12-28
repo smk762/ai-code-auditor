@@ -5,13 +5,13 @@ import os
 
 import pytest
 
-_KEYS = ("output_dir", "graph_db_path", "embedding_index_path", "architecture_memory_path",
+_KEYS = ("output_dir", "embedding_index_path", "architecture_memory_path",
          "auth_code_env", "log_level", "log_file_path", "rag_collection", "rag_ingest_url")
 
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for k in ("AI_AUDIT_OUTPUT_DIR", "AI_AUDIT_GRAPH_DB_PATH", "AI_AUDIT_EMBEDDING_INDEX_PATH",
+    for k in ("AI_AUDIT_OUTPUT_DIR", "AI_AUDIT_EMBEDDING_INDEX_PATH",
               "AI_AUDIT_ARCH_MEMORY_PATH", "AI_AUDIT_AUTH_CODE_ENV", "AI_AUDIT_LOG_LEVEL",
               "AI_AUDIT_LOG_FILE_PATH", "AI_AUDIT_RAG_COLLECTION", "AI_AUDIT_RAG_INGEST_URL",
               "AI_AUDIT_AUTH_MODE"):

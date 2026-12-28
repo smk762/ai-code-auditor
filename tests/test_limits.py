@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
     assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None,
                                             "openrouter": 3.0}
-    assert limits.night_packs_per_severity()["openrouter"] == 40  # low-openrouter-1's sample, nightly
+    assert limits.night_packs_per_severity()["openrouter"] == 80  # low-openrouter-1's sample, nightly
     assert v["validate.max_concurrent"] == 8
     assert v["wiki.min_interval_days"] == 28 and v["wiki.internal_min_interval_days"] == 56
     assert (v["dedupe.ast_min"], v["dedupe.embed_min"], v["dedupe.sig_min"]) == (0.72, 0.78, 0.60)
@@ -51,24 +52,60 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
                                      "vertex": 0.0, "bedrock": 0.0, "azure": 0.0, "openrouter": 25.0}
 
 
-def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
-    lines = REAL.read_text(encoding="utf-8").splitlines()
-    flat = limits._flatten(yaml.safe_load("\n".join(lines)), REAL)
-    numeric = {k for k in flat if not k.startswith(limits.SCOPE_POLICY)}
-    assert numeric == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
+# A quoted YAML scalar, single or double quoted. Its text is replaced before a '#' is looked for, so a '#' inside a
+# value (`reset_day: "#1"`) is not read as a comment.
+_QUOTED = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
+# A YAML comment: '#' at the start of a line, or after whitespace. A '#' inside a word or a URL
+# (`url: http://x/#frag`) belongs to the scalar, which is why `"#" in line` was wrong.
+_COMMENT = re.compile(r"(?:^|\s)#")
+
+
+def _has_comment(line: str) -> bool:
+    """Whether *line* carries a real YAML comment. A '#' inside a quoted value or a URL is not one, so a key
+    whose value holds a '#' is not documented by it."""
+    return _COMMENT.search(_QUOTED.sub('""', line)) is not None
+
+
+def _undocumented(lines: list[str]) -> list[str]:
+    """The keys in *lines* with no comment of their own and none on the last non-blank line above them."""
+    out: list[str] = []
     for i, line in enumerate(lines):
         m = re.match(r"\s*(\w+):\s*\S", line)
         if not m or line.lstrip().startswith("#"):
             continue
         prev = next((x for x in reversed(lines[:i]) if x.strip()), "")
-        assert "#" in line or prev.lstrip().startswith("#"), f"no comment says what {m.group(1)} bounds"
+        if not (_has_comment(line) or prev.lstrip().startswith("#")):
+            out.append(m.group(1))
+    return out
+
+
+def test_the_checked_in_file_names_every_key_with_a_comment() -> None:
+    lines = REAL.read_text(encoding="utf-8").splitlines()
+    flat = limits._flatten(yaml.safe_load("\n".join(lines)), REAL)
+    numeric = {k for k in flat if not k.startswith(limits.SCOPE_POLICY)}
+    assert numeric == set(limits.SPEC), "config/limits.yaml must list every key, so it documents them all"
+    missing = _undocumented(lines)
+    assert missing == [], f"no comment says what these keys bound: {', '.join(missing)}"
+
+
+def test_a_hash_inside_a_quoted_value_or_a_url_is_not_a_comment(tmp_path: Path) -> None:
+    """`"#" in line` passed on any '#' on the line, so a value like `"#1"` or `http://x/#frag` read as the comment
+    documenting the key. A key whose value holds one and has no comment of its own is undocumented, and is named."""
+    p = tmp_path / "limits.yaml"
+    p.write_text('spend:\n'
+                 '  total_usd: 800  # what it bounds\n'
+                 '  reset_day: "2026-12-#1"\n'
+                 '  other: http://x/#frag\n', encoding="utf-8")
+    lines = p.read_text(encoding="utf-8").splitlines()
+    assert _undocumented(lines) == ["reset_day", "other"]
+    assert _has_comment("  total_usd: 800  # what it bounds") and not _has_comment("  reset_day: '#1'")
 
 
 # ── loading ──────────────────────────────────────────────────────────────────
 
 def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, monkeypatch, caplog) -> None:
     monkeypatch.setattr(limits, "SHARED", tmp_path / "absent.yaml")
-    limits._cache = None
+    monkeypatch.setattr(limits, "_cache", None)
     with caplog.at_level(logging.WARNING, logger="auditor.limits"):
         caps = SpendLedger(tmp_path / "spend.db").caps()
     assert caps["total"] == 190.0 and caps["audit"] == 15.0 and caps["recurrence"] == 0.0
@@ -154,11 +191,16 @@ def test_a_profiles_file_overrides_key_by_key_but_not_the_shared_bill(tmp_path: 
     _write(tmp_path, "spend:\n  total_usd: 100\n  lanes:\n    audit_usd: 7\n", monkeypatch)
     own = tmp_path / "profile" / "limits.yaml"
     own.parent.mkdir()
-    own.write_text("spend:\n  lanes:\n    audit_usd: 1\n", encoding="utf-8")
+    first = "spend:\n  lanes:\n    audit_usd: 1\n"
+    own.write_text(first, encoding="utf-8")
     monkeypatch.setattr(limits, "config_path", lambda name, default: own)
-    limits._cache = None
     assert limits.usd("spend.lanes.audit_usd") == 1 and limits.usd("spend.total_usd") == 100
-    own.write_text("spend:\n  total_usd: 1000\n", encoding="utf-8")
+    before = own.stat()
+    second = "spend:\n  total_usd: 1000\n"
+    own.write_text(second + "#" * (len(first) - len(second) - 1) + "\n", encoding="utf-8")
+    os.utime(own, ns=(before.st_atime_ns, before.st_mtime_ns))  # same size and mtime: nothing invalidates _cache
+    assert own.stat().st_size == len(first)
+    limits._cache = None  # so the rejection is read from the file, never from a cached mapping
     with pytest.raises(limits.LimitsError, match="a profile can't set spend.total_usd"):
         limits.load()
 

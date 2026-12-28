@@ -10,6 +10,8 @@ from patterns.extraction_migration_planner import build_public_api, phased_migra
 
 
 def propose_patterns(scores: dict[str, int], top_n: int = 10) -> list[PatternProposal]:
+    if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 0:
+        raise ValueError(f"top_n must be a non-negative integer, got {top_n!r}")
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:top_n]
     proposals: list[PatternProposal] = []
     for pattern_name, score in ranked:
@@ -27,7 +29,6 @@ def propose_patterns(scores: dict[str, int], top_n: int = 10) -> list[PatternPro
 
 def propose_extraction_candidates(
     duplicate_clusters: list[dict],
-    graph: object,
     audit_findings: list[dict],
     git_metrics: dict,
 ) -> list[dict]:
@@ -42,7 +43,8 @@ def propose_extraction_candidates(
     candidates: list[dict] = []
     for cluster in duplicate_clusters:
         units = cluster.get("units", [])
-        repos = cluster.get("repos", [])
+        # Distinct repos, sorted deterministically: a repo listed twice is still one repo.
+        repos = sorted(set(cluster.get("repos", [])))
         if len(repos) < 2:
             continue
 

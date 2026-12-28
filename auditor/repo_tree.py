@@ -84,8 +84,16 @@ class MirrorTree(Tree):
         if path not in self._cache:
             if path not in self.files:
                 raise Unreadable(f"{path}: not on origin/dev")
+            # The size first: ``cat-file blob`` buffers the whole object in memory, so the cap only
+            # bounds the read when it is checked before the blob is fetched.
+            try:
+                size = int(self.git("cat-file", "-s", f"{self.sha}:{path}"))
+            except ValueError as exc:
+                raise Unreadable(f"{path}: unreadable size") from exc
+            if size > MAX_FILE_BYTES:
+                raise Unreadable(f"{path}: over {MAX_FILE_BYTES} bytes")
             data = self.git("cat-file", "blob", f"{self.sha}:{path}")
-            if len(data) > MAX_FILE_BYTES:
+            if len(data) > MAX_FILE_BYTES:  # the object grew past the announced size
                 raise Unreadable(f"{path}: over {MAX_FILE_BYTES} bytes")
             self._cache[path] = data.decode("utf-8-sig", errors="replace")
         return self._cache[path]

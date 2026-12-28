@@ -7,12 +7,16 @@ scripts/check_pack_awareness.py, run in CI by .github/workflows/pack-awareness.y
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
 
 from auditor import pack_awareness as pa
+from auditor import yamlio
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "pack_awareness_drift"
@@ -58,6 +62,13 @@ def test_real_stale_copies_are_flagged() -> None:
     missing = [name for name in OBSERVED if not (FIX / name).is_dir()]
     assert not missing, missing
     assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
+
+
+def test_cull_requires_human_approval_for_bug_or_security_waivers() -> None:
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "For bug or security packs" in cull
+    assert "a person must approve the waiver before it can resolve" in cull
+    assert "record that approval with the waiver" in cull
 
 
 def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
@@ -177,10 +188,100 @@ def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None
     assert pa.INSTALLER not in out
 
 
+_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+_CHECKER = "python scripts/check_pack_awareness.py"
+
+
+def _workflow_has_required_steps(data) -> tuple[bool, bool]:
+    found_checker = False
+    found_checkout = False
+    for job in data.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if step.get("uses") == _CHECKOUT:
+                found_checkout = True
+            run = step.get("run")
+            if run and not step.get("if") and any(
+                line.strip().startswith(_CHECKER) for line in run.splitlines()
+            ):
+                found_checker = True
+    return found_checker, found_checkout
+
+
+def _target_one_repo(check):
+    return [check.Target("argus-x", "smk762/argus-x", "dev")]
+
+
+def test_a_missing_file_beside_a_failed_read_is_still_drift(check, monkeypatch, capsys) -> None:
+    """pack-ai-code-auditor-d2a81230f9: one file's 503 must not swallow the other file's 404.
+
+    AGENTS.md 404s and the Cursor rule fails transiently. The repo and its branch are both served,
+    so the 404 is the block never having been committed: drift, not something to drop.
+    """
+    monkeypatch.setattr(check, "suite_targets", lambda: _target_one_repo(check))
+
+    def fake_fetch(_slug, _branch, rel):
+        if rel == pa.AWARENESS_FILES[0]:
+            return
+        raise check.ReadFailure("HTTP 503")
+
+    def fake_get(url, timeout=20):
+        if url in ("https://api.github.com/repos/smk762/argus-x",
+                   "https://api.github.com/repos/smk762/argus-x/branches/dev"):
+            return 200, b"{}"
+        raise AssertionError(url)
+
+    monkeypatch.setattr(check, "fetch_file", fake_fetch)
+    monkeypatch.setattr(check, "_get", fake_get)
+    assert check.main([]) == 2  # the failed read still ends the run red
+    out = capsys.readouterr().out
+    assert f"argus-x {pa.AWARENESS_FILES[0]}:" in out
+    assert pa.INSTALLER in out
+    assert f"argus-x {pa.AWARENESS_FILES[1]}: could not be read (HTTP 503)" in out
+
+
+def test_a_missing_file_beside_a_failed_read_on_an_absent_branch_is_not_drift(
+    check, monkeypatch, capsys
+) -> None:
+    """The same 404 stays undecided when the branch itself is gone: not checked, not drift."""
+    monkeypatch.setattr(check, "suite_targets", lambda: _target_one_repo(check))
+
+    def fake_fetch(_slug, _branch, rel):
+        if rel == pa.AWARENESS_FILES[0]:
+            return
+        raise check.ReadFailure("HTTP 503")
+
+    def fake_get(url, timeout=20):
+        if url == "https://api.github.com/repos/smk762/argus-x":
+            return 200, b"{}"
+        if url == "https://api.github.com/repos/smk762/argus-x/branches/dev":
+            return 404, b""
+        raise AssertionError(url)
+
+    monkeypatch.setattr(check, "fetch_file", fake_fetch)
+    monkeypatch.setattr(check, "_get", fake_get)
+    assert check.main([]) == 2
+    out = capsys.readouterr().out
+    assert "argus-x: not checked (github.com/smk762/argus-x branch dev returned HTTP 404)." in out
+    assert f"argus-x {pa.AWARENESS_FILES[1]}: could not be read (HTTP 503)" in out
+    assert pa.INSTALLER not in out
+
+
 def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
-    assert "scripts/check_pack_awareness.py" in text
-    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in text
+    data = yamlio.safe_load(text)
+    found_checker, found_checkout = _workflow_has_required_steps(data)
+    assert found_checker, "Workflow does not run scripts/check_pack_awareness.py in a step"
+    assert found_checkout, "Workflow does not check out with the pinned commit SHA"
+
+
+def test_workflow_checker_guard_ignores_nonexecuting_matches() -> None:
+    data = {"jobs": {"job": {"steps": [
+        {"run": "echo scripts/check_pack_awareness.py"},
+        {"run": "# python scripts/check_pack_awareness.py"},
+        {"if": "false", "run": _CHECKER},
+        {"uses": _CHECKOUT + "-suffix"},
+    ]}}}
+    assert _workflow_has_required_steps(data) == (False, False)
 
 
 # ── #667: the one-time move onto the stub ───────────────────────────────────────────────────────
@@ -260,6 +361,37 @@ def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path:
     assert not (work / "AGENTS.md").exists()
 
 
+def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-8c12b74ba1: the clone's AGENTS.md holds one invalid byte, so write_text raised
+    UnicodeDecodeError and took the whole migration run down mid-PR. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor" / "rules").mkdir(parents=True)
+    (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
+                                    pa.MARKER_END.encode() + b"\n")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    before = (work / "AGENTS.md").read_bytes()
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be read" in why, why
+    assert (work / "AGENTS.md").read_bytes() == before  # nothing overwrote text nobody could read
+    assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
+
+
+def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
+    """pack-ai-code-auditor-feb2bf4d4b: a misspelled or retired --repo matched nothing, so the loop
+    never ran and main returned 0, which a caller reads as "the migration succeeded"."""
+    from auditor import profile
+
+    m = _migrate()
+    monkeypatch.setattr(profile, "refuse", lambda *_a, **_k: None)
+    monkeypatch.setattr(m.drift, "suite_targets", lambda: [m.drift.Target("argus-x", "o/argus-x", "dev")])
+    monkeypatch.setattr(m, "migrate", lambda *a, **k: pytest.fail(f"migrate ran for an unknown --repo: {a}"))
+    assert m.main(["--repo", "argus-typo"]) != 0
+    out = capsys.readouterr().out
+    assert "argus-typo" in out and "unknown --repo" in out and "argus-x" in out
+
+
 def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch) -> None:
     m = _migrate()
     monkeypatch.setattr(m.drift, "repo_visible", lambda _s: True)
@@ -304,7 +436,23 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     assert seen[-1][1] is None
 
 
-@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+def test_github_token_is_not_copied_by_the_redirect_handler(monkeypatch) -> None:
+    """A cross-host 302 must not forward the API token to the raw-content host."""
+    check = _script()
+    req = urllib.request.Request(check.repo_url("o/r"))
+    req.add_unredirected_header("Authorization", "Bearer t0k")
+
+    redirected = check._GuardRedirects().redirect_request(
+        req, object(), 302, "Found", {}, check.copy_url("o/r", "dev", "AGENTS.md")
+    )
+
+    assert redirected is not None
+    assert redirected.host == "raw.githubusercontent.com"
+    assert redirected.unredirected_hdrs.get("Authorization") is None
+    assert redirected.headers.get("Authorization") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd", 
                                  "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
 def test_get_opens_only_https(check, monkeypatch, url) -> None:
     """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
@@ -313,6 +461,29 @@ def test_get_opens_only_https(check, monkeypatch, url) -> None:
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._get(url)
     assert opened == []
+
+
+def test_a_broken_error_body_keeps_the_status_and_closes_the_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-1ad11a469a: an error body that resets mid-read raised a raw OSError past the
+    ReadFailure contract, and the HTTPError's socket was never closed."""
+    check = _script()
+    closed: list[bool] = []
+
+    class Broken(io.BytesIO):
+        def read(self, *a):
+            raise ConnectionResetError("reset by peer")
+
+    class Err(urllib.error.HTTPError):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    def fake_open(req, timeout=0):
+        raise Err(req.full_url, 500, "Server Error", {}, Broken(b"partial"))
+
+    monkeypatch.setattr(check._OPENER, "open", fake_open)
+    assert check._get(check.repo_url("o/r")) == (500, b"")
+    assert closed == [True]
 
 
 def test_flow_served_caps_the_response(monkeypatch) -> None:
@@ -344,3 +515,10 @@ def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     req = urllib.request.Request(check.repo_url("o/r"))
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")
+
+
+def test_survey_waivers_require_human_review() -> None:
+    rule = (FIX / "argus-survey" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert '"evidence_waiver":"<why>"' in rule
+    assert "human reviewer signs off on the reason" in rule
+    assert "leave the pack `unverified` and ask for that review" in rule

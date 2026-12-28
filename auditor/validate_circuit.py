@@ -72,6 +72,17 @@ def _load(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def unreadable(output_dir: str | Path) -> str:
+    """Why the circuits' file can't be read, or "". No file is no circuit; one that can't be read says nothing."""
+    try:
+        data = json.loads(_path(output_dir).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as exc:
+        return type(exc).__name__
+    return "" if isinstance(data, dict) else f"top level is {type(data).__name__}, not an object"
+
+
 def _save(path: Path, state: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(state, indent=1, sort_keys=True))
 

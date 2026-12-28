@@ -12,11 +12,11 @@ import { findingUrl, openPacksUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } 
 import { usePathIds } from "@/lib/location";
 import { severity } from "@/lib/palette";
 import type { Column } from "@/lib/table";
+import { series, type Trends } from "../findings/trends/series";
 import { STATUS_PARTS, WORK_PARTS } from "./marks";
 import { FindingsAge, findingsOf, highFindings, RepoFacts, RepoHead, workOf } from "./RepoDetail";
 
 type Data = Json<"/audit/repos/{repo}/page.json">;
-type Trends = Json<"/audit/findings/trends.json">;
 type History = Json<"/audit/work/history.json">;
 type Night = History["backlog"][number];
 
@@ -61,7 +61,7 @@ const RUN: Column<Run>[] = [
   { key: "total", label: "Total", num: true },
 ];
 
-/** The repo's findings at each run, by severity. A second request: while it loads or when it fails the card says so
+/** The repo's findings at each run, by severity, as the trends page counts them: without wontfix. A second request: while it loads or when it fails the card says so
  *  and the rest of the page stands. */
 function FindingsTrend({ repo, trends, error }: { repo: string; trends?: Trends; error?: string }) {
   const history = trends?.history ?? [];
@@ -69,17 +69,16 @@ function FindingsTrend({ repo, trends, error }: { repo: string; trends?: Trends;
   // the repo at zero (scanned clean, or still clean), not a run to leave out: left out, the trend would end on the
   // last run that found something.
   const first = history.findIndex((h) => h.scanned_repos.includes(repo) || Object.hasOwn(h.by_repo, repo));
-  const runs = (first < 0 ? [] : history.slice(first)).map((h): Run => {
-    const sev = h.by_repo[repo] ?? {};
-    return { run_id: h.run_id, started_at: h.started_at, scanned: h.scanned_repos.includes(repo), sev, total: Object.values(sev).reduce((a, b) => a + b, 0) };
-  }).slice(-MOST);
+  const runs = (first < 0 ? [] : series(history, repo).slice(first)).map((p): Run => (
+    { run_id: p.run_id, started_at: p.started_at, scanned: p.scanned_repos.includes(repo), sev: p.sev, total: p.total }
+  )).slice(-MOST);
   return (
-    <ChartCard span={6} title="Findings per run" term="finding" hint={<>By severity, oldest run first · <AppLink href="/ui/findings/trends">trends</AppLink></>}
+    <ChartCard span={6} title="Findings per run" term="finding" hint={<>By severity, without wontfix, oldest run first · <AppLink href={`/ui/findings/trends?repo=${encodeURIComponent(repo)}`}>trends and wontfix reasons</AppLink></>}
       label={`Findings in ${repo} per run by severity, over the last ${runs.length} runs: ${int(runs[0]?.total)} at the first, ${int(runs.at(-1)?.total)} at the newest`}
       height={220} empty={error ? `Could not load the trend: ${error}` : trends ? "No run has counted this repo yet." : "Loading…"}
       chart={stackedBars({ labels: runs.map((r) => (r.started_at ? day(r.started_at) : r.run_id)),
         series: SEVERITIES.map((s) => ({ label: title(s), colour: severity(s), values: runs.map((r) => r.sev[s] ?? 0) })) })}
-      data={{ id: "runs", columns: RUN, rows: [...runs].reverse(), keyOf: (r) => r.run_id, note: "The newest run first" }} />
+      data={{ id: "runs", columns: RUN, rows: [...runs].reverse(), keyOf: (r) => r.run_id, note: "Without wontfix, the newest run first" }} />
   );
 }
 

@@ -62,7 +62,6 @@ COLLECT_TIMEOUT_S = 300
 _MISSING_RE = re.compile(r"ModuleNotFoundError: No module named '([^']+)'")
 _CANT_IMPORT_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 _COLLECTED_RE = re.compile(r"(\d+) tests? collected")
-_ERRORS_RE = re.compile(r"(\d+) errors?\b")
 _ERROR_FILE_RE = re.compile(r"^ERROR (\S+)", re.M)
 BAD = ("import_errors", "collect_errors", "env_failed")
 
@@ -191,7 +190,10 @@ def _collect(root: Path, python: Path, timeout_s: int, only: list[str] | None = 
     if not net.isolate:
         return {**collect(open_net), "network": "allowed"}
     res = collect(net)
-    if res["status"] not in ("ready", "no_tests") and collect(open_net)["status"] == "ready":
+    # Only a genuine collection failure ("collect_errors", "import_errors") counts: an ``env_failed`` result
+    # (OSError, or the sandbox's own setup failing) never got to collect, and marking it
+    # ``needs_network_to_collect`` would name the wrong cause to whoever reads the status.
+    if res["status"] not in ("ready", "no_tests", "env_failed") and collect(open_net)["status"] == "ready":
         # collects only with the network: every patch to it would fail or skip until that's fixed or allowed
         res["needs_network_to_collect"] = True
     return {**res, "network": "isolated"}

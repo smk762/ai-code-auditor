@@ -31,6 +31,12 @@ def _fields(body: str) -> dict[str, str]:
     return {k: v.replace("`", "") for k, v in github_schema.parse_pr_body(body).fields.items()}
 
 
+def test_unknown_waiting_labels_are_case_insensitively_deduplicated() -> None:
+    body = github_schema.render_pr_body(github_schema.PrDocument(summary="x", waiting_on=("Foo", "foo")))
+    got = _fields(pr_card.new_body(body, pr_card.Facts()))
+    assert got["Waiting on"] == "foo"
+
+
 # ── the body ─────────────────────────────────────────────────────────────────
 
 def test_a_body_with_no_card_gets_one_and_keeps_its_text_byte_for_byte() -> None:
@@ -80,6 +86,18 @@ def test_what_the_author_calls_sensitive_or_held_stays_until_a_person_lifts_it()
     got = _fields(pr_card.new_body(theirs, lifted))
     assert got["Sensitive"] == "yes (touches-auth, guard, auth)" and got["Waiting on"] == "none"
     assert pr_card.new_body(pr_card.new_body(theirs, labelled), labelled) == pr_card.new_body(theirs, labelled)
+
+
+def test_sensitive_entries_are_deduplicated_case_insensitively_in_order() -> None:
+    theirs = github_schema.render_pr_body(github_schema.PrDocument(
+        summary="x", sensitive=("Foo", "foo", "guard", "Guard")))
+    got = _fields(pr_card.new_body(theirs, pr_card.Facts()))
+    assert got["Sensitive"] == "yes (Foo, guard)"
+    labelled = pr_card.Facts(labels=(pr_labels.TOUCHES_AUTH,))
+    theirs = github_schema.render_pr_body(github_schema.PrDocument(
+        summary="x", sensitive=("Touches-Auth", "touches-auth", "guard")))
+    got = _fields(pr_card.new_body(theirs, labelled))
+    assert got["Sensitive"] == "yes (touches-auth, guard)"
 
 
 def test_a_lifted_hold_is_still_sensitive_and_waits_on_nothing() -> None:

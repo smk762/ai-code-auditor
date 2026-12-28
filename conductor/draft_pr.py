@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -66,9 +67,10 @@ def _bounded_seconds(default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 def _run_bounded(args: list[str], *, cwd: str | None = None, check: bool = False,

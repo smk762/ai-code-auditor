@@ -12,7 +12,6 @@ from auditor.pr_intel import (
     PrIntel,
     build_report,
     classify,
-    fetch_repo_prs,
     parse_dependencies,
     resolution_plan,
     spoken_summary,
@@ -183,7 +182,7 @@ def test_fetch_retries_while_mergeable_unknown():
         m = "UNKNOWN" if len(calls) == 1 else "CONFLICTING"
         return {"repository": {"defaultBranchRef": {"name": "dev"}, "pullRequests": {"nodes": [_node(1, m)]}}}
 
-    prs = fetch_repo_prs(gql, "r", "smk762/r", retry_wait_s=0)
+    prs, _ = pr_intel.fetch_repo(gql, "r", "smk762/r", retry_wait_s=0)
     assert len(calls) == 2
     assert prs[0].mergeable == "CONFLICTING"
     assert prs[0].failed_checks == [{"name": "lint", "url": "u"}] and prs[0].pending_checks == 1

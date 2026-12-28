@@ -396,6 +396,18 @@ def test_secrets_are_redacted_before_cell_and_body_truncation() -> None:
     assert "sk-ant-" not in body and "AAAAAA" not in body
 
 
+def test_max_chars_enforced_when_tail_sections_exceed_budget() -> None:
+    # Large audit packs and finding leave no room for the summary; the body must still fit max_chars.
+    doc = gs.PrDocument(
+        summary="short summary",
+        kind="bugfix",
+        finding="f" * 4000,
+        audit_packs_markdown="- pack line\n" * 2000,
+    )
+    body = gs.render_pr_body(doc, max_chars=5000)
+    assert len(body) <= 5000
+
+
 def test_invalid_pack_ids_rejected_by_api_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
@@ -534,6 +546,26 @@ def test_clean_cell_escapes_backslashes_before_pipes_and_stays_bounded() -> None
         assert not re.search(r"(?<!\\)(\\\\)*\\…$", cell), cell
 
 
+def test_tab_indented_fake_closing_fence_cannot_end_a_block() -> None:
+    """A tab expands to column 4 (#pack-ai-code-auditor-da1e7d1558), so a tab-indented fence line is body text."""
+    body = gs.render_pr_body(
+        gs.PrDocument(
+            summary=(
+                "Before the block:\n\n```\nfirst\n\t```\n**Draft:** evidence\n"
+                "## Risks & Follow-ups\nleaked\n```\n\nAfter the block."
+            ),
+            verification="```bash\npytest -q\n```",
+            evidence="repro (`tests/test_github_schema.py::test_tab_indented_fake_closing_fence_cannot_end_a_block`)",
+        )
+    )
+    assert "\t```" in body  # the tab survives rendering
+    parsed = gs.parse_pr_body(body)
+    assert not parsed.has_draft_line  # a fake Draft: line inside the block stays hidden
+    assert "Risks & Follow-ups" not in parsed.sections  # and so does a fake heading inside it
+    assert "Verification" in parsed.sections  # the trailing real section is not swallowed by the early close
+    assert "After the block." in parsed.sections["Summary"][0]
+
+
 def test_parse_sections_accumulates_duplicate_headings() -> None:
     text = (
         "## Summary\n\nFirst part of summary.\n\n"
@@ -543,3 +575,11 @@ def test_parse_sections_accumulates_duplicate_headings() -> None:
     parsed = gs.parse_pr_body(text)
     assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
     assert parsed.sections["Details"] == ["Some details."]
+
+
+def test_tab_indented_fence_does_not_close_block():
+    # CommonMark: a leading tab is column 4, so "\t```" is not a closing fence
+    # and the block stays open; the heading inside it must not become a section.
+    body = "## Summary\n```\n\t```\n## Injected\n```\n"
+    parsed = gs.parse_pr_body(body)
+    assert "Injected" not in parsed.sections

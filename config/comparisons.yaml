@@ -30,7 +30,7 @@
 #
 # Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
 # one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its
-# key or night budget missing, or a fix-loop session already failed on the pack), goes on to the next. A pack no
+# key or night budget missing, or its fix-loop sessions used up: one, or two for a LOW pack, on two models), goes on to the next. A pack no
 # comparison deals goes to the tier's model: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. Spend caps (config/limits.yaml) still bind: an arm whose
 # provider is down for the night (credit spent, key refused, failing; never our own caps) hands its packs to the tier's other
 # models, by their relative shares here, once those have done their own (auditor/pack_loop.py). No arm counts them; the
@@ -81,6 +81,27 @@ comparisons:
       - {agent: "fix-loop:particle-1", model: openrouter/particle-ai/particle-1}                # 0.07 in / 0.50 out per 1M
       - {agent: "fix-loop:gpt-5.6-luna", model: openrouter/openai/gpt-5.6-luna}                 # 0.20 in / 1.20 out per 1M
       - {agent: "fix-loop:deepseek-v4.1-flash", model: openrouter/deepseek/deepseek-v4.1-flash} # 0.13 in / 0.59 out per 1M
+  # A model we host ourselves on LOW (#2551; asked for by the owner, 2026-12-28): Qwen3.6 35B-A3B on Ollama, after it
+  # reached validation on 5 of 5 replayed packs and fixed 3 of them. A fixed sample beside Haiku, as the ones above. A
+  # local arm works only packs a fixed sample names (pack_loop.arm_hold_code), so this file gives it no share of the
+  # queue. It is worked by hand (`ai-audit compare run low-local-1`): the nightly loop has no budget for a local model,
+  # so its packs wait, while Haiku's may go in any night. A person merges every PR. Fourth, so the earlier samples keep
+  # their packs. How it is judged, set before the first session:
+  #   early stop  3 or fewer of the local arm's first 10 packs resolved: give the arm a `stop` date, here and in
+  #               config/routing.yaml
+  #   pass        all worked, the local arm resolved at most 3 fewer than Haiku, and none of its PRs was reverted or
+  #               labelled harmful within 7 days of its merge. An equal model passes about 4 times in 5, one that is
+  #               20 points worse about 1 in 6.
+  #   otherwise   it gets no share. A pass gives it none either: a share is a new PR, for private repos and outages
+  #               first, since Haiku's packs cost about $0.03 each.
+  - name: low-local-1
+    tier: LOW
+    start: 2026-12-28
+    sample: samples/low-local-1.json
+    note: "fixed sample, 40 per arm, worked by hand; passes at no more than 3 packs behind Haiku; stop at 3 or fewer of the first 10"
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b"}  # on our own GPU: no charge
   # Claude Opus 5.6 on 20% of LOW (owner's call, 2026-12-22: 20% of each split tier, to baseline it on real packs;
   # its MEDIUM and HIGH arms are in outside-medium and outside-high). outside-low has no 20% band left, so this is a
   # comparison of its own, dealt before it: it takes a fifth of every later arm's packs alike, and no band moves. The
@@ -91,6 +112,19 @@ comparisons:
     note: "Opus 5.6 baseline, 20% of LOW; one arm, so no pair: read its rate beside outside-low's and Haiku's"
     arms:
       - {agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 20}  # 4.00 in / 20.00 out per 1M
+  # GPT-5.6 Luna is the main LOW model in public repos (owner's call, 2026-12-26), after 40 random LOW packs each of
+  # ai-code-auditor on five cheap models: Luna resolved 33 of 36 at $0.008 a resolve (sessions only), Haiku 28 of 39 at
+  # $0.028, Flash-Lite 31 of 40 at $0.031. The price gap is clear; the resolve rates are too close to rank. Haiku keeps
+  # 15% beside it, so the two stay measured on like packs, and the last 10% falls through, so outside-low and
+  # low-after-grok-1 keep some packs to be judged on. OpenRouter sees public repos only (model_scope.PUBLIC_ONLY):
+  # Luna's packs of a private repo are held here and go on to the comparisons below, as before.
+  - name: low-luna-1
+    tier: LOW
+    start: 2026-12-26  # UTC: the nightly of 2026-12-27 00:30 AWST
+    note: "Luna 75% of the LOW packs the samples and Opus's 20% leave, Haiku 15%, the rest falls through; private repos' Luna packs too"
+    arms:
+      - {agent: "fix-loop:gpt-5.6-luna", model: openrouter/openai/gpt-5.6-luna, share_pct: 75}  # 0.20 in / 1.20 out per 1M
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5, share_pct: 15}         # 0.10 in / 0.50 out per 1M
   # HIGH (owner's calls, 2026-12-13 & 2026-12-16): Gemini Neon (10%) and Carbon (25%) take 35% of the HIGH packs
   # that aren't security or sensitive (those, and CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works
   # HIGH first, so these sessions spend Gemini's night budget before outside-medium does. Opus 5.6's 20% (2026-12-22)

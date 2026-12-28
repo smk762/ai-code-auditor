@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review (and the pack loop it starts), weekly wiki-refresh and weekly
-# history-replay, weekly Opus bughunt, daily stranded-work sweep, nightly tags (#608), hourly watchdog, provider-usage (#1019) and daily session-usage (#1611) user timers.
+# history-replay, weekly Opus bughunt, daily stranded-work sweep, nightly tags (#608), hourly watchdog, provider-usage (#1019), pr-state (#2552) and daily session-usage (#1611) user timers.
 #
 #   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
 #   bash scripts/install_overnight_timers.sh --profile NAME [--at HH:MM] [--no-enable]
 #   bash scripts/install_overnight_timers.sh --day-pack-loop [--no-enable]
 #   bash scripts/install_overnight_timers.sh --cleanup-crew [--no-enable]
+#   bash scripts/install_overnight_timers.sh --governance-crew [--no-enable]
 #
 # --profile installs only ai-audit-profile@NAME.timer: the nightly repo audit of the audit profile under
 # ~/.config/ai-code-auditor/profiles/NAME (auditor/profile.py). It refuses a profile that doesn't validate, and a
@@ -18,6 +19,11 @@
 # --cleanup-crew installs only the cleanup crew's timers: hourly, a session as its author for each blocked
 # agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd, and once a day a look at the open issues (auditor/issues_audit.py). It spends money every day, so the default install
 # leaves it out too.
+#
+# --governance-crew installs only the governance crew's deterministic ($0) timers: daily eval-bot proposals
+# (ai-audit-eval-bot.timer), daily Chancellor digest refresh (ai-audit-chancellor.timer), and hourly
+# dependency-sweeper release of blocked-by-dev / waiting-for-pr PRs (ai-audit-dependency-sweeper.timer).
+# Opt-in so hosts enable governance automation deliberately.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -27,6 +33,7 @@ AT="06:30"
 ENABLE=1
 DAY_LOOP=0
 CREW=0
+GOV_CREW=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="${2:?--profile needs a name}"; shift 2 ;;
@@ -34,27 +41,29 @@ while [[ $# -gt 0 ]]; do
     --no-enable) ENABLE=0; shift ;;
     --day-pack-loop) DAY_LOOP=1; shift ;;
     --cleanup-crew) CREW=1; shift ;;
+    --governance-crew) GOV_CREW=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-if (( (${#PROFILE} > 0) + DAY_LOOP + CREW > 1 )); then
-  echo "--profile, --day-pack-loop and --cleanup-crew are separate installs" >&2
+if (( (${#PROFILE} > 0) + DAY_LOOP + CREW + GOV_CREW > 1 )); then
+  echo "--profile, --day-pack-loop, --cleanup-crew and --governance-crew are separate installs" >&2
   exit 2
 fi
-if [[ ( "$DAY_LOOP" == 1 || "$CREW" == 1 ) && "$AT" != "06:30" ]]; then
+if [[ ( "$DAY_LOOP" == 1 || "$CREW" == 1 || "$GOV_CREW" == 1 ) && "$AT" != "06:30" ]]; then
   echo "--at goes with --profile NAME (the others' times are their timers' own)" >&2
   exit 2
 fi
-if [[ -z "$PROFILE" && "$DAY_LOOP" == 0 && "$CREW" == 0 && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
-  echo "--at and --no-enable go with --profile NAME, --day-pack-loop or --cleanup-crew" >&2
+if [[ -z "$PROFILE" && "$DAY_LOOP" == 0 && "$CREW" == 0 && "$GOV_CREW" == 0 && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
+  echo "--at and --no-enable go with --profile NAME, --day-pack-loop, --cleanup-crew or --governance-crew" >&2
   exit 2
 fi
 mkdir -p "$UNIT_DIR"
 
 rewrite_home() {  # units ship with %h/ai-code-auditor; point them at this clone wherever it lives
-  local dest="$ROOT"
-  [[ "$ROOT" == "$HOME"/* ]] && dest="%h/${ROOT#"$HOME"/}"
-  [[ "$dest" == *[[:space:]\|\&\\]* ]] && { echo "can't write unit paths for a clone at: $ROOT" >&2; exit 2; }
+  local dest="$ROOT" tail="$ROOT"
+  [[ "$ROOT" == "$HOME"/* ]] && { dest="%h/${ROOT#"$HOME"/}"; tail="${ROOT#"$HOME"/}"; }
+  # '%' introduces a systemd specifier, so it would mangle the path in the unit; the %h prefix is ours
+  [[ "$tail" == *[[:space:]\|\&\\%]* ]] && { echo "can't write unit paths for a clone at: $ROOT" >&2; exit 2; }
   for f in "$@"; do sed -i "s|%h/ai-code-auditor|$dest|g" "$UNIT_DIR/$f"; done
 }
 
@@ -137,6 +146,30 @@ if [[ "$CREW" == 1 ]]; then
   exit 0
 fi
 
+if [[ "$GOV_CREW" == 1 ]]; then
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-eval-bot.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-eval-bot.timer" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-chancellor.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-chancellor.timer" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-dependency-sweeper.timer" "$UNIT_DIR/"
+  rewrite_home ai-audit-eval-bot.service
+  rewrite_home ai-audit-chancellor.service
+  rewrite_home ai-audit-dependency-sweeper.service
+  systemctl --user daemon-reload
+  if [[ "$ENABLE" == 1 ]]; then
+    systemctl --user enable --now ai-audit-eval-bot.timer
+    systemctl --user enable --now ai-audit-chancellor.timer
+    systemctl --user enable --now ai-audit-dependency-sweeper.timer
+    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    systemctl --user list-timers --all | grep -E 'ai-audit-(eval-bot|chancellor|dependency-sweeper)' || true
+  else
+    echo "Installed the governance crew's timers, not enabled:"
+    echo "  systemctl --user enable --now ai-audit-eval-bot.timer ai-audit-chancellor.timer ai-audit-dependency-sweeper.timer"
+  fi
+  exit 0
+fi
+
 cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-docker-ecosystem.service" "$UNIT_DIR/"
@@ -160,6 +193,8 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-watchdog.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-watchdog.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-provider-usage.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-provider-usage.timer" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-state.service" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-state.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.timer" "$UNIT_DIR/"
 
@@ -168,7 +203,7 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.timer" "$UNIT_DIR/"
 rewrite_home ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service \
   ai-audit-batch-review.service ai-audit-pack-loop.service ai-audit-wiki-refresh.service ai-audit-replay.service \
   ai-audit-hunt-weekly.service ai-audit-stranded.service ai-audit-tag-nightly.service ai-audit-watchdog.service \
-  ai-audit-provider-usage.service ai-audit-session-usage.service
+  ai-audit-provider-usage.service ai-audit-pr-state.service ai-audit-session-usage.service
 
 systemctl --user daemon-reload
 systemctl --user enable --now \
@@ -183,6 +218,7 @@ systemctl --user enable --now \
   ai-audit-tag-nightly.timer \
   ai-audit-watchdog.timer \
   ai-audit-provider-usage.timer \
+  ai-audit-pr-state.timer \
   ai-audit-session-usage.timer
 loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 
@@ -200,4 +236,5 @@ systemctl --user is-enabled \
   ai-audit-tag-nightly.timer \
   ai-audit-watchdog.timer \
   ai-audit-provider-usage.timer \
+  ai-audit-pr-state.timer \
   ai-audit-session-usage.timer

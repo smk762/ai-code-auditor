@@ -15,6 +15,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor import untrusted
 from auditor.repo_resolver import resolve_scan_root
 from wiki.sources import MAX_FILE_CHARS, numbered, read_text, rel, source_files
 
@@ -59,11 +60,11 @@ exact start_line/end_line from the prefixes. Skip trivial helpers. At most 12.
 env vars read, queues/topics, DB tables).
 - dependencies: other ecosystem repos, external services or notable libraries this file talks to.
 Be factual; only state what the code shows.
+{note}
 
 Repository: {repo}
-File: {path}
 
-{body}"""
+{file}"""
 
 
 def notes_dir(output_dir: str | Path) -> Path:
@@ -127,8 +128,8 @@ def note_params(job: NoteJob) -> dict[str, Any]:
         "model": NOTES_MODEL,
         "max_tokens": NOTES_MAX_TOKENS,
         "output_config": {"effort": NOTES_EFFORT, "format": {"type": "json_schema", "schema": NOTE_SCHEMA}},
-        "messages": [{"role": "user", "content": NOTE_PROMPT.format(repo=job.repo, path=job.path,
-                                                                     body=numbered(job.text))}],
+        "messages": [{"role": "user", "content": NOTE_PROMPT.format(
+            repo=job.repo, note=untrusted.NOTE, file=untrusted.block(f"File: {job.path}\n\n{numbered(job.text)}"))}],
     }
 
 

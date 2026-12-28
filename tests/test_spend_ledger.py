@@ -99,7 +99,9 @@ def test_batch_prefetch_trims_to_budget(ledger_env: Path, tmp_path: Path, monkey
     monkeypatch.setattr(br, "scan_repo", lambda repo: ["/tmp/a.py"])
     monkeypatch.setattr(br, "extract_code_units", lambda name, f: units)
     monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
-    one = br.estimate_usd("claude-opus-5-5", "x" * 4000)
+    probe = br.LLMClient()
+    prompt = "".join(b["text"] for b in probe.build_prompt_blocks(units[0], repo_path="/tmp", ttl="1h"))
+    one = br.estimate_usd("claude-opus-5-5", prompt, br.output_tokens("claude-opus-5-5"))
     set_limits({"spend.lanes.audit_batch_usd": one * 2.5})
 
     stats = br.prefetch_reviews([RepoConfig(name="r", path="/tmp")], dry_run=True)

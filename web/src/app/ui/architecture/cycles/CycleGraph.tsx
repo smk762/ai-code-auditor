@@ -2,6 +2,7 @@
 // imports, since no module comes first. What an arrow is shows in its line as well as its colour: an import the
 // hint would cut is thick with a bar across it, one inside a function is dashed, one Python makes by itself is
 // dotted. The same imports are listed under the drawing, and behind "View data".
+import { useId } from "react";
 import { InfoTip } from "@/components/ui";
 
 export type GraphEdge = { from: string; to: string; names: readonly string[]; lazy: boolean; implicit: boolean };
@@ -148,6 +149,8 @@ const said = (e: GraphEdge, cut: boolean) =>
 export function CycleGraph({ members, edges, cuts }: { members: readonly string[]; edges: readonly GraphEdge[]; cuts: readonly { from: string; to: string }[] }) {
   const n = members.length;
   const { at, h, cx, cy, few } = layout(members);
+  // React's id is unique per drawing on the page; its punctuation is dropped so url(#…) can name it
+  const uid = useId().replace(/[^A-Za-z0-9_-]/g, "");
   const cut = new Set(cuts.map(key));
   const has = (kind: (e: GraphEdge) => boolean) => edges.some(kind);
   if (n > MOST) return <p className="hint cycle-many">This cycle has {n} modules, too many to draw clearly (a drawing has {MOST} at most). Its imports are listed below.</p>;
@@ -157,7 +160,7 @@ export function CycleGraph({ members, edges, cuts }: { members: readonly string[
         aria-label={`${n} modules and the ${edges.length} imports between them: ${edges.map((e) => said(e, cut.has(key(e)))).join("; ")}. The same imports are listed below.`}>
         <defs>
           {["", "cut"].map((k) => (
-            <marker key={k} id={`cycle-arrow${k && `-${k}`}`} className={k} viewBox="0 -4 8 8" refX={7} refY={0} markerUnits="userSpaceOnUse" markerWidth={9} markerHeight={9} orient="auto">
+            <marker key={k} id={`${uid}-cycle-arrow${k && `-${k}`}`} className={k} viewBox="0 -4 8 8" refX={7} refY={0} markerUnits="userSpaceOnUse" markerWidth={9} markerHeight={9} orient="auto">
               <path d="M0,-4L8,0L0,4" />
             </marker>
           ))}
@@ -171,7 +174,7 @@ export function CycleGraph({ members, edges, cuts }: { members: readonly string[
             <g key={key(e)} className={`edge ${kindOf(e, isCut)}`}>
               <title>{said(e, isCut)}</title>
               <path className="hit" d={d} />
-              <path className="line" d={d} markerEnd={`url(#cycle-arrow${isCut ? "-cut" : ""})`} />
+              <path className="line" d={d} markerEnd={`url(#${uid}-cycle-arrow${isCut ? "-cut" : ""})`} />
               {isCut && <line className="bar" x1={0} y1={-BAR} x2={0} y2={BAR} transform={`translate(${mid.x.toFixed(1)},${mid.y.toFixed(1)}) rotate(${angle.toFixed(0)})`} />}
             </g>
           );

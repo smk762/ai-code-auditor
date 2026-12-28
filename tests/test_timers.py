@@ -40,6 +40,17 @@ def test_runs_read_success_skip_failure_and_running_from_the_journal() -> None:
     assert rs[0]["ended_at"] == "" and "duration_s" not in rs[0]
 
 
+def test_a_failed_run_whose_message_mentions_skipped_stays_failed() -> None:
+    # a log line echoed into the job-done MESSAGE must not turn a real failure into "skipped"
+    journal = "\n".join([
+        _j(timers.MSG_STARTING, 0, "Starting x..."),
+        _j(timers.MSG_UNIT_FAILED, 30, "x: Failed with result 'exit-code'.", UNIT_RESULT="exit-code"),
+        _j(timers.MSG_JOB_DONE, 30, "Failed: step 3 skipped the cache, then crashed.", JOB_RESULT="failed"),
+    ])
+    rs = timers.runs("ai-audit-x", lambda _cmd: journal)
+    assert [r["result"] for r in rs] == ["failed"]
+
+
 def _units(tmp_path: Path) -> Path:
     d = tmp_path / "units"
     d.mkdir()
@@ -110,6 +121,12 @@ def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_p
     (tmp_path / "stranded.json").write_text("{not json")
     assert timers._stats("ai-audit-stranded", tmp_path) == {}
     assert timers._stats("ai-audit-unknown", tmp_path) == {}
+
+
+def test_stats_rejects_external_links_at_the_producer(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(timers.STATS, "ai-audit-batch", lambda _out: {"summary": "unsafe", "link": "//elsewhere.example/x"})
+    snap = timers.collect(tmp_path, runner=_runner({"ai-audit-batch.service": {"ActiveState": "inactive"}}, {}), unit_dir=_units(tmp_path))
+    assert next(u for u in snap["units"] if u["unit"] == "ai-audit-batch")["stats"] == {"summary": "unsafe"}
 
 
 def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:

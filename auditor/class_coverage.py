@@ -38,8 +38,7 @@ def coverage(gov: dict[str, Any], affected: dict[str, int]) -> dict[str, Any]:
     covered = [r for r in sorted(affected) if repos[r]["covered"]]
     remaining = [r for r in sorted(affected) if not repos[r]["covered"]]
     # Same predicate coverage uses: a reason-less (or unreadable) exemption covers nothing, so it is not progress.
-    anything = any(v["guard"] == "proven" for v in repos.values()) or any(
-        bool(r) and bool(v["exempt"]) for r, v in repos.items())
+    anything = any(v["covered"] for v in repos.values())
     return {"affected": sorted(affected), "covered": covered, "remaining": remaining,
             "n_covered": len(covered), "n_total": len(affected), "repos": repos,
             "reference_helper": gov.get("reference_helper") or None, "done": not remaining and anything}

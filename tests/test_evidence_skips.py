@@ -1,13 +1,13 @@
 """validate_patch records what the tests skipped; a skipped test covers nothing (auditor/validator.py)."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
 from auditor import evidence, validator
 from auditor.config import RepoConfig
+from tests.toy_env import toy_python
 
 MIXED = ("import pytest\n\n\n@pytest.mark.skipif(True, reason='GDAL not installed')\n"
          "@pytest.mark.parametrize('i', range(3))\ndef test_a(i): pass\n\n\n"
@@ -16,7 +16,7 @@ MIXED = ("import pytest\n\n\n@pytest.mark.skipif(True, reason='GDAL not installe
 
 @pytest.fixture()
 def run(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     tree = tmp_path / "t"
     (tree / "tests").mkdir(parents=True)
     (tree / "pyproject.toml").write_text("[project]\nname='x'\nversion='0'\n")

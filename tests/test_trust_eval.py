@@ -12,6 +12,7 @@ import pytest
 
 from auditor import eval_seeded, trust_eval, validator
 from auditor.trust_eval import build_gates, gates_exit, metrics_exit
+from tests.toy_env import toy_python
 
 NOW = datetime.now(UTC)
 
@@ -145,6 +146,10 @@ def test_metrics_exit_over_four_weeks() -> None:
     assert not worse["met"] and worse["worse"][0]["metric"] == "false_resolve_rate"
     assert not metrics_exit(rows([0.9, 0.9, 0.9, 0.85], [0.9, 0.9, 0.9, 0.80]))["met"]  # persistence dropped
     assert metrics_exit(rows([0.8, 0.5, 0.2, 0.05], [0.9] * 4)[:3])["note"] == "3 of 4 weekly snapshots"
+    # a regression that recovers before the last snapshot still fails: the whole window counts
+    mid = metrics_exit(rows([0.1, 0.3, 0.1, 0.1], [0.9, 0.9, 0.8, 0.9]))
+    assert not mid["met"] and {w["metric"] for w in mid["worse"]} == {"false_resolve_rate", "scan_persistence"}
+    assert metrics_exit(rows([0.1, 0.11, 0.12, 0.1], [0.9, 0.89, 0.88, 0.9]))["met"]  # within slack
 
 
 def test_evaluate_writes_report_and_history(tmp_path: Path) -> None:
@@ -290,7 +295,7 @@ def _git(cwd: Path, *a: str) -> None:
 
 def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
     """A real mirror with a real test: the bar proves the fix and rejects the cosmetic control."""
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (toy_python(), ""))
     repo = tmp_path / "mirror" / "calc"
     (repo / "src/pkg").mkdir(parents=True)
     (repo / "src/pkg/__init__.py").write_text("")

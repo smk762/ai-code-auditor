@@ -109,7 +109,10 @@ Candidate = tuple[str, str, str]  # head sha, head ref, base ref
 def candidates(get: diff_size.Get, repo: str, *, since: datetime) -> dict[int, Candidate]:
     """Every PR of *repo* opened since *since* (and the page that reaches past it), newest first."""
     out: dict[int, Candidate] = {}
-    cut = since.isoformat(timespec="seconds")[:19]
+    # GitHub's created_at values are UTC; make the caller's cutoff comparable even
+    # when it is timezone-aware in another zone (or a naive UTC value).
+    cut = (since.replace(tzinfo=UTC) if since.tzinfo is None else since).astimezone(UTC).isoformat(
+        timespec="seconds")[:19]
     for page in range(1, CANDIDATE_PAGES + 1):
         got = get(f"/repos/{repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page={page}") or []
         if not isinstance(got, list):
@@ -162,10 +165,14 @@ def refresh(output_dir: str | Path, *, hub: Any = None, now: datetime | None = N
         except Refused as exc:  # no token, the hour's reads spent, or no GitHub: stop rather than fail every PR left
             stopped = str(exc)
             break
-        except (LookupError, KeyError, TypeError, ValueError) as exc:
+        except Exception as exc:  # one PR's failure is counted and the rest go on; sizes so far stay cached
             failed += 1
             in_a_row += 1
-            logger.info("pr sizes: %s not sized: %s", url, exc)
+            # A payload or transport error is not the LookupError GitHub's status becomes: keep its traceback.
+            if isinstance(exc, (LookupError, KeyError, TypeError, ValueError)):
+                logger.info("pr sizes: %s not sized: %s", url, exc)
+            else:
+                logger.warning("pr sizes: %s not sized: %s", url, exc, exc_info=True)
             if not isinstance((cache.get(url) or {}).get("added"), int):  # an open PR keeps its last size
                 cache[url] = {"state": "unsized", "error": str(exc)[:200],
                               "sized_at": now.isoformat(timespec="seconds")}

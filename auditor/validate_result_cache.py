@@ -20,7 +20,8 @@ So only the **patched suite run** (:func:`validator.validate_patch_tree`) is kep
 It is reused only when everything that can change that run's outcome is the same: the repo, the full base commit sha
 and whether it was pinned, the repo's directory in its checkout, the patch's bytes, the test timeout, the repo's
 config entry, the validator's own code and its network plan file, whether CI's interpreter is used, whether pinned
-torch packages get their CPU builds, the network and filesystem isolation modes, and **the caller**
+torch packages get their CPU builds, how many workers a listed repo's suite is split across
+(:func:`split_workers`), the network and filesystem isolation modes, and **the caller**
 (below); and when every recorded env is still there with the same identity (an env evicted or rebuilt with other
 versions is a miss). A new ``dev`` commit is a new base sha, so reuse can never hide what a later commit broke: it
 only repeats a run on the very tree it already ran on.
@@ -259,6 +260,19 @@ def torch_cpu_flag() -> bool:
         return False
 
 
+def split_workers(repo: str) -> int:
+    """How many workers *repo*'s suite may be split across (``validate.test_workers``), 0 where it isn't split: it isn't
+    named in ``validate.split_repos`` (config/limits.yaml), or the count is 1. Its CI and test env have a say too
+    (:func:`validator.parallel_args`); those follow from the commit, the patch and the env."""
+    from auditor import limits
+
+    try:
+        workers = limits.count("validate.test_workers")
+        return workers if workers > 1 and repo in limits.words("validate.split_repos") else 0
+    except (OSError, ValueError, KeyError, TypeError):  # an unreadable limits file: one process
+        return 0
+
+
 def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, patch: str, timeout_s: int,
                 repo_cfg: Any, caller: str, python: str = "") -> KeptResults:
     """The kept run for this request's key ("" when the request can't be keyed: no caller, no full base sha)."""
@@ -277,4 +291,6 @@ def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, p
     }
     if python:  # a run on a Python the request chose (#1484) is never one on the default's; default keys unchanged
         parts["python"] = python
+    if workers := split_workers(repo):  # a suite split across another number of workers, or not split, is another run
+        parts["split_workers"] = workers
     return KeptResults(directory, hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest())

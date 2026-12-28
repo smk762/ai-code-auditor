@@ -154,12 +154,14 @@ export function Pick({ label, value, onChange, options, all = "all", names = {} 
   names?: Record<string, string>;
 }) {
   const keys = Object.keys(options);
+  const listed = keys.includes(value);
   return (
     <label>{label}{" "}
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         {all !== null && <option value="">{all}</option>}
-        {/* a value from the URL the facets don't list stays selected rather than silently reading as "all" */}
-        {value && !keys.includes(value) && <option value={value}>{names[value] ?? words(value)}</option>}
+        {/* a value from the URL the facets don't list stays selected rather than silently reading as "all"; with no
+            `all` option, an empty value needs one of its own or the browser shows the first key instead */}
+        {!listed && (all === null || value !== "") && <option value={value}>{value ? names[value] ?? words(value) : "—"}</option>}
         {keys.map((k) => <option key={k} value={k}>{names[k] ?? words(k)}{options[k] == null ? "" : ` (${options[k].toLocaleString()})`}</option>)}
       </select>
     </label>

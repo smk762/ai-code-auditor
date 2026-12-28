@@ -267,6 +267,33 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     return _mirror_base(top, prefix, branch, err)
 
 
+def fetch_pull(base: BaseRef, repo_path: Path, number: int, output_dir: str | Path | None = None) -> str:
+    """The head commit of pull request *number*, fetched into the cache repository *base* came from (never into the
+    mirror). RuntimeError when *base* isn't a fetched one, or the fetch fails."""
+    top_r = _git("rev-parse", "--show-toplevel", cwd=Path(repo_path))
+    if base.git_dir is None or not base.fresh or top_r.returncode != 0:
+        raise RuntimeError(base.fetch_error or "no fetched copy of the repo to read the pull request into")
+    top = Path(top_r.stdout.strip())
+    url = _fetchable_url(_git("config", "--get", "remote.origin.url", cwd=top).stdout.strip(), top)
+    env, token = _fetch_auth(url)
+    ref = f"refs/pull/{int(number)}/head"
+    timeout = _float_env("AI_AUDIT_VALIDATE_FETCH_TIMEOUT_S", 20) or 20
+    lock_name = f".{cache_repo(top, output_dir).name.removesuffix('.git')}.lock"  # resolve_base's: one fetch per repo
+    with open(cache_root(output_dir) / lock_name, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            r = _git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, f"+{ref}:{ref}",
+                     git_dir=base.git_dir, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"git fetch timed out after {timeout:g}s") from exc
+    if r.returncode != 0:
+        raise RuntimeError(_sanitize_git_output(r.stderr.strip() or f"git fetch exited {r.returncode}", token)[:300])
+    sha = _verify(ref, git_dir=base.git_dir)
+    if not sha:
+        raise RuntimeError(f"{ref} has no commit")
+    return sha
+
+
 class BaseRefError(ValueError):
     """A requested ``base_ref`` that can't be used; the message is safe to return to the caller."""
 

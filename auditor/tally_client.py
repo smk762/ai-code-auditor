@@ -134,7 +134,7 @@ def _extract_http_detail(exc: urllib.error.HTTPError) -> str:
     if raw:
         try:
             body = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         if isinstance(body, dict) and "detail" in body:
             detail = body["detail"]
@@ -143,8 +143,10 @@ def _extract_http_detail(exc: urllib.error.HTTPError) -> str:
             if isinstance(detail, list) and detail:
                 parts = [str(item.get("msg", item)) if isinstance(item, dict) else str(item) for item in detail]
                 return " ".join(redact_secrets("; ".join(parts)).split())[:200]
-            if detail is not None:
-                return " ".join(redact_secrets(str(detail)).split())[:200]
+            if detail is not None and not isinstance(detail, (str, list)):
+                rendered = " ".join(redact_secrets(str(detail)).split())[:200]
+                if rendered:
+                    return rendered
     return f"argus-tally HTTP {exc.code}"
 
 

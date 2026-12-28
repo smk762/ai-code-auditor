@@ -105,6 +105,19 @@ class Fake:
         return out, StageStats(requested=len(requests), cost_usd=0.01)
 
 
+def test_the_nightly_step_writes_links_on_the_current_base(tmp_path: Path, monkeypatch) -> None:
+    """Without the base, its index rebuild falls back to each pack's stored pack_url, which may name an old host."""
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
+    f = packs_dir(tmp_path) / "p-ssrf.yaml"
+    f.write_text(json.dumps({**json.loads(f.read_text()),
+                             "repair": {"pack_url": "https://old.example/audit/packs/p-ssrf"}}))
+    assert pack_classes.run_quietly(tmp_path, runner_factory=lambda: Fake(lambda s, line: "ssrf"))["written"] == 1
+    [entry] = json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())["packs"]
+    assert entry["url"] == "https://audit.example/audit/packs/p-ssrf"
+
+
 def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
     llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
     write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
@@ -120,7 +133,7 @@ def test_run_writes_caches_and_removes(tmp_path: Path) -> None:
     rep = pack_classes.run(tmp_path, runner_factory=lambda: Fake(answer))
     assert rep["packs"] == 2 and rep["written"] == 1 and rep["by_class"] == {"ssrf": 1}
     fc_ = load_pack(tmp_path, "p-ssrf")["governance"]["finding_class"]
-    assert fc_["id"] == "ssrf" and fc_["by"] == pack_classes.BY and fc_["guard"]
+    assert fc_["id"] == "ssrf" and fc_["by"] == f"consensus:cls-{llm.PROMPT_VERSION}" and fc_["guard"]
     assert "finding_class" not in (load_pack(tmp_path, "p-split")["governance"] or {})
     assert json.loads((packs_dir(tmp_path) / "INDEX.json").read_text())["packs"]
 
@@ -270,8 +283,22 @@ def test_a_short_reply_keeps_the_paid_prefix_and_is_not_asked_again(tmp_path: Pa
 
 
 def test_scoring_one_set_keeps_the_other_sets_answers(tmp_path: Path) -> None:
-    for m in llm.MODELS:
-        llm.save_gold_preds(tmp_path, [{"id": "a"}], m, ["ssrf"])
-        llm.save_gold_preds(tmp_path, [{"id": "b"}], m, ["injection"])
+    """Scoring a second set merges into the stored answers instead of replacing them, and consensus is
+    resolved per row from what each model said about *that* row (#53)."""
+    a = [{"id": "a1", "title": "Callback URL enables SSRF"}, {"id": "a2", "title": "A model misses this one"}]
+    b = [{"id": "b1", "title": "SSRF via the importer"}, {"id": "b2", "title": "A model misses this one too"}]
+    split = llm.MODELS[0]  # one model out of three disagrees on the second row of each set
+
+    def score(rows: list[dict[str, str]]) -> None:
+        # a1/b1 are a full consensus; a2/b2 are not, so only a per-row consensus tells them apart
+        for m in llm.MODELS:
+            llm.save_gold_preds(tmp_path, rows, m, ["ssrf", "injection" if m == split else "ssrf"])
+
+    score(a)  # set 'a' is scored first, and is readable on its own
     predict = llm.consensus_predictor(tmp_path)
-    assert (predict({"id": "a"}), predict({"id": "b"})) == ("ssrf", "injection")
+    assert (predict(a[0]), predict(a[1])) == ("ssrf", "")
+
+    score(b)  # scoring set 'b' must not touch set 'a'
+    predict = llm.consensus_predictor(tmp_path)
+    assert (predict(a[0]), predict(a[1])) == ("ssrf", "")
+    assert (predict(b[0]), predict(b[1])) == ("ssrf", "")

@@ -51,7 +51,8 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 def test_unsafe_clone_urls_are_refused(url: str, tmp_path: Path, git_calls: list[list[str]]) -> None:
     res = cm._sync_mirror_item({"name": "m", "path": str(tmp_path / "m"), "url": url}, preferred="dev")
     assert not res.ok
-    assert not any("clone" in c for c in git_calls)
+    # Refusal happens before any git call at all: not clone, not ls-remote/fetch/remote set-url with the URL.
+    assert git_calls == []
 
 
 def test_https_clone_puts_url_after_end_of_options(tmp_path: Path, git_calls: list[list[str]]) -> None:

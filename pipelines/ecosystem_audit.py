@@ -36,7 +36,6 @@ from auditor.settings import get_settings
 from auditor.service_topology import write_service_topology
 from ecosystem.arch_contracts import repo_dependencies
 from ecosystem.architecture_engine import ArchitectureEngine
-from ecosystem.graph_builder import GraphBuilder
 from ecosystem.call_graph_analyzer import analyze_call_graph, violations_from_edges
 from ecosystem.unread import unread_files
 from patterns.boundary_violation_detector import detect_boundary_violations
@@ -93,10 +92,10 @@ def _scan_and_extract(
 
     A repo's results are added only once the whole repo has succeeded: one that fails part
     way is recorded as failed and contributes nothing, so later stages never mix its partial
-    units into the graph, embeddings and reports.
+    units into the embeddings and reports.
 
-    A repo already in *completed* (a resumed run) is scanned again rather than skipped: the
-    graph, the embedding index (rebuilt from *all_units*) and the reports are built only from
+    A repo already in *completed* (a resumed run) is scanned again rather than skipped:
+    the embedding index (rebuilt from *all_units*) and the reports are built only from
     what this call collects, so a skipped repo would vanish from all of them. Scanning and
     extraction are local and cheap; nothing expensive was checkpointed to restore instead."""
     for i, repo in enumerate(repos, start=1):
@@ -148,9 +147,8 @@ def run() -> None:
     meta = RunMetadata.start("ecosystem-audit", run_id=forced_run_id)
     meta.repos_total = len(cfg.repos)
 
-    # Everything from setup on runs inside the try, so a failure in setup (opening the graph DB,
-    # settings) still records the run as finished.
-    graph: GraphBuilder | None = None
+    # Everything from setup on runs inside the try, so a failure in setup (settings, auth)
+    # still records the run as finished.
     try:
         if api_pid := os.getenv("AI_AUDIT_API_PID", ""):
             # Started by the audit API, whose cap and cancel are all that stop this run: don't outlive it.
@@ -158,7 +156,6 @@ def run() -> None:
         all_units: list[CodeUnit] = []
         repo_roots: dict[str, str] = {}
         repo_files: dict[str, list] = {}
-        graph = GraphBuilder(cfg.graph_db_path)
         settings = get_settings()
         require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=os.getenv("AI_AUDIT_AUTH_CODE_INPUT", ""))
         enforce_cli_role(cfg.auth_mode, os.getenv("AI_AUDIT_AUTH_TOKEN", ""), "admin", "pipeline:ecosystem-run")
@@ -179,21 +176,20 @@ def run() -> None:
             _scan_and_extract(cfg.repos, meta, completed, all_units, repo_roots, repo_files)
             meta.mark_stage("scan_and_extract", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
             lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
-            meta.current_stage = "graph_and_embedding_index"
+            meta.current_stage = "embedding_index"
             record_run_progress(meta)
             logger.info(
-                "Building graph and embedding index (%d code units) …",
+                "Building the embedding index (%d code units) …",
                 len(all_units),
             )
 
             t1 = time.monotonic()
-            graph.upsert_code_units(all_units)
             embedding_index = EmbeddingIndex(cfg.embedding_index_path)
             ok, reason = embedding_index.health_check()
             if not ok and settings.embedder_healthcheck_required:
                 raise RuntimeError(f"Embedding provider health check failed: {reason}")
             embedding_index.rebuild(all_units)
-            meta.mark_stage("graph_and_embedding_index", int((time.monotonic() - t1) * 1000))
+            meta.mark_stage("embedding_index", int((time.monotonic() - t1) * 1000))
             lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "pattern_mining"
             record_run_progress(meta)
@@ -214,7 +210,6 @@ def run() -> None:
             }
             extraction_candidates = propose_extraction_candidates(
                 duplicate_clusters=duplicate_clusters,
-                graph=graph,
                 audit_findings=findings,
                 git_metrics=git_metrics,
             )
@@ -254,7 +249,7 @@ def run() -> None:
                 meta.extra["unread_files"] = unread
                 logger.warning("files no architecture check could read: %s", unread)
             dependencies = repo_dependencies(repo_files, repo_roots, [r.name for r in cfg.repos])
-            engine = ArchitectureEngine(graph=graph, rules=rules, dependencies=dependencies)
+            engine = ArchitectureEngine(rules=rules, dependencies=dependencies)
             violations = engine.evaluate()
             boundary_violations = detect_boundary_violations(
                 duplicate_clusters=duplicate_clusters,
@@ -364,11 +359,6 @@ def run() -> None:
         # Each cleanup step on its own: one failing (the DB being down is a likely cause of the
         # original failure too) must neither skip the rest nor replace the exception in flight.
         run_json_path: Path | None = None
-        if graph is not None:
-            try:
-                graph.close()
-            except Exception:
-                logger.exception("closing the graph DB failed")
         try:
             record_run_finish(meta, "ecosystem-audit")
         except Exception:

@@ -3,6 +3,7 @@ check, the routes and the CLI."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,26 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+
+
+def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
+    """A zero cap stops memory-audit on its first paid call, before it can finish its key result.
+
+    The job is a weekly Claude session: it reads notes, issues and PRs and proposes edits as
+    AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
+    """
+    now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    agent = standing_agents.get("memory-audit", path)
+    assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
+    # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
+    session_usd = 3.0
+    assert agent.spend_cap_usd > session_usd
+    recorded = standing_agents.record(
+        "memory-audit", tmp_path, outcome="quiet", cost_usd=session_usd, now=now, path=path,
+    )
+    assert recorded.status == "ok", recorded.why
+    assert "no calls to a paid model" not in standing_agents.prompt(agent, recorded, now=now)
 
 
 # cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
@@ -106,6 +127,17 @@ def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, p
         standing_agents.load(_cfg(tmp_path, job))
 
 
+def test_a_job_with_duplicate_id_is_refused(tmp_path: Path) -> None:
+    """Duplicate job ids under ``agents`` must raise ValueError naming the job instead of silently keeping the last."""
+    first = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "First."}}).rstrip()
+    second = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "Second."}}).rstrip()
+    indented = "\n".join(f"  {line}" for line in f"{first}\n{second}".splitlines())
+    cfg = tmp_path / "standing_agents.yaml"
+    cfg.write_text(f"agents:\n{indented}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"dup-job.*twice"):
+        standing_agents.load(cfg)
+
+
 def test_a_quiet_run_counts_and_a_missed_one_shows(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     assert _state(cfg, tmp_path, datetime(2025, 12, 31, tzinfo=UTC)).status == "waiting"
@@ -135,6 +167,17 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
 
 
+def test_a_job_with_no_stop_after_failures_never_crashes_the_state(tmp_path: Path) -> None:
+    """`stop_after_failures` counts failed runs in a row: 0 is not 'never stop', and no job may hold one."""
+    cfg = _cfg(tmp_path)
+    agent = standing_agents.get("job", cfg)
+    with pytest.raises(ValueError, match="stop_after_failures must be a whole number from 1"):
+        dataclasses.replace(agent, stop_after_failures=0)
+    hand_built = dataclasses.replace(agent)
+    object.__setattr__(hand_built, "stop_after_failures", 0)  # a value the loader and the constructor both refuse
+    assert standing_agents.state(hand_built, tmp_path, now=datetime(2026, 1, 2, 5, tzinfo=UTC)).status == "ok"
+
+
 def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:
     cfg, early = _cfg(tmp_path), datetime(2025, 12, 31, 9, tzinfo=UTC)
     text = standing_agents.handoff("job", tmp_path, "http://x", now=early, path=cfg)["prompt"]
@@ -161,6 +204,19 @@ def test_spend_over_the_cap_stops_the_job(tmp_path: Path) -> None:
     for bad in (-1.0, float("nan")):
         with pytest.raises(ValueError, match="cost_usd"):
             standing_agents.record("job", tmp_path / "other", outcome="quiet", cost_usd=bad, now=DAY2, path=cfg)
+
+
+def test_a_cap_of_zero_is_a_zero_cap_and_the_config_says_so(tmp_path: Path) -> None:
+    """0 is a cap of zero, not an absent cap: the prompt forbids a paid call and any spend recorded stops the job."""
+    job = copy.deepcopy(JOB)
+    job["term"]["spend_cap_usd"] = 0
+    cfg = _cfg(tmp_path, job)
+    agent = standing_agents.get("job", cfg)
+    st = standing_agents.state(agent, tmp_path, now=DAY2)
+    assert "no calls to a paid model" in standing_agents.prompt(agent, st, now=DAY2)
+    assert _record(cfg, tmp_path, "quiet", DAY2, cost_usd=0.01).status == "stopped"
+    header = (profile.REPO_ROOT / "config/standing_agents.yaml").read_text(encoding="utf-8")
+    assert "0 is a cap" in header and "(0: none)" not in header
 
 
 def test_the_term_ends_with_a_verdict_and_says_so_without_one(tmp_path: Path) -> None:
@@ -196,9 +252,16 @@ def test_a_run_other_than_quiet_needs_a_note_and_a_damaged_line_spoils_only_itse
     _record(cfg, tmp_path, "quiet", DAY2)
     log = tmp_path / standing_agents.RUNS_DIR / "job.jsonl"
     with log.open("ab") as fh:
-        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"')
+        fh.write(b'[]\n{"at": 3, "outcome": "quiet"}\n\xff{"at"\n')
+    # The damaged fragment is a line of its own, so the row recorded next starts on a fresh line and cannot be
+    # glued onto it: a whole line, damaged, spoils only itself.
+    assert log.read_bytes().endswith(b'\xff{"at"\n')
+    job = standing_agents.get("job", cfg)
+    # [] is not an object, {"at": 3} has no date, and the cut fragment is unparseable: all three are dropped
+    # whole, and nothing is glued together.
+    assert [(r["outcome"], r["note"]) for r in standing_agents.runs(job, tmp_path)] == [("quiet", "why")]
     _record(cfg, tmp_path, "messaged", DAY2 + timedelta(hours=1), note="two\nlines")
-    rows = standing_agents.runs(standing_agents.get("job", cfg), tmp_path)
+    rows = standing_agents.runs(job, tmp_path)
     assert [(r["outcome"], r["note"]) for r in rows] == [("quiet", "why"), ("messaged", "two lines")]
 
 
@@ -223,8 +286,29 @@ def test_the_watchdog_notices_a_missed_stopped_or_unfinished_job_once(tmp_path: 
     assert len(sent) == 1 and "standing:job" in sent[0]["summary"]
 
 
-def test_a_profile_has_only_its_own_jobs() -> None:
-    assert "standing_agents.yaml" in profile.REPO_SET_FILES
+def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile_dir = tmp_path / "acme"
+    profile_dir.mkdir()
+    (profile_dir / "profile.yaml").write_text("budget_usd: 1\n", encoding="utf-8")
+    (profile_dir / "ecosystem.yaml").write_text(
+        "repos:\n  - name: acme-app\n    path: ~/mirrors/acme-app\n    branch: dev\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "repo_mirrors.yaml").write_text(
+        "mirror_root: ~/mirrors\ndefault_branch: dev\nmirrors:\n"
+        "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "standing_agents.yaml").write_text(
+        yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
+    )
+    monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))
+
+    assert profile.active() is not None
+    jobs = standing_agents.load()
+    assert set(jobs) == {"acme-job"}
+    assert all(job_id.startswith("acme-") for job_id in jobs)
+    assert "agent-box-trial" not in jobs
 
 
 def test_the_routes(tmp_path: Path, monkeypatch) -> None:

@@ -222,6 +222,19 @@ def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch
     assert out["updated"] and out["status"] == "in_progress"
 
 
+def test_a_guard_that_covers_nothing_does_not_complete_the_class() -> None:
+    """Only guards accepted by the coverage predicate can provide progress."""
+    valid_guard = {"commit": SHA, "proof_test": "tests/test_guard.py", "proof": {"status": "proven"}}
+
+    empty_repo = {"class_guard": {"": valid_guard}}
+    assert cp.coverage(empty_repo, {})["done"] is False
+
+    missing_helper_import = {
+        "guard_type": "helper", "reference_helper": "shared.guard", "class_guard": {"r1": valid_guard},
+    }
+    assert cp.coverage(missing_helper_import, {})["done"] is False
+
+
 def test_an_exemption_without_a_reason_does_not_complete_the_class(tmp_path: Path, monkeypatch) -> None:
     """A stored exemption with an empty reason covers nothing, so it must not mark the class done.
 

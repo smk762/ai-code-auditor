@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
 from auditor import evidence, validator
+from tests.toy_env import toy_python
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -20,7 +20,7 @@ def _write(root: Path, files: dict[str, str]) -> None:
 
 @pytest.fixture
 def host_python(monkeypatch):
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 BASE = {

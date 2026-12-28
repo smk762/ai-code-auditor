@@ -574,6 +574,15 @@ def test_report_for_an_older_run_is_gone_once_a_later_run_rewrote_it(client: Tes
     assert client.get("/audit/reports/eco-old").status_code == 410
 
 
+def test_report_whose_sentinel_leads_out_of_the_reports_folder_is_gone(client: TestClient, tmp_path) -> None:
+    _finished_run("eco-linked")
+    (tmp_path / "ecosystem_report.md").write_text("# Eco")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.json"
+    outside.write_text("{}")
+    (tmp_path / "run_eco-linked.json").symlink_to(outside)
+    assert client.get("/audit/reports/eco-linked").status_code == 410
+
+
 def test_report_reads_only_the_runs_known_report_files(client: TestClient, tmp_path) -> None:
     _finished_run("eco-new")
     (tmp_path / "ecosystem_report.md").write_text("# Eco")

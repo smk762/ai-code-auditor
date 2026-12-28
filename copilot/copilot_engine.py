@@ -8,7 +8,6 @@ import yaml
 from auditor.contracts import CopilotResponse
 from copilot.context_orchestrator import ContextOptions, ContextOrchestrator
 from copilot.query_router import classify_query
-from ecosystem.graph_builder import GraphBuilder
 from semantic.semantic_search import SemanticSearch
 
 
@@ -20,9 +19,8 @@ EXTRACTION_INTENT_PHRASES = (
 
 
 class CopilotEngine:
-    def __init__(self, search: SemanticSearch, graph: GraphBuilder):
+    def __init__(self, search: SemanticSearch):
         self.search = search
-        self.graph = graph
 
     def ask(
         self,

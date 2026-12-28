@@ -10,8 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from auditor import yamlio
 from auditor.fsutil import host_path
 from auditor.profile import config_path as _config_path
 
@@ -285,7 +284,7 @@ def load_mirrors_config(path: str | Path | None = None) -> dict[str, Any]:
     p = mirrors_config_path(path)
     if not p.exists():
         return {}
-    cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    cfg = yamlio.safe_load(p.read_text(encoding="utf-8")) or {}
     if not isinstance(cfg, dict):
         raise ValueError(f"{p}: expected a mapping")
     items = cfg.get("mirrors")

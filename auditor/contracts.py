@@ -84,22 +84,6 @@ class PatternProposal:
 
 
 @dataclass(slots=True)
-class BranchDiff:
-    """Files that differ between two branches in a local repository."""
-    base: str               # e.g. "main" or "dev"
-    head: str               # e.g. "dev" or "feature/x"
-    changed_files: frozenset[str]  # repo-relative paths
-
-
-@dataclass(slots=True)
-class ScanContext:
-    """Result of a branch-aware repository scan."""
-    files: list           # list[Path] — all scannable source files
-    checked_out_branch: str
-    diffs: list           # list[BranchDiff], ordered: feature→dev first, then dev→main/master
-
-
-@dataclass(slots=True)
 class CopilotResponse:
     answer: str
     supporting_entities: list[str]
@@ -158,6 +142,8 @@ class ValidationResult:
     # why each Python project (or test directory) that got lint alone ran no tests ("<label>: <cause>"). Goes into pack
     # reasons, so into public PR comments: module names only, never a path or installer output
     lint_only_why: list[str] = field(default_factory=list)
+    # refused on validate.first_tests alone: the whole suite never ran, so this says nothing about how long it takes
+    stopped_first: bool = False
 
 
 @dataclass(slots=True)

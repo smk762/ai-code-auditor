@@ -1,4 +1,4 @@
-"""CLI/pipeline entry for night conductor rest sessions."""
+"""Pipeline entry for night conductor rest sessions."""
 
 from __future__ import annotations
 
@@ -47,26 +47,3 @@ def run(
         result.get("webhooks"),
     )
     return result
-
-
-if __name__ == "__main__":
-    import argparse
-    import json
-
-    p = argparse.ArgumentParser(description="Night conductor rest session")
-    p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--force", action="store_true", help="Run even outside rest window")
-    p.add_argument("--no-webhook", action="store_true")
-    p.add_argument("--no-rag", action="store_true")
-    p.add_argument("--draft-prs", action="store_true", help="Open notes-only draft PRs for findings (off: findings stay packs)")
-    p.add_argument("--no-pr-review", action="store_true")
-    args = p.parse_args()
-    out = run(
-        dry_run=args.dry_run,
-        force=args.force,
-        no_webhook=args.no_webhook,
-        no_rag=args.no_rag,
-        draft_prs=args.draft_prs,
-        no_pr_review=args.no_pr_review,
-    )
-    print(json.dumps({"run_id": out.get("status", {}).get("run_id"), "paths": {"json": out.get("json_path"), "md": out.get("md_path")}, "webhook": out.get("webhook"), "webhooks": out.get("webhooks")}, indent=2))

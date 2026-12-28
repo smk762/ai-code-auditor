@@ -115,6 +115,18 @@ def test_a_change_in_whether_pinned_torch_gets_its_cpu_build_is_a_miss(tmp_path,
     assert _kept(tmp_path).get() is not None
 
 
+def test_a_change_in_how_a_listed_repos_suite_is_split_is_a_miss(tmp_path, set_limits) -> None:
+    """A suite split across another number of workers, or not split, is another run (validator.parallel_args). An
+    unlisted repo's isn't split, so its key is the one it had before there was a list, whatever the count."""
+    def key(workers: int, *repos: str) -> str:
+        set_limits({"validate.test_workers": workers, "validate.split_repos": list(repos)})
+        return _kept(tmp_path).key
+
+    unlisted = key(1)
+    assert unlisted == key(6) == key(6, "another") == key(1, "mono")
+    assert len({unlisted, key(6, "mono"), key(4, "mono")}) == 3
+
+
 @pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
 def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
     validate_result_cache.validator_version.cache_clear()

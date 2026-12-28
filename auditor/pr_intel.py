@@ -87,7 +87,7 @@ query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $w
         @include(if: $withIssues) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url body createdAt updatedAt
+        number title url body
         labels(first: 10) { nodes { name } }
         blockedBy(first: 20) { nodes { number title url state repository { nameWithOwner } } }
         blocking(first: 20) { nodes { number title url state repository { nameWithOwner } } }
@@ -276,19 +276,8 @@ def _fetch_repo_pages(
                 issue_after = str(info["endCursor"])
             else:
                 issue_done = True
-        if pr_done and issue_done:
-            break
-        # one connection finished first: keep paging the other; a mock with no pageInfo stops after one page
-        if not pulls.get("pageInfo") and not issues.get("pageInfo"):
-            break
     prs = [_node_to_intel(repo, slug, default_branch, n) for n in pr_nodes]
     return prs, issue_nodes if with_issues else None, default_branch
-
-
-def fetch_repo_prs(
-    gql: GraphQL, repo: str, slug: str, *, retries: int = 2, retry_wait_s: float = 3.0
-) -> list[PrIntel]:
-    return fetch_repo(gql, repo, slug, retries=retries, retry_wait_s=retry_wait_s)[0]
 
 
 # ── classification ────────────────────────────────────────────────────────────

@@ -114,8 +114,8 @@ def release_lock(lock_name: str, token: str) -> None:
     try:
         if _client().eval(_RELEASE_SCRIPT, 1, lock_key(lock_name), token):
             logger.info("Pipeline lock %r released for a run that no longer holds it.", lock_name)
-    except (RedisError, ValueError) as exc:  # ValueError: a REDIS_URL that can't be parsed
-        logger.warning("Pipeline lock %r: release failed (%s); TTL will clear it.", lock_name, exc)
+    except Exception as exc:  # noqa: BLE001 — a caller in a finally must still reach its own finalization
+        logger.exception("Pipeline lock %r: release failed (%s); TTL will clear it.", lock_name, exc)
 
 
 @contextmanager

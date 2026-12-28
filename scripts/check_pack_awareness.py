@@ -106,7 +106,13 @@ def _get(url: str, timeout: float = 20) -> tuple[int, bytes]:
     except ReadFailure:
         raise
     except urllib.error.HTTPError as exc:
-        body = exc.read() if exc.fp is not None else b""
+        try:
+            body = exc.read() if exc.fp is not None else b""
+        except OSError:  # the server failed mid-body: report the status, not a raw socket error
+            body = b""
+        finally:
+            if exc.fp is not None:
+                exc.close()
         return exc.code, body
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
@@ -200,6 +206,7 @@ def drift_report(
 
     A 404 file on a branch GitHub serves is drift (the block was never committed). A 404 for the
     repo itself, or for its branch, is "not checked", one line, not a request to re-run the installer.
+    A failed read is an error, and it decides only its own file: a 404 beside it is still reported.
     """
     drifts: list[str] = []
     unseen: list[str] = []
@@ -207,13 +214,11 @@ def drift_report(
     for target in targets:
         missing: list[str] = []
         saw_file = False
-        failed = False
         for rel in AWARENESS_FILES:
             try:
                 text = fetch(target.slug, target.branch, rel)
             except ReadFailure as exc:
                 errors.append(f"{target.repo} {rel}: could not be read ({exc.reason}).")
-                failed = True
                 continue
             if text is None:
                 missing.append(rel)
@@ -221,19 +226,21 @@ def drift_report(
             saw_file = True
             if msg := installed_drift(target.repo, rel, text):
                 drifts.append(msg)
-        if not missing or failed:
+        if not missing:
             continue
-        try:
-            served = True if saw_file else visible(target.slug)
-        except ReadFailure as exc:
-            for rel in missing:
-                errors.append(f"{target.repo} {rel}: could not be read ({exc.reason}).")
-            continue
-        if not served:
-            unseen.append(f"{target.repo}: not checked (github.com/{target.slug} returned HTTP 404).")
-            continue
-        # raw 404s every file when the ref is absent too. A served repo does not make that drift.
+        # One file failing to read does not decide the others: a 404 beside a failed read is still drift
+        # once the repo (and, with no file read at all, the branch) is known to be served.
         if not saw_file:
+            try:
+                served = visible(target.slug)
+            except ReadFailure as exc:
+                for rel in missing:
+                    errors.append(f"{target.repo} {rel}: could not be read ({exc.reason}).")
+                continue
+            if not served:
+                unseen.append(f"{target.repo}: not checked (github.com/{target.slug} returned HTTP 404).")
+                continue
+            # raw 404s every file when the ref is absent too. A served repo does not make that drift.
             try:
                 on_branch = branch_visible(target.slug, target.branch)
             except ReadFailure as exc:

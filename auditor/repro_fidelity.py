@@ -286,9 +286,12 @@ def save_label(pack_id: str, label: str, *, output_dir: str | Path, path: Path |
         except FileNotFoundError:
             data = {}
         # an unreadable file raises here rather than being replaced by one holding only this label
-        if not isinstance(data, dict) or not isinstance(data.get("labels") or {}, dict):
+        if not isinstance(data, dict):
             raise ValueError(f"{target} is not a labels file ({{\"labels\": {{pack id: label}}}}): fix it by hand")
-        labels = dict(data.get("labels") or {})
+        raw_labels = data.get("labels")
+        if raw_labels is not None and not isinstance(raw_labels, dict):
+            raise ValueError(f"{target} is not a labels file ({{\"labels\": {{pack id: label}}}}): fix it by hand")
+        labels = dict(raw_labels or {})
         if label:
             labels[pack_id] = label
         else:

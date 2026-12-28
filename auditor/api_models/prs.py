@@ -31,6 +31,57 @@ class OpenedHandoff(Shape):
     instruction: str
 
 
+class PrAuditFinding(Shape):
+    id: str
+    severity: str
+    file: str
+    line: int
+    source: str
+    title: str
+    description: str
+    recommendation: str
+    answer: str
+    reason: str
+
+
+class PrAuditHandoff(OpenedHandoff):
+    """One PR's pre-merge audit (#617, ``auditor/pr_audit.py``), as its author's session reads it."""
+    state: Literal["control", "small", "running", "done", "failed", "unknown"]
+    head: str
+    findings: list[PrAuditFinding]
+
+
+class PrAuditArm(Shape):
+    arm: Literal["audited", "control"]
+    dealt: int
+    merged: int
+    lines: int
+    findings: int
+    per_1000_lines: float | None
+
+
+class PrAuditTotals(Shape):
+    done: int
+    failed: int
+    findings: int
+    fixed: int
+    dismissed: int
+    unanswered: int
+    usd: float
+
+
+class PrAuditTrial(Shape):
+    enabled: bool
+    share_pct: float
+    min_added_lines: int
+    since: str | None
+    arms: list[PrAuditArm]
+    change: float | None
+    change_low: float | None
+    change_high: float | None
+    audits: PrAuditTotals
+
+
 class ReviewRecord(Shape):
     at: str
     repo: str

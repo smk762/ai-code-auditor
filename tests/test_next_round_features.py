@@ -7,7 +7,6 @@ from auditor.config import load_embedder_provider_config, load_model_provider_co
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.runtime import require_auth
 from copilot.copilot_engine import CopilotEngine
-from ecosystem.graph_builder import GraphBuilder
 from semantic.embedding_index import EmbeddingIndex
 from semantic.semantic_search import SemanticSearch
 
@@ -63,36 +62,28 @@ def test_resolve_scan_root_rejects_path_traversal(tmp_path: Path) -> None:
 def test_deep_research_response_shape(tmp_path: Path) -> None:
     index = EmbeddingIndex(path=str(tmp_path / "idx.faiss"))
     search = SemanticSearch(index)
-    graph = GraphBuilder(str(tmp_path / "graph.db"))
-    try:
-        engine = CopilotEngine(search=search, graph=graph)
-        result = engine.deep_research("What breaks if I change auth?", max_iterations=2)
-        assert "plan" in result
-        assert "updates" in result
-        assert len(result["updates"]) == 2
-    finally:
-        graph.close()
+    engine = CopilotEngine(search=search)
+    result = engine.deep_research("What breaks if I change auth?", max_iterations=2)
+    assert "plan" in result
+    assert "updates" in result
+    assert len(result["updates"]) == 2
 
 
 def test_ask_can_emit_external_agent_brief_and_persist_notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     index = EmbeddingIndex(path=str(tmp_path / "idx.faiss"))
     search = SemanticSearch(index)
-    graph = GraphBuilder(str(tmp_path / "graph.db"))
-    try:
-        engine = CopilotEngine(search=search, graph=graph)
-        response = engine.ask(
-            "Design the safest JWT key rotation rollout across services.",
-            enable_subagents=True,
-            external_agent_brief=True,
-            notes_path="memory/context_notes.md",
-        )
-        assert "External Agent Brief" in response.answer
-        assert Path("memory/context_notes.md").exists()
-        notes = Path("memory/context_notes.md").read_text(encoding="utf-8")
-        assert "jwt key rotation" in notes.lower()
-    finally:
-        graph.close()
+    engine = CopilotEngine(search=search)
+    response = engine.ask(
+        "Design the safest JWT key rotation rollout across services.",
+        enable_subagents=True,
+        external_agent_brief=True,
+        notes_path="memory/context_notes.md",
+    )
+    assert "External Agent Brief" in response.answer
+    assert Path("memory/context_notes.md").exists()
+    notes = Path("memory/context_notes.md").read_text(encoding="utf-8")
+    assert "jwt key rotation" in notes.lower()
 
 
 def test_require_auth_enforced(monkeypatch: pytest.MonkeyPatch) -> None:

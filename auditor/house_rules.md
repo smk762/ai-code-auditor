@@ -40,6 +40,11 @@ curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
   -d '{"repo":"<repo>","pr":<pr>}'
 ```
 
+When the answer's `pr_audit` has a `next`, the server is auditing the lines your PR adds (a trial on half the PRs of
+100 lines or more). Fetch that URL in about five minutes (MCP `pr_audit`) and answer each finding: fix it on the PR's
+branch, or dismiss it with the reason. It is advice and holds nothing up. Never copy a finding into the PR, a commit
+or an issue.
+
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it touches
 a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no `Pack:`
 trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). A `touches-*` hold alone reserves the
@@ -170,8 +175,9 @@ Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypa
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
 
 A PR that touches `.github/workflows/`, a sensitive area (auth, secrets, migrations, data deletion, payments, a
-security fix) or the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
-switch, the merge route, these rules), conflict resolutions included, waits for a person whatever `decide` says:
+security fix), the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
+switch, the merge route, these rules) or the code that judges agents' work (harness metrics, rankings, the prompt gate,
+guard proofs: `auditor/protected_paths.py`), conflict resolutions included, waits for a person whatever `decide` says:
 say so in its body.
 
 **Red.** Read the failure: `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL

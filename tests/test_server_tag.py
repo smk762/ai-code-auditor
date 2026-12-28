@@ -4,6 +4,7 @@ it refuses with a code and a reason otherwise, and never merges. GitHub is faked
 tag."""
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import re
@@ -13,10 +14,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants, trust_status)
+from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+                     profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -443,6 +445,25 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert o.tagged and o.facts["harm"][kind] == 2
 
 
+def test_a_pr_row_with_no_url_or_number_keeps_its_own_harm_events(world) -> None:
+    """A trust report row naming neither a PR url nor a number has no identity to dedup on: two such rows must not
+    share the one key "None" (the second's reverts would be silently dropped), and the events must name the row
+    rather than report a `pr` of None."""
+    _grant(world, "nightly")
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    rows = [{"repo": "demo", "url": None, "number": None, "merged_at": "2026-12-01T10:00:00Z", "reverts": [rev]},
+            {"repo": "demo", "url": "", "number": None, "merged_at": "2026-12-02T10:00:00Z", "reverts": [rev]}]
+    _trust(world["out"], rows)
+    o = _refused(world, "nightly", "harm_open")
+    assert "2 confirmed harm event(s)" in o.reasons[-1], o.reasons
+    assert "None:" not in o.reasons[-1], o.reasons
+    events = server_tag.harm_events("demo", world["out"], world["cfg"], lambda sha: "2026-12-08T09:00:00Z")
+    assert [e["merged_at"] for e in events] == ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"], events
+    assert all(e["pr"] and "none" not in str(e["pr"]).lower() for e in events), events
+    assert len({e["pr"] for e in events}) == 2, events
+
+
 def test_every_harm_where_path_is_a_current_web_page() -> None:
     """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
     web = Path(__file__).resolve().parents[1] / "web"
@@ -757,9 +778,32 @@ def test_internal_error_refuses(world, monkeypatch) -> None:
     _refused(world, "nightly", "internal_error")
 
 
+def _refusal_codes(source: str) -> set[str]:
+    """Extract Outcome refusal codes, rejecting calls whose code is not literal."""
+    used: set[str] = set()
+
+    class Refusals(ast.NodeVisitor):
+        def visit_Call(self, node: ast.Call) -> None:
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "refuse":
+                # profile.refuse is a separate, non-Outcome refusal and has no code.
+                if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "profile"):
+                    if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                        raise AssertionError(f"refuse() must have a literal code at line {node.lineno}")
+                    used.add(node.args[0].value)
+            self.generic_visit(node)
+
+    Refusals().visit(ast.parse(source))
+    return used
+
+
+def test_refusal_code_extraction_rejects_nonliteral_and_accepts_string_forms() -> None:
+    assert _refusal_codes("o.refuse('code-7', 'reason'); o.refuse(\"other\", 'reason')") == {"code-7", "other"}
+    with pytest.raises(AssertionError, match="literal code"):
+        _refusal_codes("o.refuse(code, 'reason')")
+
+
 def test_every_refusal_code_is_a_listed_condition() -> None:
-    src = inspect.getsource(server_tag)
-    used = set(re.findall(r'refuse\("([a-z_]+)"', src))
+    used = _refusal_codes(inspect.getsource(server_tag))
     assert used and used <= set(server_tag.CONDITIONS), used - set(server_tag.CONDITIONS)
     assert set(server_tag.CONDITIONS) <= used, "a listed condition no code path gives"
     tested = {m for m in re.findall(r'"([a-z_]+)"', Path(__file__).read_text()) if m in server_tag.CONDITIONS}
@@ -772,6 +816,12 @@ def test_a_tag_is_never_created_without_a_live_grant_at_that_level(world) -> Non
     """INVARIANTS: every level, with a grant only below it (or none), creates nothing and reads nothing."""
     world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
     for i, level in enumerate(tag_grants.LEVELS):
+        out = world["out"] / f"n-{level}"
+        out.mkdir()
+        (out / autonomy.TRUST_REPORT_NAME).write_text((world["out"] / autonomy.TRUST_REPORT_NAME).read_text())
+        o = server_tag.tag("demo", level, output_dir=out, now=NOW)
+        assert o.codes == ["no_grant"], o.as_dict()
+
         for below in tag_grants.LEVELS[:i]:
             out = world["out"] / f"g-{level}-{below}"
             out.mkdir()
@@ -952,6 +1002,37 @@ def test_live_tag_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Pat
     assert [g["id"] for g in tag_grants.live(other, now=NOW)] == ["tg-soon", "tg-late"]
 
 
+def test_live_merge_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3056d3568c: a grant line that reuses an id, or a log not written in time order, still
+    comes back oldest first, as the docstring says (the tag grants already did)."""
+    reason = "merge on green for epic 546"
+
+    def line(gid: str, at: datetime, tier: str | None = "HIGH") -> str:
+        return json.dumps({"action": "grant", "id": gid, "at": at.isoformat(timespec="seconds"), "agent": "*",
+                            "repos": ["demo"], "tier_ceiling": tier, "reason": reason, "by": "owner",
+                            "recorded_by": "cli", "expires": (NOW + timedelta(days=10)).isoformat(timespec="seconds")})
+
+    # Re-recording an id without a revoke must sort by the new line's at, not keep the id's first slot.
+    (tmp_path / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-early", NOW - timedelta(days=5)),
+        line("mg-mid", NOW - timedelta(days=2)),
+        line("mg-early", NOW - timedelta(hours=1), "LOW"),
+    ]) + "\n")
+    live = merge_grants.live(tmp_path, now=NOW)
+    assert [g["id"] for g in live] == ["mg-mid", "mg-early"]
+    assert live[1]["at"] == (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+    assert live[1]["tier_ceiling"] == "LOW"
+
+    # A later line with an earlier date must not stay behind the line written first.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-late", NOW - timedelta(days=1)),
+        line("mg-soon", NOW - timedelta(days=4)),
+    ]) + "\n")
+    assert [g["id"] for g in merge_grants.live(other, now=NOW)] == ["mg-soon", "mg-late"]
+
+
 def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:
     c, out = world["client"], world["out"]
     body = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
@@ -1015,6 +1096,23 @@ def test_a_grant_is_recorded_in_the_authenticated_persons_name_never_the_bodys(w
     assert (r.status_code, r.json()["recorded_by"]) == (200, "token"), "the shared token names nobody: its by stands"
 
 
+def test_a_malformed_tag_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path) -> None:
+    """pack-ai-code-auditor-87691788d8: a later row with a valid grant's id but no level is not a grant, so it must
+    leave the earlier one standing instead of taking its id and then being dropped."""
+    import json
+
+    from auditor import merge_grants
+
+    now = datetime.now(UTC)
+    g = tag_grants.add(repo="demo", level="nightly", reason="tagging levels, said the owner", by="owner",
+                       expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g, "level": "not-a-level"}
+    with (tmp_path / tag_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in tag_grants.live(tmp_path, now=now)] == [g["id"]]
+    assert merge_grants.live(tmp_path, now=now) == []
+
+
 def test_merge_grants_are_untouched_by_tag_grants(world) -> None:
     from auditor import merge_grants
 
@@ -1030,17 +1128,41 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     cfg = autonomy.load_config()
     assert cfg.tag_rc_age_nights >= 1 and all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in cfg.tag_next_version.values())
     assert cfg.tag_trust_max_age_hours == autonomy.DEFAULT_TRUST_MAX_AGE_HOURS == 1.0
-    # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta)
-    for bad in ("tag: {rc_age_nights: 0}", "tag: {next_version: {demo: v1.2.3}}", "tag: {next_version: {demo: 1.2}}",
-                "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3", "tag: {trust_max_age_hours: 0}",
-                "tag: {trust_max_age_hours: -1}", "tag: {trust_max_age_hours: 25}",
-                "tag: {trust_max_age_hours: 1.0e12}", "tag: {trust_max_age_hours: .nan}",
-                "tag: {trust_max_age_hours: .inf}",
-                "tag: {trust_max_age_hours: true}", "tag: {trust_max_age_hours: soon}"):
+    # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta).
+    # Each case names the tag validator's own wording: tmp_path is derived from the test name, so it always contains
+    # "tag" (…/test_the_tag_config_is_validated0/a.yaml) and a bare match="tag" passes on any ValueError that quotes
+    # the path - a parse error, an empty file - with the tag section never looked at.
+    hours = "tag.trust_max_age_hours: must be a number above 0"
+    large_hours = "tag: {trust_max_age_hours: 1.0e+12}"
+    assert isinstance(yaml.safe_load(large_hours)["tag"]["trust_max_age_hours"], float)
+    for bad, why in (("tag: {rc_age_nights: 0}", "tag.rc_age_nights: must be a positive integer"),
+                     ("tag: {next_version: {demo: v1.2.3}}", "tag.next_version.demo: 'v1.2.3' must be a version X.Y.Z"),
+                     ("tag: {next_version: {demo: 1.2}}", "tag.next_version.demo: 1.2 must be a version X.Y.Z"),
+                     ("tag: {next_version: [1]}", "tag.next_version: must be a mapping of repo name to X.Y.Z"),
+                     ("tag: {other: 1}", "tag.other: unknown key"),
+                     ("tag: 3", "tag: must be a mapping"),
+                     ("tag: {trust_max_age_hours: 0}", hours),
+                     ("tag: {trust_max_age_hours: -1}", hours),
+                     ("tag: {trust_max_age_hours: 25}", hours),
+                     ("tag: {trust_max_age_hours: 1.0e+12}", hours),
+                     ("tag: {trust_max_age_hours: .nan}", hours),
+                     ("tag: {trust_max_age_hours: .inf}", hours),
+                     ("tag: {trust_max_age_hours: true}", hours),
+                     ("tag: {trust_max_age_hours: soon}", hours)):
         p = tmp_path / "a.yaml"
         p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\n" + bad + "\n")
-        with pytest.raises(ValueError, match="tag"):
+        with pytest.raises(ValueError, match=re.escape(why)) as exc:
             autonomy.load_config(p)
+        assert why in str(exc.value)
+    # Why the wording above and not match="tag": tmp_path is derived from the test name, so it holds "tag" itself.
+    # A config yaml.load can't parse raises a ValueError quoting that path - no tag validation ever ran - which a bare
+    # match="tag" would accept, and this is the ValueError the assertions above must not confuse with a tag one.
+    broken = tmp_path / "a.yaml"
+    assert "tag" in str(broken)
+    broken.write_text("tag: [unclosed\n")
+    with pytest.raises(ValueError) as path_only:
+        autonomy.load_config(broken)
+    assert str(broken) in str(path_only.value) and "must be a positive integer" not in str(path_only.value)
     p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\ntag: {trust_max_age_hours: 4}\n")
     assert autonomy.load_config(p).tag_trust_max_age_hours == 4.0
 
@@ -1289,3 +1411,12 @@ def test_an_already_tagged_rc_stops_before_the_harm_read(world) -> None:
                     output_dir=world["out"])
     o = _tag(world, "rc")
     assert o.codes == ["already_tagged"] and not o.tagged
+
+
+def test_a_commit_with_two_rc_tags_is_named_by_the_newest(world) -> None:
+    """pack-ai-code-auditor-2b9b77fab0: GitHub lists rc.10 before rc.2, and the tag read last won."""
+    for n in (2, 10):
+        world["hub"].refs[f"v0.4.0-rc.{n}"] = {"commit": AGED, "at": "2026-12-08T03:00:00Z"}
+    _grant(world, "release")
+    o = _tag(world, "release")
+    assert o.tagged and o.facts["rc"] == "v0.4.0-rc.10", o.as_dict()

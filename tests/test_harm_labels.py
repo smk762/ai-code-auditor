@@ -79,13 +79,20 @@ def test_a_label_file_that_cant_be_read_fails_the_gates_closed(tmp_path: Path) -
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/trust/harm-candidates.json " in doc
-    assert "POST /audit/trust/harm-labels" in doc
+    assert "POST /audit/trust/harm-labels " in doc
 
 
 def test_the_labels_are_merge_policy() -> None:
     from auditor import autonomy
 
-    assert autonomy.policy_reason(["auditor/harm_labels.py"]) and autonomy.policy_reason(["reports/harm_labels.jsonl"])
+    # the exact reason a change to the labels' module and its store is stopped by the merge policy, not just "some string"
+    assert autonomy.policy_reason(["auditor/harm_labels.py"]) == "auditor/harm_labels.py matches auditor/harm_labels.py"
+    assert (autonomy.policy_reason(["reports/harm_labels.jsonl"])
+            == "reports/harm_labels.jsonl matches */harm_labels.jsonl")
+    # and a path no glob covers is left alone, so a function that always said something would fail this test
+    assert autonomy.policy_reason(["docs/notes.md"]) == ""
+    assert autonomy.policy_reason(["docs/notes.md", "auditor/harm_labels.py"]) == (
+        "auditor/harm_labels.py matches auditor/harm_labels.py")
 
 
 def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
@@ -100,7 +107,7 @@ def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClie
 
     import cli
 
-    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", all=False,
+    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", fix="", all=False,
                               diff=False, json=False)
     assert cli._person_only_action(args) == "harm-label add"  # main() refuses it in an agent session
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")
@@ -140,8 +147,21 @@ def test_the_agent_guard_ignores_case_and_whitespace(api: TestClient, tmp_path: 
     assert not (tmp_path / harm_labels.LOG_NAME).exists()
 
 
+@pytest.mark.parametrize("by", ["agent-claude", "agent_bot", "agent/x", "Agent claude", "agent.bot", "AGENT"])
+def test_the_agent_guard_covers_every_agent_separator(api: TestClient, tmp_path: Path, by: str) -> None:
+    with pytest.raises(harm_labels.LabelError, match="no agent token"):
+        harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
+    assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
 @pytest.mark.parametrize("by", ["", "  ", "\t", "\n"])
 def test_a_blank_by_is_refused(api: TestClient, tmp_path: Path, by: str) -> None:
     with pytest.raises(harm_labels.LabelError, match="by is blank"):
         harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
     assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
+def test_a_deeply_nested_trust_report_reads_as_empty(tmp_path: Path) -> None:
+    # json.loads raises RecursionError (not ValueError) on a deeply nested document; the report must fall back to {}
+    (tmp_path / harm_labels.TRUST_REPORT_NAME).write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    assert harm_labels.candidates(tmp_path) == []

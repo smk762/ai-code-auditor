@@ -3,7 +3,10 @@ tail; when the batch review fails; once a night; and the comparison sample's win
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
+import time
 from argparse import Namespace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -24,6 +27,22 @@ AWST = timezone(timedelta(hours=8))
 
 def _at(day: int, hh: int, mm: int = 0) -> datetime:
     return datetime(2026, 12, day, hh, mm, tzinfo=AWST)
+
+
+def test_naive_night_start_recomputes_offset_across_dst(monkeypatch) -> None:
+    old_tz = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        began = night_start.night_began(datetime(2026, 3, 8, 3, 30), 22)
+    finally:
+        if old_tz is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", old_tz)
+        time.tzset()
+
+    assert began == datetime(2026, 3, 7, 22, tzinfo=timezone(timedelta(hours=-5)))
 
 
 # ── the pipeline: the loop starts once the packs exist, before the tail ─────────
@@ -268,7 +287,9 @@ def test_the_checked_in_window_and_night_start() -> None:
     raw = yaml.safe_load((ROOT / "config/limits.yaml").read_text())["pack_loop"]
     assert raw["compare_window_minutes"] >= 60
     timer = (UNITS / "ai-audit-batch-review.timer").read_text()
-    hh = int(timer.split("OnCalendar=*-*-* ")[1][:2])
+    match = re.search(r'OnCalendar=.*?(\d{1,2}):\d{2}', timer)
+    assert match, f"No OnCalendar hour found in timer: {timer}"
+    hh = int(match.group(1))
     assert raw["night_start_hour"] <= hh  # the night begins at or before the batch review that starts the loop
 
 

@@ -59,7 +59,7 @@ from auditor.contracts import CodeUnit
 from auditor.ecosystem_briefing import build_repo_briefing
 from auditor.job_models import Plan
 from auditor.llm_cache import ReviewCache, unit_key
-from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, claude_params
+from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, claude_params, cut_short
 from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
 from auditor.outside_models import GeminiBatches
@@ -221,7 +221,7 @@ def _harvest(client: Any, cache: ReviewCache, batch_id: str, units_by_id: dict[s
         unit = units_by_id.get(result.custom_id) or _placeholder_unit()
         answered_by = getattr(msg, "model", None) or model
         text = "".join(b.text for b in msg.content if b.type == "text")
-        if _parse_findings_json(text, unit) is None:
+        if cut_short(getattr(msg, "stop_reason", None)) or _parse_findings_json(text, unit) is None:
             stats.parse_failed += 1
             ends[result.custom_id] = ("failed", UNREADABLE)
         else:
@@ -312,7 +312,7 @@ def churning_files(root: str | Path, *, now: float | None = None, window_h: floa
     try:
         top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True,
                              timeout=30, check=True, **LENIENT_TEXT).stdout.strip()
-        log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent",
+        log = subprocess.run(["git", "-C", top, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames",
                               f"--since={int(window_h) + 1}.hours.ago", "--format=%x00%ct", "--name-only", "HEAD"],
                              capture_output=True, timeout=60, check=True, **LENIENT_TEXT).stdout
     except (OSError, subprocess.SubprocessError):

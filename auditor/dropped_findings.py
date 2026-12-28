@@ -1,7 +1,7 @@
 """Candidate findings the scan drops, and why (#166).
 
 A candidate that never becomes a finding used to leave no trace, so a recall problem and a filter doing its
-job looked the same. While a repo audit runs inside :func:`collecting`, every place that drops a candidate
+job looked the same. While a repo audit runs inside :func:`recording`, every place that drops a candidate
 reports it here with a stage, a reason code and the candidate's identity:
 
 ==============  ======================  ==================================================================
@@ -20,7 +20,7 @@ Each stage keeps how many candidates came in and how many it kept, so ``in == ke
 stage. A finding the model never emitted is out of scope: nothing exists to record.
 
 These are not findings rows: nothing here is stored in the database, and nothing that counts scans,
-closes packs or measures trust reads it. Outside :func:`collecting` every call is a no-op. Each run's
+closes packs or measures trust reads it. Outside :func:`recording` every call is a no-op. Each run's
 record (``reports/dropped_findings/<run_id>.json``, gitignored: it quotes finding titles) keeps counts per
 repo, stage and reason and up to ``EXAMPLES`` examples of each; only the newest ``KEEP_RUNS`` are kept.
 """
@@ -102,18 +102,7 @@ def recording(rec: Record) -> Iterator[Record]:
         _current.reset(token)
 
 
-@contextmanager
-def collecting(run_id: str) -> Iterator[Record]:
-    """Record drops for the duration of one run into a fresh record."""
-    with recording(Record(run_id=run_id)) as rec:
-        yield rec
-
-
-def current() -> Record | None:
-    return _current.get()
-
-
-# ── the drop points call these; each is a no-op outside collecting() ─────────
+# ── the drop points call these; each is a no-op outside recording() ──────────
 
 def model_reply(unit: Any, raw: str, payload: Any) -> None:
     """One model reply for *unit*: its JSON array (*payload*), or anything else when it couldn't be read."""

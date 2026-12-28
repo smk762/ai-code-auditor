@@ -33,7 +33,7 @@ function Bullet({ of: g }: { of: Gate }) {
   return (
     <div className="bullet-wrap">
       <div className="bullet" role="img" aria-label={g.value == null ? `No value yet; needs ${needs(g)}; ${said(g)}` : words}>
-        <i className="allowed" style={g.op === "<=" ? { left: 0, width: `${need}%` } : { left: `${need}%`, right: 0 }} />
+        {(g.op === "<=" || g.op === ">=") && <i className="allowed" style={g.op === "<=" ? { left: 0, width: `${need}%` } : { left: `${need}%`, right: 0 }} />}
         {band && <i className="band" style={{ left: at(band[0] ?? 0), width: `${along(band[1] ?? 0, top) - along(band[0] ?? 0, top)}%` }} />}
         <i className="need" style={{ left: `${need}%` }} />
         {g.value != null && <i className={`value${tone ? "" : " open"}`} style={{ left: at(g.value), ...(tone ? { background: css(tone) } : { borderColor: css(neutral()) }) }} />}

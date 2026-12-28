@@ -33,6 +33,7 @@ recorded after it to show the credit left; a provider with no reading has no cre
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import math
 import os
@@ -389,6 +390,15 @@ class SpendLedger:
             return [(float(t), m, n, float(c)) for t, m, n, c in self._conn.execute(
                 "SELECT ts, model, COALESCE(note,''), cost_usd FROM spend WHERE ts > ? ORDER BY ts", (ts,))]
 
+    def cost_by_model_after(self, ts: float, *, skip_notes: str = "") -> list[tuple[str, float]]:
+        """(model, cost_usd) of :meth:`all_rows_since`'s rows, summed per model; rows whose note starts with
+        *skip_notes* are left out."""
+        with self._lock:
+            return [(m, float(c)) for m, c in self._conn.execute(
+                "SELECT model, SUM(cost_usd) FROM spend WHERE ts > ? "
+                "AND (? = '' OR substr(COALESCE(note,''), 1, length(?)) != ?) GROUP BY model",
+                (ts, skip_notes, skip_notes, skip_notes))]
+
     # ── querying ─────────────────────────────────────────────────────────────
     def spent_by_agent(self, since: float, until: float | None = None) -> dict[str, dict[str, Any]]:
         """Every profile's rows that name an agent, ``since`` <= ts < ``until``: ``{agent: {usd, rows, by_model}}``.
@@ -542,6 +552,27 @@ class SpendLedger:
                 "FROM spend WHERE ts >= ? AND (? OR profile = ?) ORDER BY ts",
                 (ts, every_profile, self.scope()),
             ).fetchall()
+
+    def usage_buckets(self, ts: float) -> list[tuple]:
+        """Every profile's rows since ts, summed per 15 minutes, profile, lane, model, note and batch, for the usage
+        page: (first ts, lane, model, note, input_tokens, output_tokens, batch, cost_usd, calls, last ts, profile).
+
+        The first eight fields are :meth:`rows_since`'s, but one tuple is *calls* rows and the times are whole seconds
+        (rounded down). In order of the first call. A bucket lies within one local hour and one local day, so its first
+        ts dates every row in it: UTC offsets are whole quarter hours. (A whole-hour bucket would cross midnight where
+        the offset is a half hour.) The buckets come back as one JSON value because sqlite3 gives up the interpreter
+        lock at every row it fetches: beside a busy thread, thousands of rows each wait milliseconds for it."""
+        with self._lock:
+            (buckets,) = self._conn.execute(
+                "SELECT json_group_array(json_array(CAST(first_ts AS INTEGER), lane, model, label, tin, tout, batch, "
+                "usd, calls, CAST(last_ts AS INTEGER), profile)) FROM ("
+                "SELECT MIN(ts) AS first_ts, lane, model, COALESCE(note,'') AS label, SUM(input_tokens) AS tin, "
+                "SUM(output_tokens) AS tout, batch, SUM(cost_usd) AS usd, COUNT(*) AS calls, MAX(ts) AS last_ts, "
+                "profile FROM spend WHERE ts >= ? "
+                "GROUP BY CAST(ts AS INTEGER) / 900, profile, lane, model, label, batch ORDER BY first_ts, MIN(rowid))",
+                (ts,),
+            ).fetchone()
+        return [tuple(b) for b in json.loads(buckets)]
 
     def lane_costs(self, lane: str, since: float, until: float) -> list[tuple[str | None, float]]:
         """(request key, USD) of *lane*'s rows in [since, until), this profile's. A synchronous call may have no key."""

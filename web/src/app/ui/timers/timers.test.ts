@@ -1,7 +1,13 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { durations, nextUnit, readSchedule, resultTone, sitePath, type Unit, untilRun } from "./timers";
 
 const NOW = Date.parse("2026-11-20T14:00:00Z");
+
+test("a failed handoff handles the clipboard promise", () => {
+  const source = readFileSync(new URL("./StandingAgents.tsx", import.meta.url), "utf8");
+  expect(source).toMatch(/catch \(e\) \{[\s\S]*?await copying\.catch\(\(\) => false\)/);
+});
 
 test("the next run is the soonest still to come, in hours and minutes", () => {
   const unit = (name: string, next_run: string) => ({ unit: name, next_run }) as Unit;

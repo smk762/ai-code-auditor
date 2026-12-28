@@ -18,11 +18,15 @@ the harm labels:
   person forced onto the arm's model (``pack-loop --model``, tier ``forced``) on one of its packs is shown as
   ``forced_not_counted`` and never counted: the hash didn't pick the pack. A comparison with dealt packs and no
   session says why in ``no_sessions_why``, from the run logs.
+* **refused**: a fixed sample's sessions the arm's provider refused outright before any work (its key, its credit or its
+  usage limit, by its own answer: ``pack_loop.refused_outright``). Shown as ``refused_not_counted``, in no other
+  figure; the pack is still left for its arm.
 * **handed over**: the arm's packs another model worked because the arm's was down for the night (``handed`` on the
   session's line). They count for no arm, and a later session of the arm on such a pack isn't counted either.
 * **after an outside model failed**: the arm's packs a fix-loop session had already failed when the arm first got them
-  (``outside_failed`` on the session's pick). An outside arm never gets such a pack, so in a Claude arm's rate they
-  would weigh as hard packs. They are shown with their own count and result, and are in no other figure of the arm.
+  (``outside_failed`` on the session's pick). An outside arm gets one only as a LOW pack's second try
+  (``pack_loop.outside_spent``), so in a Claude arm's rate they would weigh as hard packs. They are shown
+  with their own count and result, and are in no other figure of the arm.
 * **resolved (verified)**: an attempted pack that validate_patch resolved on a run the server credits to the arm's
   agent (its own token, ``merge_trust.record``): the rule ranks earn by. A pack resolved any other way (another
   agent, the shared token) is shown as ``resolved_not_credited`` and never counted. By evidence kind from the pack.
@@ -55,6 +59,7 @@ from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
+from auditor.providers import LOCAL, provider_of
 
 MIN_PER_ARM = 10  # attempted packs on each arm before a pair's interval is read
 ALPHA, POWER = 0.05, 0.80
@@ -66,8 +71,11 @@ SKIP_TEXT = {
     "severity_cap": "the provider worked its per-severity packs that night",
     "provider_failing": "the provider's sessions kept ending without a decision",
     "no_credit": "the provider's credit was spent, and no other model could take them",
+    "spending_cap": "the monthly spending cap set at the provider was reached",
     "offline": "the provider refused its key, and no other model could take them",
     "model_failing": "the model's sessions kept ending on server errors, and no other model could take them",
+    "model_undecided": "the model's sessions kept ending without a decision",
+    "raised": "a session of the model's stopped on an error of ours",
     "plan_limited": "the Claude plan refused sessions that night",
     "suspended": "an autonomy suspension covered the arm's repo, class or agent",
     "not_reached": "the run stopped (limit, deadline, budgets) before reaching it",
@@ -174,7 +182,8 @@ def dealt(index: list[dict[str, Any]], comps: list[Comparison], *, today: date |
     hold_cache: dict[tuple[str, str], str] = {}
 
     def hold(a: Arm, e: dict[str, Any]) -> str:
-        key = (a.model, str(e.get("repo") or ""))
+        # a local model's answer is the pack's own (whether a fixed sample names it), any other's its repo's
+        key = (a.model, str(e.get("id" if provider_of(a.model) == LOCAL else "repo") or ""))
         if key not in hold_cache:
             hold_cache[key] = _config_hold(a, e)
         return hold_cache[key]
@@ -267,14 +276,21 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
     if not isinstance(units, dict):
         return None
     out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen: dict[str, set[str]] = defaultdict(set)
     for key, u in units.items():
         if not isinstance(u, dict) or not str(key).startswith(unit_key(agent, tier).rsplit("/", 1)[0] + "/"):
             continue
         for pr in u.get("prs") or []:
             if not isinstance(pr, dict) or pr.get("attribution") != VERIFIED:
                 continue
+            identity = str(pr.get("url") or pr.get("number") or "")
             for pid in {*(pr.get("pack_tiers") or {}), *(pr.get("packs") or [])}:
-                out[str(pid)].append(pr)
+                pid = str(pid)
+                if identity and identity in seen[pid]:
+                    continue
+                if identity:
+                    seen[pid].add(identity)
+                out[pid].append(pr)
     return out
 
 
@@ -314,12 +330,15 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
                credits: dict[str, list[tuple[str, str]]], status_now: dict[str, str], output_dir: Path,
                trust: dict[str, Any], labels: dict[str, str], cfg: Any, now: datetime) -> dict[str, Any]:
     from auditor import autonomy, cost_efficiency
+    from auditor.pack_loop import refused_outright
 
     mine = {str(e.get("id")) for e in assigned}
     rows = [r for r in sessions if not r.get("preflight") and r.get("tier") != "forced"
             and r.get("comparison") == c.name
             and r.get("model") == arm.model and (comparisons.deal(c, pid := str((r.get("pick") or {}).get("id") or ""))
                                                  or Arm("", "")).model == arm.model and pid]
+    refused = [r for r in rows if c.sample and refused_outright(r)]
+    rows = [r for r in rows if not (c.sample and refused_outright(r))]
     # sessions a person forced onto this arm's model (``pack-loop --model``) on packs dealt to it: the hash didn't
     # pick them, so counting them would let a hand-picked sample into the comparison; shown, never counted
     forced = [r for r in sessions if not r.get("preflight") and r.get("tier") == "forced"
@@ -356,6 +375,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         elif o == "error":
             errors[_error_cause(rs[-1])] += 1
     n, k = len(by_pack), len(resolved)
+    assert sum(outcomes.values()) == n, "comparison outcome categories must partition attempted packs"
 
     # cost: API-billed sessions and the CI fixes of their PRs, on the arm's model; plan-billed apart
     api_rows = [r for r in rows if (r.get("billing") or "api") == "api"]
@@ -416,6 +436,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         "held": dict(held.most_common()),
         "attempted": n, "sessions": len(rows),
         "forced_not_counted": {"packs": len({str(r["pick"]["id"]) for r in forced}), "sessions": len(forced)},
+        "refused_not_counted": {"packs": len({str(r["pick"]["id"]) for r in refused}), "sessions": len(refused)},
         "handed_over": {"packs": len({str((r.get("pick") or {}).get("id") or "") for r in moved}), "sessions": len(moved),
                         "resolved": len({str((r.get("pick") or {}).get("id") or "") for r in moved
                                          if r.get("status_after") == "resolved"}),
@@ -461,14 +482,16 @@ def pair(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     n1, n2, k1, k2 = a["attempted"], b["attempted"], a["resolved"], b["resolved"]
     pooled = (k1 + k2) / (n1 + n2) if n1 + n2 else None
     mde = detectable_gap(n1, n2, pooled)
-    mde40 = detectable_gap(40, 40, pooled)
+    mde40 = detectable_gap(40, 40, pooled) if pooled is not None else None
     need = cost_efficiency.n_needed(pooled)
     out: dict[str, Any] = {"a": a["agent"], "b": b["agent"], "n_a": n1, "n_b": n2, "rate_a": a["resolve_rate"],
                            "rate_b": b["resolve_rate"], "gap": round(k1 / n1 - k2 / n2, 4) if n1 and n2 else None,
                            "gap_interval": None, "detectable_gap": mde, "n_for_10_points": need}
     can = (f"With {n1} and {n2} packs attempted, only a gap over ~{mde * 100:.0f} points in resolve rate would show"
            if mde is not None else "With no packs attempted on one side, no gap can show")
-    can += (f" (two-sided {ALPHA:.0%}, {POWER:.0%} power; with 40 packs per arm, ~{(mde40 or 0) * 100:.0f} points; a "
+    detectable_at_40 = (f"with 40 packs per arm, ~{mde40 * 100:.0f} points" if mde40 is not None
+                        else "with 40 packs per arm, no detectable gap can be computed")
+    can += (f" (two-sided {ALPHA:.0%}, {POWER:.0%} power; {detectable_at_40}; a "
             f"10-point gap needs about {need} per arm).")
     if min(n1, n2) < MIN_PER_ARM:
         out.update(state="not_enough_data",
@@ -572,11 +595,13 @@ def build(output_dir: str | Path, *, now: datetime | None = None, comps: list[Co
                         "with no night budget): it goes on to the next comparison.",
             "forced_not_counted": "Sessions a person forced onto the arm's model (pack-loop --model) on packs it "
                                   "deals this arm: the hash didn't pick them, so they stay out of every count.",
+            "refused_not_counted": "A fixed sample's sessions the arm's provider refused outright before any work (key, "
+                                   "credit or usage limit): in no count, and the pack is still left for the arm.",
             "handed_over": "The arm's packs another model of the tier worked because the arm's was down for the night "
                            "(credit, key, or its provider failing). They count for no arm, nor does a later session of the arm "
                            "on one of them.",
-            "after_outside_failed": "The arm's packs an outside model had already failed. Only a Claude arm gets them, and "
-                                    "they are harder, so they are in no other figure of the arm.",
+            "after_outside_failed": "The arm's packs an outside model had already failed. Claude's arms get most of them "
+                                    "(an outside one only a LOW pack's second try), and they are harder, so they are in no other figure of the arm.",
             "resolve_rate": "Resolved with a validate_patch run credited to the arm's agent, over packs attempted "
                             "by the arm's sessions under this comparison.",
             "interval": "90% two-sided (Newcombe, from each rate's Clopper-Pearson bounds).",
@@ -662,6 +687,9 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
     (``cost_efficiency.estimate``'s rule), else nothing; and the session cap, the most it can cost."""
     from auditor import cost_efficiency, limits
 
+    if provider_of(model) == LOCAL:
+        return {"usd": 0.0, "basis": "a local model: no charge", "cap_usd": 0.0}
+
     cap = float(limits.number("spend.pack_loop_session_usd"))
     costs: dict[str, list[float]] = defaultdict(list)
     for r in sessions:
@@ -670,7 +698,9 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
         costs[_price_key(str(r.get("model") or ""))].append(float(r["cost_usd"]))
     own = costs.get(_price_key(model), [])
     if len(own) >= cost_efficiency.MIN_ESTIMATE_N:
-        return {"usd": round(statistics.fmean(own), 4), "basis": f"mean of its {len(own)} API sessions",
+        # The cap bounds the estimate whichever branch computes it: a cap lowered after these sessions ran, or one
+        # session over it, must not make ``usd`` say more than ``cap_usd`` (the most it can cost).
+        return {"usd": round(min(statistics.fmean(own), cap), 4), "basis": f"mean of its {len(own)} API sessions",
                 "cap_usd": cap}
     mine = cost_efficiency.input_price(_price_key(model))
     refs = sorted(((m, xs) for m, xs in costs.items() if len(xs) >= cost_efficiency.MIN_ESTIMATE_N
@@ -690,7 +720,6 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     (severity, then score, then id), priced from the run logs. Spends nothing and changes nothing: the loop runs
     it with ``ai-audit pack-loop --ids <ids>`` once a person has read the price."""
     from auditor import autonomy, limits, work
-    from auditor.pack_loop import provider_of
 
     out = Path(output_dir)
     now = now or datetime.now(UTC)
@@ -698,7 +727,7 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     c = comparisons.by_name(name, comps)
     if c is None:
         raise KeyError(name)
-    from auditor.pack_loop import select
+    from auditor.pack_loop import refused_outright, select
 
     # Only what the loop itself would pick (open, a checkout, not stale-claimed by another, tries left), so the
     # ``--ids`` line below runs every pack it names.
@@ -717,7 +746,7 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
         chosen = [str(e.get("id")) for e in packs[:per_arm]]
         if c.sample:  # a fixed sample: exactly its packs not yet worked, whatever --per-arm says
             done = {str((r.get("pick") or {}).get("id")) for r in sessions if r.get("comparison") == c.name
-                    and not r.get("preflight")}
+                    and not r.get("preflight") and not refused_outright(r)}
             chosen = [] if a.stopped(now.date()) else [pid for pid, g in c.sample_ids if g == a.agent
                                                         and pid not in done]
             packs = [pid for pid in chosen if pid in pickable]  # left, and the loop would pick it now
@@ -776,6 +805,9 @@ def render(rep: dict[str, Any]) -> str:
             if (fc := a["forced_not_counted"])["sessions"]:
                 lines.append(f"      forced on this arm's packs, not counted: {fc['packs']} packs "
                              f"({fc['sessions']} sessions, pack-loop --model)")
+            if (rf := a["refused_not_counted"])["sessions"]:
+                lines.append(f"      refused by the provider before any work, not counted: {rf['packs']} packs "
+                             f"({rf['sessions']} sessions)")
             if (ho := a["handed_over"])["sessions"]:
                 lines.append(f"      handed over, not counted: {ho['packs']} packs while the model was down "
                              f"({', '.join(ho['reasons'])}), {ho['resolved']} resolved, by "

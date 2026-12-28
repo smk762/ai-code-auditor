@@ -41,6 +41,24 @@ class NotTheAgentUser(RuntimeError):
     """Run by the owner or root, whose answers would say nothing about the agent user."""
 
 
+class NoSuchUser(KeyError):
+    """No account of that name on this host: what the lookup alone raises, so a caller that catches KeyError for a
+    missing user can tell it from a KeyError a probe raised while it read a malformed record."""
+
+
+class ProbeFault(RuntimeError):
+    """A probe raised where no account is looked up, so a caller's KeyError handler can't read it as a missing user.
+    The fault is kept as the cause, so its traceback and the real error still reach the operator."""
+
+
+def _owner(name: str) -> pwd.struct_passwd:
+    """The account *name* names, or :class:`NoSuchUser`. The only step allowed to answer "no such user"."""
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        raise NoSuchUser(name) from None
+
+
 @dataclass(frozen=True)
 class Result:
     name: str
@@ -147,22 +165,27 @@ def check(owner: str, slugs: Sequence[str], *, environ: Mapping[str, str] | None
           run: Runner = subprocess.run, uid: int | None = None, gids: Sequence[int] | None = None,
           socket: Path = DOCKER_SOCKET, suite_file: Path = ETC_SUITE_FILE) -> list[Result]:
     """Try, as the current user, what an agent's account must not be able to do to *owner*'s, and its GitHub login's
-    role on each of *slugs* (``owner/name``). Raises NotTheAgentUser when the owner or root runs it, and KeyError when
-    there is no user *owner*."""
+    role on each of *slugs* (``owner/name``). Raises NotTheAgentUser when the owner or root runs it, and NoSuchUser
+    when there is no user *owner*. A probe's own failure is a Result, never an exception."""
     env = os.environ if environ is None else environ
-    me, them = os.getuid() if uid is None else uid, pwd.getpwnam(owner)
+    me, them = os.getuid() if uid is None else uid, _owner(owner)
     if me in (0, them.pw_uid):
         raise NotTheAgentUser("run this as the agent user, not as " + ("root" if me == 0 else owner))
-    return [
-        _groups([os.getgid(), *os.getgroups()] if gids is None else gids, them),
-        _sudo(run),
-        _docker(env, socket),
-        _closed("owner's home", Path(them.pw_dir), "chmod 700 it"),
-        _closed("host suite file", suite_file, "it holds the shared token: chmod 600 it"),
-        _lent(env),
-        _secrets(env, home or Path.home()),
-        *(_github(s, run) for s in slugs),
-    ]
+    try:
+        return [
+            _groups([os.getgid(), *os.getgroups()] if gids is None else gids, them),
+            _sudo(run),
+            _docker(env, socket),
+            _closed("owner's home", Path(them.pw_dir), "chmod 700 it"),
+            _closed("host suite file", suite_file, "it holds the shared token: chmod 600 it"),
+            _lent(env),
+            _secrets(env, home or Path.home()),
+            *(_github(s, run) for s in slugs),
+        ]
+    except KeyError as exc:
+        # Past the lookup above, a KeyError is a fault inside a probe (a config key, a malformed repo record). It
+        # must never be read as "no user": that sends the operator after a missing account and hides the traceback.
+        raise ProbeFault(f"a check raised {type(exc).__name__}: {exc}") from exc
 
 
 def render(results: Sequence[Result]) -> str:

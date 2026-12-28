@@ -85,10 +85,57 @@ def test_an_outside_model_sees_only_public_pairs_and_its_answers_are_kept(tmp_pa
     assert rj.is_outside("xai/grok-4.7") and not rj.is_outside("claude-opus-5-5")
 
 
-def test_parse_label() -> None:
-    assert rj.parse_label('{"label": "same_issue", "reason": "x"}') == "same_issue"
-    assert rj.parse_label('note {"a": 1} then {"label": "unrelated", "reason": ""}') == "unrelated"
-    assert rj.parse_label('{"label": "maybe"}') == "" and rj.parse_label(None) == ""
+class _BudgetClient:
+    def __init__(self):
+        self.prompts, self.last = [], {}
+
+    def complete(self, system, user, *, note="", max_tokens=0):
+        from auditor.spend_ledger import BudgetExceeded
+        if len(self.prompts) >= 1:
+            raise BudgetExceeded("out of budget")
+        self.prompts.append(user)
+        self.last = {"cost": 0.002}
+        return '{"label": "same_issue", "reason": "moved"}'
+
+
+def test_budget_exceeded_returns_partial_preds_and_cost(tmp_path: Path) -> None:
+    _queue(tmp_path, [_item("a>b", d=0.1, repo="pub"), _item("c>d", d=0.1, repo="pub")])
+    labels = {pid: {"label": "same_issue", "at": ""} for pid in ("a>b", "c>d")}
+    client = _BudgetClient()
+    res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(), client=client)
+    assert res["preds"] == {"a>b": "same_issue"}
+    assert res["cost_usd"] == 0.002
+
+
+class _TiredClient:
+    """Succeeds once, then times out without clearing ``last``: the client keeps the cost of the last request it
+    did make, so counting it again for the failures would charge the same 0.002 four times."""
+
+    def __init__(self):
+        self.prompts, self.last = [], {}
+
+    def complete(self, system, user, *, note="", max_tokens=0):
+        if self.prompts:
+            raise TimeoutError("read timed out")
+        self.prompts.append(user)
+        self.last = {"cost": 0.002}
+        return '{"label": "same_issue", "reason": "moved"}'
+
+
+def test_a_failed_call_does_not_count_the_last_successful_cost_again(tmp_path: Path) -> None:
+    _queue(tmp_path, [_item(f"{c}>{c}", d=0.1, repo="pub") for c in "abcd"])
+    labels = {f"{c}>{c}": {"label": "same_issue", "at": ""} for c in "abcd"}
+    res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(),
+                           client=_TiredClient())
+    assert res["failed"] == 3 and res["preds"] == {"a>a": "same_issue"}
+    assert res["cost_usd"] == 0.002
+
+
+
+def test_parse_answer_label() -> None:
+    assert rj.parse_answer('{"label": "same_issue", "reason": "x"}')[0] == "same_issue"
+    assert rj.parse_answer('note {"a": 1} then {"label": "unrelated", "reason": ""}')[0] == "unrelated"
+    assert rj.parse_answer('{"label": "maybe"}')[0] == "" and rj.parse_answer(None)[0] == ""
 
 
 def test_a_dry_run_prices_only_the_labelled_pairs_and_sends_nothing(tmp_path: Path) -> None:

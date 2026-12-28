@@ -37,9 +37,8 @@ def test_rest_tz_env_overrides_file(tmp_path, monkeypatch):
     assert cfg.timezone == "Australia/Perth"
     # the conductor's clock now runs in Perth time: 00:35 Perth is inside the window and the
     # wrap-up deadline is 05:40 Perth (21:40 UTC), not 05:40 UTC (13:40 Perth)
-    from conductor.rest_window import _now, wrap_up_deadline
+    from conductor.rest_window import wrap_up_deadline
 
-    assert _now(cfg).tzinfo == ZoneInfo("Australia/Perth")
     perth = ZoneInfo("Australia/Perth")
     assert in_rest_window(cfg, datetime(2026, 11, 14, 0, 35, tzinfo=perth))
     deadline = wrap_up_deadline(cfg, datetime(2026, 11, 14, 0, 35, tzinfo=perth))

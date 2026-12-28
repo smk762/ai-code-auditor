@@ -32,6 +32,8 @@ GREP_TIMEOUT_S = 20
 _TS_SCAN_LINES = 300
 
 _SOURCE_GLOBS = ("*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs")
+# Languages whose block comments open with '/*' and continue with a leading '*': only there is '*' a comment.
+_C_BLOCK_COMMENT_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 _EXCLUDES = (":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/dist/**", ":(exclude,glob)**/build/**",
              ":(exclude,glob)**/.venv/**", ":(exclude,glob)**/vendor/**", ":(exclude,glob)**/*.min.js")
 _IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
@@ -43,12 +45,18 @@ _GENERIC = frozenset({
 })
 _TS_DEFS = (
     re.compile(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*[<(]"),
-    re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)"),
+    re.compile(
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*(?:[^=\n]|=>)+)?=(?!=|>)\s*(?:async\s+)?"
+        r"(?:function\b|[A-Za-z_$][\w$]*\s*=>|(?:<[^>]*>\s*)?\((?:[^()]|\([^()]*\))*\)\s*(?::\s*(?:[^=;{\n]|=>)+)?=>)"
+    ),
     re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)"),
     re.compile(r"^\s*(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*"
                r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::[^{;]*)?\{\s*$"),
 )
 _TS_NOT_NAMES = frozenset({"if", "for", "while", "switch", "catch", "return", "function", "with", "else", "do"})
+# One ``git grep -n -z`` hit: path, NUL, line number, NUL, the line. With -z the path is printed whole however
+# many ':' it holds, and a line of the path can't be mistaken for another hit's start.
+_GREP_HIT = re.compile(r"([^\0\n]+)\0(\d+)\0([^\n]*)")
 
 
 def is_test_path(path: str) -> bool:
@@ -116,7 +124,9 @@ def _ts_enclosing(text: str, line: int) -> str:
 def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
     """``git grep -w`` for *symbol* under *tree*: tracked files in a git tree, else the files on disk. None on a
     failure or more than :data:`MAX_RAW_HITS` hits."""
-    base = ["git", "-C", str(tree), "grep", "-n", "-w", "-I", "--full-name", "-e", symbol, "--",
+    # -z: the path, the line number and the line come back NUL-separated, so a path holding ':' (or a newline) is
+    # not split at the wrong field and a real hit cannot vanish.
+    base = ["git", "-C", str(tree), "grep", "-n", "-z", "-w", "-I", "--full-name", "-e", symbol, "--",
             *_SOURCE_GLOBS, *_EXCLUDES]
     for cmd in (base, [*base[:4], "--no-index", "--exclude-standard", *base[4:]]):
         try:
@@ -132,11 +142,7 @@ def _grep(tree: Path, symbol: str) -> list[tuple[str, int, str]] | None:
         if res.returncode != 128 or "--no-index" in cmd:
             return None
     hits: list[tuple[str, int, str]] = []
-    for raw in res.stdout.splitlines():
-        path, _, rest = raw.partition(":")
-        num, _, src = rest.partition(":")
-        if not num.isdigit():
-            continue
+    for path, num, src in _GREP_HIT.findall(res.stdout):
         hits.append((path, int(num), src))
         if len(hits) > MAX_RAW_HITS:
             return None
@@ -154,7 +160,14 @@ _NAMES_ONLY = re.compile(r"^[\w$\s,]*(?:(?:#|//).*)?$")
 # The line that opens one: ``from x import (``, ``import {``, ``import type {``, ``export {``, not yet closed.
 _IMPORT_OPEN = re.compile(r"^\s*(?:from\b[^#]*\bimport\s*\([^)]*$"
                           r"|(?:import|export)(?:\s+type)?\s*(?:[\w$]+\s*,\s*)?\{[^}]*$)")
+# A trailing comment on that line: a paren or brace in it doesn't close the import.
+_COMMENT_TAIL = re.compile(r"(?:#|//).*$")
 IMPORT_LOOKBACK = 200  # lines searched upwards for the opening line
+
+
+def _import_open(line: str) -> bool:
+    """Whether *line* opens a multi-line import: the comment's own brackets are not part of the import's."""
+    return bool(_IMPORT_OPEN.match(_COMMENT_TAIL.sub("", line)))
 
 
 def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str, list[str]]) -> bool:
@@ -169,7 +182,7 @@ def _in_import_block(root: Path, path: str, num: int, src: str, files: dict[str,
             files[path] = []
     lines = files[path]
     for i in range(min(num - 2, len(lines) - 1), max(-1, num - 2 - IMPORT_LOOKBACK), -1):
-        if _IMPORT_OPEN.match(lines[i]):
+        if _import_open(lines[i]):
             return True
         if not _NAMES_ONLY.match(lines[i]):
             return False
@@ -191,7 +204,10 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     files: dict[str, list[str]] = {}
     for path, num, src in hits:
         stripped = src.strip()
-        if stripped.startswith(("#", "//", "*", "/*")) or defn.search(src):
+        # '*' and '/*' open a C-style comment and continue one; in Python '*' starts an unpacking or a wrapped
+        # expression, so there it is a real use (# alone marks a comment).
+        comments = ("#", "//", "*", "/*") if Path(path).suffix in _C_BLOCK_COMMENT_SUFFIXES else ("#",)
+        if stripped.startswith(comments) or defn.search(src):
             continue
         if is_test_path(path):
             if path not in tests:

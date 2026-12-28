@@ -131,6 +131,39 @@ def test_the_forge_is_asked_once_a_minute_however_often_the_list_is(prs: Path) -
     assert len(asked) == 2 * n
 
 
+def test_a_cache_stamped_without_a_utc_offset_is_read_as_utc_never_a_crash(prs: Path) -> None:
+    """A cache an older version wrote, or one stamped by ``datetime.utcnow().isoformat()``, has no UTC offset. The
+    stamp is UTC like every other one in the repo, so a fresh one is honoured (no forge call) and an old one is stale:
+    before this, ``now - at`` raised TypeError out of the route and the unblock list 500'd."""
+    unblock.selection(prs, view=_view(), now=NOW)
+    cache = prs / "pack_loop" / unblock.CACHE_NAME
+    data = json.loads(cache.read_text())
+    data["_meta"] = {"at": NOW.replace(tzinfo=None).isoformat(timespec="seconds")}  # as utcnow wrote it
+    cache.write_text(json.dumps(data), encoding="utf-8")
+
+    asked: list[str] = []
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=unblock.CACHE_S - 1))
+    assert asked == []  # read as UTC and still fresh: the forge is not asked again
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert asked  # older than the max age: stale, so the forge is read
+
+
+def test_a_cache_with_no_usable_stamp_is_stale_and_never_stops_the_list(prs: Path) -> None:
+    """A ``_meta`` that isn't a mapping is dropped by the cache reader (:func:`pr_lease.read_map`), and one whose
+    ``at`` doesn't parse is stale: either way the list still reads the forge and answers, never a crash. The freshness
+    check also refuses such a cache itself, so it holds wherever the cache mapping comes from."""
+    unblock.selection(prs, view=_view(), now=NOW)
+    cache = prs / "pack_loop" / unblock.CACHE_NAME
+    for meta in (["2026-12-17T12:00:00"], {"at": ["2026-12-17T12:00:00"]}, {"at": None}):
+        data = json.loads(cache.read_text())
+        data["_meta"] = meta
+        cache.write_text(json.dumps(data), encoding="utf-8")
+        asked: list[str] = []
+        items = unblock.selection(prs, view=_view(asked), now=NOW)
+        assert set(asked) == {_url(1), _url(2), _url(3), _url(5), _url(6), _url(7)}  # stale: the forge is read
+        assert {i["number"] for i in items} == {1, 2, 3}
+
+
 def test_a_claim_is_exclusive_even_to_its_own_agent_and_expires(tmp_path: Path) -> None:
     url = _url(1)
     pr_lease.claim(tmp_path, url, HAIKU, now=NOW)
@@ -392,6 +425,8 @@ def test_a_fix_claim_goes_to_the_author_alone_a_review_to_anyone_and_only_once(p
         assert not err and json.loads(text)["item"]["lease"]["agent"] == GROK
         err, text = _call(c, "unblock_claim", token=opus, repo="demo", pr=3)
         assert err and "holds it" in text  # one reviewer at a time, the author too
+        # pack-ai-code-auditor-1868e52950: this 409 never mentions packs_bundle, so it must not be sent there
+        assert "packs_bundle" not in text and "retry" in text.lower()
 
 
 def test_the_shared_token_can_read_the_list_but_never_claim(prs: Path, monkeypatch) -> None:
@@ -781,3 +816,35 @@ def test_others_counts_prs_dropped_when_steps_refuse_a_dot_segment_repo(prs: Pat
     assert "." not in {i["repo"] for i in j["items"]} and ".." not in {i["repo"] for i in j["items"]}
     # selected, then dropped while building steps: hidden, so counted with the omissions
     assert j["others"] == 2
+
+
+def _mirrors(path: Path, **slugs: str) -> None:
+    path.write_text(json.dumps({"mirrors": [{"name": n, "url": f"https://github.com/{s}.git"} for n, s in slugs.items()]}))
+
+
+def test_tracked_reads_the_mirror_config_once_per_repo_and_again_on_the_next_call(tmp_path: Path, monkeypatch) -> None:
+    cfg, reads = tmp_path / "mirrors.yaml", []
+    monkeypatch.setattr("conductor.mirrors.mirrors_config_path", lambda path=None: reads.append(1) or cfg)
+    _mirrors(cfg, demo=SLUG, other="acme/other")
+    for n in range(1, 5):
+        for repo in ("demo", "other"):
+            opened_prs.register(tmp_path, agent=OPUS, repo=repo, pr=n, head="ab" * 20, pack_backed=False)
+
+    got = unblock.tracked(tmp_path)
+    assert list(got) == [f"https://github.com/acme/{r}/pull/{n}" for n in range(1, 5) for r in ("demo", "other")]
+    assert len(reads) == 2
+
+    _mirrors(cfg, demo="acme/renamed")  # changed between two calls: the second sees it
+    assert list(unblock.tracked(tmp_path)) == [f"https://github.com/acme/renamed/pull/{n}" for n in range(1, 5)]
+
+
+def test_a_repo_whose_lookup_raises_loses_only_its_own_records(tmp_path: Path, monkeypatch) -> None:
+    def slug(repo: str) -> str:
+        if repo == "bad":
+            raise ValueError("mirrors must be a list of mappings")
+        return SLUG
+
+    monkeypatch.setattr("auditor.merge_trust.github_slug", slug)
+    for n, repo in enumerate(("demo", "bad", "demo", "bad", "demo"), 1):
+        opened_prs.register(tmp_path, agent=OPUS, repo=repo, pr=n, head="ab" * 20, pack_backed=False)
+    assert list(unblock.tracked(tmp_path)) == [_url(1), _url(3), _url(5)]

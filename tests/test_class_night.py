@@ -114,3 +114,11 @@ def test_class_coverage_tolerates_malformed_numbers_naive_now_and_blank_remainin
     assert rep["classes"][0]["repos_covered"] == 0
     assert rep["classes"][0]["remaining"] == ["(unreadable child)", "argus-lens"]
     assert rep["shared_helpers"][0]["done"] == 0 and rep["shared_helpers"][0]["repos"] == 0
+
+
+def test_an_infinite_count_in_the_shared_helper_report_reads_as_zero(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-2bdc6332a4: json reads 1e999 and Infinity as float infinity, and int() of it overflows
+    (tmp_path / "shared_helpers.json").write_text(
+        '{"rules": {"cortex-copy": {"summary": {"done": 1e999, "repos": -Infinity, "copies": 3}}}}', encoding="utf-8")
+    [row] = class_coverage_report(tmp_path)["shared_helpers"]
+    assert (row["done"], row["repos"], row["copies"]) == (0, 0, 3)

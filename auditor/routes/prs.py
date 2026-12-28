@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrFixes, ReviewRecords
+from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrAuditHandoff, PrAuditTrial, PrFixes, ReviewRecords
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -105,6 +105,37 @@ def get_opened_handoff(
     base = agent_api_base()
     try:
         res = handoff(base, repo, pr)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
+
+
+@router.get("/audit/prs/audit.json", responses=answers(PrAuditTrial))
+def get_pr_audit_trial(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """The pre-merge audit trial (#617, ``auditor/pr_audit.py``): each arm's PRs and the MEDIUM+ findings the
+    post-merge audit credits to them per 1,000 added lines, and what became of the findings handed over. Counts only."""
+    from auditor.pr_audit import report
+
+    return JSONResponse(report(out_dir))
+
+
+@router.get("/audit/prs/audit/handoff", responses=answers(PrAuditHandoff))
+def get_pr_audit_handoff(
+    repo: str = Query(..., min_length=1, max_length=200),
+    pr: int = Query(..., ge=1, le=100_000_000),
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+    out_dir: str = Depends(output_dir),
+):
+    """One PR's pre-merge audit for the session that wrote it: its state, the findings, and how to answer them.
+
+    Read-only, no auth. The answers (``POST /audit/prs/audit/answers``) take the agent's own token."""
+    from auditor.pr_audit import handoff
+    from conductor.publish import agent_api_base
+
+    try:
+        res = handoff(out_dir, agent_api_base(), repo, pr)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if format == "text":

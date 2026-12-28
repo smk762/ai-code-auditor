@@ -110,7 +110,7 @@ def test_an_unmarked_draft_is_never_made_ready(gh) -> None:
 
 def test_the_crew_timers_are_hourly_and_apart() -> None:
     units = Path(__file__).resolve().parents[1] / "contrib" / "systemd" / "user"
-    at = {"conflict-resolution": "05", "red-ci": "20", "review": "35", "merge": "50"}
+    at = {"conflict-resolution": "05", "red-ci": "20", "review": "35", "merge": "10,30,50"}
     for name, minute in at.items():
         timer = (units / f"ai-audit-{name}-bot.timer").read_text(encoding="utf-8")
         assert f"OnCalendar=*-*-* *:{minute}:00" in timer and "OnUnitActiveSec" not in timer, name
@@ -132,6 +132,10 @@ def test_the_ci_pass_reads_a_pr_the_host_token_cant_with_the_app(monkeypatch) ->
 
 def test_a_marked_draft_is_still_the_blocked_pr_it_was() -> None:
     assert unblock.state_of(_marked(mergeable="CONFLICTING")) == "conflict"
+    assert unblock.state_of({**READY, "isDraft": True, "mergeable": "CONFLICTING"}) == "draft"
+
+
+def test_unmarked_draft_with_conflicting_mergeable_is_draft() -> None:
     assert unblock.state_of({**READY, "isDraft": True, "mergeable": "CONFLICTING"}) == "draft"
 
 

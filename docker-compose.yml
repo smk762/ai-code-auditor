@@ -22,7 +22,6 @@ x-auditor-base: &auditor-base
       required: false
   volumes:
     - ./reports:/app/reports
-    - ./graph:/app/graph
     - ./index:/app/index
     - ./memory:/app/memory
     # Approved architecture rules (AI_AUDIT_ARCH_RULES_PATH, default rules/architecture_rules.json):

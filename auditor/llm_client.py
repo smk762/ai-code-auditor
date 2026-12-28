@@ -1,8 +1,7 @@
 """The scan's model calls: one review per code unit, parsed into findings.
 
-The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another; ``repo_review`` in
-``config/prompts.yaml`` is not what the scan sends. A candidate prompt replaces the default only through the
-prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
+The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another. A candidate prompt
+replaces the default only through the prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
 
 A provider other than Anthropic or a local model is refused for a repo that hasn't opted in with
 ``allow_outside_models`` (``auditor/model_scope.py``, checked in ``generate``).
@@ -25,7 +24,6 @@ import json
 import logging
 import os
 import re
-from collections import Counter
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -54,8 +52,18 @@ logger = logging.getLogger(__name__)
 # Providers whose endpoint speaks POST /v1/chat/completions (OpenAI, DeepSeek, Qwen, vLLM, …).
 OPENAI_CHAT_PROVIDERS = {"openai", "openai-compatible", "xai"}
 CHAT_MAX_TOKENS = 4096
+# How each API says a reply stopped at a length limit, not at its end: Anthropic, OpenAI-compatible and Ollama, Gemini.
+_CUT_SHORT = frozenset({"max_tokens", "model_context_window_exceeded", "length", "MAX_TOKENS"})
+# An array of findings: its first object has a key.
+_FINDINGS_OPEN_RE = re.compile(r'\[\s*\{\s*"')
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
+
+
+def cut_short(stop_reason: Any) -> bool:
+    """Whether a reply that ended for *stop_reason* was cut off by a length limit. Such a reply is no review, whatever
+    it parses as: the findings it was cut off before are missing from it."""
+    return stop_reason in _CUT_SHORT
 
 
 def _transient(exc: Exception) -> bool:
@@ -288,7 +296,6 @@ class LLMClient:
         self._lease_blocked = ""  # why the scope's lease was refused: no model calls in it
         # Every lease that wasn't "off" (a cloud provider or no coordinator records nothing). Capped.
         self.lease_events: list[dict[str, Any]] = []
-        self.lease_counts: Counter[str] = Counter()
         # Effort only applies to Claude; it is part of the cache key so changing it re-reviews.
         self.effort = os.getenv("AI_AUDIT_LLM_EFFORT", "low") if self.provider == "anthropic" else ""
         self.instructions = PROMPTS.get(os.getenv("AI_AUDIT_LLM_PROMPT", "v2"), AUDIT_INSTRUCTIONS_V2)
@@ -375,7 +382,6 @@ class LLMClient:
             self.breaker = self._breaker_for(self.endpoint)
 
     def _note_lease(self, caller: str, kind: str, state: str, detail: str = "", node: str | None = None) -> None:
-        self.lease_counts[state] += 1
         if len(self.lease_events) < 200:
             event: dict[str, Any] = {"caller": caller, "kind": kind, "state": state}
             if node:
@@ -478,7 +484,17 @@ class LLMClient:
         ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
+        if self._cut(msg.stop_reason):
+            return ""
         return "".join(b.text for b in msg.content if b.type == "text")
+
+    def _cut(self, stop_reason: Any) -> bool:
+        """:func:`cut_short`, logged: the caller answers "", so nothing is cached and the file stays unreviewed."""
+        if not cut_short(stop_reason):
+            return False
+        logger.warning("LLM reply for %s cut off at its length limit (%s/%s): not used", self._note or "a call",
+                       self.provider, self.model)
+        return True
 
     def anthropic_client(self) -> Any:
         """The SDK client for this scan's calls and batches: the key and endpoint health_check vouched for, not
@@ -546,9 +562,13 @@ class LLMClient:
         if self.provider in OPENAI_CHAT_PROVIDERS and "choices" in body:
             choices = body.get("choices", [])
             if choices and isinstance(choices[0], dict):
+                if self._cut(choices[0].get("finish_reason")):
+                    return ""
                 message = choices[0].get("message", {})
                 # A null content (reasoning-only or empty completion) is no answer, not "None".
                 return str(message.get("content") or "")
+        if self._cut(body.get("done_reason")):  # Ollama
+            return ""
         answer = body.get("response")
         # A null "response"/"text" is no answer, not "None".
         return str((body.get("text") or "") if answer is None else answer)
@@ -832,7 +852,10 @@ def _array_in(value: Any) -> list[Any] | None:
 
 def _extract_json_array(raw: str) -> Any:
     """Parse a JSON array from model output, tolerating <think> blocks, ``` fences, prose and a
-    wrapper object such as ``{"findings": [...], "notes": []}``."""
+    wrapper object such as ``{"findings": [...], "notes": []}``.
+
+    None when an array of objects was begun but can't be read (cut off, or malformed) and no whole one follows: a
+    bracket in a finding's text ("returns [] on error") is not the answer."""
     text = _THINK_RE.sub("", raw).strip()
     for candidate in [text, *_FENCE_RE.findall(text)]:
         try:
@@ -846,17 +869,25 @@ def _extract_json_array(raw: str) -> Any:
     # Prefer an array of objects (findings), then an empty one, then any array.
     decoder = json.JSONDecoder()
     arrays: list[list[Any]] = []
+    unread = False  # an array of objects was begun and doesn't decode
     pos = text.find("[")
     while pos != -1:
         try:
             value, _ = decoder.raw_decode(text, pos)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
             value = None
+            if _FINDINGS_OPEN_RE.match(text, pos):
+                unread = True
+                if exc.msg.startswith("Unterminated string"):
+                    break  # the rest of the text is inside that string
+                pos = max(pos, exc.pos - 1)  # what was read so far is inside the array
         if isinstance(value, list):
             if value and all(isinstance(v, dict) for v in value):
                 return value
             arrays.append(value)
         pos = text.find("[", pos + 1)
+    if unread:
+        return None
     return next((a for a in arrays if not a), arrays[0] if arrays else None)
 
 

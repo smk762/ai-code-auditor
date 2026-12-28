@@ -145,11 +145,10 @@ const OPENED: Column<OpenedRow>[] = [
   { key: "pack_backed", label: "Backed by", info: "Pack: the PR fixes an audit pack. Feature: it is other work, with no pack behind it.", value: (p) => (p.pack_backed ? "pack" : "feature") },
 ];
 
-/** The record of who opened a PR. Registering copies a line that fetches the instruction; the POST takes the agent's token. */
-function OpenedPrs() {
-  const { data, error } = useApi("/audit/prs/opened.json");
-  // its table is drawn after its own answer, which may come after the page's: a link to it scrolls once it is there
-  useSection((!!data || !!error) && typeof window !== "undefined" && window.location.hash === "#opened");
+type Handoff = "/audit/prs/opened/handoff" | "/audit/prs/audit/handoff";
+
+/** Names a PR and copies the line that fetches *route*'s instruction for it. */
+function HandoffForm({ route, hint }: { route: Handoff; hint: string }) {
   const [repo, setRepo] = useState("");
   const [pr, setPr] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
@@ -166,7 +165,7 @@ function OpenedPrs() {
       setHand({ instruction: "", prompt: "", error: "Name the repo and the PR number.", copied: false });
       return;
     }
-    const job = get("/audit/prs/opened/handoff", { query: { repo: repo.trim(), pr: n } });
+    const job = get(route, { query: { repo: repo.trim(), pr: n } });
     const copying = copyLater(job.then((h) => h.instruction));
     try {
       const got = await job;
@@ -177,6 +176,34 @@ function OpenedPrs() {
     }
   }
 
+  return (
+    <form className="handoff" onSubmit={(e) => void copy(e)}>
+      <p className="hint">{hint}</p>
+      <div className="row">
+        <label>Repo <input value={repo} size={18} aria-label="Repo" onChange={(e) => edit(setRepo)(e.target.value)} /></label>
+        <label>PR <input value={pr} size={6} inputMode="numeric" aria-label="PR number" onChange={(e) => edit(setPr)(e.target.value)} /></label>
+        <button type="submit" className="primary" disabled={!ready}>Copy the instruction</button>
+      </div>
+      {hand?.error && <p className="err" role="alert">{hand.error}</p>}
+      {hand?.instruction && (
+        <>
+          <textarea ref={box} readOnly rows={2} value={hand.instruction} aria-label="Agent instruction" />
+          <div className="row">
+            <button type="button" className="secondary" onClick={async () => { if (!box.current) return; const mine = turn.current; const copied = await copyFrom(box.current); if (turn.current === mine) setHand((h) => h && { ...h, copied }); }}>Copy</button>
+            <span className="muted" role="status">{hand.copied ? "Copied." : "Not copied yet: press Copy."}</span>
+          </div>
+          <details><summary>What the agent will read</summary><textarea readOnly rows={6} value={hand.prompt} aria-label="Full instructions" /></details>
+        </>
+      )}
+    </form>
+  );
+}
+
+/** The record of who opened a PR. Registering copies a line that fetches the instruction; the POST takes the agent's token. */
+function OpenedPrs() {
+  const { data, error } = useApi("/audit/prs/opened.json");
+  // its table is drawn after its own answer, which may come after the page's: a link to it scrolls once it is there
+  useSection((!!data || !!error) && typeof window !== "undefined" && window.location.hash === "#opened");
   return (
     <Card title="PRs opened" info={<>
       An agent registers a PR it opened, with its own token. The server checks the PR is open against <Code>dev</Code> and
@@ -191,25 +218,49 @@ function OpenedPrs() {
         <>
           <StaleNote error={error} />
           <DataTable id="opened" columns={OPENED} rows={data.records} keyOf={(p) => `${p.repo}#${p.pr}`} empty="No agent has registered a PR yet." />
-          <form className="handoff" onSubmit={(e) => void copy(e)}>
-            <p className="hint">Copy a line for the agent that opened the PR. It fetches the instruction, then calls the route with its own token.</p>
-            <div className="row">
-              <label>Repo <input value={repo} size={18} aria-label="Repo" onChange={(e) => edit(setRepo)(e.target.value)} /></label>
-              <label>PR <input value={pr} size={6} inputMode="numeric" aria-label="PR number" onChange={(e) => edit(setPr)(e.target.value)} /></label>
-              <button type="submit" className="primary" disabled={!ready}>Copy the instruction</button>
-            </div>
-            {hand?.error && <p className="err" role="alert">{hand.error}</p>}
-            {hand?.instruction && (
-              <>
-                <textarea ref={box} readOnly rows={2} value={hand.instruction} aria-label="Agent instruction" />
-                <div className="row">
-                  <button type="button" className="secondary" onClick={async () => { if (!box.current) return; const mine = turn.current; const copied = await copyFrom(box.current); if (turn.current === mine) setHand((h) => h && { ...h, copied }); }}>Copy</button>
-                  <span className="muted" role="status">{hand.copied ? "Copied." : "Not copied yet: press Copy."}</span>
-                </div>
-                <details><summary>What the agent will read</summary><textarea readOnly rows={6} value={hand.prompt} aria-label="Full instructions" /></details>
-              </>
-            )}
-          </form>
+          <HandoffForm route="/audit/prs/opened/handoff" hint="Copy a line for the agent that opened the PR. It fetches the instruction, then calls the route with its own token." />
+        </>
+      )}
+    </Card>
+  );
+}
+
+type Trial = Json<"/audit/prs/audit.json">;
+const ARM: Column<Trial["arms"][number]>[] = [
+  { key: "arm", label: "Group", value: (a) => (a.arm === "audited" ? "Audited before merging" : "Not audited") },
+  { key: "dealt", label: "PRs", num: true },
+  { key: "merged", label: "Read after merging", num: true, info: "PRs the usual audit after the merge has read. Only these count in the rate." },
+  { key: "lines", label: "Lines added", num: true },
+  { key: "findings", label: "Findings introduced", num: true, info: "Findings of MEDIUM severity or worse that the audit after the merge found on lines the PR added." },
+  { key: "per_1000_lines", label: "Per 1,000 lines", num: true, render: (a) => (a.per_1000_lines === null ? <span className="muted">not yet</span> : a.per_1000_lines.toFixed(2)) },
+];
+const pct = (x: number) => `${x > 0 ? "+" : ""}${Math.round(x * 100)}%`;
+
+/** What the two groups' rates say so far, never more than the interval allows. */
+function verdict(d: Trial): string {
+  if (d.change === null || d.change_low === null || d.change_high === null) return "Too few merged PRs in both groups to compare yet.";
+  const range = `${pct(d.change)}, and the true change is probably between ${pct(d.change_low)} and ${pct(d.change_high)}`;
+  return d.change_low <= 0 && d.change_high >= 0 ? `Audited PRs so far: ${range}. That could still be chance.` : `Audited PRs so far: ${range}.`;
+}
+
+/** The pre-merge audit trial: both groups' rates, and the line an author's session fetches its findings with. */
+function PreMergeAudit() {
+  const { data: d, error } = useApi("/audit/prs/audit.json");
+  return (
+    <Card title="Audit before merging" info={<>
+      A trial. When an agent registers a PR that adds {d ? int(d.min_added_lines) : "enough"} lines or more, chance decides whether the server audits the
+      added lines before it merges. The agent then fixes each finding or dismisses it with a reason. It is advice: it holds up no merge.
+    </>} hint="Does showing an agent its findings before the merge leave fewer of them behind?">
+      {!d ? <Waiting error={error} /> : (
+        <>
+          <StaleNote error={error} />
+          {!d.enabled && <p className="hint">The trial is off: no new PR joins it.</p>}
+          <DataTable id="pr-audit" columns={ARM} rows={d.arms} keyOf={(a) => a.arm} empty="No PR is in the trial yet." />
+          <p>{verdict(d)}</p>
+          <p className="hint">
+            {int(d.audits.done)} audits done{d.audits.failed > 0 && `, ${int(d.audits.failed)} failed`}, ${d.audits.usd.toFixed(2)} spent. Of {int(d.audits.findings)} findings handed over: {int(d.audits.fixed)} fixed, {int(d.audits.dismissed)} dismissed, {int(d.audits.unanswered)} not answered.
+          </p>
+          <HandoffForm route="/audit/prs/audit/handoff" hint="Copy a line for the agent that wrote the PR. It fetches the PR's findings and how to answer them." />
         </>
       )}
     </Card>
@@ -232,6 +283,7 @@ export function AgentPrsPage() {
           </>
         )}
         <OpenedPrs />
+        <PreMergeAudit />
       </div>
     </div>
   );

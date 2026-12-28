@@ -144,8 +144,6 @@ def runs(unit: str, runner: Runner = _run, *, days: int = RUN_DAYS) -> list[dict
             cur["ended_at"] = at
             if cur["result"] == "running":
                 cur["result"] = "success" if d.get("JOB_RESULT") == "done" else "failed"
-            if "skipped" in str(d.get("MESSAGE") or ""):
-                cur["result"] = "skipped"
             done.append(cur)
             cur = None
     if cur:
@@ -290,7 +288,11 @@ def _stats(unit: str, out: Path) -> dict[str, str]:
     if not fn:
         return {}
     try:
-        return fn(out)
+        stats = fn(out)
+        link = stats.get("link")
+        if link is not None and (not link.startswith("/") or link.startswith("//")):
+            stats.pop("link")
+        return stats
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.info("timers: no stats for %s: %s", unit, exc)
         return {}

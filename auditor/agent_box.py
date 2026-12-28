@@ -122,12 +122,17 @@ def load_config(path: Path | None = None) -> BoxConfig:
     if not isinstance(enabled, bool):
         raise ValueError(f"agent box config: enabled must be a boolean, got {enabled!r}")
     limits = {k: str(v) for k, v in (raw.get("limits") or {}).items()}
+    raw_egress = raw.get("egress")
+    if raw_egress is not None and not isinstance(raw_egress, (list, tuple)):
+        raise ValueError(f"agent box config: egress must be a list or tuple, got {raw_egress!r}")
+    egress = tuple(str(h).strip().lower() for h in (raw_egress or ()))
+    if any(not host for host in egress):
+        raise ValueError("agent box config: egress must not contain empty or blank hosts")
     return BoxConfig(enabled=enabled, image=str(raw.get("image") or BoxConfig.image),
                      proxy_image=str(raw.get("proxy_image") or BoxConfig.proxy_image),
                      network=str(raw.get("network") or BoxConfig.network),
                      proxy=str(raw.get("proxy") or BoxConfig.proxy), root=str(raw.get("root") or BoxConfig.root),
-                     limits={**BoxConfig().limits, **limits},
-                     egress=tuple(str(h).strip().lower() for h in raw.get("egress") or ()))
+                     limits={**BoxConfig().limits, **limits}, egress=egress)
 
 
 def wanted(cfg: BoxConfig | None = None, environ: Mapping[str, str] | None = None) -> bool:
@@ -311,11 +316,13 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: 
     want = egress_digest(hosts, subnet, src)
     # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept.
     # And only one on the box network: a run whose `network connect` failed leaves it up on the bridge alone.
-    got = _docker(["inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{index .Config.Labels \"" + LABEL
-                   + ".egress\"}}{{range $name, $_ := .NetworkSettings.Networks}} {{$name}}{{end}}", cfg.proxy],
+    # One field per line: a missing egress label is an empty line, not an empty field a whitespace split would
+    # collapse, which would shift the network names up and hide the box network under them.
+    got = _docker(["inspect", "-f", "{{.State.Running}}\n{{.State.Restarting}}\n{{index .Config.Labels \"" + LABEL
+                   + ".egress\"}}\n{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}\n{{end}}", cfg.proxy],
                   run=run, check=False)
-    seen = got.stdout.split()
-    serving = got.returncode == 0 and seen[:2] == ["true", "false"] and cfg.network in seen[3:]
+    seen = got.stdout.splitlines()
+    serving = got.returncode == 0 and seen[:2] == ["true", "false"] and len(seen) > 2 and cfg.network in seen[3:]
     if serving and seen[2] == want:
         return
     # A proxy that isn't serving is replaced even so: a session running now has no way out until it is.

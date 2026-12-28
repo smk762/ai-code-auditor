@@ -2,7 +2,7 @@
 (no network)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -156,6 +156,24 @@ def test_one_pr_github_cant_read_is_counted_and_the_rest_go_on(tmp_path, monkeyp
     assert pr_sizes.due([u1, u2], cache, now=NOW + pr_sizes.RETRY_AFTER) == [u1]
 
 
+def test_an_unexpected_error_on_one_pr_is_counted_and_earlier_sizes_are_kept(tmp_path, monkeypatch):
+    """A transport or HTTP error that is not a LookupError is one PR's failure: the rest are sized, and sizes
+    already computed are written. Anything else used to abort refresh() before atomic_write_text."""
+    urls = [f"https://github.com/o/r/pull/{n}" for n in (1, 2, 3)]
+    _runs(monkeypatch, urls)
+    routes = {"/repos/o/r/pulls": [],
+              "/repos/o/r/pulls/1": {"state": "closed", "head": {"sha": A}},
+              "/repos/o/r/pulls/1/files": [_f("a.py", 40)], "/repos/o/r/pulls/1/commits": [{"sha": A}],
+              "/repos/o/r/pulls/2": OSError("connection reset"),
+              "/repos/o/r/pulls/3": {"state": "merged", "head": {"sha": B}},
+              "/repos/o/r/pulls/3/files": [_f("a.py", 5)], "/repos/o/r/pulls/3/commits": [{"sha": B}]}
+    got = pr_sizes.refresh(tmp_path, hub=_ReadHub(routes), now=NOW)
+    assert (got["sized"], got["failed"], got["left"]) == (2, 1, 0)
+    cache = pr_sizes.load(tmp_path)
+    assert cache[urls[0]]["added"] == 40 and cache[urls[2]]["added"] == 5
+    assert cache[urls[1]]["state"] == "unsized" and "connection reset" in cache[urls[1]]["error"]
+
+
 def test_a_refused_token_stops_the_run_instead_of_failing_every_pr(tmp_path, monkeypatch):
     at = (NOW - timedelta(days=1)).isoformat(timespec="seconds")
     urls = [f"https://github.com/o/r/pull/{n}" for n in range(1, 6)]
@@ -190,6 +208,22 @@ def test_a_pr_opened_into_or_from_this_prs_branch_is_no_parent():
     pr = {"head": {"sha": HEAD, "ref": "feat/x"}}
     cands = {1: (A, "feat/base", "dev"), 2: (B, "review-fix", "feat/x"), 3: (C, "feat/x", "dev")}
     assert pr_sizes.parents_of(pr, cands) == {1: A}
+
+
+def test_candidates_normalizes_non_utc_cutoff_before_comparing_github_timestamps():
+    since = datetime(2026, 12, 22, 14, 0, tzinfo=timezone(timedelta(hours=2)))
+    calls = []
+
+    def get(path):
+        calls.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        if page == 1:
+            at = "2026-12-22T13:30:00Z"
+            return [{"number": 100 + i, "created_at": at} for i in range(100)]
+        return [{"number": 201, "created_at": "2026-12-22T12:30:00Z"}]
+
+    got = pr_sizes.candidates(get, "o/r", since=since)
+    assert len(calls) == 2 and 201 in got
 
 
 def test_the_candidate_parents_reach_back_past_the_window_and_no_further():

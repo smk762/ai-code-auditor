@@ -64,6 +64,15 @@ def test_a_rebuild_interrupted_after_the_vectors_is_refused(tmp_path: Path, monk
         EmbeddingIndex(path=path, provider_config=_local()).search("q", top_k=5)
 
 
+def test_a_top_k_below_one_returns_no_matches(tmp_path: Path) -> None:
+    idx = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=_local())
+    idx.rebuild([_unit(1), _unit(2), _unit(3)])
+
+    assert idx.search("q", top_k=0) == []
+    assert idx.search("q", top_k=-1) == []
+    assert len(idx.search("q", top_k=5)) == 3  # the ranking itself is unaffected
+
+
 def test_more_vectors_than_records_is_stale_not_an_index_error(tmp_path: Path) -> None:
     idx = EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=_local())
     idx.vectors_path.write_text(json.dumps([[1.0, 0, 0, 0], [0, 1.0, 0, 0], [0, 0, 1.0, 0]]))

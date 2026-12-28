@@ -42,7 +42,7 @@ def _finding_of(pack: AgentCodingPack) -> dict[str, Any] | None:
         with ui._db_session() as s:
             row = s.execute(select(FindingRecord.id, FindingRecord.run_id).where(
                 FindingRecord.repo == repo, FindingRecord.file_path == path, FindingRecord.title == title,
-            ).order_by(FindingRecord.id.desc()).limit(1)).first()
+            ).order_by(FindingRecord.created_at.desc(), FindingRecord.id.desc()).limit(1)).first()
     except SQLAlchemyError as exc:
         logger.warning("pack %s: no finding link: %s", pack.work_item_id, exc)
         return None

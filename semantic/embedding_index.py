@@ -166,6 +166,9 @@ class EmbeddingIndex:
                                   f"{self._embedder_identity()} is configured: index stale, rebuild required")
 
     def search(self, query: str, top_k: int = 5) -> list[dict]:
+        if top_k < 1:
+            # nothing asked for: faiss rejects k < 1 and a negative slice would return the tail of the ranking
+            return []
         if not self.meta_path.exists():
             return []
         records = json.loads(self.meta_path.read_text(encoding="utf-8"))

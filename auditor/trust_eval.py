@@ -251,11 +251,10 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #53 finding classes: measured on the blind, held-out gold set only ──
     test = ((classes or {}).get("sets") or {}).get("test") or {}
     none = "" if classes else "no gold set (~/.config/ai-code-auditor/eval/finding_classes_*.jsonl)"
-    # Judged by family (taxonomy `families:`): a same-family answer counts as right; exact precision is
-    # in the eval report beside it (precision vs precision_family).
+    # Judged by exact precision; family precision is informational until a blind set has been labelled under the rule.
     gates.append(Gate("classes.precision", "finding classes", 53,
-                      "Classifier precision on the held-out gold set, same-family answers right (labelled blind)", ">=", 0.95, 30)
-                 .judge(test.get("precision_family", test.get("precision")), int(test.get("classified") or 0), none))
+                      "Classifier precision on the held-out gold set, exact matches right (labelled blind)", ">=", 0.95, 30)
+                 .judge(test.get("precision"), int(test.get("classified") or 0), none))
     gates.append(Gate("classes.coverage", "finding classes", 53,
                       "Held-out findings the classifier assigns a class (logic_error rows included)", ">=", 0.80, 50)
                  .judge(test.get("coverage"), int(test.get("n") or 0), none))
@@ -396,7 +395,11 @@ _SLACK = 0.02
 
 
 def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """The headline trust metrics didn't get worse (beyond slack) across the last 4 weekly snapshots."""
+    """No headline trust metric got worse (beyond slack) at any point in the last 4 weekly snapshots.
+
+    Every snapshot is compared against the baseline (the earliest of the four), so a regression in
+    the middle of the window that recovers by the last snapshot still fails; ``to`` is the worst of
+    the window's values, not the last one."""
     weeks = weekly_last(trust_history)[-4:]
     if len(weeks) < 4:
         return {"met": False, "weeks": len(weeks), "worse": [], "note": f"{len(weeks)} of 4 weekly snapshots"}
@@ -405,8 +408,10 @@ def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
         vals = [w.get(k) for w in weeks if w.get(k) is not None]
         if len(vals) < 2:
             continue
-        if (k in _LOWER and vals[-1] > vals[0] + _SLACK) or (k in _HIGHER and vals[-1] < vals[0] - _SLACK):
-            worse.append({"metric": k, "from": vals[0], "to": vals[-1]})
+        base, lower = vals[0], k in _LOWER
+        worst = max(vals[1:]) if lower else min(vals[1:])
+        if (worst > base + _SLACK) if lower else (worst < base - _SLACK):
+            worse.append({"metric": k, "from": base, "to": worst})
     return {"met": not worse, "weeks": 4, "worse": worse}
 
 

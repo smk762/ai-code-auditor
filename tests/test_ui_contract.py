@@ -6,16 +6,17 @@ import ast
 import json
 import re
 from collections import Counter
-from typing import get_args
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from pydantic import ConfigDict
 
 from auditor import ui_contract
 from auditor.api_models import Shape, answers
+from auditor.api_models.search import SearchAnswer, SearchHit
 from auditor.audit_api import app
 from scripts import ui_contract as script
 
@@ -36,13 +37,38 @@ def test_the_contract_file_matches_the_routes() -> None:
         "a route the web app reads changed: run python scripts/ui_contract.py, then npm run api:types in web/")
 
 
-def test_every_ui_route_names_a_model_that_refuses_extra_keys() -> None:
+# Passthrough by design: rag-chat's hits may carry more keys than the app reads (api_models/search.py).
+PASSTHROUGH = frozenset({SearchAnswer, SearchHit})
+
+
+def test_every_ui_route_names_a_model_that_refuses_extra_keys_except_passthrough() -> None:
     routes = ui_contract.ui_routes(app)
     assert routes, "no route is tagged ui"
-    for r in routes:
-        model = ui_contract.model_of(r)
-        assert model is not None, r.path
-        assert all(issubclass(m, Shape) for m in get_args(model) or (model,)), r.path
+    assert ui_contract.refusal_problems(routes, PASSTHROUGH) == []
+
+
+def _route_answering(model: object) -> APIRoute:
+    probe = FastAPI()
+
+    @probe.get("/probe", tags=["ui"], responses=answers(model))
+    def probe_route() -> dict:
+        return {}
+
+    return probe.routes[-1]
+
+
+def test_the_refusal_check_flags_a_model_that_accepts_extra_keys_or_a_container() -> None:
+    class Loose(Shape):
+        model_config = ConfigDict(extra="allow")
+
+    class Strict(Shape):
+        n: int
+
+    assert ui_contract.refusal_problems([_route_answering(Strict)]) == []
+    assert ui_contract.refusal_problems([_route_answering(Loose)]) != []
+    assert ui_contract.refusal_problems([_route_answering(Loose)], frozenset({Loose})) == []
+    # A list is not judged by its element: the outer type must be a Shape or a union of them.
+    assert ui_contract.refusal_problems([_route_answering(list[Strict])]) != []
 
 
 def test_every_json_route_is_reached_by_its_own_path() -> None:
@@ -158,3 +184,13 @@ def test_every_page_address_the_api_writes_is_a_page_of_the_web_app() -> None:
                 written.append((f"{f.name}:{node.lineno}", re.split(r"[?#]", text)[0]))
     assert len(written) > 12
     assert [w for w in written if not is_page(w[1])] == []
+
+
+def test_an_answer_that_does_not_fit_its_model_fails_the_test_that_reads_it(client, monkeypatch) -> None:
+    """The conftest wraps every test's client but never imports the API itself (that cost each pytest run over a
+    second), so the check must hold for an API imported at any point."""
+    path = next(r.path for r in ui_contract.ui_routes(client.app) if r.path == "/audit/runs" or "{" not in r.path
+                and "GET" in r.methods and client.get(r.path).status_code == 200)
+    monkeypatch.setattr(ui_contract, "mismatch", lambda _route, _body: "the shape changed")
+    with pytest.raises(AssertionError, match="the shape changed"):
+        client.get(path)

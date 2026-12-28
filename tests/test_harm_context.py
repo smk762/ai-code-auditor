@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from auditor import harm_context, untrusted
+from auditor import harm_context, harm_labels, untrusted
+from auditor.trust_metrics import PRS_CACHE_NAME
 
 URL = "https://github.com/o/demo/pull/7"
 MESSAGE = """fix(mixed): 2 packs
@@ -158,3 +159,57 @@ def test_split_files_handles_b_in_path_and_renames() -> None:
     assert len(files) == 1
     assert files[0][0] == "new b/two"
 
+
+
+def test_split_files_ignores_hunk_body_lines_that_look_like_headers() -> None:
+    # A section with no ---/+++ header (e.g. a mode-only or binary change) whose hunk body has an added line
+    # "++ x" (shown as "+++ x") and a removed line "-- x" (shown as "--- x"): the path is still the header's.
+    added = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1 +1,2 @@\n x\n+++ evil.txt"
+    assert harm_context.split_files(added)[0][0] == "src/app.py"
+    removed = "diff --git a/src/app.py b/src/app.py\nindex 1111111..2222222 100644\n@@ -1,2 +1 @@\n x\n--- evil.txt"
+    assert harm_context.split_files(removed)[0][0] == "src/app.py"
+
+
+def test_c_quoted_non_utf8_paths_keep_their_bytes() -> None:
+    # core.quotepath writes a non-UTF-8 name as octal escapes. Two names that differ only in such a byte must not
+    # decode to the same string, or every lookup keyed on the path (shared_files, ordered's "first" set) hits the
+    # wrong file's section.
+    one = 'diff --git "a/caf\\351.py" "b/caf\\351.py"\n--- "a/caf\\351.py"\n+++ "b/caf\\351.py"\n@@ -1 +1 @@\n+x\n'
+    two = 'diff --git "a/caf\\352.py" "b/caf\\352.py"\n--- "a/caf\\352.py"\n+++ "b/caf\\352.py"\n@@ -1 +1 @@\n+x\n'
+    name = harm_context.split_files(one)[0][0]
+    assert name == "caf\udce9.py"
+    assert name != harm_context.split_files(two)[0][0]
+
+
+def test_the_prs_pack_commits_are_listed_oldest_first_with_their_files(tmp_path: Path) -> None:
+    """What a label can name: each commit of the PR with a ``Pack:`` trailer, not the merge or an untrailered one."""
+    repo, out = tmp_path / "demo", tmp_path / "out"
+    repo.mkdir()
+    out.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"a.py": "a\n"}, "start")
+    _git(repo, "checkout", "-q", "-b", "fix/two")
+    first = _commit(repo, {"a.py": "a2\n"}, "fix a\n\nPack: pack-demo-a")
+    _commit(repo, {"notes.md": "n\n"}, "notes")
+    second = _commit(repo, {"b.py": "b\n", "c.py": "c\n"}, "fix b\n\nPack: pack-demo-b\nPack: pack-demo-c")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "fix/two")
+    url = "https://github.com/o/demo/pull/7"
+    (out / PRS_CACHE_NAME).write_text(json.dumps({"prs": [{"url": url, "merge_sha": _git(repo, "rev-parse", "HEAD").strip()}]}))
+    got = harm_context.pr_commits({"pr": url, "repo": "demo"}, out, mirrors={"demo": repo})
+    assert [(c["sha"], c["packs"], c["files"]) for c in got] == [
+        (first, ["pack-demo-a"], ["a.py"]), (second, ["pack-demo-b", "pack-demo-c"], ["b.py", "c.py"])]
+
+    # a label may name one of those commits, by its sha or a prefix of 7+, and nothing else
+    (out / "trust.json").write_text(json.dumps({"by_unit": {"u": {"prs": [
+        {"url": url, "repo": "demo", "number": 7, "fix_commits": [{"sha": "f00dfeed"}]}]}}}))
+    rows = harm_labels.candidates(out)
+    cid = f"{url}@f00dfeed"
+    full = harm_context.full_fix(rows, cid, second[:12], out, mirrors={"demo": repo})
+    assert full == second
+    assert harm_context.full_fix(rows, cid, "", out, mirrors={"demo": repo}) == ""
+    for wrong in ("0" * 40, second[:4]):
+        with pytest.raises(ValueError):
+            harm_context.full_fix(rows, cid, wrong, out, mirrors={"demo": repo})
+    assert harm_labels.add(cid, "harmful", by="token", fix=full, output_dir=out)["fix"] == second
+    assert harm_labels.candidates(out)[0]["fix"] == second

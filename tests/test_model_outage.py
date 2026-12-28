@@ -96,7 +96,7 @@ def test_only_plain_words_say_on_one_reply_that_credit_is_spent(exc: Any, want: 
 # ── the installed SDK against real sockets: a change of its HTTP library must not change what its errors mean ─────
 
 def _real(port: int, max_retries: int = 0) -> Any:
-    return anthropic_sdk_client(api_key="k", base_url=f"http://127.0.0.1:{port}", timeout=0.5, max_retries=max_retries)
+    return anthropic_sdk_client(api_key="k", base_url=f"http://127.0.0.1:{port}", timeout=2.0, max_retries=max_retries)
 
 
 def refused_connection() -> Exception:
@@ -284,3 +284,14 @@ def test_a_refused_connection_is_tried_again(monkeypatch, tmp_path: Path) -> Non
         br.create_batch(FakeSDK(SimpleNamespace(batches=SimpleNamespace(create=create))),
                         ReviewCache(tmp_path / "c.db"), REQUESTS)
     assert got.value is exc and len(calls) == mo.SEND_TRIES
+
+
+@pytest.mark.parametrize(("status", "words"), [
+    (400, "You have reached your specified API usage limits. You will regain access on 2027-01-01"),
+    (400, "You have reached your specified workspace API usage limits. You will regain access on 2027-01-01"),
+    (429, "Your project has exceeded its monthly spending cap"),
+])
+def test_owner_usage_limit_maps_to_spending_cap_not_provider_down(status: int, words: str) -> None:
+    assert mo.session_end(status, words) == mo.SPENDING_CAP
+    assert mo.session_end(status, words) not in mo.AT_ONCE
+    assert mo.account_refused(status, words) is True

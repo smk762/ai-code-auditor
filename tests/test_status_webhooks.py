@@ -173,6 +173,17 @@ def test_good_entries_survive_a_bad_one(posts, monkeypatch):
     assert [c["url"] for c in calls] == ["http://ok/x"]
 
 
+def test_deeply_nested_json_is_reported_and_never_fatal():
+    raw = "[" * 100_000 + "]" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(raw)
+
+    targets, errors = webhook.extra_webhook_targets(raw)
+    assert targets == []
+    assert len(errors) == 1
+    assert webhook.STATUS_WEBHOOKS_ENV in errors[0]
+
+
 def test_wrap_up_sends_to_mithrandir_and_the_extra_targets(posts, monkeypatch, tmp_path):
     from conductor.schemas import FindingsSummary, MithrandirStatus, RestWindowInfo
     from conductor.wrapup import wrap_up

@@ -232,7 +232,9 @@ class FakeDocker:
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
             if self.proxy and ".NetworkSettings.Networks" in a[a.index("-f") + 1]:
-                out = " ".join([out, *self.proxy_networks])
+                # Running, restarting, the egress label (an empty field when it is missing), then the networks:
+                # whitespace between the fields, as docker prints whatever separator the template asks for.
+                out = "\n".join([*out.split(" ", 2), *self.proxy_networks])
         elif a[0] == "rm":
             self.proxy = ""
         elif a[0] == "run":  # the proxy: up, with the digest it was labelled with, on its --network only
@@ -383,6 +385,17 @@ def test_a_proxy_no_session_can_be_using_is_still_replaced(tmp_path, proxy, netw
     agent_box.ensure_infra(dataclasses.replace(CFG, root=str(tmp_path)), ["github.com"], run=d, unattended=unattended)
     assert d.proxy.startswith("true false ") and "stale" not in d.proxy
     assert d.proxy_networks == ["bridge", CFG.network]
+
+
+def test_a_proxy_missing_its_egress_label_is_still_on_the_box_network(tmp_path):
+    """`docker inspect` prints the egress label as an empty field: it must not shift the network names up and hide
+    the box network, or a healthy proxy used by a running session would be removed under it."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=NET, proxy="true false ", sessions="c1\n")  # an older proxy: no egress label
+    d.proxy_networks = [CFG.network, "bridge"]  # docker lists a container's networks in no fixed order
+    with pytest.raises(agent_box.BoxRefused, match="older allowlist"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d, unattended=True)
+    assert not [c for c in d.calls if c[0] in ("rm", "run")]  # the proxy the session uses is left alone
 
 
 def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
@@ -541,6 +554,18 @@ def test_a_quoted_false_does_not_enable_the_box(tmp_path):
     assert agent_box.load_config(path).enabled is False
     path.write_text("enabled: true\n", encoding="utf-8")
     assert agent_box.load_config(path).enabled is True
+
+
+def test_load_config_requires_egress_hosts_to_be_a_nonblank_sequence(tmp_path):
+    path = tmp_path / "agent_box.yaml"
+    path.write_text("egress: pypi.org\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="egress must be a list or tuple"):
+        agent_box.load_config(path)
+    path.write_text("egress: [\" pypi.org \", \"  \"]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="egress must not contain empty or blank hosts"):
+        agent_box.load_config(path)
+    path.write_text("egress: [\" PyPI.org \"]\n", encoding="utf-8")
+    assert agent_box.load_config(path).egress == ("pypi.org",)
 
 
 # ── the pack loop's boxed session ────────────────────────────────────────────
@@ -809,11 +834,21 @@ def test_a_box_opened_prs_ci_fix_runs_in_a_box_on_its_branch(tmp_path, monkeypat
     monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
     box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
     made, seen, gone = [], {}, []
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(box.work), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    box.work.mkdir(parents=True)
+    git("init", "-q", "-b", box.branch)
+    git("commit", "-q", "--allow-empty", "-m", "opened")
+    start = git("rev-parse", "HEAD")
     monkeypatch.setattr(pack_loop, "make_pr_box", lambda repo, co, pid, branch: made.append(branch) or box)
     monkeypatch.setattr(pack_loop, "failure_detail", lambda _v, cwd: seen.setdefault("logs_cwd", cwd) and "")
 
     def session(_bin, prompt, cwd, *, box=None, **_kw):
         seen.update(prompt=prompt, cwd=cwd, box=box)
+        git("commit", "-q", "--allow-empty", "-m", "fix")
         return {"total_cost_usd": 0.1, "num_turns": 1, "result": "RESULT: pushed", "session_id": "abcdef12"}
 
     monkeypatch.setattr(pack_loop, "run_session", session)
@@ -823,6 +858,7 @@ def test_a_box_opened_prs_ci_fix_runs_in_a_box_on_its_branch(tmp_path, monkeypat
     assert made == ["fix/pack-loop-r-x"] and seen["box"] is box and seen["cwd"] == box.work
     assert seen["logs_cwd"] == tmp_path / "co"  # CI logs are read on the host, never from the clone
     assert "agent box" in seen["prompt"] and (r.box, r.error) == ("n", "") and gone == [box]
+    assert (r.start_head, r.left_head) == (start, git("rev-parse", "HEAD")) and start != r.left_head
 
 
 @pytest.mark.parametrize("why, env, model, state", [

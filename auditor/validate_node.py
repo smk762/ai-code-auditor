@@ -327,7 +327,7 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     cache_dir = cache_dir.resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
     validate_cache.register_root(cache_dir)  # a confined run may read node_modules links into this cache only
-    entry = cache_dir / f"{root.name or 'repo'}-{h.hexdigest()[:16]}"
+    entry = cache_dir / f"{validate_cache.ENV_PREFIX}-{h.hexdigest()[:16]}"
     modules = entry / "node_modules"
     scratch = validate_cache.scratch_dir(cache_dir, entry.name)
     with open(cache_dir / f".{entry.name}.lock", "w") as fh:
@@ -618,7 +618,7 @@ def validate_node_projects(
     """Check every npm project *files* touch, plus a syntax check of plain JS outside any project."""
     out = NodeOutcome()
     if shutil.which("npm") is None or shutil.which("node") is None:
-        out.unvalidated.append(f"node/npm not installed, so {', '.join(files[:5])} got no check")
+        out.unvalidated.append(f"node/npm not installed, so {', '.join(files)} got no check")
         return out
     roots: dict[Path, list[str]] = {}
     loose_js: list[str] = []

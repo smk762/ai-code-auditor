@@ -97,7 +97,7 @@ def test_a_pre_existing_medium_the_nightly_reads_is_a_counted_report_row_not_a_p
     assert "1 pre-existing finding(s) kept as report rows" in res["message"]
     (logged,) = trust_metrics.load_merge_audits(out_dir)
     assert logged["pre_existing_report_rows"] == 1
-    rows = merge_hook.load_report_rows(out_dir)
+    rows = [json.loads(line) for line in (out_dir / merge_hook.REPORT_ROWS_LOG).read_text().splitlines()]
     assert len(rows) == 1
     (row,) = rows
     assert (row["repo"], row["run_id"], row["file"], row["line"], row["severity"], row["class"], row["title"]) == (
@@ -113,7 +113,7 @@ def test_the_switch_restores_a_pack_for_every_pre_existing_finding(tmp_path, mon
     res, out_dir = _refresh(tmp_path, monkeypatch, _four)
     assert set(_pack_titles(out_dir)) == {f.title for f in _four(tmp_path)}
     assert res["pre_existing_report_rows"] == 0
-    assert merge_hook.load_report_rows(out_dir) == []
+    assert not (out_dir / merge_hook.REPORT_ROWS_LOG).exists()
 
 
 def test_rows_that_cannot_be_written_become_packs_never_lost(tmp_path, monkeypatch) -> None:

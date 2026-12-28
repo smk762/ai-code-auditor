@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from auditor import profile
+from auditor import profile, yamlio
 from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
 
@@ -39,7 +39,7 @@ OUTCOMES = ("quiet", "messaged", "failed", "done")
 NOTE_MAX = 500
 # A date is its midnight (UTC), so one that covers the runs that stopped a job leaves it stopped; and the API serves
 # the config baked into its image.
-RESTART = ("move `started` in config/standing_agents.yaml to a time after its last run, then rebuild the API "
+RESTART = ("move `started` in config/agents.yaml to a time after its last run, then rebuild the API "
            "(it serves its image's copy)")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 _PARTS: dict[str, tuple[str, ...]] = {  # part → its required keys (none: the part is text)
@@ -48,6 +48,7 @@ _PARTS: dict[str, tuple[str, ...]] = {  # part → its required keys (none: the 
     "term": ("until", "stop_after_failures", "spend_cap_usd"),
 }
 _OPTIONAL = {"cadence": ("grace_hours",)}
+_EXTRA_KEYS = frozenset({"archetype", "aliases", "runtime"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +67,13 @@ class Agent:
     until: date
     stop_after_failures: int
     spend_cap_usd: float
+
+    def __post_init__(self) -> None:
+        # An Agent is only ever built from a validated file, so a 0 here means a hand-built one: a job stops after
+        # one failed run at the fewest, and `state` reads the last stop_after_failures runs without a zero case.
+        if isinstance(self.stop_after_failures, bool) or not isinstance(self.stop_after_failures, int) \
+                or self.stop_after_failures < 1:
+            raise ValueError(f"stop_after_failures must be a whole number from 1, not {self.stop_after_failures!r}")
 
     @property
     def ends(self) -> datetime:
@@ -108,7 +116,7 @@ def _agent(aid: Any, raw: Any) -> Agent:
         raise ValueError("a job's id is lowercase letters, digits and dashes")
     if not isinstance(raw, dict):
         raise ValueError("not a mapping")
-    if unknown := sorted(str(k) for k in set(raw) - set(_PARTS) - {"started"}):
+    if unknown := sorted(str(k) for k in set(raw) - set(_PARTS) - {"started"} - _EXTRA_KEYS):
         raise ValueError(f"unknown key(s): {', '.join(unknown)}")
     flat: dict[str, Any] = {}
     for part, keys in _PARTS.items():
@@ -133,6 +141,8 @@ def _agent(aid: Any, raw: Any) -> Agent:
     flat["until"] = flat["until"].date()
     flat["every_hours"] = _number(flat["every_hours"], "every_hours", above=0)
     flat["grace_hours"] = _number(raw["cadence"].get("grace_hours", GRACE_HOURS), "grace_hours")
+    # 0 is a cap of zero, not an absent cap: the job may make no call to a paid model. The prompt says so (`prompt`),
+    # `state` stops it on any spend recorded against it, and pr_scanner's term left is 0-0, so it starts nothing.
     flat["spend_cap_usd"] = _number(flat["spend_cap_usd"], "spend_cap_usd")
     stop = flat["stop_after_failures"]
     if isinstance(stop, bool) or not isinstance(stop, int) or stop < 1:
@@ -144,15 +154,20 @@ def _agent(aid: Any, raw: Any) -> Agent:
 
 
 def config_file() -> Path:
-    """This checkout's ``config/standing_agents.yaml`` whatever the working directory, or the profile's own."""
-    return CONFIG_PATH or profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
+    """This checkout's ``config/agents.yaml`` (falling back to ``config/standing_agents.yaml``), or the profile's own."""
+    if CONFIG_PATH is not None:
+        return CONFIG_PATH
+    agents_path = profile.config_path("agents.yaml", profile.REPO_ROOT / "config" / "agents.yaml")
+    if agents_path.exists():
+        return agents_path
+    return profile.config_path("standing_agents.yaml", profile.REPO_ROOT / "config/standing_agents.yaml")
 
 
 def load(path: str | Path | None = None) -> dict[str, Agent]:
     """Every job by id. ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
     cfg = Path(path) if path is not None else config_file()
     try:
-        raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+        raw = yamlio.safe_load_unique(cfg.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
@@ -206,8 +221,8 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
 
     if verdict := next((r for r in rows if r["outcome"] == "done"), None):
         return at("ended", f"ended with a verdict: {verdict['note']}")
-    tail = rows[-agent.stop_after_failures:]
-    if len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
+    tail = rows[-agent.stop_after_failures:] if agent.stop_after_failures > 0 else []
+    if tail and len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
         return at("stopped", f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}")
     if spent > agent.spend_cap_usd:
         return at("stopped", f"spent ${spent:.2f}, over its ${agent.spend_cap_usd:.2f} cap")

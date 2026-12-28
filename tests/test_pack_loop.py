@@ -672,6 +672,75 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
                       view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
 
 
+@pytest.mark.parametrize(("line", "agent", "noted"), [
+    ("RESULT: pushed fixed the lint", "fix-loop:grok-4.7", True),
+    ("RESULT: reviewed 1 findings: 1 fixed, 0 LOW left", "fix-loop:grok-4.7", True),
+    ("RESULT: pushed fixed the lint", "claude-code:claude-opus-5.6", False),  # not the PR's author
+    ("RESULT: blocked_by_dev x", "fix-loop:grok-4.7", False),
+])
+def test_the_head_an_authors_session_pushed_is_noted_for_validation(
+        outside_keys, tmp_path, monkeypatch, line, agent, noted):
+    from auditor import followup_heads
+
+    monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda *_a, **_k: False)
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", agent, line
+        r.start_head, r.left_head = "h1", "h2"
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.due(out, "u/1", "h2", "fix-loop:grok-4.7")
+    assert got == ("h1" if noted else "")
+
+
+@pytest.mark.parametrize(("started", "left", "row"), [
+    ("h1", "h1", {}),  # a review that changed nothing, while a person pushed h2
+    ("h1", "s2", {"head": "s2", "since": "h1"}),  # it pushed s2, then a person pushed h2: h2 isn't its head
+    ("p1", "h2", {"head": "h2", "since": "p1"}),  # a person pushed p1 before its worktree was made
+    ("h1", "", {}),  # its clone couldn't be read afterwards: GitHub's head is not taken for it
+    ("", "", {}),  # nor before
+    ("", "h2", {}),
+])
+def test_a_push_beside_the_session_is_never_noted_as_the_sessions(outside_keys, tmp_path, started, left, row):
+    from auditor import followup_heads
+
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", "fix-loop:grok-4.7", "RESULT: reviewed 0 findings"
+        r.start_head, r.left_head = started, left
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.load(out).get("u/1") or {}
+    assert {k: got[k] for k in row} == row and bool(got) == bool(row)
+
+
+def test_a_boxed_clones_head_is_read_as_a_file_and_only_a_commit_id_counts(tmp_path):
+    ref = tmp_path / ".git" / "refs" / "heads" / "fix" / "x"
+    ref.parent.mkdir(parents=True)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.write_text("a" * 40 + "\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == "a" * 40
+    ref.write_text("ref: refs/heads/other\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.rename(real := tmp_path / "real")
+    real.write_text("b" * 40)
+    ref.symlink_to(real)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.unlink()
+    os.mkfifo(ref)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+
+
 def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
@@ -865,7 +934,7 @@ def _cli_pack_loop(monkeypatch, tmp_path, *argv: str) -> dict:
     monkeypatch.setattr(publish, "public_base_url", lambda: "https://audit.example.invalid")
     monkeypatch.setattr(pack_loop, "preflight", lambda binary: "fake")
     monkeypatch.setattr(pack_loop, "run", lambda out, **kw: got.update(kw) or pack_loop.Report(started_at="x"))
-    monkeypatch.setattr(pack_loop, "render", lambda rep: "")
+    monkeypatch.setattr(pack_loop, "render", lambda rep, **_kw: "")
     monkeypatch.setattr(_sys, "argv", ["ai-audit", "pack-loop", *argv])
     cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *argv]), str(tmp_path))
     return got
@@ -897,6 +966,99 @@ def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_pa
                             view=lambda u: views[urls[u]], stopping=lambda: True, sync=lambda _r: "",
                             fixer=lambda *_a, **_k: pytest.fail("a session"), sleep=lambda _s: pytest.fail("a wait"))
     assert {r.state: r.action for r in res}["red"] == "left"
+
+
+def _clock(monkeypatch, start: datetime) -> list[datetime]:
+    """The pack loop's wall clock, for a test to move: ``[now]``."""
+    now = [start]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    monkeypatch.setattr(pack_loop, "datetime", Clock)
+    return now
+
+
+def test_a_ci_pass_starts_no_session_past_the_deadline_and_the_next_pass_takes_the_rest(tmp_path, monkeypatch):
+    """The 2026-12-24 compare run: 27 CI-fix sessions started after "no new session after"."""
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}, "u/2": {}, "u/3": {}, "u/4": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(minutes=5))
+    red = {"state": "OPEN", "statusCheckRollup": [_check("FAILURE")]}
+    views = {"u/1": red, "u/2": red, "u/3": {"state": "OPEN", "mergeable": "CONFLICTING"},
+             "u/4": {"state": "OPEN", "statusCheckRollup": [_check("SUCCESS")]}}
+    fixed, marked = [], []
+
+    def fixer(r, p, v, **_kw):
+        fixed.append(r.url)
+        now[0] += timedelta(minutes=10)  # the deadline passes while it runs: it still finishes
+        r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
+        return r
+
+    def progress(url, *_a):
+        marked.append(url)
+        return contextlib.nullcontext()
+
+    def ci(**kw):
+        return {r.url: r for r in pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10,
+                                                    view=views.__getitem__, fixer=fixer, progress=progress,
+                                                    sync=lambda _r: "", **kw)}
+
+    got = ci(deadline=end)
+    assert fixed == marked == ["u/1"] and got["u/1"].result_line == "RESULT: pushed"
+    assert {u: (got[u].action, got[u].error) for u in ("u/2", "u/3")} == dict.fromkeys(
+        ("u/2", "u/3"), ("left", pack_loop.PAST_DEADLINE))
+    assert pack_loop.past_deadline(got.values()) == 2  # the green one was due no session
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert [(saved[u]["state"], saved[u].get("fixes"), saved[u].get("conflicts"), saved[u]["needs_human"])
+            for u in ("u/2", "u/3")] == [("red", 0, None, False), ("conflict", 0, None, False)]
+    assert pack_loop.pr_lease.leases(out) == {}
+    del views["u/1"], views["u/4"]
+    assert {r.action for r in ci(urls=["u/2", "u/3"]).values()} == {"fix"} and fixed == ["u/1", "u/2", "u/3"]
+
+
+def test_a_ci_pass_stops_waiting_for_checks_at_the_deadline(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _index(out, [])
+    _follow(out, {"u/1": {}})
+    end = datetime(2026, 12, 24, 20, 46, tzinfo=UTC)
+    now = _clock(monkeypatch, end - timedelta(seconds=90))
+    waits = []
+
+    def sleep(seconds):
+        assert now[0] < end, "waited on past the deadline"
+        waits.append(seconds)
+        now[0] += timedelta(seconds=seconds)
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, wait_s=3600, sleep=sleep,
+                            view=lambda _u: {"state": "OPEN", "statusCheckRollup": [_check(None, "IN_PROGRESS")]},
+                            sync=lambda _r: "", deadline=end)
+    assert len(waits) == 2 and res[0].state == "pending" and not pack_loop.past_deadline(res)
+
+
+def test_a_run_gives_its_ci_passes_the_deadline_and_says_what_they_left(tmp_path):
+    end = datetime.now(UTC) + timedelta(hours=1)
+    given = []
+
+    def ci(_out, **kw):
+        given.append(kw.get("deadline"))
+        return [pack_loop.CiResult(url=u, pack_id="p", repo="r", state="red", action="left",
+                                   error=pack_loop.PAST_DEADLINE) for u in ("u/1", "u/2")]
+
+    def worker(pick, **kw):
+        o = _worker({}, {"p0"})(pick, **kw)
+        o.pr_url = "u/2"
+        return o
+
+    rep = _run(tmp_path, 1, deadline=end, ci=ci, worker=worker, holds=lambda *_a: "", sync=lambda _r: "")
+    out = tmp_path / "out"
+    assert given == [end, end]  # last night's PRs, then this run's own
+    assert json.loads((out / "pack_loop" / "LATEST.json").read_text())["ci_left_past_deadline"] == 2  # PRs, not looks
+    assert pack_loop.past_deadline_line(2) in pack_loop.render(rep)
 
 
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
@@ -959,7 +1121,8 @@ def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     rest = [r for pid, r in routes.items() if pid not in opus]
     assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert {(r.tier, r.comparison) for r in rest} == {
+        ("compare", "low-luna-1"), ("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
     assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
@@ -1078,6 +1241,7 @@ def test_a_new_pr_carries_its_session_model_from_the_run_line(tmp_path):
 def test_a_session_is_recorded_in_the_pack_loop_lane_per_model(tmp_path, monkeypatch):
     from auditor.spend_ledger import cost_usd, get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     out = {"total_cost_usd": 0.9, "modelUsage": {"claude-sonnet-5-5": {
         "inputTokens": 1_000, "outputTokens": 2_000, "cacheCreationInputTokens": 30_000,
         "cacheReadInputTokens": 400_000}}}
@@ -1107,11 +1271,15 @@ def test_a_session_on_a_five_minute_cache_is_priced_at_that_rate(tmp_path, monke
 def test_a_session_without_model_usage_records_its_reported_total(tmp_path, monkeypatch):
     from auditor.spend_ledger import get_ledger
 
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
     monkeypatch.setattr(pack_loop, "_run_group", lambda cmd, **kw: pack_loop.subprocess.CompletedProcess(
         cmd, 0, stdout='{"total_cost_usd": 0.52}', stderr=""))
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, note="ci-fix:p2")
     assert get_ledger().spent("pack_loop") == pytest.approx(0.52)
-    assert get_ledger().rows_since(0)[0][3].startswith("ci-fix:p2")
+    rows = get_ledger().rows_since(0)
+    matching = [r for r in rows if r[3].startswith("ci-fix:p2")]
+    assert len(matching) == 1
+    assert matching[0][3].startswith("ci-fix:p2")
 
 
 def test_stops_when_the_months_pack_loop_lane_is_spent(tmp_path):
@@ -1137,6 +1305,10 @@ def test_a_trial_splits_packs_stably_and_ends_on_its_date(monkeypatch):
     assert split == [pack_loop.billing_for(i, "trial") for i in ids]  # stable per pack
     assert 160 < split.count("plan") < 240
     assert pack_loop.billing_mode("2026-12-09") == "trial" and pack_loop.billing_mode("2026-12-10") == "api"
+    # pack-ai-code-auditor-2a11c17d62: compared as text, an end that is no date kept the trial on for good
+    for typo in ("next month", "31/12/2025", "2025-1-5"):
+        monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING_TRIAL_UNTIL", typo)
+        assert pack_loop.billing_mode("2026-12-07") == "api", typo
     monkeypatch.setenv("AI_AUDIT_PACK_LOOP_BILLING", "bogus")
     assert pack_loop.billing_mode() == "api"
     monkeypatch.delenv("AI_AUDIT_PACK_LOOP_BILLING")
@@ -1197,6 +1369,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
                                                        "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
                                                        "AI_AUDIT_MERGE_TOKEN": "", "AI_AUDIT_JOB_TOKEN": "",
+                                                       "AI_AUDIT_FIX_LOOP_OLLAMA_TOKEN": "",
                                                        **dict.fromkeys(outside_key_vars(), "")}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
@@ -2133,7 +2306,57 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
-    assert pack_loop._outside_sessions(tmp_path / "nowhere") == {}
+    assert {p.id: p.outside_agents for p in picks} == {"a": ("fix-loop:grok-4.7",), "b": (), "c": (), "d": ()}
+
+
+def _low_dealt(model: str) -> str:
+    return next(f"pack-{i}" for i in range(500)
+                if pack_loop.route(_p(f"pack-{i}", severity="LOW", title=PLAIN)).model == model)
+
+
+@pytest.mark.parametrize("severity, agents, ok", [
+    ("LOW", ("fix-loop:gemini-4-neon",), True),  # another outside model failed it: one more try
+    ("INFO", ("fix-loop:gemini-4-neon",), True),
+    ("LOW", ("fix-loop:grok-4.7",), False),  # never the model that failed it
+    ("LOW", ("fix-loop:gemini-4-neon", "fix-loop:gpt-5.6-luna"), False),  # two are all it gets
+    ("LOW", (), False),  # nobody knows whose the failed one was
+    ("MEDIUM", ("fix-loop:gemini-4-neon",), False),
+    ("HIGH", ("fix-loop:gemini-4-neon",), False)])
+def test_a_low_pack_one_outside_model_failed_may_go_to_one_other(outside, severity, agents, ok):
+    pick = _p("p", severity=severity, title=PLAIN, outside_failed=3, outside_agents=agents)
+    code, why = pack_loop.arm_hold_code(GROK, pick)
+    assert (code == "") is ok and (ok or code == "failed" and "already failed" in why)
+    assert pack_loop.arm_hold_code(pack_loop.HAIKU, pick) == ("", "")
+    if severity == "LOW":
+        r = pack_loop.route(_p(_low_dealt(GROK), severity="LOW", title=PLAIN, outside_failed=1, outside_agents=agents))
+        assert (r.model == GROK) is ok
+
+
+def test_a_security_pack_an_outside_model_failed_still_goes_to_opus(outside):
+    r = pack_loop.route(_p("p", severity="LOW", title="Token check skipped", outside_failed=1,
+                           outside_agents=("fix-loop:gemini-4-neon",)))
+    assert (r.model, r.tier) == (pack_loop.MODEL, "opus")
+
+
+def test_the_two_models_are_counted_over_validations_and_paid_sessions_alike(tmp_path, outside):
+    """One that failed validations (on the pack) and one that ended on its cap (in the run log) are two."""
+    from auditor.agent_pack import pack_file_path
+
+    out = tmp_path / "out"
+    _index(out, [_e(pid, title=PLAIN, severity="LOW") for pid in "ab"])
+    log = out / "pack_loop"
+    log.mkdir(parents=True)
+    (log / "2026-12-04.jsonl").write_text("".join(json.dumps(
+        {"pick": {"id": pid}, "model": GROK, "cost_usd": 0.98, "subtype": "error_turns"}) + "\n" for pid in "aab"))
+    tries = [{"outcome": "failed", "agent": "fix-loop:gemini-4-neon"}, {"outcome": "resolved", "agent": "fix-loop:x"},
+             {"outcome": "failed", "agent": "claude-code:claude-haiku-5.5"}]
+    # JSON is YAML
+    pack_file_path(out, "a").write_text(json.dumps({"id": "a", "repo": "r", "verification": {"attempts": tries}}))
+    picks = {p.id: p for p in _select(out, _checkout(tmp_path))[0]}
+    assert picks["a"].outside_agents == ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")
+    assert picks["b"].outside_agents == ("fix-loop:grok-4.7",)  # its two sessions would still be one model
+    assert "two outside models" in pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["a"])
+    assert pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["b"]) == ""
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):

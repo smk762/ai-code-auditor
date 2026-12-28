@@ -7,19 +7,19 @@ from __future__ import annotations
 
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, validator
+from auditor import agent_pack, merge_trust, validator
 from auditor.agent_pack import (
     BRIEF_ATTEMPTS, MAX_ATTEMPTS, AgentCodingPack, load_pack, record_validation_attempt, update_pack_status,
     write_pack,
 )
 from auditor.audit_api import app
 from tests.test_agent_pack import _mk_pack
+from tests.toy_env import toy_python
 
 
 def _attempt(i: int, outcome: str = "failed", **kw) -> dict:
@@ -99,7 +99,7 @@ def test_nothing_that_resolves_or_closes_packs_reads_attempts() -> None:
 
 @pytest.fixture
 def host_python(monkeypatch):
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -153,6 +153,7 @@ def test_a_failed_run_is_kept_with_what_failed_and_the_claim_stands(tmp_path: Pa
     [a] = pack["verification"]["attempts"]
     assert a["outcome"] == "failed" and a["tool"] == "pytest" and a["base_sha"] == body["base_sha"][:12]
     assert any("test_add" in f for f in a["failures"]), a
+    assert a["change"] == merge_trust.fingerprint(BREAKS)  # the change it ran on, as a PR's diff is matched
     assert "attempts" not in load_pack(out, "pack-other")["verification"]  # another repo's pack: untouched
     assert a["agent"] == "unknown"  # nobody said who
 
@@ -180,9 +181,15 @@ def test_a_requests_agent_never_reaches_what_autonomy_reads(tmp_path: Path, monk
     """Autonomy scores agents from commit trailers; trust metrics read status-history notes. A self-reported
     ``agent`` lands on the attempt only (#231), and the attempts never reach those modules (the test above)."""
     client, out = _endpoint(tmp_path, monkeypatch)
-    body = client.post("/audit/validate_patch", json={"repo": "mono", "patch": "", "pack_id": "pack-a",
-                                                      "agent": "spoofed-agent:model-x"}).json()
+    r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": "", "pack_id": "pack-a",
+                                                   "agent": "spoofed-agent:model-x"})
+    assert r.status_code == 200, r.text
+    body = r.json()
     pack = load_pack(out, "pack-a")
+    # positive control: the request was recorded, so the negatives below mean confinement, not a no-op
+    attempts = pack["verification"].get("attempts") or []
+    assert attempts, pack["verification"]
+    assert attempts[-1]["agent"] == "spoofed-agent:model-x", attempts[-1]
     assert "spoofed-agent" not in str(pack.get("status_history")) and "spoofed-agent" not in str(body)
     assert "spoofed-agent" not in str({k: v for k, v in pack["verification"].items() if k != "attempts"})
 
@@ -193,10 +200,17 @@ def test_a_patch_that_does_not_apply_is_kept_and_a_revalidation_is_not(tmp_path:
     first = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
     again = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a",
                                                        "revalidate": True})
-    # both were handled (a rejected revalidation would also leave one attempt)
     for r in (first, again):
         assert r.status_code == 200, r.text
         assert r.json()["patch_applied"] is False, r.text
+    # the revalidation got the same answer as the first run: the apply error is there, not a bare default
+    assert first.json()["patch_error"] and again.json()["patch_error"] == first.json()["patch_error"]
     [a] = load_pack(out, "pack-a")["verification"]["attempts"]
     assert a["outcome"] == "not_applied" and a["reason"]
     assert load_pack(out, "pack-a")["status"] == "claimed"
+    # control: a plain request after the revalidation is recorded as a second attempt. So the single attempt above
+    # is the revalidation going unrecorded by design, not a request the server dropped or deduped.
+    third = client.post("/audit/validate_patch", json={"repo": "mono", "patch": junk, "pack_id": "pack-a"})
+    assert third.status_code == 200 and third.json()["patch_applied"] is False, third.text
+    attempts = load_pack(out, "pack-a")["verification"]["attempts"]
+    assert [x["outcome"] for x in attempts] == ["not_applied", "not_applied"], attempts

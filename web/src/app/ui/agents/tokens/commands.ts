@@ -19,7 +19,7 @@ export function issueLines(base: string, b: Issue): string[] {
   const flags = [
     `--agent ${quoted(b.model ? `${b.tool}:${b.model}` : b.tool)}`, `--scope ${b.scope}`,
     b.expires_days ? `--expires-days ${b.expires_days}` : "", b.label && `--label ${quoted(b.label)}`, b.note && `--note ${quoted(b.note)}`,
-    b.scope === "admin" ? "--confirm-admin" : "", "--suite-line",
+    b.scope === "admin" && b.confirm_admin ? "--confirm-admin" : "", "--suite-line",
   ];
   return [post(`${base}/audit/agents/tokens`, filled(b)), `ai-audit agent-token add ${flags.filter(Boolean).join(" ")}`];
 }

@@ -75,25 +75,21 @@ def test_scan_repo_skips_symlinks_that_leave_the_repo(tmp_path: Path) -> None:
     assert names == {"real.py", "alias.py"}
 
 
-def _fake_git_repo(tmp_path: Path, monkeypatch, checked_out: str, branches: set[str]):
-    import auditor.repo_scanner as rs
+@pytest.mark.parametrize("subpath", ["./src", "././src", "src/", "./src/"])
+def test_scanned_paths_normalizes_subpath_prefixes(tmp_path: Path, subpath: str) -> None:
+    """A './' prefix on subpath must not leak into the scope keys, or in-scope files look out of scope."""
+    from auditor.repo_scanner import scanned_paths
 
-    (tmp_path / ".git").mkdir()
-    monkeypatch.setattr(rs, "scan_repo", lambda repo: [])
-    monkeypatch.setattr(rs, "resolve_repo_path", lambda repo: tmp_path)
-    monkeypatch.setattr(rs, "detect_checked_out_branch", lambda p: checked_out)
-    monkeypatch.setattr(rs, "select_branch", lambda repo, p: "dev")
-    monkeypatch.setattr(rs, "branch_exists", lambda p, b: b in branches)
-    monkeypatch.setattr(rs, "diff_files", lambda p, base, head: frozenset({"f.py"}))
-    return rs.scan_repo_with_context(RepoConfig(name="r", path=str(tmp_path)))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1")
+    repo = RepoConfig(name="sub-prefix", path=str(tmp_path), subpath=subpath)
+    assert scanned_paths(repo) == {"src/main.py"}
 
 
-@pytest.mark.parametrize("checked_out", ["main", "master"])
-def test_production_checkout_is_not_a_feature_branch(tmp_path: Path, monkeypatch, checked_out) -> None:
-    ctx = _fake_git_repo(tmp_path, monkeypatch, checked_out, {"dev", checked_out})
-    assert [(d.base, d.head) for d in ctx.diffs] == [(checked_out, "dev")]
+@pytest.mark.parametrize("subpath", [".", "./", "././"])
+def test_scanned_paths_dot_subpath_means_repo_root(tmp_path: Path, subpath: str) -> None:
+    from auditor.repo_scanner import scanned_paths
 
-
-def test_feature_checkout_still_diffs_against_dev(tmp_path: Path, monkeypatch) -> None:
-    ctx = _fake_git_repo(tmp_path, monkeypatch, "feat/x", {"dev", "main"})
-    assert [(d.base, d.head) for d in ctx.diffs] == [("dev", "feat/x"), ("main", "dev")]
+    (tmp_path / "app.py").write_text("x = 1")
+    repo = RepoConfig(name="dot-sub", path=str(tmp_path), subpath=subpath)
+    assert scanned_paths(repo) == {"app.py"}

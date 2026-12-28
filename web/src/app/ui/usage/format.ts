@@ -68,4 +68,4 @@ export const modelToken = (model: string): Token => {
 /** "Show" for `?range=`, and what the API calls it; an unknown value reads as the budget month. */
 export const RANGES = { "7d": "7 days", "14d": "14 days", "30d": "30 days", month: "Budget month" } as const;
 export type Range = keyof typeof RANGES;
-export const asRange = (v: string): Range => (v in RANGES ? v as Range : "month");
+export const asRange = (v: string): Range => (Object.hasOwn(RANGES, v) ? v as Range : "month");

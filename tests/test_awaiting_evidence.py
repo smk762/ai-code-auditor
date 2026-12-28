@@ -4,7 +4,6 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
-from pathlib import Path
 
 import pytest
 
@@ -22,6 +21,7 @@ class FakeHub:
         self.label_calls: list[tuple[int, list[str], list[str]]] = []
         self.ready: list[str] = []
         self.compared: list[tuple[str, str, str]] = []
+        self.write_calls: list[tuple[str, str]] = []
 
     def open_prs(self, owner, label, *, query=""):
         assert label in (ae.LABEL, ae.LEGACY)
@@ -32,12 +32,16 @@ class FakeHub:
         return BASE, "diff --git a/x.py b/x.py\n"
 
     def comment(self, slug, number, body):
+        self.write_calls.append(("POST", f"/repos/{slug}/issues/{number}/comments"))
         self.comments.append((number, body))
 
     def labels(self, slug, number, *, add, remove):
+        self.write_calls.extend(("POST", f"/repos/{slug}/issues/{number}/labels") for _ in (add,))
+        self.write_calls.extend(("DELETE", f"/repos/{slug}/issues/{number}/labels/{label}") for label in remove)
         self.label_calls.append((number, add, remove))
 
     def mark_ready(self, node_id):
+        self.write_calls.append(("POST", "/graphql"))
         self.ready.append(node_id)
 
 
@@ -75,7 +79,13 @@ def test_a_proven_pr_is_commented_unlabelled_and_marked_ready_never_merged(tmp_p
     assert hub.label_calls == [(7, [], [ae.LABEL])]
     assert hub.ready == ["PR_7"]
     assert PACK in hub.comments[0][1] and "repro" in hub.comments[0][1]
-    assert not hasattr(hub, "merge") and "merge(" not in Path(ae.__file__).read_text(encoding="utf-8")
+    assert hub.write_calls == [
+        ("POST", "/graphql"),
+        ("POST", "/repos/o/ai-code-auditor/issues/7/labels"),
+        ("DELETE", "/repos/o/ai-code-auditor/issues/7/labels/needs-evidence"),
+        ("POST", "/repos/o/ai-code-auditor/issues/7/comments"),
+    ]
+    assert not any("/merge" in path or "auto" in path for _, path in hub.write_calls)
 
 
 def test_a_ready_pr_is_not_marked_ready_again(tmp_path):

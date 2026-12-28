@@ -389,6 +389,8 @@ def test_a_report_is_rendered_and_other_paths_are_refused(
     # The guard itself: the router never hands it a "/" name, so call it with one directly.
     for name in ("../secret.md", "sub/nested.md", str(tmp_path / "secret.md"), "sub/../security_report.md"):
         assert report_view(name, out) is None, name
+    (out / "linked.md").symlink_to(tmp_path / "secret.md")  # listed as a report, but its content is outside
+    assert report_view("linked.md", out) is None
     d = client.get("/audit/reports/security_report.md/view.json").json()
     assert d["name"] == "security_report.md" and "&lt;script&gt;" in d["html"] and "<script" not in d["html"]
     assert '<h1 id="security">Security</h1>' in d["html"] and '<td class="align-center">1</td>' in d["html"]

@@ -264,11 +264,11 @@ def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_wi
     assert "handed over 350 units" in finder_report.render(rep)
 
 
-def test_units_asked_twice_are_counted_and_both_calls_charged(nights: Nights) -> None:
+def test_units_asked_twice_are_counted_and_both_calls_charged(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
     nights.deal(GROK, 10, usd=0.01)
     again = nights.deal(GROK, 3, why="asked again", usd=0.01)
     nights.deal(GROK, 2, state="failed", why="its answer couldn't be read, asked again")
-    llm_cache.time = SimpleNamespace(time=lambda: NIGHT)
+    monkeypatch.setattr(llm_cache, "time", SimpleNamespace(time=lambda: NIGHT))
     _charge(f"xai:cd34:{again[0]}", 0.04, GROK)
     rep = nights.report()
     g = _arm(rep, GROK)
@@ -324,6 +324,36 @@ def test_models_with_uneven_nights_are_compared_night_by_night(nights: Nights) -
     nights.model(OPUS6, 1000, confirmed=150, wrong=20, at=NIGHT + DAY)
     p = _pair(nights.report(), OPUS, OPUS6)
     assert p["adjusted_for"] == ["night"] and p["measures"]["confirmed_units"]["gap"] == 0
+
+
+def test_a_comparison_across_nights_sums_each_nights_endpoints(nights: Nights) -> None:
+    """The interval a pair publishes, adjusted across nights, sums each night's exact endpoints.
+
+    Both nights confirm 10% then 90%. One model's units are mostly the first night, the other's the second, so the
+    comparison is within nights. A root-sum-square of the night deviations would publish a narrower interval.
+    """
+    from auditor import binomial, cost_efficiency
+
+    nights.model(OPUS, 10, confirmed=1, wrong=0, risky=False)
+    nights.model(OPUS, 40, confirmed=36, wrong=0, risky=False, at=NIGHT + DAY)
+    nights.model(OPUS6, 40, confirmed=4, wrong=0, risky=False)
+    nights.model(OPUS6, 10, confirmed=9, wrong=0, risky=False, at=NIGHT + DAY)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert p["adjusted_for"] == ["night"]
+    conf = finder_report.CONF
+
+    def summed(strata: list[tuple[int, int]]) -> tuple[float, float, float]:
+        # each night has 50 units across the two models, so the nights weigh the same
+        estimate = low = high = 0.0
+        for k, n in strata:
+            share, (a, b) = k / n, binomial.interval(k, n, conf)
+            estimate += 0.5 * share
+            low += 0.5 * a
+            high += 0.5 * b
+        return estimate, low, high
+
+    lo, hi = cost_efficiency.diff_bounds(summed([(1, 10), (36, 40)]), summed([(4, 40), (9, 10)]))
+    assert p["measures"]["confirmed_units"]["interval"] == [round(lo, 4), round(hi, 4)]
 
 
 def test_who_judged_is_shown_and_a_models_own_verdicts_apart(nights: Nights) -> None:
@@ -648,6 +678,43 @@ def test_standardised_weights_validation() -> None:
         finder_report.standardised(items, {}, 0.95)
 
 
+def test_standardised_bounds_are_the_sum_of_stratum_endpoints() -> None:
+    """Several groups: bounds are the weighted sums of each group's exact endpoints.
+
+    Squaring the deviations and taking a root makes a narrower interval whenever more than one group has a
+    positive half-width. That is not a confidence interval at *conf*: the endpoints are not symmetric about
+    the share, and the groups' errors are not deviations that cancel. One group stays the exact interval.
+    """
+    import math
+
+    from auditor import binomial
+
+    conf = finder_report.CONF
+    items = [(("a",), True)] * 8 + [(("a",), False)] * 2 + [(("b",), True)] + [(("b",), False)] * 8
+    weights = {("a",): 3.0, ("b",): 1.0}
+    got = finder_report.standardised(items, weights, conf)
+
+    ends = {"a": (8 / 10, binomial.interval(8, 10, conf)), "b": (1 / 9, binomial.interval(1, 9, conf))}
+    total = sum(weights.values())
+    p = lo = hi = 0.0
+    dev_lo = dev_hi = 0.0
+    for g, w in (("a", 3.0), ("b", 1.0)):
+        share, (a, b) = ends[g]
+        w /= total
+        p += w * share
+        lo += w * a
+        hi += w * b
+        dev_lo += (w * (share - a)) ** 2
+        dev_hi += (w * (b - share)) ** 2
+    assert got == pytest.approx((p, lo, hi))
+    # the quadrature bound sits strictly inside the summed endpoints
+    assert got[1] < p - math.sqrt(dev_lo)
+    assert got[2] > p + math.sqrt(dev_hi)
+
+    exact = binomial.interval(8, 10, conf)
+    assert finder_report.standardised(items[:10], {("a",): 5.0}, conf) == pytest.approx((0.8, *exact))
+
+
 def _bare_unit(key: str, *, again: tuple[str, ...] = (), risky: bool = False) -> finder_report.Unit:
     return finder_report.Unit(key=key, unit=f"u{key}", repo="repo0", model=OPUS, first=OPUS, reason="", opted_in=True,
                               dealt_at=NIGHT, risky=risky, keys={key}, again=set(again))
@@ -673,3 +740,61 @@ def test_balance_of_nothing_is_no_difference() -> None:
     assert finder_report.balance(units, [], factors) == neutral
     assert finder_report.balance([], [], factors) == neutral
     assert finder_report.balance(units[:4], units, factors)["risk"]["off"] is False
+
+
+def test_the_to_day_is_the_inclusive_end_day(nights: Nights) -> None:
+    nights.deal(OPUS, 10)
+    assert nights.report(end=date(2027, 1, 2))["to"].startswith("2027-01-02T")
+
+
+def test_parsed_findings_are_attributed_to_the_unit_that_replied(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached reply is parsed against the unit that produced it, not a shared placeholder."""
+    keys = nights.deal(OPUS, 2)
+    reply = json.dumps([{"title": "t", "severity": "HIGH", "line": 2}])
+    with sqlite3.connect(nights.path) as db:
+        db.executemany("UPDATE reviews SET response = ? WHERE key = ?", [(reply, key) for key in keys])
+
+    seen: list[finder_report.Unit] = []
+    original_arm = finder_report.arm
+
+    def capture_arm(model: str, share_pct: float, units: list[finder_report.Unit], packs: list[Any],
+                    taken_packs: list[Any], usd: float | None, now: float, checked: dict[str, Any]) -> dict[str, Any]:
+        seen.extend(units)
+        return original_arm(model, share_pct, units, packs, taken_packs, usd, now, checked)
+
+    monkeypatch.setattr(finder_report, "arm", capture_arm)
+    nights.report()
+    findings = []
+    for key in keys:
+        unit = next(u for u in seen if u.key == key)
+        finding = unit.findings[0]
+        assert finding.repo == unit.repo
+        assert finding.id == f"llm:{unit.unit}:0"
+        findings.append(finding)
+    assert findings[0].id != findings[1].id
+    assert {f.repo for f in findings} == {"repo0", "repo1"}
+
+
+def test_report_retains_finding_details_for_consumers(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report's unit records retain parsed findings, not just their severity labels."""
+    [key] = nights.deal(OPUS, 1)
+    with sqlite3.connect(nights.path) as db:
+        db.execute("UPDATE reviews SET response = ? WHERE key = ?", (json.dumps([{
+            "title": "unsafe interpolation", "description": "user input reaches a query", "line": 17,
+            "severity": "HIGH", "recommendation": "use a parameterized query",
+        }]), key))
+
+    seen: list[finder_report.Unit] = []
+    original_arm = finder_report.arm
+
+    def capture_arm(model: str, share_pct: float, units: list[finder_report.Unit], packs: list[Any],
+                    taken_packs: list[Any], usd: float | None, now: float, checked: dict[str, Any]) -> dict[str, Any]:
+        seen.extend(units)
+        return original_arm(model, share_pct, units, packs, taken_packs, usd, now, checked)
+
+    monkeypatch.setattr(finder_report, "arm", capture_arm)
+    nights.report()
+    unit = next(u for u in seen if u.key == key)
+    assert unit.findings[0].title == "unsafe interpolation"
+    assert unit.findings[0].description == "user input reaches a query"
+    assert unit.findings[0].recommendation == "use a parameterized query"

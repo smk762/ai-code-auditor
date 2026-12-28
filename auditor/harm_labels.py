@@ -12,6 +12,8 @@ Label           Meaning                                                       Un
 ``incomplete``  The PR only partly fixed its own bug; the later commit         nothing (effectiveness covers it)
                 finishes the job
 ``false_match`` The later commit isn't about this PR at all                   nothing
+``deferred``    What the later commit fixes was known and written down        nothing
+                before the merge, and left for it on purpose
 ==============  ============================================================  ===================================
 
 An unlabelled candidate on a verified PR is **pending**: it blocks promotion while it waits, and never demotes.
@@ -37,12 +39,16 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-LABELS = ("harmful", "incomplete", "false_match")
+LABELS = ("harmful", "incomplete", "false_match", "deferred")
+# What the model council may answer. Not ``deferred``: that turns on a review or an issue the council
+# is never shown.
+COUNCIL_LABELS = LABELS[:3]
 HARMFUL = "harmful"
 LABEL_TEXT = {
     "harmful": "Harmful: the PR broke something that worked",
     "incomplete": "Incomplete: the PR only partly fixed its own bug",
     "false_match": "False match: the later commit isn't about this PR",
+    "deferred": "Deferred: known before the merge and left for a follow-up on purpose",
 }
 LOG_NAME = "harm_labels.jsonl"
 TRUST_REPORT_NAME = "trust.json"
@@ -115,7 +121,7 @@ def harm_map(output_dir: str | Path | None = None, *, strict: bool = False) -> d
 def _report(output_dir: str | Path | None) -> dict[str, Any]:
     try:
         rep = json.loads((_out(output_dir) / TRUST_REPORT_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError is a ValueError; a deeply nested document is RecursionError
         return {}
     return rep if isinstance(rep, dict) else {}
 
@@ -137,6 +143,7 @@ def candidates(output_dir: str | Path | None = None, *, report: dict[str, Any] |
                             "attribution": pr.get("attribution"), "counts": pr.get("attribution") == "verified",
                             "sha": fc.get("sha"), "at": fc.get("at"), "subject": fc.get("subject"),
                             "label": lab.get("label"), "note": lab.get("note"), "by": lab.get("by"),
+                            "fix": lab.get("fix"),
                             "labelled_at": lab.get("at")})
     return sorted(out, key=lambda c: str(c.get("at") or ""), reverse=True)
 
@@ -146,21 +153,25 @@ def pending(output_dir: str | Path | None = None, **kw: Any) -> list[dict[str, A
     return [c for c in candidates(output_dir, **kw) if not c["label"]]
 
 
-def add(candidate: str, label: str, *, by: str, note: str = "", output_dir: str | Path | None = None,
+def add(candidate: str, label: str, *, by: str, note: str = "", fix: str = "", output_dir: str | Path | None = None,
         now: datetime | None = None, report: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Append one label. *by* is the person (the API's caller or the CLI's user), never an agent."""
+    """Append one label. *by* is the person (the API's caller or the CLI's user), never an agent. *fix* is optionally
+    the one commit of the PR the label is about, already resolved to its full sha
+    (``harm_context.full_fix``, which this module can't import): recorded only, no rank or count reads it."""
     if label not in LABELS:
         raise LabelError(f"label must be one of {LABELS}, got {label!r}")
     by = str(by or "").strip()
     if not by:
         raise LabelError("only a person labels harm: by is blank")
-    if by.casefold().startswith("agent:"):
+    if re.match(r"agent(?:[^a-z0-9]|$)", by.casefold()):  # agent, agent:x, agent-x, agent_x, agent/x, agent x
         raise LabelError("only a person labels harm: no agent token")
     known = {c["id"] for c in candidates(output_dir, report=report, labels={})}
     if candidate not in known:
         raise LabelError(f"no fix-forward candidate {candidate!r} in the trust report")
+    if fix and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fix):
+        raise LabelError(f"fix must be a full commit sha, got {fix!r}")
     entry = {"at": (now or datetime.now(UTC)).isoformat(), "id": candidate, "label": label,
-             "note": str(note or "")[:NOTE_LIMIT], "by": by}
+             "note": str(note or "")[:NOTE_LIMIT], "by": by, **({"fix": fix} if fix else {})}
     path = _out(output_dir) / LOG_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:

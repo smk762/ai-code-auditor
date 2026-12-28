@@ -44,6 +44,26 @@ def test_blind_pass_never_shows_the_first_label_and_resumes(tmp_path: Path) -> N
     assert sorted(labels.values()) == ["ssrf", "unclear"]  # the bogus answer was refused, the skip not saved
 
 
+def test_limit_zero_presents_no_findings(tmp_path: Path) -> None:
+    shown: list[str] = []
+
+    def no_answers(_prompt: str) -> str:  # nothing should ever be asked
+        raise AssertionError("limit=0 must not present any finding")
+
+    n = rv.run_blind(GOLD, directory=tmp_path, limit=0, ask=no_answers, out=shown.append)
+    assert n == 0
+    assert "findings to label" in "\n".join(shown)
+    assert any("0 findings to label" in line for line in shown)  # empty queue, not the whole held-out set
+    assert rv.load_reviews(tmp_path) == {}
+
+
+def test_limit_caps_the_queue(tmp_path: Path) -> None:
+    shown: list[str] = []
+    n = rv.run_blind(GOLD, directory=tmp_path, limit=1, ask=scripted("q"), out=shown.append)
+    assert n == 0
+    assert any("1 findings to label" in line for line in shown)
+
+
 def test_number_answers_follow_the_menu(tmp_path: Path) -> None:
     choices = rv._choices(fc.taxonomy())
     assert rv._parse("1", choices) == choices[0] and rv._parse(str(len(choices) + 1), choices) is None
@@ -92,7 +112,7 @@ def test_gold_uses_the_adjudicated_label(tmp_path: Path) -> None:
     rows = {r["id"]: r for r in rv.load_gold(tmp_path)}
     assert rows["b"]["label"] == "data_integrity" and rows["b"]["label_first"] == "resource_leak"
     assert "c" not in rows                                  # settled as unclear: no usable label
-    assert rows["a"]["label"] == "ssrf"                     # never disputed: unchanged
+    assert rows["a"]["label"] == "ssrf" and rows["a"]["label_first"] == "ssrf"  # never disputed: first label kept
     assert {r["id"] for r in rv.load_gold(tmp_path, reviewed=False)} == {"a", "b", "c", "d"}
     assert not list(tmp_path.glob("finding_classes_review*"))  # the review file is never read as gold
 

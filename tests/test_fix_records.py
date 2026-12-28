@@ -44,7 +44,10 @@ class Repo:
         self.git("commit", "-q", "-m", msg)
 
     def validate(self, agent: str, at: str = BEFORE, pack: str = "p1") -> None:
-        self.runs.append({"at": at, "repo": "a", "agent": agent, "packs": [{"id": pack, "class": ""}],
+        self.validate_packs(agent, [pack], at=at)
+
+    def validate_packs(self, agent: str, packs: list[str], at: str = BEFORE) -> None:
+        self.runs.append({"at": at, "repo": "a", "agent": agent, "packs": [{"id": p, "class": ""} for p in packs],
                           "fingerprint": merge_trust.fingerprint(self.git("diff", "dev...HEAD"))})
 
     def dev_moves(self) -> None:
@@ -193,6 +196,24 @@ def test_a_run_after_the_merge_or_on_another_pack_names_no_author(repo: Repo) ->
     repo.validate(REVIEWER, pack="p9")
     rep = repo.merge()
     assert rep["by_agent"] == {} and rep["unmatched"] == 1
+
+
+def test_a_run_resolving_several_of_the_prs_packs_is_judged_once(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Listed under each of the PR's packs, it must not reach judge twice: judge counts the runs it is given."""
+    repo.edit("line 5\n", "line five\n")
+    repo.commit("fix")
+    repo.validate_packs(FIXER, ["p1", "p2"])
+    seen: list[list[dict]] = []
+    real = fix_records.judge
+
+    def counting(path, pr, runs):
+        seen.append(list(runs))
+        return real(path, pr, runs)
+
+    monkeypatch.setattr(fix_records, "judge", counting)
+    rep = repo.merge(packs=("p1", "p2"))
+    assert [len(runs) for runs in seen] == [1]
+    assert rep["by_agent"][FIXER]["clean"] == 1
 
 
 def test_a_squash_is_left_out_and_said_so(repo: Repo) -> None:

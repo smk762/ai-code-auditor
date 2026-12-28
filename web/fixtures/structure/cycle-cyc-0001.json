@@ -65,6 +65,10 @@
    {
     "from": "forge/bellows.py",
     "to": "forge/shared.py"
+   },
+   {
+    "from": "forge/anvil.py",
+    "to": "forge/shared.py"
    }
   ],
   "repo": "forge",

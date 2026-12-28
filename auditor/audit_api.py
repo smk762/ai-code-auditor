@@ -119,6 +119,9 @@ GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and wh
 GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standing, last pass and what each left
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
+GET  /audit/prs/audit.json             The pre-merge audit trial (#617): both arms' introduced findings per 1,000 lines
+GET  /audit/prs/audit/handoff         A PR's pre-merge audit for its author: state, findings, how to answer (?repo=&pr=[&format=text])
+POST /audit/prs/audit/answers         Answer a pre-merge audit's findings: fixed, or dismissed with a reason (info only)
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
 GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
@@ -166,13 +169,15 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
 from argus_cortex import limits as cortex_limits
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -184,7 +189,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, limits, mcp_server
+from auditor import action_log, governance_surfaces, limits, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -232,7 +237,21 @@ except PackageNotFoundError:  # a source tree that was never installed
 
 UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router, prs_routes.router,)
 
-app = FastAPI(title="ai-code-auditor API", version=_VERSION)
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Queue again the pre-merge audits the last stop cut (#1871). Best effort: the API starts whatever the log holds."""
+    from auditor import pr_audit
+
+    try:
+        if again := pr_audit.resume(_output_dir()):
+            logger.info("pre-merge audits queued again after a restart: %s", ", ".join(f"{r}#{n}" for r, n in again))
+    except Exception:
+        logger.warning("pre-merge audits not queued again after a restart", exc_info=True)
+    yield
+
+
+app = FastAPI(title="ai-code-auditor API", version=_VERSION, lifespan=_lifespan)
 # The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
 # entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
 for _router in (*UI_ROUTERS, moved_routes.router):
@@ -410,6 +429,12 @@ def _require_mutating_auth(
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
 
 
+# On a refusal of an agent's token that a person's gets past (a person's route, a scope, a suspension): the web app
+# forgets that token and asks for a person's (web/src/lib/api.ts). A 401 would read as a bad token, and this one is
+# good, only not a person's.
+_PERSON_ONLY = {"X-Person-Only": "1"}
+
+
 def _require_person_auth(
     request: Request,
     _auth: None = Depends(_require_mutating_auth),
@@ -430,7 +455,7 @@ def _require_person_auth(
         who = grant.agent if grant is not None else action_log.agent()
         raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
                                                     f"{_route_template(request)}: only a person does (the shared "
-                                                    "token or an admin login)")
+                                                    "token or an admin login)", headers=_PERSON_ONLY)
 
 
 def _is_person(request: Request) -> bool:
@@ -477,7 +502,10 @@ PERSON_ROUTES = frozenset({
     ("POST", "/audit/autonomy/grants/{grant_id}/revoke"),
     ("POST", "/audit/autonomy/tag-grants"),
     ("POST", "/audit/autonomy/tag-grants/{grant_id}/revoke"),
+    ("POST", "/audit/chancellor/defer"),
+    ("POST", "/audit/chancellor/reject"),
 })
+app.router.routes.extend(governance_surfaces.build_router(person_auth=_require_person_auth).routes)
 
 
 def _path_repo(request: Request) -> str:
@@ -503,7 +531,8 @@ def _refuse_if_suspended(repo: str = "") -> None:
     if who and (sus := suspension.covering(repo, "", who, output_dir=_output_dir())):
         action_log.refuse("suspended")
         raise HTTPException(status_code=423, detail=f"autonomy is suspended for {who}"
-                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}")
+                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}",
+                            headers=_PERSON_ONLY)
 
 
 def _check_mutating_auth(
@@ -563,7 +592,7 @@ def _check_mutating_auth(
         if not agent_tokens.allows(grant, method, route):
             action_log.refuse("scope_denied")
             raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
-                                                        f"which doesn't allow {method} {route}")
+                                                        f"which doesn't allow {method} {route}", headers=_PERSON_ONLY)
         _refuse_if_suspended(repo)
         return
 
@@ -1142,7 +1171,10 @@ def get_report(run_id: str) -> str:
     # The pipeline writes its run sentinel after its reports, so a report belongs to this run only
     # if it was written after the run started and no later than the sentinel. A newer file is a
     # later run's (an older sentinel can outlive its reports); an older one is a stale leftover.
-    sentinel = out / f"run_{run_id}.json"
+    try:
+        sentinel = safe_join(out, f"run_{run_id}.json", label="run sentinel")
+    except PathRefused:
+        raise gone from None
     if not sentinel.exists():
         raise gone
     newest = sentinel.stat().st_mtime + _REPORT_MTIME_SLACK_S
@@ -2096,18 +2128,21 @@ class _HarmLabel(BaseModel):
     id: str = Field(min_length=3, max_length=600)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
+    fix: str = Field(default="", max_length=64)  # the PR's commit the label is about, when it is one of several
 
 
 @app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
           responses=answers(SavedHarmLabel))
 def post_harm_label(body: _HarmLabel) -> JSONResponse:
     """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
-    from auditor import harm_labels
+    from auditor import harm_context, harm_labels
 
     by = action_log.caller() or "person"
     try:
-        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, output_dir=_output_dir()))
-    except harm_labels.LabelError as exc:
+        out = _output_dir()
+        fix = harm_context.full_fix(harm_labels.candidates(out), body.id, body.fix, out)
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=fix, output_dir=out))
+    except ValueError as exc:  # LabelError, or a fix that isn't the PR's
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc
@@ -2679,6 +2714,9 @@ class _ValidatePatchRequest(BaseModel):
     # re-check a fix that was resolved on a waiver or left unverified (``ai-audit revalidate``):
     # stronger evidence is recorded on the pack, anything else leaves it exactly as it was
     revalidate: bool = False
+    # a PR's diff sent again without the waiver or pack_tests its agent sent (the merge bot, auditor/merge_bot.py): it
+    # may resolve a pack, but falling short never undoes the status the pack has, as for the host's own jobs
+    replay: bool = False
     # who made the patch, as ``<tool>[:<model>]`` (the ``Agent:`` trailer's form): kept on each pack's
     # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
     # display only: merge trust takes the token's agent (auditor/merge_trust.py), never this. None: ``unknown``.
@@ -2794,15 +2832,35 @@ def _reland_scan(readings: list[str], base: Any) -> tuple[list[dict[str, Any]], 
     return found
 
 
-def _sources_named_as_tests(changed: list[str], fresh_base: Callable[[], Path | None]) -> frozenset[str]:
-    """The patch's files that only their name makes a test, as the untouched base has them
-    (``structure.sources_named_as_tests``). The base is read only when a changed file's name asks for it."""
+def _sources_named_as_tests(
+    changed: list[str],
+    fresh_base: Callable[[], Path | None],
+    cited: list[str] | tuple[str, ...] = (),
+) -> frozenset[str]:
+    """The files in *changed* or *cited* that only their name makes a test, as the untouched base has them
+    (``structure.sources_named_as_tests``). The base is read only when a file's name asks for it."""
+    from auditor import evidence
     from auditor.change_kinds import named_like_a_test
     from auditor.structure import sources_named_as_tests
 
     asked = {p for p in changed if named_like_a_test(p)}
-    base = fresh_base() if asked else None
-    return sources_named_as_tests(base) & asked if base is not None else frozenset()
+    rel_cited = {c for c in cited if c and not c.startswith("/") and named_like_a_test(c)}
+    abs_cited = [
+        c for c in cited
+        if c.startswith("/")
+        and not (evidence.TEST_SEGMENTS & set(c.split("/")[:-1]))
+        and named_like_a_test(c.rsplit("/", 1)[-1])
+    ]
+    if not (asked or rel_cited or abs_cited):
+        return frozenset()
+    base = fresh_base()
+    if base is None:
+        return frozenset()
+    all_sources = sources_named_as_tests(base)
+    return frozenset(
+        s for s in all_sources
+        if s in asked or s in rel_cited or any(evidence.suffix_match_non_test_parent(c, s) for c in abs_cited)
+    )
 
 
 def _judge_evidence(
@@ -2826,7 +2884,13 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": why}}
     cache = repro_cache if repro_cache is not None else {}
     if "sources" not in cache:  # before the first repro run, which copies the patch's tests onto this tree
-        cache["sources"] = _sources_named_as_tests(changed, fresh_base)
+        req_ids = _request_pack_ids(request) or [pid]
+        cited_paths = [
+            evidence.cited_rel(p)
+            for rid in req_ids
+            if (p := (pack if rid == pid else _load_pack_for_repo(rid, request.repo)[0])) is not None
+        ]
+        cache["sources"] = _sources_named_as_tests(changed, fresh_base, cited_paths)
     sources = cache["sources"]
     ch = evidence.classify_changes(changed, sources)
     repro = None
@@ -2841,7 +2905,7 @@ def _judge_evidence(
     # in progress whatever the evidence (below).
     wants_repro = evidence.needs_repro(pack) or (
         pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
-        and not evidence.is_test_file(evidence.cited_in_patch(pack, changed), sources)
+        and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
         and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
         if "repro" not in cache:
@@ -2922,9 +2986,9 @@ def _judge_evidence(
         status = "in_progress"
         note = f"{note}; readiness stays in progress until its check passes on dev"
     had = pack.get("status")
-    if action_log.caller().startswith("job:"):
-        # The nightly sweeper replays a PR's diff without the waiver or pack_tests its agent sent: less evidence than
-        # the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
+    if request.replay or action_log.caller().startswith("job:"):
+        # The nightly sweeper and the merge bot replay a PR's diff without the waiver or pack_tests its agent sent:
+        # less evidence than the pack resolved on is no reason to undo it. A revert since then still is, but not for a readiness or
         # extraction pack (in_progress here): those resolve on what dev holds, which an open PR says nothing about.
         stays = "resolved on the evidence it has" if had == "resolved" and (
             status == "in_progress" or (status == "unverified" and not relands)) else ""
@@ -2998,10 +3062,22 @@ def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> s
     return "passed"  # tests passed, the pack didn't move (a refuted "trust me" change, a status race)
 
 
+def _change_fingerprint(applied: str) -> str:
+    """``merge_trust.attempt_fingerprint`` of the change a run tested, or "" when it can't be read."""
+    from auditor import merge_trust
+
+    try:
+        return merge_trust.attempt_fingerprint(applied) if applied else ""
+    except merge_trust.DiffError as exc:
+        logger.info("validate_patch: the applied change has no fingerprint: %s", exc)
+        return ""
+
+
 def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
-                     results: list[dict[str, Any]]) -> None:
+                     results: list[dict[str, Any]], *, applied: str = "") -> None:
     """Keep this run on each pack it names, whatever the outcome (#225), so an agent retrying the pack
-    sees what was tried. History only, never evidence; a revalidation is not an attempt. Never raises."""
+    sees what was tried. History only, never evidence; a revalidation is not an attempt. *applied* is the change it
+    tested, kept as its fingerprint, so a PR's labels can tell a failure on its diff from one before it. Never raises."""
     from datetime import datetime, timezone
 
     from auditor.agent_pack import record_validation_attempt
@@ -3013,6 +3089,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
 
     by_id = {str(r.get("pack", {}).get("id") or ""): r for r in results}
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    change = _change_fingerprint(applied)
     for pid in _request_pack_ids(request):
         res = by_id.get(pid) or {}
         pack_result = res.get("pack") or {}
@@ -3031,6 +3108,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                           else action_log.agent() or request.agent or UNKNOWN_AGENT),
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
+                "change": change,
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
                 "waiver": bool(request.evidence_waiver) or None,
                 # a failure's first error line says more than "did not pass"; with none, the runner's errors (#382)
@@ -3069,7 +3147,8 @@ def _record_validated_change(request: _ValidatePatchRequest, response: dict[str,
     """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the fingerprint of
     *applied* (``merge_trust.applied_diff``, not the patch as sent), the packs it resolved with their classes, and
     the token's agent (#270), never the request's own ``agent``. ``/audit/autonomy/decide`` matches a PR's diff
-    against it. Never raises."""
+    against it. A ``replay`` that didn't resolve every pack it names is not kept, and *response* says so: decide takes
+    the PR's tier from the packs recorded, so one left out would lower it. Never raises."""
     from auditor import merge_trust
 
     if request.revalidate or not response.get("passed"):
@@ -3083,6 +3162,11 @@ def _record_validated_change(request: _ValidatePatchRequest, response: dict[str,
             data = _load_pack_for_repo(str(pk["id"]), request.repo)[0] or {}
             cls = ((data.get("governance") or {}).get("finding_class") or {})
             packs.append({"id": str(pk["id"]), "class": str(cls.get("id") or "") if isinstance(cls, dict) else ""})
+        shown = {p["id"] for p in packs}
+        if request.replay and (short := [p for p in _request_pack_ids(request) if p not in shown]):
+            response["merge_trust_note"] = (f"not recorded for merge trust: this replay didn't resolve {', '.join(short)}. "
+                                            "Validate the diff with the evidence it was resolved on")
+            return
         merge_trust.record(_output_dir(), repo=request.repo, patch=applied, agent=action_log.agent(),
                            base_sha=str(response.get("base_sha") or ""), packs=packs,
                            request=action_log.request_id())
@@ -3190,7 +3274,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          the patched files, which is what clears its PR's evidence labels. It is
                          ``unknown`` while the patch re-lands a revert no person has reviewed.
         merge_trust_note: present only when the run isn't recorded for merge trust because the patch
-                         needed a whitespace repair (and how to send it), or git couldn't diff it.
+                         needed a whitespace repair (and how to send it), git couldn't diff it, or a
+                         ``replay`` didn't resolve every pack it names.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
         reused:          present only when this caller's own passing suite run of this same patch on this same
                          commit, env and validator was reused instead of run again
@@ -3376,13 +3461,15 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(suite_reused=True, reused_request=kept.hit.get("request", ""))
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
-                            base_kept_stored=base_runs.stored)
+                            base_kept_stored=base_runs.stored, base_kept_skipped=base_runs.skipped)
         # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
         # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
         if reused is None and not request.python and (
                 validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                  and not val_result.skipped_reason)):
-            # a timeout counts toward this commit's circuit; a run that finished resets the count
+                                                                  and not val_result.skipped_reason
+                                                                  and not val_result.stopped_first)):
+            # a timeout counts toward this commit's circuit; a run that finished resets the count (one refused on
+            # validate.first_tests never ran the suite: it does neither)
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
                                        pinned=bool(request.base_ref), patch_sha=action_log.patch_sha(request.patch)):
@@ -3537,7 +3624,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response.update(passed=False, skipped=False, skipped_reason="", tool=tripwire.TOOL, errors=[reason],
                             failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
             response.pop("semantic", None)
-        _record_attempts(request, response, results)
+        _record_attempts(request, response, results, applied=applied)
         if repaired:  # the tree tested isn't the patch as sent, so no PR can be matched to this run
             response["merge_trust_note"] = merge_trust.REPAIRED_NOTE
         elif not applied:
@@ -4065,7 +4152,8 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
 
     The PR must exist on the forge and be open against ``dev``. The first record stands; a later call appends an
     attempt and changes nothing. Information only: decide, the merge route and grants do not read it. The server
-    then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did."""
+    then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did.
+    ``pr_audit`` says whether the pre-merge audit trial (``auditor/pr_audit.py``, #617) is reading it, and what to do next."""
     from auditor import opened_prs
 
     agent = action_log.agent()
@@ -4098,11 +4186,58 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    labels = _label_registered(repo, body.pr)
+    labels = _label_registered(repo, body.pr, found.reads)
     card = _card_registered(repo, body.pr)
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [], card_changed=bool(card.get("changed")))
-    return JSONResponse({**saved, "labels": labels, "card": card, "attribution": _attribution()})
+    audit = _audit_registered(repo, body.pr, saved)
+    return JSONResponse({**saved, "labels": labels, "card": card, "pr_audit": audit, "attribution": _attribution()})
+
+
+class _PrAuditAnswer(BaseModel):
+    model_config = {"extra": "forbid"}
+    id: str = Field(min_length=1, max_length=20)
+    answer: Literal["fixed", "dismissed"]
+    reason: str = Field(default="", max_length=2000)
+
+
+class _PrAuditAnswersBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+    answers: list[_PrAuditAnswer] = Field(min_length=1, max_length=500)
+
+
+@app.post("/audit/prs/audit/answers", dependencies=[Depends(_require_mutating_auth)])
+def post_pr_audit_answers(body: _PrAuditAnswersBody) -> JSONResponse:
+    """Answer a pre-merge audit's findings (#617): ``fixed``, or ``dismissed`` with a reason. The agent is this
+    request's token. All or none are recorded; a later answer replaces an earlier one. Information only: decide, the
+    merge route and merge trust do not read them."""
+    from auditor import opened_prs, pr_audit
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_audit" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/audit/answers takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
+    try:
+        saved = pr_audit.answer(_output_dir(), repo, body.pr, agent=agent, answers=[a.model_dump() for a in body.answers])
+    except LookupError as exc:
+        action_log.refuse("no_pr_audit")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("bad_answer")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"])
+    return JSONResponse({**saved, "attribution": _attribution()})
 
 
 class _ReviewedPrBody(BaseModel):
@@ -4158,15 +4293,30 @@ def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
     return JSONResponse({**saved, "attribution": _attribution()})
 
 
-def _label_registered(repo: str, pr: int) -> dict[str, Any]:
-    """Put the PR's labels on (#1456). Best effort: the registration stands whatever the forge says, the answer says
-    what went wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
+def _audit_registered(repo: str, pr: int, saved: dict[str, Any]) -> dict[str, Any]:
+    """Deal the PR into the pre-merge audit trial (#617) and queue its audit. Best effort, as the labels are."""
+    from auditor import pr_audit
+    from conductor.publish import agent_api_base
+
+    try:
+        return pr_audit.start(_output_dir(), repo, pr, agent=saved["agent"], pack_backed=saved["pack_backed"],
+                              base_url=agent_api_base())
+    except Exception as exc:  # reported in the answer; the registration stands
+        logger.warning("pre-merge audit of %s#%s not queued", repo, pr, exc_info=True)
+        return {"state": "error", "problem": f"{type(exc).__name__}: {exc}"[:300]}
+
+
+def _label_registered(repo: str, pr: int, reads: Any) -> dict[str, Any]:
+    """Put the PR's labels on (#1456), from the *reads* that confirmed the PR (``opened_prs.PrReads``, or None) when
+    they include its diff. Best effort: the registration stands whatever the forge says, the answer says what went
+    wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
     from auditor import pr_labeller
 
     if not pr_labeller.enabled():
         return {"skipped": "AI_AUDIT_PR_LABELS=0"}
     try:
-        r = pr_labeller.label_pr(repo, pr, _output_dir())
+        shared: dict[str, Any] = {"fetch": reads.pull, "current": reads.labels()} if reads and reads.has_diff else {}
+        r = pr_labeller.label_pr(repo, pr, _output_dir(), **shared)
     except Exception as exc:  # reported in the answer; the nightly sweep labels it
         logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
@@ -4422,7 +4572,8 @@ def _require_person(
     if grant is not None or action_log.agent():
         action_log.refuse("agent_not_person")
         raise HTTPException(status_code=403, detail="merge and tag grants are a person's: no agent token may add or "
-                                                    "revoke one (admin included); use the shared token or an admin JWT")
+                                                    "revoke one (admin included); use the shared token or an admin JWT",
+                            headers=_PERSON_ONLY)
     if action_log.caller() != "jwt":
         return ""
     from auditor.auth import verify_jwt_token
@@ -4807,7 +4958,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     if action_log.scope() == "work" and (request.force or request.override_reason):
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
-                                                    "override_reason; ask a person (admin)")
+                                                    "override_reason; ask a person (admin)", headers=_PERSON_ONLY)
     if action_log.caller().startswith("job:") and (request.status != "open" or not request.expect_status):
         # The host's jobs only release a claim, compare-and-set (pack_loop.Api.release): never take, close or
         # resolve a pack (#310)

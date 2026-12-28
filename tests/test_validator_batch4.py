@@ -72,14 +72,16 @@ def test_requirement_include_cycles_are_read_once(tmp_path: Path) -> None:  # c5
     real = Path.read_text
 
     def counting(self, *a, **k):
-        reads.append(self)
+        if self.suffix == ".txt":  # only requirements reads; limits' first load also goes through read_text
+            reads.append(self)
         return real(self, *a, **k)
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(Path, "read_text", counting)
         lines = validator._requirement_lines(tmp_path / "requirements.txt")
     assert sorted(lines) == ["fastapi", "httpx", "rich"]
-    assert len(reads) == 3
+    # only this repo's requirement files count: the harness reads its own config files meanwhile
+    assert len([p for p in reads if p.is_relative_to(tmp_path)]) == 3
 
 
 def test_patch_that_only_deletes_py_files_tests_their_project(tmp_path: Path, monkeypatch) -> None:  # 74ccd2b831

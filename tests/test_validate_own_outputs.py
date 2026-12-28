@@ -69,6 +69,7 @@ def test_the_refusal_names_a_few_paths_and_counts_the_rest(tmp_path: Path) -> No
 def test_the_names_are_the_ones_the_auditor_writes(tmp_path: Path, monkeypatch) -> None:
     """The hook's history file and the directory the catalogue is exported under, as their writers name them."""
     assert guard_hook.HISTORY_NAME in own_outputs.OWN_OUTPUT_FILE_NAMES
+    assert guard_hook.LOCK_DIR in own_outputs.OWN_OUTPUT_DIR_NAMES
     seen: list[Path] = []
     monkeypatch.delenv("AI_AUDIT_SUITE_RULES_DIR", raising=False)
     (tmp_path / "argus-ci" / ".git").mkdir(parents=True)

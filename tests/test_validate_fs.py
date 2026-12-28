@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import netns, tripwire, validator
+from auditor import netns, profile, tripwire, validator
 from auditor.validator import validate_patch_tree
 from tests.test_evidence import FIX, _post
 from tests.test_tripwire import _pack, _test_file
@@ -23,6 +23,12 @@ class _Repo:
 
 
 @pytest.fixture
+def host_python(monkeypatch):
+    """This interpreter's own env: the shared one (tests/toy_env.py) is links out to it, which Landlock refuses."""
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+
+
+@pytest.fixture
 def confines(monkeypatch):
     monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
     if reason := netns._run_probe(flag="--probe-fs"):
@@ -30,10 +36,19 @@ def confines(monkeypatch):
     monkeypatch.setattr(netns, "probe_fs", lambda: "")
 
 
+def _auditor_checkout() -> Path:
+    """The auditor's own checkout, from the repo-root constant, not a parent offset from netns's file. Asserts that
+    netns really lives under it, so a moved module fails here instead of testing an arbitrary directory."""
+    root = profile.REPO_ROOT
+    assert (root / "auditor" / "netns.py").is_file(), root
+    assert Path(netns._SELF).resolve() == (root / "auditor" / "netns.py").resolve()
+    return root
+
+
 def _confined_test(secret: Path) -> str:
     """A patch's test that passes only when confined: it can't read *secret* or the auditor's checkout,
     and can still write its tree and its TMPDIR."""
-    auditor_root = Path(netns._SELF).parents[1]
+    auditor_root = _auditor_checkout()
     return f'''
 import os
 import tempfile

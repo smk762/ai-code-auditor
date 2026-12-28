@@ -66,8 +66,23 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
                 args = None
         except (TypeError, ValueError):
             args = None  # the reader refuses it, and the model is told so
-        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args or {}})
+        out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args})
     return out
+
+
+def _tool_choice(tool_choice: dict[str, Any]) -> str | dict[str, Any]:
+    """Translate an Anthropic ``tool_choice`` dict to the OpenAI chat-completions wire format."""
+    kind = tool_choice.get("type")
+    if kind in ("auto", "none"):
+        return kind
+    if kind == "any":
+        return "required"
+    if kind == "tool":
+        name = tool_choice.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("tool_choice of type 'tool' requires a non-empty 'name'")
+        return {"type": "function", "function": {"name": name}}
+    raise ValueError(f"unsupported tool_choice type: {kind!r}")
 
 
 class ChatMessages:
@@ -86,9 +101,9 @@ class ChatMessages:
             "model": model, "max_tokens": max_tokens, "messages": _chat(messages, system),
             "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                         "parameters": t["input_schema"]}} for t in tools],
-            "tool_choice": tool_choice["type"]}
-        if output_config:
-            body["reasoning_effort"] = output_config["effort"]
+            "tool_choice": _tool_choice(tool_choice)}
+        if effort := (output_config or {}).get("effort"):
+            body["reasoning_effort"] = effort
 
         data = post_chat(model, body, post=self._post)
         choice = (data.get("choices") or [{}])[0]

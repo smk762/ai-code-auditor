@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 vulture = pytest.importorskip("vulture", reason="vulture is in .[dev]")
 
-SCANNED = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "ecosystem", "graph", "copilot",
+SCANNED = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "ecosystem", "copilot",
            "security", "qa", "memory", "scripts", "demo/build.py", "cli.py", "tests"]
 EXCLUDE = ["tests/fixtures/*", "*/demo/vendor/*"]
 # Entry points vulture can't see: FastAPI routes, MCP tools, middleware, pydantic validators, pytest fixtures.

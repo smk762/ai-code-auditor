@@ -84,6 +84,24 @@ def test_a_timed_out_patched_run_never_starts_a_base_run(tmp_path) -> None:
 
 # ── the route ───────────────────────────────────────────────────────────────
 
+def test_a_patch_refused_on_the_first_tests_leaves_the_count_alone(mono, monkeypatch, set_limits) -> None:
+    """The whole suite never ran, so nothing says it finishes in time now."""
+    from auditor import audit_api
+
+    set_limits({"validate.timeout_breaker_runs": 2})
+    client = TestClient(audit_api.app)
+    timeout = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 900s"],
+                               raw_output="")
+    refused = ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["E"], raw_output="FAILED t.py::t",
+                               stopped_first=True)
+    for result in (timeout, refused, timeout):
+        monkeypatch.setattr(validator, "validate_patch_tree", lambda *a, _r=result, **k: _r)
+        r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": FIX + NEW_TEST, "pack_id": mono["pack"]})
+        assert r.status_code == 200 and not r.json()["passed"], r.text
+    [counted] = validate_circuit.entries(mono["out"])
+    assert counted["timeouts"] == 2 and counted["opened_at"]
+
+
 def _timing_out(monkeypatch) -> list:
     runs: list = []
 
@@ -218,18 +236,19 @@ def test_circuit_lock_rejects_a_symlink_that_leaves_the_state_dir(tmp_path: Path
     outside.mkdir()
     secret = outside / "escaped.lock"
     secret.write_text("untouched")
+    stat_before = secret.stat()
     state = tmp_path / "state"
     state.mkdir()
     planted = state / "validate_circuit.json.lock"
     planted.symlink_to(secret)
-    # A cycle id with a parent segment is a key, not a path component of the lock.
     try:
-        validate_circuit.record(state, "../outside", SHA, timed_out_run=True, timeout_s=1200)
-    except (PathRefused, ValueError, OSError):
+        validate_circuit.record(state, "benign_repo", SHA, timed_out_run=True, timeout_s=1200)
+    except PathRefused:
         refused = True
     else:
         refused = False
     assert secret.read_text() == "untouched"
+    assert secret.stat().st_mtime == stat_before.st_mtime
     assert not (outside / "validate_circuit.json.lock").exists()
     assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
     if not refused:

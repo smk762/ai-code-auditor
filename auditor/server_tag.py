@@ -292,6 +292,9 @@ class Outcome:
         return self.outcome == "tagged"
 
     def refuse(self, code: str, reason: str) -> None:
+        self.outcome = "refused"
+        self.tag = ""
+        self.tag_object = ""
         if code not in self.codes:
             self.codes.append(code)
         self.reasons.append(server_merge._scrub(reason)[:server_merge.REASON_MAX])
@@ -431,14 +434,19 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date:
     seen: set[str] = set()
     events: list[dict[str, Any]] = []
     rows = [pr for unit in by_unit.values() if isinstance(unit, dict) for pr in unit.get("prs") or []]
-    for pr in rows:
+    for i, pr in enumerate(rows):
         if not isinstance(pr, dict) or pr.get("repo") != repo:
             continue
-        key = str(pr.get("url") or pr.get("number"))
+        ident = pr.get("url") or pr.get("number")
+        # A row with neither can't be deduped against another row, so it stands alone, keyed by its place: mapping
+        # it (and every other such row) to the one key "None" would drop all but the first of them, silently losing
+        # their reverts, fix-forwards and came-back packs. It is named in the answer too, never left as None.
+        key = str(ident) if ident is not None else f"{repo}#row-{i}"
         if key in seen:
             continue
         seen.add(key)
-        base = {"pr": pr.get("url") or pr.get("number"), "merged_at": str(pr.get("merged_at") or "")}
+        name = ident if ident is not None else f"an unnumbered {repo} PR (merged {pr.get('merged_at') or 'unknown'})"
+        base = {"pr": name, "merged_at": str(pr.get("merged_at") or "")}
         why, pending = autonomy.harm(pr, labels)
         fixes = {harm_labels.candidate_id(str(pr.get("url") or ""), str(fc.get("sha") or "")): str(fc.get("at") or "")
                  for fc in pr.get("fix_commits") or [] if isinstance(fc, dict)}
@@ -630,7 +638,7 @@ def _releases(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> tuple[str, list[d
 
 
 def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[dict[str, Any]]) -> dict[str, str] | None:
-    """``{commit: rc tag}`` for every rc tag of *version*, or None, refused, when one can't be peeled."""
+    """``{commit: its newest rc tag}`` over every rc tag of *version*, or None, refused, when one can't be peeled."""
     out: dict[str, str] = {}
     for p in parsed:
         if p["rc"] is not None and p["version"] == _version(version):
@@ -638,7 +646,9 @@ def _rc_commits(o: Outcome, hub: TagHub, slug: str, version: str, parsed: list[d
             got = _read(o, f"what {p['name']} tags", functools.partial(hub.peel, slug, ref))
             if got is None:
                 return None
-            out[got["commit"]] = p["name"]
+            held = out.get(got["commit"])  # GitHub lists by name (rc.10 before rc.2), so the last read isn't the newest
+            if held is None or _rc_number(p["name"]) > _rc_number(held):
+                out[got["commit"]] = p["name"]
     return out
 
 
@@ -897,17 +907,17 @@ def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enfor
         got = hub.create_tag(slug, o.tag, o.sha, _message(o))
     except urllib.error.HTTPError as exc:
         if exc.code >= 500:  # a gateway or server error: the tag object, or the ref too, may exist all the same
-            o.outcome = "error"
             o.refuse("tag_error", f"the tag call failed (GitHub answered {exc.code}): whether {o.tag} exists is "
                                   "unknown; check the repo's tags before asking again")
+            o.outcome = "error"
             return
         o.refuse("tag_refused", f"GitHub refused {o.tag} ({exc.code}): "
                  + ("it exists already" if exc.code == 422 else str(exc.reason)))
         return
     except Exception as exc:  # noqa: BLE001 — unknown whether it was created: recorded as error
-        o.outcome = "error"
         o.refuse("tag_error", f"the tag call failed ({type(exc).__name__}): whether {o.tag} exists is unknown; "
                               "check the repo's tags before asking again")
+        o.outcome = "error"
         return
     o.outcome, o.tag_object = "tagged", str(got.get("tag_object") or "")
 

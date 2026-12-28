@@ -5,6 +5,8 @@ Trust-critical modules (evidence, autonomy, merge trust, tokens, auth, spend, li
 Config is ``[tool.mypy]`` in pyproject.toml, so a plain ``mypy`` shows the same errors."""
 from __future__ import annotations
 
+import os
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -88,9 +90,25 @@ KNOWN = frozenset({
 })
 
 
+def _shared_cache() -> list[str]:
+    """One mypy cache for every worktree of this repo, or mypy's own default where it can't be written (the validator's
+    sandbox). A new worktree has no ``.mypy_cache`` and paid 40 CPU seconds for a full check. mypy keeps the cache by
+    Python version and uses an entry only for a file whose contents match it."""
+    if os.environ.get("MYPY_CACHE_DIR"):
+        return []
+    try:
+        cache = Path.home() / ".cache" / "ai-audit-mypy"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=cache):
+            pass
+    except (OSError, RuntimeError):
+        return []
+    return ["--cache-dir", str(cache)]
+
+
 @pytest.fixture(scope="module")
 def errors() -> dict[str, list[str]]:
-    out, err, _status = api.run(["--config-file", str(ROOT / "pyproject.toml"), "--no-error-summary"])
+    out, err, _status = api.run(["--config-file", str(ROOT / "pyproject.toml"), "--no-error-summary", *_shared_cache()])
     assert not err.strip(), err
     by_file: dict[str, list[str]] = defaultdict(list)
     for line in out.splitlines():

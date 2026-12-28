@@ -7,6 +7,9 @@ export default defineConfig({
   testDir: "e2e",
   forbidOnly: !!process.env.CI,
   retries: 0,
+  // Every test opens its own page and mocks its own calls. By test and not by file, so CI's --shard gives each runner
+  // an even part, and a long file can't hold up the end of the run.
+  fullyParallel: true,
   workers: process.env.CI ? 2 : undefined,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: { baseURL: `http://127.0.0.1:${PORT}`, trace: "retain-on-failure", locale: "en-GB", timezoneId: "UTC" },

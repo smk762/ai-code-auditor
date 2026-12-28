@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from auditor import agent_pack, evidence, pack_classes, revalidate, structure, trust_metrics, validator
 from auditor.agent_pack import AgentCodingPack, load_pack, write_pack
 from auditor.audit_api import app
+from tests.toy_env import toy_python
 
 BASE = {
     "app/__init__.py": "",
@@ -165,7 +166,7 @@ TEST = "from app.b import go\n\n\ndef test_go():\n    assert go() == 5\n"
 
 @pytest.fixture
 def mono(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache_dir, extra=None: (toy_python(), ""))
     repo = tmp_path / "mono"
     _write(repo, {**BASE, "pyproject.toml": "[project]\nname='m'\nversion='0'\n", "tests/test_go.py": TEST})
     _git(repo, "init", "-q")

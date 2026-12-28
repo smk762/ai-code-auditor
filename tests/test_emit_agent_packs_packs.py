@@ -31,13 +31,12 @@ def env(tmp_path: Path, monkeypatch):
         calls["rebuild_index"] += 1
         return {"count": 0}
 
-    cfg = SimpleNamespace(output_dir=str(tmp_path), repos=[], graph_db_path=str(tmp_path / "g.db"))
+    cfg = SimpleNamespace(output_dir=str(tmp_path), repos=[])
     monkeypatch.setattr(mod, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setattr(mod, "public_base_url", lambda: "http://x")
     monkeypatch.setattr(mod, "pack_rag_ingest_enabled", lambda explicit=None: False)
     monkeypatch.setattr(mod, "emit_world_model_packs", lambda **kw: [SimpleNamespace(work_item_id="pack-w")])
     monkeypatch.setattr(mod, "load_architecture_rules", lambda: {})
-    monkeypatch.setattr(mod, "GraphBuilder", lambda path: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(mod, "emit_packs_from_violations", lambda *a, **kw: [])
     monkeypatch.setattr("auditor.extraction.sync_packs",
                         lambda *a, **kw: {"refreshed": 0, "closed": 0, "left": {}})
@@ -58,10 +57,10 @@ def test_a_failed_regeneration_keeps_the_existing_packs(env, monkeypatch) -> Non
             pass
 
         def evaluate(self):
-            raise RuntimeError("graph db unreadable")
+            raise RuntimeError("rules unreadable")
 
     monkeypatch.setattr(mod, "ArchitectureEngine", Engine)
-    with pytest.raises(RuntimeError, match="graph db unreadable"):
+    with pytest.raises(RuntimeError, match="rules unreadable"):
         mod.main()
     assert sorted(p.name for p in packs.glob("*.yaml")) == ["pack-n.yaml", "pack-stale.yaml", "pack-w.yaml"]
     assert yaml.safe_load((packs / "pack-w.yaml").read_text())["status"] == "claimed"
@@ -145,6 +144,30 @@ def test_a_quick_run_keeps_the_call_graph_and_role_packs_it_never_checked(env, m
     mod.main()
     left = {p.stem for p in packs.glob("*.yaml")}
     assert {"pack-cg", "pack-role"} <= left and not {"pack-graph", "pack-stale"} & left
+
+
+@pytest.mark.parametrize("quick", [True, False])
+def test_packs_of_rules_only_the_ecosystem_run_evaluates_are_kept(env, monkeypatch, quick: bool) -> None:
+    # the real engine and rules file: without the repos' imports no `forbid` rule can report anything
+    from auditor.config import load_architecture_rules
+
+    mod, packs, _ = env
+    rules = load_architecture_rules()
+    monkeypatch.setattr(mod, "load_architecture_rules", lambda: rules)
+    mod.load_ecosystem_config().repos = [SimpleNamespace(name="r1", enabled=True)]
+    monkeypatch.setattr(mod, "scan_repo", lambda repo: [Path("app.py")])
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: Path("/nowhere") / r.name)
+    for name in ("analyze_call_graph", "detect_ui_in_worker", "detect_competing_providers"):
+        monkeypatch.setattr(mod, name, lambda **kw: [])
+    kept = ["service_boundary", "dependency_direction", "domain_boundary_violation"]
+    for rule in kept:
+        _arch(packs, f"pack-{rule}", rule, "r1", status="claimed")
+    _arch(packs, "pack-gone", "a_rule_no_longer_configured", "r1")
+    monkeypatch.setattr(sys, "argv", ["emit_agent_packs.py", "--no-rag", *(["--quick"] if quick else [])])
+    mod.main()
+    assert [yaml.safe_load(p.read_text())["status"] for rule in kept
+            if (p := packs / f"pack-{rule}.yaml").exists()] == ["claimed"] * 3
+    assert not (packs / "pack-gone.yaml").exists() and not (packs / "pack-stale.yaml").exists()
 
 
 def test_a_failed_repo_scan_keeps_that_repos_call_graph_and_role_packs(env, monkeypatch) -> None:

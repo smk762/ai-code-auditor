@@ -166,9 +166,7 @@ class ContextOrchestrator:
             "chunks": selected_chunks,
             "summary": compact_summary,
             "subagents": subagent_summaries,
-            "tokens_used": used_tokens,
             "token_budget": budget,
-            "compaction_ratio": round((used_tokens / budget), 3) if budget else 1.0,
         }
 
     def build_external_agent_brief(self, query: str, payload: dict, impacted_repos: list[str]) -> str:

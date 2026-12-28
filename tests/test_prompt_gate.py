@@ -119,20 +119,22 @@ def test_the_cli_decides_again_with_waivers(tmp_path: Path) -> None:
     assert rep["first_run_medium_recall"] == {"v3": 0.9}  # what the harness change was told stays
 
 
-def test_every_run_says_which_waivers_it_took_from_the_gate_file(tmp_path: Path, capsys) -> None:
-    """A waiver kept in the file is applied with no --waive: the run names it, so a reviewer sees what it rests on."""
+def test_a_waiver_kept_in_the_gate_file_is_dropped_and_named(tmp_path: Path, capsys) -> None:
+    """pack-ai-code-auditor-07c4cabdf4: nothing tells who wrote a waiver into the file, so only one given on this run
+    counts. The run names what it dropped, so a reviewer can give it again."""
     issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2"), _issue("b", "won", "CRITICAL", "v3")]
     pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    path = tmp_path / pg.GATE_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "waivers": {"a::lost": WHY}}))
     assert pg.main([str(tmp_path)]) == 1
     said = capsys.readouterr()
-    assert json.loads(said.out)["waivers_from_gate_file"] == [] and "applied a waiver" not in said.err
-    gate = json.loads((tmp_path / pg.GATE_NAME).read_text())
-    (tmp_path / pg.GATE_NAME).write_text(json.dumps({**gate, "waivers": {"a::lost": WHY}}))
-    assert pg.main([str(tmp_path)]) == 0
-    said = capsys.readouterr()
     out = json.loads(said.out)
-    assert out["status"] == "pass" and out["waivers"] == {"a::lost": WHY} and out["waivers_from_gate_file"] == ["a::lost"]
-    assert "applied a waiver kept in" in said.err and "a::lost" in said.err and WHY in said.err
+    assert out["status"] == "fail" and out["waivers"] == {} and out["waivers_dropped"] == ["a::lost"]
+    assert "dropped a waiver kept in" in said.err and "a::lost" in said.err and WHY in said.err
+    assert json.loads(path.read_text())["waivers"] == {}
+    assert pg.main([str(tmp_path), "--waive", f"a::lost={WHY}"]) == 0  # given on this run, it counts
+    said = capsys.readouterr()
+    assert json.loads(said.out)["waivers_dropped"] == [] and "dropped" not in said.err
 
 
 def test_an_agent_session_gets_no_verdict_from_deciding_a_gate_again(tmp_path: Path, monkeypatch) -> None:
@@ -149,7 +151,7 @@ def test_an_agent_session_gets_no_verdict_from_deciding_a_gate_again(tmp_path: P
             pg.main([str(tmp_path)])
         assert path.read_text() == text  # refused before a verdict is written: the file still says fail
     monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN")
-    assert pg.main([str(tmp_path)]) == 0  # a person's shell applies the kept waiver, and is told (the test above)
+    assert pg.main([str(tmp_path)]) == 1  # a person's shell decides, without the kept waiver (the test above)
 
 
 def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path: Path) -> None:

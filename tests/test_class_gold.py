@@ -177,6 +177,22 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
 
 
+def test_a_settle_file_of_the_wrong_shape_is_not_a_round(client, monkeypatch, tmp_path: Path) -> None:
+    """Valid JSON that isn't an object (a list here) is a corrupt round, not a crash: load_settle says None."""
+    out, ed = _world(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    ids = [it["id"] for it in cg.build_queue(out, n=2)["items"]]
+    for pid in ids:
+        cg.save_label(pid, "ssrf")
+    for m in llm.MODELS:
+        llm.save_gold_preds(out, [{"id": p} for p in ids], m, ["injection", "ssrf"])
+    got = cg.build_settle(out)["ids"]
+    (ed / cg.SETTLE_NAME).write_text(json.dumps(["not", "a", "round"]), encoding="utf-8")
+    assert cg.load_settle(ed) is None
+    assert client.get("/audit/class-gold.json?settle=1").json()["items"] == []  # an unreadable round shows nothing
+    assert cg.build_settle(out)["ids"] == got  # built again from the scored set instead of raising
+
+
 def test_an_empty_blind_set_is_not_complete(tmp_path: Path, monkeypatch) -> None:
     """``{"items": []}`` is a queue, but not a finished set: promote must not rewrite gold, settle must not score it."""
     import cli
@@ -275,15 +291,17 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
 
     real_load = cg.load_labels
     entered = threading.Event()
-    gate = threading.Barrier(2)
+    release_save = threading.Event()
+    promote_started = threading.Event()
+    promote_loaded = threading.Event()
 
     def slow_load(directory=None):
         got = real_load(directory)
-        entered.set()
-        try:
-            gate.wait(timeout=0.3)
-        except threading.BrokenBarrierError:
-            pass
+        if threading.current_thread().name == "save-label":
+            entered.set()
+            release_save.wait(timeout=2)
+        else:
+            promote_loaded.set()
         return got
 
     monkeypatch.setattr(cg, "load_labels", slow_load)
@@ -295,11 +313,21 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
         except (KeyError, ValueError, OSError) as exc:
             errors.append(exc)
 
-    t_save = threading.Thread(target=run, args=(lambda: cg.save_label(a, "injection", directory=ed),))
+    t_save = threading.Thread(name="save-label", target=run,
+                               args=(lambda: cg.save_label(a, "injection", directory=ed),))
     t_save.start()
     assert entered.wait(timeout=2)
-    t_promote = threading.Thread(target=run, args=(lambda: cg.promote(ed),))
+    def run_promote() -> None:
+        promote_started.set()
+        run(lambda: cg.promote(ed))
+
+    t_promote = threading.Thread(name="promote", target=run_promote)
     t_promote.start()
+    assert promote_started.wait(timeout=2)
+    # save_label is still inside its critical section: promote must not even load the labels snapshot.
+    assert not promote_loaded.wait(timeout=0.15)
+    assert t_save.is_alive()
+    release_save.set()
     t_save.join(timeout=8)
     t_promote.join(timeout=8)
     assert errors == [] and not t_save.is_alive() and not t_promote.is_alive()
@@ -389,6 +417,8 @@ def test_promote_backup_keeps_the_source_bytes_including_crlf(tmp_path: Path) ->
 
 def test_promote_backup_fsyncs_bytes_before_replacing_a_temp_in_the_same_directory(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-2ff53780e7: the backup name is now claimed with os.link, still only from a temp file
+    # in the same directory, and the bytes are fsynced before that name exists, so a crash leaves no backup under it.
     import os
     import stat
 
@@ -399,18 +429,18 @@ def test_promote_backup_fsyncs_bytes_before_replacing_a_temp_in_the_same_directo
     raw = gold.read_bytes().replace(b"\n", b"\r\n")
     gold.write_bytes(raw)
     events: list[str | tuple[str, Path, Path]] = []
-    real_fsync, real_replace = os.fsync, os.replace
+    real_fsync, real_link = os.fsync, os.link
 
     def fsync(fd: int) -> None:
         events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
         real_fsync(fd)
 
-    def replace(src_name, dst_name) -> None:
-        events.append(("replace", Path(src_name), Path(dst_name)))
-        real_replace(src_name, dst_name)
+    def link(src_name, dst_name, **kwargs) -> None:
+        events.append(("link", Path(src_name), Path(dst_name)))
+        real_link(src_name, dst_name, **kwargs)
 
     monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
     assert cg.promote(ed)["test_to_dev"] >= 1
     bak = ed / "finding_classes_test.jsonl.bak"
     assert bak.read_bytes() == raw
@@ -430,21 +460,50 @@ def test_a_failed_promote_backup_does_not_claim_the_bak_name(
     cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
     gold = ed / "finding_classes_test.jsonl"
     raw = gold.read_bytes()
-    real_replace = os.replace
+    real_link = os.link
 
-    def fail_replace(src_name, dst_name) -> None:
-        raise OSError("backup replace failed")
+    def fail_link(src_name, dst_name, **kwargs) -> None:
+        raise OSError("backup link failed")
 
-    monkeypatch.setattr(os, "replace", fail_replace)
-    with pytest.raises(OSError, match="backup replace failed"):
+    monkeypatch.setattr(os, "link", fail_link)
+    with pytest.raises(OSError, match="backup link failed"):
         cg.promote(ed)
     names = {p.name for p in ed.iterdir()}
     assert not any(n.endswith(".bak") or ".bak." in n or n.endswith(".tmp") for n in names)
     assert gold.read_bytes() == raw
-    monkeypatch.setattr(os, "replace", real_replace)
+    monkeypatch.setattr(os, "link", real_link)
     cg.promote(ed)
     assert (ed / "finding_classes_test.jsonl.bak").read_bytes() == raw
     assert not (ed / "finding_classes_test.jsonl.bak.2").exists()
+
+
+def test_a_promotion_that_loses_the_backup_name_race_does_not_overwrite_the_other_backup(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-2ff53780e7: the name was picked by dest.exists() and then taken with os.replace, so a
+    # backup another process named in between was silently replaced and lost. The name is claimed, not asserted.
+    import os
+
+    out, ed = _world(tmp_path)
+    cg.build_queue(out, n=1, directory=ed)
+    cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
+    gold = ed / "finding_classes_test.jsonl"
+    raw = gold.read_bytes()
+    bak = ed / "finding_classes_test.jsonl.bak"  # free when the name is picked
+    real_link = os.link
+
+    def raced_link(src, dst, **kwargs):
+        if Path(dst) == bak:  # the other writer claims that free name first, then ours asks for it
+            bak.write_text("the other writer's backup\n", encoding="utf-8")
+            raise FileExistsError(17, "File exists")
+        return real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", raced_link)
+    assert cg.promote(ed)["test_to_dev"] >= 1
+    assert bak.read_text(encoding="utf-8") == "the other writer's backup\n"  # not replaced
+    assert (ed / "finding_classes_test.jsonl.bak.2").read_bytes() == raw  # our backup took the next free name
+    assert {p.name for p in ed.iterdir() if ".bak" in p.name or p.name.endswith(".tmp")} == {
+        "finding_classes_test.jsonl.bak", "finding_classes_test2.jsonl.bak",
+        "finding_classes_test.jsonl.bak.2"}  # the other writer's backup, ours, and no temp file left behind
 
 
 def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -479,6 +538,19 @@ def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest
     _kind, tmp, final, dev, ino = events[idx]
     assert any(e[0] == "fsync-file" and e[1] == dev and e[2] == ino for e in events[:idx])
     assert final == gold and tmp.parent == gold.parent and tmp != gold and not tmp.exists()
+
+
+def test_non_object_label_lines_do_not_drop_the_rest(tmp_path: Path) -> None:
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    good = {"id": "valid", "label": "ssrf"}
+    (ed / "finding_classes_test2.jsonl").write_text(
+        "[]\n\"abc\"\n42\nnull\n" + json.dumps({"id": ["unhashable"]}) + "\n"
+        + json.dumps({"id": {"unhashable": True}}) + "\n"
+        + json.dumps(good) + "\n",
+        encoding="utf-8",
+    )
+    assert cg.load_labels(ed) == {"valid": good}
 
 
 def test_one_bad_label_line_does_not_drop_the_rest(tmp_path: Path) -> None:

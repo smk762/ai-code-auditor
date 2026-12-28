@@ -57,11 +57,23 @@ FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
      [_run("bake", "success", "07:57")], 27, "wait"),  # it passed between: a new failure
     ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
     ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
-    # another check that never ends doesn't hold back the one dev has fixed
-    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "merge"),
+    # a check still running may fail, so it holds the merge even when dev has fixed the red one
+    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "wait"),
 ])
 def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
+
+
+def test_a_check_still_running_holds_merge_and_clear() -> None:
+    """Dev has passed every red check, but another check on the PR is still in progress and may fail.
+    Merging, or clearing because the branch already holds all of dev, would let the PR go before that check finishes."""
+    pr = [*FAILED, _run("deploy", "", "08:00", "in_progress")]
+    dev = [_run("bake", "success", "07:57")]
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 27), NOW)
+    assert (what, why) == ("wait", "deploy still running")
+    # the branch already holds all of dev: that used to clear, which is the PR's own red, while deploy can still fail
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 0), NOW)
+    assert (what, why) == ("wait", "deploy still running")
 
 
 def test_a_red_commit_status_counts_and_the_pre_merge_review_never_does() -> None:
@@ -97,9 +109,24 @@ def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api([old], []), NOW)[0] == "person"
 
 
+def test_the_newest_run_is_the_latest_in_time_not_the_last_in_text() -> None:
+    """GitHub timestamps in mixed forms: '.5Z' sorts before 'Z' as text, yet .5s is later, and an offset is an instant.
+    The later failing run stands for the check, so the head is red; text order would keep the earlier pass."""
+    passed = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    failed = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00.5Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([failed, passed], [])) == ["bake"]
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed, failed], [])) == ["bake"]
+
+    # 11:00+02:00 is 09:00Z, before the failure at 10:00Z, though its text sorts after it
+    passed_early = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T11:00:00+02:00"}
+    failed_later = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed_early, failed_later], [])) == ["bake"]
+
+
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    monkeypatch.setattr(dev_blocked, "gh_api", lambda *_a: [])  # nothing is red on dev, unless a test says so
     (tmp_path / "pack_loop").mkdir()
     (tmp_path / "pack_loop" / "prs.json").write_text(json.dumps({URL: {
         "pack_id": "p-1", "repo": "demo", "checkout": "/x/demo", "branch": "fix/x", "model": "claude-haiku-5-5",
@@ -111,7 +138,7 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
     did: list[str] = []
 
     def unlabel(url: str) -> None:
-        assert "person" in did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
+        assert "person" in did or dev_moved.problem(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
     got = dev_blocked.release(out, unblock.selection(
@@ -269,7 +296,8 @@ def test_cant_fix_parks_a_pr_whose_red_checks_are_red_on_dev_too(out: Path, monk
     """2026-12-22: #1709's session couldn't fix a flaky test that failed on dev as well, and a person got the PR."""
     parked: list[str] = []
     gave: list[str] = []
-    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: on_dev)
+    answers = iter([[], on_dev])  # dev broke while the session ran: before it, the PR would have been parked unpaid
+    monkeypatch.setattr(dev_blocked, "red_on_dev", lambda *_a, **_k: next(answers))
     monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why, **_k: parked.append(why) or labelled)
     monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, reason="", **_k: gave.append(reason))
 

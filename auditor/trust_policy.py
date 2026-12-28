@@ -108,7 +108,8 @@ def _ranks(cfg: Any) -> list[dict[str, Any]]:
             reached = "Where every agent starts in every tier; where harm or an effectiveness rate above tolerance "\
                       "drops a unit to."
         else:
-            reached = ("By a harm run of earn[tier] mature verified PRs in the tier with no harm and no fix-forward "
+            n = ", ".join(f"{t} {k}" for t, k in cfg.earn.items())
+            reached = (f"By a harm run of mature verified PRs in the tier ({n}) with no harm and no fix-forward "
                        "waiting for a label, and an effectiveness upper bound below the tier's tolerance.")
         out.append({"rank": rk, "order": rank(rk), "level": autonomy.LEVEL_OF_RANK[rk],
                     "permits": RANK_PERMITS.get(rk, ""), "marks": marks, "reached": reached,
@@ -261,7 +262,7 @@ def _tokens() -> dict[str, Any]:
     from auditor import agent_tokens, limits
 
     return {
-        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS.get(s, ""),
+        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS[s],
                     "source": "auditor/agent_tokens.py: SCOPES, SCOPE_PERMITS"} for s in agent_tokens.SCOPES],
         "work_routes": [{"method": m, "route": r, "source": "auditor/agent_tokens.py: WORK_ROUTES"}
                         for m, r in sorted(agent_tokens.WORK_ROUTES, key=lambda x: x[1])],
@@ -389,8 +390,9 @@ def _overrides(cfg: Any, path: str, output_dir: str | Path) -> dict[str, Any]:
                                "holds at that moment. Only a person adds or revokes one.",
                        "source": f"auditor/tag_grants.py: live ({tag_grants.LOG_NAME})"},
         "policy_paths": {"paths": list(autonomy.POLICY_PATHS), "cap": "pr",
-                         "rule": "A PR touching the merge policy itself never reaches merge: a person merges it.",
-                         "source": "auditor/autonomy.py: POLICY_PATHS"},
+                         "rule": "A PR touching the merge policy, or the code that judges agents' work, never reaches "
+                                 "merge: a person merges it.",
+                         "source": "auditor/protected_paths.py: MERGE_POLICY, JUDGES"},
         "merge_caps": [
             {"when": "The PR can't be read from GitHub (treated as sensitive)", "cap": "pr",
              "source": "auditor/autonomy.py: decide_pr"},

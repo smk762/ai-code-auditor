@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from auditor import validator
 from auditor.audit_api import app  # imported here: it loads .env, which the conftest then overrides
 from auditor.validator import project_root, validate_patch_tree
+from tests.toy_env import toy_python
 
 
 class _Repo:
@@ -32,7 +33,7 @@ def host_python(monkeypatch):
 
     def fake(root, cache_dir, extra=None):
         built.append(root)
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake)
     return built

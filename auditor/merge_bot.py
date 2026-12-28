@@ -1,7 +1,7 @@
 """merge_bot: merges the green PRs the pack loop's agents opened, where the server says they may merge.
 
 An agent's session ends when its PR is open, so a PR that goes green an hour later had nobody to ask for its merge: a
-person merged it, also where the agent's rank or a person's merge grant already allowed it. Every five minutes this
+person merged it, also where the agent's rank or a person's merge grant already allowed it. Every 20 minutes this
 bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that are green and asks for them.
 
 * **It decides nothing.** ``GET /audit/autonomy/decide`` says whether the merge route would merge the PR and for which
@@ -11,13 +11,17 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
   because the route merges only for the agent it credits. So it asks only for a PR in the loop's ``prs.json`` whose
   author is an agent this host launches (:data:`HOSTED`) and is the one the server credits. An interactive agent asks
   for its own PRs. Its requests carry the origin ``merge-bot``, so the action log tells them from a session's.
-* **One merge per repo a pass**, since a merge moves dev under the repo's other PRs (a refused one moves nothing, so
-  the repo's next PR is asked about), and none of a PR another session holds the lease on. A PR the server refused is
-  asked about again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
+* **Up to ``MAX_DISJOINT_MERGES_PER_REPO`` (5) strictly disjoint merges per repo a pass**, checked by the PRs' changed
+  file sets (:func:`gh_pr_files`), falling back to 1 merge per repo whenever changed files cannot be read (error, empty,
+  or truncated at 100 files) or a merge's outcome is uncertain. A refused merge moves nothing, so the repo's next PR is
+  still asked about; a PR another session holds the lease on is passed over. A PR the server refused is asked about
+  again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
 * **A PR refused because dev changed the lines next to it** is marked for the conflict bot, which merges dev in
   (:mod:`auditor.dev_moved`). Its new head is then sent to ``validate_patch`` once, as its author, before the merge is
-  asked for, but only where the new diff changes exactly the lines its author's run validated: the only call here
-  that isn't a question. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
+  asked for, but only where the new diff changes exactly the lines its author's run validated.
+* **A PR its author's own later session pushed to** (a CI fix, review fixes) is validated the same way at its new head,
+  once, as its author (:mod:`auditor.followup_heads`): that session validates nothing, and a diff no agent's token
+  validated credits nobody. These validations are the only calls here that aren't questions. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
 
 It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import subprocess
 import time
 import urllib.error
@@ -38,7 +43,7 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, dev_moved, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+from auditor import (action_log, agent_tokens, dev_moved, followup_heads, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
                      standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
@@ -51,9 +56,13 @@ TIMEOUT_S = 180
 # A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
 # TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
 START_WITHIN_S = 1200
+MAX_DISJOINT_MERGES_PER_REPO = 5
+_PR_FILES_PAGE_LIMIT = 100
+_PR_URL = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)$")
 NO_ANSWER = "no answer from the server"  # how the reason of a PR the server didn't answer about starts
 # (method, path, body, the agent to ask as or "") → the answer's JSON
 Api = Callable[[str, str, dict[str, Any] | None, str], dict[str, Any]]
+FilesFn = Callable[[str], set[str] | None]
 
 
 class Unanswered(Exception):
@@ -111,12 +120,63 @@ def _why(answer: dict[str, Any]) -> str:
     return ("the server won't merge it: " + "; ".join(reasons) if reasons else "the server gave no reason")[:500]
 
 
+def gh_pr_files(url: str) -> set[str] | None:
+    """Changed file paths of GitHub PR *url* via ``gh api``, or ``None`` whenever the set cannot be trusted.
+
+    Fails safe (returns ``None``) on an invalid URL, subprocess/network error, non-zero exit, unreadable JSON, empty
+    file list, or a page of ``>= 100`` files (potentially truncated), so callers fall back to 1 merge per repo.
+    Renames include both ``filename`` and ``previous_filename`` so a sibling PR editing the old path is never batched.
+    """
+    m = _PR_URL.match(str(url or ""))
+    if not m:
+        return None
+    slug, number = m.group(1), m.group(2)
+    try:
+        got = subprocess.run(
+            ["gh", "api", f"repos/{slug}/pulls/{number}/files?per_page={_PR_FILES_PAGE_LIMIT}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("merge_bot: gh api files for %s failed: %s", url, exc)
+        return None
+    if got.returncode != 0:
+        logger.warning("merge_bot: gh api files for %s exited %d: %s", url, got.returncode, got.stderr.strip()[:200])
+        return None
+    try:
+        rows = json.loads(got.stdout)
+    except ValueError as exc:
+        logger.warning("merge_bot: gh api files for %s returned invalid JSON: %s", url, exc)
+        return None
+    if not isinstance(rows, list) or not rows or len(rows) >= _PR_FILES_PAGE_LIMIT:
+        return None
+    paths: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        fname = row.get("filename")
+        if not isinstance(fname, str) or not fname.strip():
+            return None
+        paths.add(fname)
+        prev = row.get("previous_filename")
+        if isinstance(prev, str) and prev.strip():
+            paths.add(prev)
+    return paths or None
+
+
 def gh_compare(slug: str, head: str) -> tuple[str, str]:
     """``(merge base, diff)`` of *head* against ``dev`` on GitHub, read with the ``gh`` CLI as the bot's other GitHub
-    reads are. Raises :class:`Unanswered` for anything that stops it."""
-    def get(accept: str) -> str:
+    reads are. Both reads are pinned to commit SHAs: *head* is resolved to one commit first, the merge base is read
+    from the compare of ``dev`` against that commit, and the diff is the compare of that merge base against it. So a
+    dev or head push between the calls can't split the base from the diff. Raises :class:`Unanswered` for anything
+    that stops it."""
+    def get(path: str, accept: str) -> str:
         try:
-            got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/compare/dev...{head}"],
+            got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/{path}"],
                                  capture_output=True, timeout=120, check=False)  # bytes: text mode would rewrite CRLF
         except (OSError, subprocess.SubprocessError) as exc:
             raise Unanswered(f"gh api compare: {type(exc).__name__}") from exc
@@ -124,11 +184,23 @@ def gh_compare(slug: str, head: str) -> tuple[str, str]:
             raise Unanswered(f"gh api compare: {got.stderr.decode('utf-8', 'replace').strip()[:200] or got.returncode}")
         return got.stdout.decode("utf-8", "surrogateescape")
 
+    def sha_of(path: str) -> str:
+        try:
+            return str((json.loads(get(path, "application/vnd.github+json")) or {}).get("sha") or "")
+        except (ValueError, AttributeError) as exc:
+            raise Unanswered("gh api compare answered no object") from exc
+
+    commit = sha_of(f"commits/{urllib.parse.quote(head, safe='')}")
+    if not commit:
+        raise Unanswered("gh api compare: head didn't resolve to a commit")
     try:
-        base = str((json.loads(get("application/vnd.github+json")).get("merge_base_commit") or {}).get("sha") or "")
+        base = str((json.loads(get(f"compare/dev...{commit}", "application/vnd.github+json")).get("merge_base_commit")
+                    or {}).get("sha") or "")
     except (ValueError, AttributeError) as exc:
         raise Unanswered("gh api compare answered no object") from exc
-    return base, get("application/vnd.github.diff")
+    if not base:
+        raise Unanswered("gh api compare: no merge base")
+    return base, get(f"compare/{base}...{commit}", "application/vnd.github.diff")
 
 
 def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask: Api, out: Path) -> None:
@@ -162,7 +234,7 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
                          f"its head moved, but no passing run of {author} on the refused diff names its packs: the "
                          "author validates the new diff itself")
         return
-    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author,
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author, "replay": True,
             **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
     try:
         got = ask("POST", "/audit/validate_patch", body, author)
@@ -174,6 +246,7 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
     except Unanswered as exc:
         if "Timeout" in str(exc):  # the server has it and goes on with it
             dev_moved.clear(out, url)
+            followup_heads.tried(out, url, head)
             rep.left[url] = f"dev was merged in and validate_patch is running on the new diff ({exc}); asked later"
         else:
             again = dev_moved.failed(out, url, str(exc))
@@ -181,9 +254,65 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
                 "; tried again next pass" if again else "; left for its author to validate")
         return
     dev_moved.clear(out, url)
+    followup_heads.tried(out, url, head)  # the session that merged dev in noted this head too: once is enough
     rep.left[url] = ("dev was merged in and the new diff validated: the merge is asked for next pass"
                      if got.get("passed") else f"dev was merged in, and the new diff didn't pass validate_patch "
                      f"(left for its author): {'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
+
+
+def _validate_followup(rep: pr_scanner.Pass, item: dict[str, Any], since: str, *, ask: Api, out: Path) -> None:
+    """Send the PR's diff at its head, which its author's own sessions pushed, to validate_patch once as that author,
+    where the author's run validated the diff at *since*, the head they started on (:mod:`auditor.followup_heads`).
+    While the author is suspended nothing is sent and no try is counted."""
+    from auditor import merge_trust
+
+    url, head, repo = item["url"], str(item.get("head") or ""), item["repo"]
+    author = parse_agent(str(item["author"]))
+
+    def again(error: str) -> str:
+        return "; tried again next pass" if followup_heads.failed(out, url, head, error) else "; left for a person"
+
+    slug = merge_trust.github_slug(repo)
+    if not slug:
+        followup_heads.tried(out, url, head)
+        rep.left[url] = "its author's session pushed to it, but it can't be validated here (no GitHub mirror)"
+        return
+    if halted := suspension.covering(repo, "", author, output_dir=out):  # the server would refuse it with a 423
+        rep.left[url] = (f"what its author's session pushed waits: autonomy is suspended for {author} "
+                         f"({halted['id']}): {halted['reason']}")[:500]
+        return
+    try:
+        packs = merge_trust.author_packs(out, repo, gh_compare(slug, since)[1], author)
+        base, new = gh_compare(slug, head)
+    except (Unanswered, merge_trust.DiffError) as exc:
+        rep.left[url] = f"its author's session pushed to it, but GitHub's diff couldn't be read ({exc}){again(str(exc))}"
+        return
+    if not (packs and new.strip()):
+        followup_heads.tried(out, url, head)
+        rep.left[url] = (f"its author's session pushed to it, but no passing run of {author} covers the diff that "
+                         "session started on, so the new one isn't validated as its author")
+        return
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author, "replay": True,
+            **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
+    try:
+        got = ask("POST", "/audit/validate_patch", body, author)
+    except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:  # the author's token: unsent
+        rep.left[url] = (f"its author's session pushed to it, but its author's token couldn't be had "
+                         f"({type(exc).__name__}){again(type(exc).__name__)}")
+        return
+    except Unanswered as exc:
+        if "Timeout" in str(exc):  # the server has it and goes on with it
+            followup_heads.tried(out, url, head)
+            rep.left[url] = f"validate_patch is running on what its author's session pushed ({exc}); asked later"
+        elif str(exc).endswith("answered 429"):  # every slot is taken: says nothing of the PR, so no try is counted
+            rep.left[url] = "what its author's session pushed waits for a free validation slot; tried again next pass"
+        else:
+            rep.left[url] = f"validate_patch gave no answer on what its author's session pushed ({exc}){again(str(exc))}"
+        return
+    followup_heads.tried(out, url, head)
+    rep.left[url] = ("what its author's session pushed is validated: the merge is asked for next pass"
+                     if got.get("passed") else "what its author's session pushed didn't pass validate_patch: "
+                     f"{'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
 
 
 def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> bool:
@@ -196,6 +325,12 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
             _revalidate(rep, item, refused, ask=ask, out=out)
         else:
             rep.left[url] = "its head moved since dev moved next to it: would validate the new diff"
+        return False
+    if author and (since := followup_heads.due(out, url, str(item.get("head") or ""), author)):
+        if not dry_run:
+            _validate_followup(rep, item, since, ask=ask, out=out)
+        else:
+            rep.left[url] = "its author's session pushed to it: would validate the new diff"
         return False
     route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
                 "").get("route")
@@ -230,14 +365,18 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
 
 
 def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool = False,
-        view: Callable[[str], dict[str, Any]] | None = None, now: datetime | None = None) -> pr_scanner.Pass:
-    """One pass. *ask* is :func:`api`; *view* and *now* are for tests."""
+        view: Callable[[str], dict[str, Any]] | None = None, now: datetime | None = None,
+        files_fn: FilesFn | None = None, max_per_repo: int = MAX_DISJOINT_MERGES_PER_REPO) -> pr_scanner.Pass:
+    """One pass. *ask* is :func:`api`; *view*, *now*, *files_fn* and *max_per_repo* are for tests/tuning."""
+    if max_per_repo < 1:
+        raise ValueError(f"max_per_repo must be >= 1, got {max_per_repo}")
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     rep = pr_scanner.Pass(started_at=now.isoformat(timespec="seconds"), bot=who.name)
     failed = ""
     try:
-        failed = _run(out, rep, who, ask=ask, dry_run=dry_run, view=view, now=now)
+        failed = _run(out, rep, who, ask=ask, dry_run=dry_run, view=view, now=now,
+                      files_fn=files_fn, max_per_repo=max_per_repo)
     except Exception as exc:
         logger.exception("%s: the pass failed", who.name)
         failed = rep.stopped = f"{type(exc).__name__}: {exc}"[:500]
@@ -259,7 +398,8 @@ def _still_unanswered(rep: pr_scanner.Pass) -> bool:
 
 
 def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_run: bool,
-         view: Callable[[str], dict[str, Any]] | None, now: datetime) -> str:
+         view: Callable[[str], dict[str, Any]] | None, now: datetime,
+         files_fn: FilesFn | None = None, max_per_repo: int = MAX_DISJOINT_MERGES_PER_REPO) -> str:
     """The pass; why it counts as failed, or ``""``."""
     began = time.monotonic()
     before = _before(out)
@@ -278,39 +418,81 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
         rep.requested_by = pr_scanner.take_request(out, who.name)
 
     followed = pack_loop._load_prs(out)
+    if not dry_run:
+        followup_heads.prune(out, {u for u, p in followed.items() if p.get("state") not in ("merged", "closed")})
     green = unblock.selection(out, view=view, now=now, states=(who.state,), with_head=True)
     rep.looked_at = len(green)
     rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}
     said = before.get("left") or {}
-    moved: set[str] = set()  # repos whose dev this pass moved, or may have
+    get_files = files_fn or gh_pr_files
+
+    def _safe_files(pr_url: str) -> set[str] | None:
+        try:
+            return get_files(pr_url)
+        except Exception as exc:
+            logger.warning("%s: changed files for %s failed: %s", who.name, pr_url, exc, exc_info=True)
+            return None
+
+    merged_count: dict[str, int] = {}
+    touched_files: dict[str, set[str]] = {}
+    repo_halted: set[str] = set()
     errors: dict[str, str] = {}
     asked = 0
     # the longest unasked first: a slow server's pass ends before its last PRs, which the next pass then starts with
     for item in sorted(green, key=lambda i: str(rep.asked.get(i["url"]) or "")):
-        url = item["url"]
+        url, repo = item["url"], item["repo"]
         if item.get("lease"):
             rep.leased.append(url)
-        elif url not in followed or parse_agent(str(item["author"])).partition(":")[0] not in HOSTED:
+            continue
+        if url not in followed or parse_agent(str(item["author"])).partition(":")[0] not in HOSTED:
             rep.left[url] = f"{item['author']} opened it interactively, and asks for its merge itself"
-        elif item["repo"] in moved:
-            rep.later[url] = f"one merge per repo a pass: dev of {item['repo']} just moved"
-        elif not rep.requested_by and _recently(rep.asked.get(url), who, now):
+            continue
+        if repo in repo_halted:
+            rep.later[url] = f"dev of {repo} just moved (changed files unknown or merge uncertain)"
+            continue
+        if merged_count.get(repo, 0) >= max_per_repo:
+            rep.later[url] = f"reached {max_per_repo} disjoint merges for {repo} this pass"
+            continue
+        if not rep.requested_by and _recently(rep.asked.get(url), who, now):
             rep.left[url] = str(said.get(url) or "asked a short while ago; the server is asked again later")
-        elif time.monotonic() - began > START_WITHIN_S:
+            continue
+        if time.monotonic() - began > START_WITHIN_S:
             rep.later[url] = "this pass has run too long to ask about it: the next pass does"
-        else:
-            asked += 1
-            if not dry_run:
-                rep.asked[url] = rep.started_at
-            try:
-                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
-            except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
-                may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
-                rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]
-                errors[url] = rep.left[url]
-                logger.warning("%s: %s: %s", who.name, url, exc)
-            if may_have_moved:
-                moved.add(item["repo"])
+            continue
+
+        cand_files: set[str] | None = None
+        if merged_count.get(repo, 0) > 0:
+            cand_files = _safe_files(url)
+            if not cand_files:
+                rep.later[url] = "changed files unknown; waits for next pass"
+                continue
+            if cand_files & touched_files.get(repo, set()):
+                rep.later[url] = "overlaps a PR merged earlier in this pass"
+                continue
+
+        asked += 1
+        if not dry_run:
+            rep.asked[url] = rep.started_at
+        try:
+            may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
+        except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
+            may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
+            rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]
+            errors[url] = rep.left[url]
+            logger.warning("%s: %s: %s", who.name, url, exc)
+        if may_have_moved:
+            merged_count[repo] = merged_count.get(repo, 0) + 1
+            uncertain = url in errors or (not dry_run and url not in rep.merged)
+            if uncertain:
+                repo_halted.add(repo)
+            elif merged_count[repo] < max_per_repo:
+                merged_files = cand_files if cand_files is not None else _safe_files(url)
+                if not merged_files:
+                    logger.warning("%s: changed files for %s unavailable; halting %s for this pass",
+                                   who.name, url, repo)
+                    repo_halted.add(repo)
+                else:
+                    touched_files.setdefault(repo, set()).update(merged_files)
     if errors and len(errors) == asked:
         return f"all {asked} PR(s) asked about got no answer: {list(errors.values())[-1]}"[:500]
     # decide answers without a token, so a token the merge route refuses shows only here

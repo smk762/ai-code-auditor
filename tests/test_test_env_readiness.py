@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from auditor import test_env_readiness as ter
 from auditor import validator
+from tests.toy_env import toy_python
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -31,7 +31,7 @@ def host_python(monkeypatch):
 
     def fake(root, cache_dir, extra=None):
         built.append(root)
-        return Path(sys.executable), ""
+        return toy_python(), ""
 
     monkeypatch.setattr(validator, "ensure_test_venv", fake)
     return built

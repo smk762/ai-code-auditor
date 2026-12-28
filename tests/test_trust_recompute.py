@@ -83,7 +83,9 @@ def test_the_recompute_runs_every_step_with_no_model_call_and_is_idempotent(loca
     for name in ("cost_efficiency.json", "comparisons.json"):
         assert (local / name).exists(), name
     second = trust_recompute.run(local)
-    assert second["ok"] and no_model == []
+    assert second["ok"] and second["failed"] == [], second
+    assert list(second["steps"]) == list(trust_recompute.STEPS)
+    assert no_model == []
     assert json.loads((local / autonomy.STATE_NAME).read_text())["units"] == ranks  # a second run moves no rank
 
 

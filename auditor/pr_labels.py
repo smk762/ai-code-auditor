@@ -185,6 +185,7 @@ class PackEvidence:
     last_outcome: str = ""
     last_reason: str = ""
     last_tool: str = ""
+    last_change: str = ""  # the fingerprint of the change the last attempt ran on; "" on one from before it was kept
     finding_class: str = ""
     title: str = ""
 
@@ -206,7 +207,7 @@ class PackEvidence:
         fc = gov.get("finding_class")
         return cls(pack_id, status=str(pk.get("status") or ""), kind=str(ev.get("kind") or ""),
                    last_outcome=str(last.get("outcome") or ""), last_reason=str(last.get("reason") or ""),
-                   last_tool=str(last.get("tool") or ""),
+                   last_tool=str(last.get("tool") or ""), last_change=str(last.get("change") or ""),
                    finding_class=str(fc.get("id") or "") if isinstance(fc, dict) else str(fc or ""),
                    title=str(nar.get("title") or ""))
 
@@ -215,8 +216,10 @@ class PackEvidence:
         is proven, ``test_only`` included (a finding about a test is fixed by changing that test)."""
         return self.status == "resolved"
 
-    def missing(self) -> tuple[str, str]:
-        """``(evidence label, why)`` for a pack that isn't proven."""
+    def missing(self, change: str = "") -> tuple[str, str]:
+        """``(evidence label, why)`` for a pack that isn't proven. *change* is the PR's own fingerprint
+        (``merge_trust.attempt_fingerprint``): a failure on another change says nothing about this one, and calling it
+        failing would start a fix session on a PR that was fixed since."""
         last = f"{self.last_outcome}: {self.last_reason}"[:200]
         if not self.found:
             return EVIDENCE_STALE, f"{self.id}: no such pack on the server"
@@ -226,6 +229,8 @@ class PackEvidence:
             return TEST_TIMEOUT, f"{self.id}: {last}"
         if self.last_outcome == "not_applied":
             return EVIDENCE_STALE, f"{self.id}: the patch didn't apply to dev: {self.last_reason[:150]}"
+        if self.last_outcome == "failed" and change and self.last_change and self.last_change != change:
+            return EVIDENCE_STALE, f"{self.id}: failed on another change than this PR's: {self.last_reason[:150]}"
         if self.last_outcome == "failed":
             return TEST_FAILING, f"{self.id}: {last}"
         if self.last_outcome == "skipped" or self.last_tool == "skipped" or (
@@ -234,19 +239,28 @@ class PackEvidence:
         return TEST_MISSING, f"{self.id}: {self.status or 'not resolved'}: {self.last_reason[:150] or 'no evidence'}"
 
 
-def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Iterable[str] = ()) -> dict[str, str]:
+def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Iterable[str] = (), *,
+             change: str = "") -> dict[str, str]:
     """``{evidence label: why}`` for a pack PR, ``{}`` when every pack it names is proven on its exact diff.
     *matched* are the packs a validate_patch run resolved on that diff (``merge_trust.derive``), *shown* the readiness
-    packs whose check passed on it (``readiness_shown.shown``): those resolve only once ``dev`` passes."""
+    packs whose check passed on it (``readiness_shown.shown``): those resolve only once ``dev`` passes. *change* is that
+    diff's fingerprint."""
     got: dict[str, str] = {}
     shown = set(shown)
     for p in packs:
         if not p.proven() and p.id not in shown:
-            label, why = p.missing()
+            label, why = p.missing(change)
             got.setdefault(label, why)
-    if not got and (stale := [p.id for p in packs if p.id not in {*matched, *shown}]):
-        got[EVIDENCE_STALE] = (f"{', '.join(stale[:3])} resolved, but no validate_patch run on this PR's exact diff: "
-                               "merge dev in if needed and validate the diff the PR carries")
+    if not got and (stale := [p for p in packs if p.id not in {*matched, *shown}]):
+        for p in stale:
+            # Resolved on an earlier diff, and the newest run was on this one: a run that proves nothing leaves the pack
+            # resolved, so only its attempt says what is wrong (the evidence sweeper's test-failing and test-missing)
+            if change and p.last_change == change and p.last_outcome in ("failed", "passed", "skipped"):
+                label, why = p.missing(change)
+                got.setdefault(label, why)
+        if not got:
+            got[EVIDENCE_STALE] = (f"{', '.join(p.id for p in stale[:3])} resolved, but no validate_patch run on this "
+                                   "PR's exact diff: merge dev in if needed and validate the diff the PR carries")
     if got:
         got = {NEEDS_EVIDENCE: next(iter(got.values())), **got}
     return got
@@ -303,8 +317,9 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
 
 
 def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
-    """Create or correct each label's colour and description on *slug*. A failure is logged: GitHub creates a
-    missing label on first use anyway, only without its description."""
+    """Create or correct each label's colour and description on *slug*, two writes for one that exists: what
+    :func:`add_labels` and :func:`repair` fall back on. A failure of any kind is logged, never raised: GitHub creates
+    a missing label on first use anyway, only without its description."""
     for name in names:
         lb = LABELS.get(name)
         if lb is None:
@@ -312,17 +327,58 @@ def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
         body = {"name": lb.name, "color": lb.color, "description": lb.description}
         try:
             hub._call("POST", f"/repos/{slug}/labels", body)
-        except (OSError, ValueError) as exc:  # an HTTPError 422: it exists, so make it match
+        except Exception as exc:  # an HTTPError 422: it exists, so make it match
             if getattr(exc, "code", None) != 422:
-                logger.warning("pr labels: couldn't create %s on %s: %s", name, slug, exc)
+                logger.warning("pr labels: couldn't create %s on %s", name, slug, exc_info=True)
                 continue
-            try:
-                from urllib.parse import quote
+            _correct(hub, slug, lb)
 
-                hub._call("PATCH", f"/repos/{slug}/labels/{quote(name, safe='')}",
-                          {"color": lb.color, "description": lb.description})
-            except (OSError, ValueError) as exc2:
-                logger.warning("pr labels: couldn't update %s on %s: %s", name, slug, exc2)
+
+def _correct(hub: Any, slug: str, lb: Label) -> None:
+    from urllib.parse import quote
+
+    try:
+        hub._call("PATCH", f"/repos/{slug}/labels/{quote(lb.name, safe='')}",
+                  {"color": lb.color, "description": lb.description})
+    except Exception:  # IncompleteRead is neither an OSError nor a ValueError
+        logger.warning("pr labels: couldn't update %s on %s", lb.name, slug, exc_info=True)
+
+
+def add_labels(hub: Any, slug: str, number: int, names: Sequence[str]) -> Any:
+    """Put *names* on one PR, and return GitHub's answer (the PR's labels, each with its definition) for
+    :func:`repair`. GitHub creates a label the repo lacks. Should it refuse the add (4xx), the definitions are made
+    first and the add tried once more. Raises when the labels didn't go on."""
+    path, body = f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(names)}
+    try:
+        return hub._call("POST", path, body)
+    except Exception as exc:
+        if not 400 <= (getattr(exc, "code", None) or 0) < 500:
+            raise
+        logger.warning("pr labels: %s#%s refused %s (%s); defining them, then trying once more",
+                       slug, number, list(names), exc)
+    ensure(hub, slug, names)
+    return hub._call("POST", path, body)
+
+
+def repair(hub: Any, slug: str, names: Iterable[str], answer: Any) -> None:
+    """Correct the definitions of the labels just added that differ from :data:`LABELS` in *answer*, what
+    :func:`add_labels` returned: no call when all are right, the usual case. One *answer* doesn't show goes through
+    :func:`ensure`. Never raises: the labels are on, and a wrong colour must not undo that or stop the caller."""
+    try:
+        shown = {str(x.get("name") or "").lower(): x for x in answer if isinstance(x, dict)} \
+            if isinstance(answer, list) else {}
+        for name in dict.fromkeys(names):
+            lb = LABELS.get(name)
+            if lb is None:
+                continue
+            got = shown.get(name.lower())
+            if got is None:
+                ensure(hub, slug, [name])
+            elif (str(got.get("color") or "").lower() != lb.color.lower()
+                  or (got.get("description") or "") != lb.description):
+                _correct(hub, slug, lb)
+    except Exception:
+        logger.warning("pr labels: couldn't check the label definitions on %s", slug, exc_info=True)
 
 
 def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Sequence[str] = ()) -> None:
@@ -333,8 +389,7 @@ def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Seque
     protected = {NEEDS_HUMAN, HOLD_LIFTED, *HUMAN_REASONS}
     remove = [r for r in remove if r.lower() not in protected]
     if add:
-        ensure(hub, slug, add)
-        hub._call("POST", f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(add)})
+        repair(hub, slug, add, add_labels(hub, slug, number, add))
     for name in remove:
         try:
             hub._call("DELETE", f"/repos/{slug}/issues/{int(number)}/labels/{quote(name, safe='')}")

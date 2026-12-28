@@ -79,7 +79,7 @@ def test_a_pass_with_nothing_to_do_starts_no_session_and_spends_nothing(out: Pat
     rep = _scan(out, forge, ci=_never, spent=_never, month=_never, preflight=_never)
     assert rep.todo == [] and rep.ci == [] and rep.spent == 0 and not rep.stopped
     assert forge.asked == [_url(7)]  # one read of the forge, nothing else
-    status = json.loads((out / "pack_loop" / RED_CI.status_name).read_text())
+    status = json.loads((out / "pack_loop" / pr_fixes.scanner_status(RED_CI.name)).read_text())
     assert status["todo"] == [] and status["spent"] == 0
     # recorded as its standing agent's quiet run, so the watchdog sees the timer is alive; the next quiet pass isn't
     agent = standing_agents.get(RED_CI.agent_id)
@@ -643,3 +643,22 @@ def test_a_green_pr_the_merge_route_refused_for_dev_moving_is_the_conflict_bots_
     assert ran == ["conflict"] and rep.todo == [_url(1)]
     later = NOW + timedelta(hours=1)  # past the cached view of the PR
     assert _scan(out, Forge({1: {**GREEN, "headRefOid": "h2"}}), CONFLICTS, ci=_never, spent=_never, now=later).todo == []
+
+
+def test_a_second_session_is_skipped_when_the_first_leaves_term_cap_below_minimum(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
+    agent = standing_agents.get(RED_CI.agent_id)
+    # Leave $3.50 on the standing agent's term cap: enough for the first $3 session, not a second ($0.50 < $1 min).
+    standing_agents.record(RED_CI.agent_id, out, outcome="quiet", note="prior",
+                           cost_usd=agent.spend_cap_usd - 3.50, now=NOW - timedelta(hours=1))
+    seen: list[tuple[list[str], float]] = []
+
+    def ci_spy(_out, *, urls, budget_left, **_kw):
+        seen.append((list(urls), budget_left()))
+        return [pack_loop.CiResult(url=urls[0], repo="demo", pack_id="p-1", state="red",
+                                   action="fix", model="claude-haiku-5-5", cost_usd=3.0)]
+
+    rep = _scan(out, Forge({1: RED, 2: RED}), ci=ci_spy)
+    assert seen == [([_url(1)], 3.0)]
+    assert rep.spent == 3.0
+

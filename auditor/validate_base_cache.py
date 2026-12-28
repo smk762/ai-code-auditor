@@ -14,6 +14,8 @@ everything that can change its outcome:
   that resolved a newer dependency is a different env (an interpreter outside a venv has no such identity, and
   nothing is kept for it);
 - how the tests were isolated (``netns.Plan``: network, filesystem, any allowance);
+- for a repo whose suite is split (``validator.parallel_args``), the options that split this run across workers or keep
+  it in one process: a test that leans on another can fail in one and pass in the other;
 - the validator's own code (this module, ``validator.py``, ``netns.py``), so a change to how a run is judged
   starts afresh.
 
@@ -22,6 +24,11 @@ checking on the base tree: those are run again there, alone, and only the ones t
 aside (:func:`validator._against_base`). A flake that failed once on the base is never kept as an excuse, and
 anything that can't be confirmed counts against the patch, exactly as a missing base run does. Only a complete
 run is kept: one that finished, printed pytest's summary and listed every failure it counted.
+
+A whole run in one process that ran out of time is noted beside them (:meth:`BaseRuns.timed_out`), with the limit it
+had. It says nothing about any test, only that the run isn't worth starting: after :data:`TIMEOUTS_TO_SKIP` of them the
+validator goes straight to what it does when that run doesn't finish (#2553). A busy host can time out a run that would
+finish, so runs that overlapped count as one, each counts for a day, and a longer limit tries it again.
 
 Nothing here touches the patch's own run, the evidence bar or merge trust: each request still runs its patched
 suite and its repro, and is recorded for its own caller.
@@ -33,7 +40,6 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -46,17 +52,28 @@ logger = logging.getLogger(__name__)
 
 DIR_NAME = "_validate_base_runs"
 MAX_AGE_S = 14 * 86400  # a dev commit older than this has rarely a patch left to validate on it
+TIMEOUTS_TO_SKIP = 2  # one may be the host's load
+TIMEOUT_AGE_S = 86400
+_TIMEOUTS_KEPT = 20
 _SHA_LENGTHS = (40, 64)  # a full SHA-1 or SHA-256 commit id: never a ref or an abbreviation
 
 
-@lru_cache(maxsize=1)
-def validator_version() -> str:
-    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+def hash_validator_sources() -> str:
     here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in ("validator.py", "netns.py", Path(__file__).name):
         h.update(safe_join(here, name, label="validator source").read_bytes())
     return h.hexdigest()[:16]
+
+
+# Hashed once, at import, so it describes the code this process loaded. Read on the first call instead, an edit or
+# pull after start would label this process's runs with code that never ran them, and the label would stick.
+_VALIDATOR_VERSION = hash_validator_sources()
+
+
+def validator_version() -> str:
+    """A hash of the code that runs and judges a base run: any change to it is a fresh start."""
+    return _VALIDATOR_VERSION
 
 
 def env_identity(python: Path) -> str:
@@ -76,7 +93,8 @@ def env_identity(python: Path) -> str:
 @dataclass
 class BaseRuns:
     """Kept base runs for one validate_patch request: the repo and the commit its trees were exported at.
-    ``hits``, ``misses`` and ``stored`` count what this request did, for its action-log line."""
+    ``hits``, ``misses``, ``stored`` and ``skipped`` (runs not started, as they time out) count what this request did,
+    for its action-log line."""
     directory: Path
     repo: str
     sha: str
@@ -84,13 +102,15 @@ class BaseRuns:
     hits: int = 0
     misses: int = 0
     stored: int = 0
+    skipped: int = 0
     _keys: dict[str, str] = field(default_factory=dict)
 
     @property
     def usable(self) -> bool:
         return bool(self.repo) and len(self.sha) in _SHA_LENGTHS and all(c in "0123456789abcdef" for c in self.sha)
 
-    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any) -> str:
+    def key(self, *, project: str, only: list[str] | None, python: Path, plan: Any,
+            split: list[str] | None = None) -> str:
         """The key for one project's base run, or "" when the run can't be identified well enough to keep."""
         if not self.usable:
             return ""
@@ -103,6 +123,8 @@ class BaseRuns:
             "isolation": [bool(getattr(plan, "isolate", True)), bool(getattr(plan, "fs", False)),
                           str(getattr(plan, "note", "") or "")],
         }
+        if split:
+            parts["split"] = split
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
     def _path(self, key: str) -> Path:
@@ -138,6 +160,43 @@ class BaseRuns:
             logger.warning("could not keep the base run of %s at %s: %s", self.repo, self.sha[:12], exc)
             return
         prune(self.directory)
+
+    def _timeouts(self, key: str) -> list[dict[str, int]]:
+        """The runs of *key* that ran out of time in the last day, ``{limit_s, started, at}``. An unreadable note is none."""
+        try:
+            data = json.loads(self._path(f"{key}.timeouts").read_text(encoding="utf-8"))
+            runs = [{k: int(r[k]) for k in ("limit_s", "started", "at")} for r in data["runs"]] if data["key"] == key else []
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        now = time.time()
+        return [r for r in runs if now - TIMEOUT_AGE_S < r["at"] <= now + 60]
+
+    def timed_out(self, key: str, limit_s: int, *, took_s: float) -> None:
+        """Note that the run of *key* that just ended didn't finish in *limit_s*; it took *took_s*. Never
+        raises. Of two noted at the same moment one may be lost, and the run is then only started once more."""
+        if not key:
+            return
+        now = time.time()
+        runs = [*self._timeouts(key), {"limit_s": int(limit_s), "started": int(now - took_s), "at": int(now)}]
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self._path(f"{key}.timeouts"),
+                              json.dumps({"key": key, "repo": self.repo, "sha": self.sha,
+                                          "runs": runs[-_TIMEOUTS_KEPT:]}, sort_keys=True))
+        except OSError as exc:
+            logger.warning("could not note the timed-out base run of %s at %s: %s", self.repo, self.sha[:12], exc)
+
+    def will_time_out(self, key: str, limit_s: int) -> bool:
+        """Whether the run of *key* ran out of time often enough lately, with at least *limit_s* each time. One that
+        began before the last counted one ended shared its load, so it isn't counted."""
+        count, ended = 0, 0
+        for r in sorted(self._timeouts(key) if key else [], key=lambda r: r["at"]):
+            if r["limit_s"] >= limit_s and r["started"] >= ended:
+                count, ended = count + 1, r["at"]
+        if count < TIMEOUTS_TO_SKIP:
+            return False
+        self.skipped += 1
+        return True
 
 
 def prune(directory: Path, *, max_age_s: float = MAX_AGE_S, now: float | None = None) -> int:

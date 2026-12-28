@@ -64,14 +64,12 @@ from tokenize import COMMENT, NAME, TokenError, generate_tokens
 from typing import Any
 
 from auditor import limits
-from auditor.class_coverage import (  # noqa: F401 — re-exported: the class pack API
+from auditor.class_coverage import (
     _bad_guard_record,
     _stored_affected,
     coverage,
-    coverage_brief,
     coverage_line,
     refresh_coverage,
-    validated_progress,
 )
 from auditor.finding_class import taxonomy
 
@@ -231,11 +229,17 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
 
 def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos: int | None = None,
          public_base_url: str = "") -> dict[str, Any]:
-    """Create or refresh class packs and link (or unlink) their children. Idempotent."""
+    """Create or refresh class packs and link (or unlink) their children, in the files and the index. Idempotent.
+
+    The scan of every pack takes seconds, so it runs unlocked and only decides what to write. Each write then
+    loads its pack again under ``pack_lock``, so a claim, resolution or guard recorded since the scan stands."""
     from auditor.agent_pack import (
         AgentCodingPack,
         _read_pack_yaml,
+        load_pack,
+        pack_lock,
         packs_dir,
+        upsert_index_entries,
         write_pack,
     )
 
@@ -244,23 +248,24 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
     min_repos = min_repos if min_repos is not None else limits.count("class_packs.min_repos")
     tax = taxonomy()
     packs = [d for p in sorted(packs_dir(out).glob("*.yaml")) if (d := _read_pack_yaml(p)) and d.get("work_item_id")]
-    by_id = {d["work_item_id"]: d for d in packs}
     groups: dict[str, list[dict[str, Any]]] = {}
     for d in packs:
         cls = child_class(d)
         c = tax.get(cls) if cls else None
         if d.get("kind") != KIND and c and c.guard in GUARD_PLANS and d.get("status", "open") in ACTIVE:
             groups.setdefault(cls, []).append(d)
-    emitted, linked, unlinked = [], 0, 0
+    emitted, written, linked, unlinked = [], [], 0, 0
     parents: dict[str, str] = {}
     for cls, children in sorted(groups.items()):
         pid = class_pack_id(cls)
-        if not (qualifies(children, min_instances=min_instances, min_repos=min_repos) or pid in by_id):
-            continue
-        pack = build(cls, children, by_id.get(pid), public_base_url=public_base_url)
-        prev = by_id.get(pid)
-        if prev is None or _material(prev) != _material(pack.to_dict()):
-            write_pack(pack, out, preserve_status=True)
+        with pack_lock(out):
+            prev = load_pack(out, pid)
+            if not (qualifies(children, min_instances=min_instances, min_repos=min_repos) or prev):
+                continue
+            pack = build(cls, children, prev, public_base_url=public_base_url)
+            if prev is None or _material(prev) != _material(pack.to_dict()):
+                write_pack(pack, out, preserve_status=True)
+                written.append(pid)
         emitted.append(pid)
         for ch in children:
             parents[ch["work_item_id"]] = pid
@@ -268,19 +273,32 @@ def emit(output_dir: str | Path, *, min_instances: int | None = None, min_repos:
         if d.get("kind") == KIND:
             continue
         want = parents.get(d["work_item_id"], "")
-        have = str((d.get("governance") or {}).get("class_parent") or "")
-        # A closed child keeps its link (history); an active one follows its current class.
-        if want == have or (not want and d.get("status", "open") not in ACTIVE):
+        if not _needs_link(d, want):
             continue
-        p = AgentCodingPack.from_dict(d)
-        if want:
-            p.governance["class_parent"] = want
-            linked += 1
-        else:
-            p.governance.pop("class_parent", None)
-            unlinked += 1
-        write_pack(p, out, preserve_status=False)
+        with pack_lock(out):
+            fresh_child = load_pack(out, d["work_item_id"])
+            if fresh_child is None or child_class(fresh_child) != child_class(d) or not _needs_link(fresh_child, want):
+                continue  # closed, reclassified or removed since the scan: the next emit reads it as it is
+            p = AgentCodingPack.from_dict(fresh_child)
+            if want:
+                p.governance["class_parent"] = want
+                linked += 1
+            else:
+                p.governance.pop("class_parent", None)
+                unlinked += 1
+            write_pack(p, out, preserve_status=False)
+            written.append(p.work_item_id)
+    with pack_lock(out):  # from the files as they are now: a status may have changed since each write above
+        fresh = [AgentCodingPack.from_dict(d, fallback_id=pid) for pid in written if (d := load_pack(out, pid))]
+        upsert_index_entries(out, fresh, public_base_url=public_base_url)
     return {"class_packs": emitted, "linked": linked, "unlinked": unlinked}
+
+
+def _needs_link(d: dict[str, Any], want: str) -> bool:
+    """Whether pack *d*'s ``class_parent`` must change to *want* ("" for none). A closed child keeps its link as it
+    is (history); an active one follows its current class."""
+    have = str((d.get("governance") or {}).get("class_parent") or "")
+    return want != have and d.get("status", "open") in ACTIVE
 
 
 def _material(d: dict[str, Any]) -> Any:
@@ -325,6 +343,8 @@ def record_guard(output_dir: str | Path, pack_id: str, *, repo: str, commit: str
     # Store what was validated: a padded repo would key a guard no mirror lookup ever finds
     repo, commit, proof_test = str(repo).strip(), str(commit).strip().lower(), str(proof_test).strip()
     fixtures = [str(f).strip() for f in fixtures]
+    if any(not f for f in fixtures):
+        raise ValueError("fixtures must not contain blank paths")
     paths = [proof_test, *fixtures]
     if any(p.startswith("/") or ".." in Path(p).parts for p in paths):
         raise ValueError("proof_test and fixtures must be paths inside the repo")
@@ -528,6 +548,13 @@ class RuleHit:
 RuleRunner = Callable[[str, str, dict[str, Any]], "list[RuleHit] | None"]
 
 
+def _source_rows(source: str) -> list[str]:
+    rows = re.split(r"\r\n|\r|\n", source)
+    if source.endswith(("\n", "\r")):  # a trailing break ends the last line; it is not another row
+        rows.pop()
+    return rows
+
+
 def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | None:
     """The guard rule's hits in *source* (as file *path*), noqa disabled: a waived line is still the
     pattern. None when the rule can't run (no ruff, no catalogue, a crash), which must never read as "no hits"."""
@@ -535,7 +562,7 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
         from auditor import suite_rules
 
         found = suite_rules.source_hits(source, path, rule["select"])
-        text = source.splitlines()
+        text = _source_rows(source)
         return None if found is None else [RuleHit(n, r, text[n - 1]) for r, n in found if 0 < n <= len(text)]
     exe = shutil.which("ruff") or str(Path(sys.executable).with_name("ruff"))
     if rule.get("tool") != "ruff" or not Path(exe).is_file():
@@ -556,9 +583,7 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
         return None
     # Ruff numbers rows only by \n, \r\n and \r. str.splitlines() also breaks on \v, \f,
     # \x1c-\x1e, \x85, U+2028 and U+2029, so every later row would be the wrong text.
-    lines = re.split(r"\r\n|\r|\n", source)
-    if source.endswith(("\n", "\r")):  # a trailing break ends the last line; it is not another row
-        lines.pop()
+    lines = _source_rows(source)
     out = []
     for h in data:
         row = int((h.get("location") or {}).get("row") or 0)

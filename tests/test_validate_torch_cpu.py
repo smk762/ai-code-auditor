@@ -90,6 +90,46 @@ def test_torch_keeps_its_usual_build_unless_every_torch_package_named_takes_the_
                                     "3.12") == ["torch==2.9.1"]
 
 
+def test_unevaluable_marker_is_unpinned_so_torch_keeps_the_usual_build(cpu_on) -> None:
+    """A marker packaging can't evaluate is not a false one: the line may still install from PyPI, so the name
+    counts as not exactly pinned (empty sentinel) and torch keeps its usual build beside it. A false marker is
+    not installed on this interpreter, so it does not take torch with it."""
+    from packaging.requirements import Requirement
+
+    env = {"python_version": "3.12", "python_full_version": "3.12.0", "extra": ""}
+    # ``~=`` is a marker operator with no string fallback. A non-version lhs (sys_platform) makes Specifier
+    # raise InvalidVersion, which packaging then reports as ValueError rather than true or false.
+    candidates = (
+        "torchvision==0.24.1; sys_platform ~= '1.0'",
+        "torchvision==0.24.1; python_version ~= '1'",
+        "torchvision==0.24.1; os_name ~= '1.0'",
+    )
+    sibling = ""
+    seen: list[str] = []
+    for line in candidates:
+        marker = Requirement(line).marker
+        assert marker is not None
+        try:
+            seen.append(f"{line} -> {marker.evaluate(env)!r}")
+        except ValueError:
+            sibling = line
+            break
+    if not sibling:
+        import inspect
+
+        from packaging import markers
+
+        src = inspect.getsource(markers._eval_op)
+        keep = [ln.strip() for ln in src.splitlines()
+                if any(k in ln for k in ("except", "raise", "Invalid", "oper", "ValueError"))]
+        raise AssertionError("no ValueError; " + " ; ".join(seen) + " || " + " | ".join(keep))
+    # CPU torch beside a sibling pip may take from PyPI doesn't load; a CPU sibling beside PyPI torch does
+    assert validator.torch_cpu_pins(["torch==2.9.1", sibling], "3.12") == []
+    assert validator.torch_cpu_pins(["torch==2.9.1", "torchaudio==2.9.1", sibling], "3.12") == ["torchaudio==2.9.1"]
+    # the unevaluable name itself is not handed to the CPU step
+    assert validator.torch_cpu_pins([sibling], "3.12") == []
+
+
 def test_off_unless_the_setting_is_on(set_limits) -> None:
     assert validator.torch_cpu_pins(PINS, "3.12") == []          # the code default
     set_limits({"validate.torch_cpu": True})
@@ -211,7 +251,7 @@ def test_a_cuda_companion_rebuild_is_stored_under_the_key_it_was_built_from(tmp_
 
     def fake_run(cmd, **kw):
         if "-r" in cmd and not cpu_dirs:
-            site = next((tmp_path / "cache").glob("vision-*/lib/python*/site-packages"))
+            site = next((tmp_path / "cache").glob("repo-*/lib/python*/site-packages"))
             cpu_dirs.append(site.parents[2])  # site-packages / pythonX.Y / lib / venv
             (site / "torchvision-0.24.1.dist-info").mkdir()
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -224,7 +264,7 @@ def test_a_cuda_companion_rebuild_is_stored_under_the_key_it_was_built_from(tmp_
     env = python.parent.parent
     # the directory the CPU step started in is not the one handed out, and it is not ready
     assert cpu_dirs and env != cpu_dirs[0] and not (cpu_dirs[0] / ".ready").exists()
-    assert (env / ".ready").read_text() == env.name.removeprefix(f"{root.name}-")
+    assert (env / ".ready").read_text() == env.name.removeprefix("repo-")
     set_limits({"validate.torch_cpu": False})
     again, err = validator.ensure_test_venv(root, cache)
     assert err == "" and again == python  # the key with no torch-cpu line finds this env
@@ -239,7 +279,7 @@ def test_a_torch_package_another_dependency_brings_gets_the_env_built_the_usual_
     def fake_run(cmd, **kw):
         seen.append(list(cmd))
         if "-r" in cmd and len(seen) == 2:   # the usual install after the CPU step: a dependency's torchvision
-            site = next((tmp_path / "cache").glob("vision-*/lib/python*/site-packages"))
+            site = next((tmp_path / "cache").glob("repo-*/lib/python*/site-packages"))
             (site / "torchvision-0.24.1.dist-info").mkdir()
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -276,3 +316,14 @@ def test_a_uv_env_keeps_no_uv_cache_in_the_cache_dir(tmp_path, runs, monkeypatch
     cache = (tmp_path / "cache").resolve()
     assert cache in Path(uv_env["UV_CACHE_DIR"]).parents and not Path(uv_env["UV_CACHE_DIR"]).parent.exists()
     assert not (cache / ".uv-cache").exists()
+
+
+def test_one_env_serves_a_project_whatever_its_directory_is_called(tmp_path, runs, monkeypatch) -> None:
+    """A readiness check exports a commit to ``tree`` and a validation to ``repo``: one env, built once."""
+    monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
+    envs = [validator.ensure_test_venv(_project(tmp_path / name, "httpx==0.27.0"), tmp_path / "cache")[0]
+            for name in ("tree", "repo")]
+    built = len(runs)
+    assert envs[0] is not None and envs[0] == envs[1] and built
+    validator.ensure_test_venv(_project(tmp_path / "other", "httpx==0.28.0"), tmp_path / "cache")
+    assert len(runs) > built  # other dependencies are another env

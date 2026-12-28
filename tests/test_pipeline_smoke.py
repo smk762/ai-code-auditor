@@ -55,7 +55,6 @@ repos:
   - name: test-repo
     path: {repo_root}
 output_dir: {tmp_path / "reports"}
-graph_db_path: {tmp_path / "graph" / "ecosystem_graph.db"}
 embedding_index_path: {tmp_path / "index" / "code_embeddings.faiss"}
 architecture_memory_path: {tmp_path / "memory" / "architecture_memory.md"}
 """,
@@ -67,7 +66,7 @@ architecture_memory_path: {tmp_path / "memory" / "architecture_memory.md"}
     # The yaml above is the fixture. These variables win over it in load_ecosystem_config,
     # and a host .env points them at the real reports dir (frozen class prompt, live packs).
     for var in (
-        "AI_AUDIT_OUTPUT_DIR", "AI_AUDIT_GRAPH_DB_PATH", "AI_AUDIT_EMBEDDING_INDEX_PATH",
+        "AI_AUDIT_OUTPUT_DIR", "AI_AUDIT_EMBEDDING_INDEX_PATH",
         "AI_AUDIT_ARCH_MEMORY_PATH",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -83,7 +82,6 @@ architecture_memory_path: {tmp_path / "memory" / "architecture_memory.md"}
     assert (tmp_path / "reports" / "pattern_proposals.md").exists()
     assert (tmp_path / "reports" / "extraction_candidates.yaml").exists()
     assert (tmp_path / "reports" / "extraction_candidates.md").exists()
-    assert (tmp_path / "graph" / "ecosystem_graph.db").exists()
     assert (tmp_path / "index" / "code_embeddings.meta.json").exists()
 
 

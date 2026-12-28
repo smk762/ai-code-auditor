@@ -50,10 +50,6 @@ def account_of(model: str) -> str:
     return pid if pid in OUTSIDE_PROVIDERS else "anthropic"
 
 
-def _recurring(model: str, note: str) -> bool:
-    return model != "manual" and not note.startswith(ONE_OFF_PREFIX)
-
-
 def _money(v: float | None) -> float | None:
     return None if v is None else round(v, 4)
 
@@ -67,10 +63,10 @@ def accounts(ledger: SpendLedger | None = None, *, now: datetime | None = None) 
     month_spent = ledger.spent_by_provider()
     pcaps = limits.provider_caps()
     burn_from = today - timedelta(days=BURN_DAYS - 1)
-    burn_rows = ledger.all_rows_since(datetime(burn_from.year, burn_from.month, burn_from.day).timestamp())
+    burn_since = datetime(burn_from.year, burn_from.month, burn_from.day).timestamp()
     burn: dict[str, float] = {}
-    for _ts, model, note, usd in burn_rows:
-        if _recurring(model, note):
+    for model, usd in ledger.cost_by_model_after(burn_since, skip_notes=ONE_OFF_PREFIX):
+        if model != "manual":
             acc = account_of(model)
             burn[acc] = burn.get(acc, 0.0) + usd
 
@@ -91,7 +87,7 @@ def accounts(ledger: SpendLedger | None = None, *, now: datetime | None = None) 
         }
         if reading is not None:
             at, usd, note = reading
-            since = sum(c for _t, m, _n, c in ledger.all_rows_since(at) if account_of(m) == p.id)
+            since = sum(c for m, c in ledger.cost_by_model_after(at) if account_of(m) == p.id)
             left = usd - since
             entry["credit_left"] = _money(left)
             entry["credit"] = {

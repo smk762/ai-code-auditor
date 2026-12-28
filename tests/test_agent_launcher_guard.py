@@ -19,6 +19,7 @@ so a second launcher in a file that already mints tokens is for review, as is a 
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -51,7 +52,10 @@ def launches(source: str) -> list[str]:
     prose = {id(n.value) for n in ast.walk(parsed) if isinstance(n, ast.Expr)}
     hits: set[tuple[int, str]] = set()
     for n in ast.walk(parsed):
-        if isinstance(n, ast.List) and any(isinstance(e, ast.Constant) and str(e.value).startswith("-") for e in n.elts):
+        if isinstance(n, ast.List) and (
+                (n.elts and isinstance(n.elts[0], ast.Constant) and isinstance(n.elts[0].value, str)
+                 and Path(n.elts[0].value).name in CLIS)
+                or any(isinstance(e, ast.Constant) and str(e.value).startswith("-") for e in n.elts)):
             hits |= {(e.lineno, f"runs {e.value}") for e in n.elts
                      if isinstance(e, ast.Constant) and isinstance(e.value, str) and Path(e.value).name in CLIS}
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in prose:
@@ -87,6 +91,7 @@ def _source_files(*globs: str) -> list[Path]:
             if not {"tests", ".claude", "reports", "node_modules"}.intersection(p.relative_to(REPO).parts[:-1])]
 
 
+@functools.cache  # one scan for the tests that read it
 def _found() -> dict[str, tuple[list[str], bool]]:
     """``{file: (what it starts, whether it mints a token)}`` for each file that starts an agent session."""
     out = {}
@@ -131,8 +136,13 @@ def test_catches_each_way_to_start_one() -> None:
     assert mints("token, settings = pack_loop.session_settings(agent)") and mints("t = session_token(agent)")
 
 
+def test_list_cli_without_flags_is_detected() -> None:
+    assert launches('subprocess.run(["claude", prompt])') == ["1: runs claude"]
+    assert launches('cmd = ["/usr/bin/claude", msg]') == ["1: runs /usr/bin/claude"]
+
+
 def test_does_not_flag_what_starts_nothing() -> None:
-    for src in ('"""Runs ``claude -p`` with --permission-mode."""', 'PREFIXES = ("claude", "grok")', 'choices = ["claude", "gemini"]',
+    for src in ('"""Runs ``claude -p`` with --permission-mode."""', 'PREFIXES = ("claude", "grok")', 'choices = ["git", "cat-file", "-p", sha]',
                 'model.startswith("claude")', 'subprocess.run(["git", "cat-file", "-p", sha])'):
         assert launches(src) == [], src
 

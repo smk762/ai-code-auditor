@@ -268,9 +268,34 @@ def api_note(base: str) -> str:
             "commands below.")
 
 
+# Without it agents sent one patch once per pack, and every call ran the validator again.
+SEVERAL_PACKS = (
+    "When one patch fixes several packs, send it once for all of them, not once per pack: \"pack_ids\": [\"<id>\", "
+    "\"<id>\"] in place of \"pack_id\", 25 packs at most. In such a call a pack that cites no file needs its tests named in "
+    "\"pack_tests\", and an \"evidence_waiver\" applies to every pack, so send a pack that needs a waiver in its own call. "
+    "Read each pack's result in the answer's \"packs\": the top-level \"pack\" and \"evidence\" describe only the first. ")
+
+
+# Without it a hand-off of 25 packs became one commit and one PR, so a revert or a harm label (#546) covered fixes
+# that had nothing to do with each other. The agent judges what belongs together: no rule by file or class.
+GROUPING = (
+    "Grouping, for the validate, commit and PR steps above (they run per group, not per pack):",
+    "- One commit per root cause. Packs that one change fixes share a commit; unrelated fixes never do, even in one "
+    "file or one class. Commit each group with the trailers pr-summary gives for its own packs, so one fix can be "
+    "reverted and blamed on its own.",
+    "- A PR may carry several such commits. A gated change gets a PR of its own, from its own branch off origin/dev: a "
+    "pack that needs a person first, or a change to auth, secrets, migrations, data deletion or another sensitive "
+    "area. Split other unrelated fixes into their own PRs too where a reviewer would read them more easily apart.",
+    "- Validate once per PR, its whole diff against dev with all its packs in \"pack_ids\", and again if the diff "
+    "changes: a PR is matched to its proof by its diff. The PR's title and \"Audit packs\" section come from "
+    "pr-summary with all its packs.",
+)
+
+
 def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
     """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
-    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack)."""
+    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack). *loop* (the pack loop, one
+    pack a session) ends at the open PR and leaves out :data:`SEVERAL_PACKS`."""
     auth = AUTH_HEADER
     return [
         f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
@@ -287,7 +312,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
         f"Validate: POST {base}/audit/validate_patch "
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
-        "file isn't named for the cited module. A pass with evidence "
+        "file isn't named for the cited module. " + ("" if loop else SEVERAL_PACKS) + "A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
         "needs-evidence (house rules §2) and a nightly pass re-validates it.",
@@ -352,12 +377,14 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
         api_note(base),
-        f"Work on a branch cut from origin/dev of {repo}.",
+        f"Work on a branch cut from origin/dev of {repo}{'' if n == 1 else ', one per PR'}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
         *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
     ]
+    if n > 1 and not loop:  # the loop's session works one pack
+        lines += ["", *GROUPING]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
@@ -410,7 +437,7 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
         instruction = live[0]["instruction"]
     elif live:
         instruction = "\n".join(["Fetch your instructions from the ai-code-auditor and follow them, one repo at a time "
-                                 "(a branch per repo, cut from its origin/dev):",
+                                 "(a branch per PR, cut from that repo's origin/dev):",
                                  *[f"- {p['repo']}: curl -s \"{p['url']}&format=text\"" for p in live]])
     else:
         instruction = ""

@@ -84,3 +84,22 @@ def test_run_records_outcomes_and_gold_follows(tmp_path: Path) -> None:
 
     dry = council.run(gold, tmp_path, tmp_path, dry_run=True, runner_factory=lambda: pytest.fail("sent"))
     assert dry["requests"] == 3 and dry["est_usd"] > 0
+
+
+def test_a_relabel_is_recorded_once_and_only_again_when_it_changes(tmp_path: Path) -> None:
+    gold = [{"id": "a", "title": "A", "label": "logic_error", "set": "test"}]
+
+    def to(target):
+        return lambda stage, i: {"verdict": "disagree", "better": target}
+
+    for _ in range(3):  # the same relabel on every run must not grow the review log
+        out = council.run(gold, tmp_path, tmp_path, runner_factory=lambda: FakeRunner(to("unhandled_error")),
+                          directory=tmp_path)
+        assert out["outcomes"] == {"relabelled": 1}
+    log = review.review_path(tmp_path).read_text(encoding="utf-8").splitlines()
+    assert len(log) == 1 and json.loads(log[0])["final"] == "unhandled_error"
+    assert review.load_reviews(tmp_path)["a"] == {"council": "relabelled", "final": "unhandled_error"}
+
+    council.run(gold, tmp_path, tmp_path, runner_factory=lambda: FakeRunner(to("ssrf")), directory=tmp_path)
+    assert len(review.review_path(tmp_path).read_text(encoding="utf-8").splitlines()) == 2
+    assert review.load_reviews(tmp_path)["a"]["final"] == "ssrf"

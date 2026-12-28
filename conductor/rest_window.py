@@ -73,10 +73,6 @@ def load_rest_windows(path: str | Path | None = None) -> RestWindowConfig:
     )
 
 
-def _now(cfg: RestWindowConfig) -> datetime:
-    return datetime.now(ZoneInfo(cfg.timezone))
-
-
 def _local(cfg: RestWindowConfig, now: datetime | None) -> datetime:
     """*now* as wall-clock time in the window's timezone: an aware datetime is converted, a
     naive one is read as already being in that zone. None means the current time."""

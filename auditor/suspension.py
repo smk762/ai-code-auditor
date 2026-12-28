@@ -51,6 +51,7 @@ MIN_REASON = 20
 DEADLINE = timedelta(days=3)  # an automatic suspension should be lifted by then; past it the watchdog fails
 AUTO_RESUME_BY = "auto:gates-passed"
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
+CLOCK_SKEW = timedelta(minutes=5)  # how far a gate report may be stamped ahead of this clock; not a freshness window
 GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
 
 
@@ -111,15 +112,17 @@ def covering(repo: str = "", finding_class: str = "", agent: str = "", *,
     return None
 
 
-def suspend(*, reason: str, repo: str = ANY, finding_class: str = ANY, agent: str = ANY, by: str = "cli",
+def suspend(*, reason: str, repo: str = ANY, finding_class: str = ANY, agent: str = ANY, by: str | None = "cli",
             gates: list[str] | None = None, output_dir: str | Path | None = None,
             now: datetime | None = None) -> dict[str, Any]:
-    if len((reason or "").strip()) < MIN_REASON and not by.startswith("auto:"):
+    norm_by = by or "cli"
+    if len((reason or "").strip()) < MIN_REASON and not norm_by.startswith("auto:"):
         raise ValueError(f"a suspension needs a reason of at least {MIN_REASON} characters")
     row = {"action": "suspend", "id": "sus-" + uuid.uuid4().hex[:10],
            "at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
            "repo": repo or ANY, "finding_class": finding_class or ANY, "agent": agent or ANY,
-           "reason": (reason or "").strip(), "by": by, "gates": list(gates or [])}
+           "reason": (reason or "").strip(), "by": norm_by,
+           "gates": [gates] if isinstance(gates, str) else list(gates or [])}
     _append(output_dir, row)
     logger.warning("autonomy suspended %s (%s/%s/%s): %s", row["id"], row["repo"], row["finding_class"],
                    row["agent"], row["reason"])
@@ -149,7 +152,7 @@ def _check_fresh(gates_report: dict[str, Any], sus: dict[str, Any], now: datetim
     at = _parse_at(gates_report.get("at"))
     if at is None:
         raise ResumeRefused("the gate report has no evaluation time: run a fresh gate evaluation")
-    if now - at > MAX_GATES_AGE or at - now > MAX_GATES_AGE:
+    if now - at > MAX_GATES_AGE or at - now > CLOCK_SKEW:
         raise ResumeRefused(f"the gate report ({at.isoformat()}) is not fresh: run a gate evaluation now")
     since = _parse_at(sus.get("at"))
     if since is None:

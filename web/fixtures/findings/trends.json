@@ -203,18 +203,18 @@
      "INFO": 5
     },
     "harbour": {
-     "CRITICAL": 3,
-     "HIGH": 5,
-     "MEDIUM": 7,
+     "CRITICAL": 0,
+     "HIGH": 3,
+     "MEDIUM": 6,
      "LOW": 5,
-     "INFO": 5
+     "INFO": 1
     },
     "lantern": {
-     "CRITICAL": 3,
-     "HIGH": 4,
-     "MEDIUM": 7,
+     "CRITICAL": 0,
+     "HIGH": 2,
+     "MEDIUM": 6,
      "LOW": 5,
-     "INFO": 5
+     "INFO": 1
     }
    },
    "wontfix": {}

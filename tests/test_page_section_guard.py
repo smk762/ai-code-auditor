@@ -18,6 +18,7 @@ entry that no longer matches, so the list only shrinks.
 from __future__ import annotations
 
 import ast
+import functools
 import logging
 from collections import Counter
 from pathlib import Path
@@ -115,6 +116,7 @@ def copies(source: str, rel: str) -> list[str]:
     return out
 
 
+@functools.cache  # one scan for the tests that read it
 def _found() -> Counter[tuple[str, str]]:
     found: Counter[tuple[str, str]] = Counter()
     for p in tree.repo_files("*.py", root=REPO):

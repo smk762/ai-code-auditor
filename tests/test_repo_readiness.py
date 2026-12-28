@@ -210,6 +210,23 @@ def test_github_ci_status_reads_the_rollup_and_without_a_token_or_remote_is_unkn
     assert len(asked) == 1 + 3  # after 3 failures the run stops asking
 
 
+def test_github_ci_status_counts_malformed_rollup_responses_as_failures(monkeypatch) -> None:
+    from auditor import merge_poll
+
+    monkeypatch.setattr(merge_poll, "list_poll_targets", lambda path=None: [("demo", "o/demo")])
+    asked = []
+
+    def malformed(query, variables):
+        asked.append(variables)
+        return {"repository": ["bad"]}  # an unexpected GraphQL shape must not crash readiness
+
+    status = rr.github_ci_status(token="t", graphql=malformed)
+    got = [status("demo", "b" * 40) for _ in range(4)]
+    assert all(result.status == UNKNOWN for result in got)
+    assert "AttributeError" in got[0].detail
+    assert len(asked) == 3  # malformed responses trip the same breaker as call failures
+
+
 def test_type_check_and_coverage_need_code_to_guard_and_a_ci_step_that_runs() -> None:
     def run(cid: str, files: dict) -> rr.Result:
         return _run_one(cid, files, TEST_ENV_READY)
@@ -283,6 +300,19 @@ def test_a_future_dated_readiness_report_is_not_a_merge_signal(tmp_path: Path) -
     # within the skew tolerance a slightly fast clock still counts
     skew = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now + timedelta(minutes=30)).isoformat()), now=now)
     assert skew and skew.dev_sha == "c" * 40
+
+
+def test_a_naive_now_is_read_as_utc_and_never_raises(tmp_path: Path) -> None:
+    """The report's generated_at is coerced to UTC when naive; an injected naive ``now`` must be too,
+    or the subtraction raises TypeError and a merge gate crashes instead of getting a no."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 6, 1, 12)  # naive
+    checks = {"ci_tests": PASS, "ci_green": PASS}
+    fresh = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=now.replace(tzinfo=UTC).isoformat()), now=now)
+    assert fresh and fresh.dev_sha == "c" * 40
+    stale = rr.ci_merge_signal("demo", _report(tmp_path, checks, at=(now - timedelta(hours=37)).replace(tzinfo=UTC).isoformat()), now=now)
+    assert not stale and "old" in stale.reason
 
 
 # ── the mirror ───────────────────────────────────────────────────────────────
@@ -368,14 +398,30 @@ def test_a_run_writes_only_its_report_and_moves_no_pack(tmp_path: Path) -> None:
     assert set(after) - set(before) == {rr.REPORT_NAME} and {k: after[k] for k in before} == before
 
 
+def _readiness_guard_sources(root: Path) -> list[tuple[Path, str]]:
+    """Return every auditor source that the report-only guard must inspect."""
+    allowed = {root / name for name in (
+        "repo_readiness.py", "audit_api.py", "prose_rules.py", "readiness_packs.py", "readiness_shown.py",
+        "repo_tree.py", "secret_screen.py", "server_merge.py", "server_tag.py", "ui_repos.py",
+        "protected_paths.py",
+    )}
+    return [(f, f.read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', ""))
+            for f in root.rglob("*.py") if f not in allowed]
+
+
+def test_a_new_auditor_module_is_included_in_the_report_only_guard(tmp_path: Path) -> None:
+    new_module = tmp_path / "new_auditor_module.py"
+    new_module.write_text("from auditor import repo_readiness\n")
+    with pytest.raises(AssertionError, match="new_auditor_module.py"):
+        for f, src in _readiness_guard_sources(tmp_path):
+            assert "repo_readiness" not in src, f"{f.name} reads repo readiness"
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(rr.__file__).resolve().parent
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "suspension", "extraction", "structure_packs", "outcome_causes",
-                "harness_changes", "pack_classes", "work", "mcp_server"):
+    for f, src in _readiness_guard_sources(root):
         # autonomy's POLICY_PATHS names the file as a glob a PR may touch (#546 task 5): a path, not a read
-        src = (root / f"{mod}.py").read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', "")
-        assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
+        assert "repo_readiness" not in src, f"{f.name} reads repo readiness: it is report-only until it predicts outcomes"
     for f in (root.parent / "conductor").rglob("*.py"):
         assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"
     # the API only serves it: every mention is inside the readiness GET, not merely near its decorator
@@ -815,6 +861,21 @@ def test_a_zero_coverage_floor_on_the_command_line_is_no_threshold() -> None:
         assert _run_one("coverage_threshold", files, TEST_ENV_READY).status == want, flag
 
 
+def test_changing_inputs_cannot_recurse_through_own_workflows_forever() -> None:
+    files = {
+        ".github/workflows/ci.yml": ("jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                      "    with:\n      value: start\n"),
+        ".github/workflows/a.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/b.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}a\n"),
+        ".github/workflows/b.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}b\n"),
+    }
+    ci = rr.read_ci(DictTree(files), ctx())
+    assert any("own workflow call depth exceeds" in message for message in ci.unread)
+
+
 def test_a_composite_actions_inputs_are_strings() -> None:
     """``lint: false`` reaches a composite action as the string 'false', which ``if: inputs.lint`` reads as true."""
     act = ("inputs:\n  lint:\n    default: 'true'\nruns:\n  using: composite\n  steps:\n    - if: inputs.lint\n"
@@ -949,3 +1010,12 @@ def test_check_suite_rules_ci_ignores_comments_and_echo_mentions() -> None:
         ),
     }
     assert rr.check_suite_rules_ci(DictTree(inline_if), ctx()).status == rr.PASS
+
+
+def test_an_infinite_level_counts_as_unknown_instead_of_raising() -> None:
+    """json.loads accepts Infinity/-Infinity, so a malformed stored report can carry an infinite level."""
+    repos = json.loads('{"a": {"level": Infinity}, "b": {"level": -Infinity}, "c": {"level": 2}}')
+    cmp = rr.compare(repos, {})
+    unknown = next(g for g in cmp["by_level"] if g["level"] == "unknown")
+    assert unknown["repos"] == ["a", "b"] and unknown["name"] == "unknown"
+    assert next(g for g in cmp["by_level"] if g["level"] == "2")["repos"] == ["c"]
