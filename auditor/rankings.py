@@ -597,11 +597,11 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
 
 
 def _declared_autonomy_ids(unit: dict[str, Any]) -> set[str]:
-    return {
-        val
-        for val in (str(unit.get("agent") or "").strip(), str(unit.get("model") or "").strip())
-        if val
-    }
+    agent = str(unit.get("agent") or "").strip()
+    if agent:
+        return {agent}
+    model = str(unit.get("model") or "").strip()
+    return {model} if model else set()
 
 
 def _autonomy_unit_matches(key: str, unit: dict[str, Any], candidates: set[str]) -> bool:
@@ -644,9 +644,14 @@ def _lookup_autonomy(
             for sep in ("/", "|"):
                 direct = units.get(f"{ident}{sep}{severity}")
                 if isinstance(direct, dict):
-                    return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
+                    declared_ids = _declared_autonomy_ids(direct)
+                    declared_tier = str(direct.get("tier") or "").strip().upper()
+                    if (not declared_ids or (declared_ids & candidate_set)) and (
+                        not declared_tier or declared_tier == severity
+                    ):
+                        return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
         for unit in units.values():
-            if (_declared_autonomy_ids(unit) & candidate_set) and str(unit.get("tier") or "").upper() == severity:
+            if (_declared_autonomy_ids(unit) & candidate_set) and str(unit.get("tier") or "").strip().upper() == severity:
                 return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
 
     # Aggregate across tiers when severity is pooled (by="task") or no tier-specific match exists.

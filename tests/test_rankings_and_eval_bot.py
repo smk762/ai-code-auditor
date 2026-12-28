@@ -855,6 +855,31 @@ def test_autonomy_lookup_does_not_attribute_prefix_matching_identifiers(tmp_path
     assert by_agent["other-agent"] == ("report", 16)
 
 
+def test_autonomy_lookup_respects_declared_agent_and_tier_on_direct_and_shared_model_units() -> None:
+    """Direct tier lookups reject conflicting declared ids/tiers, and declared agent takes precedence over model."""
+    lookup = getattr(rankings, "_" + "lookup_autonomy")
+    units = {
+        "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+        "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+        "openai/LOW": {"agent": "openai", "tier": "HIGH", "rank": "report", "harm_events": 4},
+        "agent-a/LOW": {"agent": "agent-a", "model": "shared-model", "tier": "LOW", "rank": "report", "harm_events": 5},
+        "agent-b/LOW": {"agent": "agent-b", "model": "shared-model", "tier": "LOW", "rank": "merge", "harm_events": 0},
+        "solo/LOW": {"model": "solo-model", "tier": "LOW", "rank": "pr", "harm_events": 2},
+    }
+
+    # Direct key "openai/S1" belongs to agent "openai/gpt-4", not "openai".
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="S1") == ("report", 5)
+    # Direct key "openai/LOW" declares tier HIGH, not LOW, so it must not match as tier LOW.
+    assert lookup(units, agent="openai", model="gpt-3.5", severity="LOW") == ("report", 5)
+    # Pooled lookup for agent-b must not pull in agent-a just because both share "shared-model".
+    assert lookup(units, agent="agent-b", model="shared-model", severity=None) == ("merge", 0)
+    # Tier scan must not pull in agent-a for a missing tier on agent-c with the same model.
+    assert lookup(units, agent="agent-c", model="shared-model", severity="LOW") == ("unknown", 0)
+    # A unit that declares only model (no agent) still matches by model.
+    assert lookup(units, agent="any-agent", model="solo-model", severity="LOW") == ("pr", 2)
+    assert lookup(units, agent="any-agent", model="solo-model", severity=None) == ("pr", 2)
+
+
 def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Extremely large JSON integer costs must not crash the public rankings entry point."""
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)
