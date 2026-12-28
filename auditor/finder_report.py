@@ -54,6 +54,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from auditor.contracts import Finding
+
 from auditor import binomial, cost_efficiency
 from auditor.comparison_report import MIN_PER_ARM, detectable_gap
 
@@ -111,7 +113,7 @@ class Unit:
     nights: list[tuple[float, str, str]] = field(default_factory=list)  # (at, state, why), oldest first
     reply: str | None = None
     reviewed_at: float | None = None
-    findings: list[str] = field(default_factory=list)  # their severities
+    findings: list[Finding] = field(default_factory=list)
     keys: set[str] = field(default_factory=set)  # every key whose charges are this unit's
     again: set[str] = field(default_factory=set)  # keys of later reviews of it, which don't count
     usd: float | None = None
@@ -207,7 +209,7 @@ def _parse_replies(units: Iterable[Unit]) -> None:
     from auditor.llm_client import _parse_findings_json
 
     for u in units:
-        u.findings = [str(f.severity).upper() for f in _parse_findings_json(u.reply or "[]", _placeholder_unit()) or []]
+        u.findings = _parse_findings_json(u.reply or "[]", _placeholder_unit()) or []
 
 
 def _ts(v: Any) -> float | None:
@@ -420,7 +422,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
     done = [u for u in open_ if u.reviewed_at is not None]
     waited = [n for u in open_ for n in u.nights if n[1] == "deferred"]
     n = len(done)
-    severities = Counter(s for u in done for s in u.findings)
+    severities = Counter(f.severity.upper() for u in done for f in u.findings)
     confirmed = Counter(p.unit for p in packs if p.outcome == "confirmed")
     found_rate, confirmed_rate = per_unit([len(u.findings) for u in done]), per_unit([confirmed[u.key] for u in done])
     outcomes = Counter(p.outcome for p in packs)

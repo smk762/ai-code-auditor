@@ -9,8 +9,8 @@
    "ESCALATE": 1,
    "PARTIAL": 1
   },
-  "findings_reported": 4,
-  "confirmed": 2,
+  "findings_reported": 3,
+  "confirmed": 1,
   "dismissed": 1,
   "manual_review": 1,
   "draft_prs": [
@@ -235,8 +235,8 @@
     "ESCALATE": 1,
     "PARTIAL": 1
    },
-   "findings_reported": 4,
-   "confirmed": 2,
+   "findings_reported": 3,
+   "confirmed": 1,
    "dismissed": 1,
    "manual_review": 1,
    "draft_prs": [

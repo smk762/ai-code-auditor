@@ -43,6 +43,26 @@ def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
 
 
+def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
+    """A zero cap stops memory-audit on its first paid call, before it can finish its key result.
+
+    The job is a weekly Claude session: it reads notes, issues and PRs and proposes edits as
+    AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
+    """
+    now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    agent = standing_agents.get("memory-audit", path)
+    assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
+    # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
+    session_usd = 3.0
+    assert agent.spend_cap_usd > session_usd
+    recorded = standing_agents.record(
+        "memory-audit", tmp_path, outcome="quiet", cost_usd=session_usd, now=now, path=path,
+    )
+    assert recorded.status == "ok", recorded.why
+    assert "no calls to a paid model" not in standing_agents.prompt(agent, recorded, now=now)
+
+
 # cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
 _ZONE = re.compile(r"\b(?:UTC|GMT|[A-Za-z_]+/[A-Za-z0-9_+-]+)\b")
 
@@ -255,8 +275,29 @@ def test_the_watchdog_notices_a_missed_stopped_or_unfinished_job_once(tmp_path: 
     assert len(sent) == 1 and "standing:job" in sent[0]["summary"]
 
 
-def test_a_profile_has_only_its_own_jobs() -> None:
-    assert "standing_agents.yaml" in profile.REPO_SET_FILES
+def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile_dir = tmp_path / "acme"
+    profile_dir.mkdir()
+    (profile_dir / "profile.yaml").write_text("budget_usd: 1\n", encoding="utf-8")
+    (profile_dir / "ecosystem.yaml").write_text(
+        "repos:\n  - name: acme-app\n    path: ~/mirrors/acme-app\n    branch: dev\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "repo_mirrors.yaml").write_text(
+        "mirror_root: ~/mirrors\ndefault_branch: dev\nmirrors:\n"
+        "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "standing_agents.yaml").write_text(
+        yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
+    )
+    monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))
+
+    assert profile.active() is not None
+    jobs = standing_agents.load()
+    assert set(jobs) == {"acme-job"}
+    assert all(job_id.startswith("acme-") for job_id in jobs)
+    assert "agent-box-trial" not in jobs
 
 
 def test_the_routes(tmp_path: Path, monkeypatch) -> None:

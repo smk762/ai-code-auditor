@@ -435,6 +435,14 @@ def _share(c: Comparison, arm: Arm) -> float:
     return round(1 / len(c.arms) if c.deal_rule == "even" else float(arm.share_pct or 0) / 100, 6)
 
 
+def sampled_for(pack_id: str, model: str, comps: list[Comparison] | None = None) -> bool:
+    """Whether a fixed sample names *pack_id* for an arm on *model*: a person merged that file, so the pack is one a
+    person named, which a local model's must be (``pack_loop.arm_hold_code``)."""
+    comps = load() if comps is None else comps
+    agents = {(c.name, a.agent) for c in comps for a in c.arms if a.model == model}
+    return any(pid == pack_id and (c.name, agent) in agents for c in comps for pid, agent in c.sample_ids)
+
+
 def walk(pack_id: str, tier: str, *, hold: Any = None, codes: Any = None, today: date | None = None,
          comparisons: list[Comparison] | None = None) -> Assignment:
     """Walk *tier*'s comparisons for *pack_id*: the first that deals it an arm *hold* (``arm -> why, or ""``)

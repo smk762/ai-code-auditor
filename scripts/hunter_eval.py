@@ -27,6 +27,7 @@ import os
 import random
 import sqlite3
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -335,15 +336,30 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         by_task.setdefault(r["task_id"], {})[r["arm"]] = list(r.get("findings") or [])
     task_of = {t.id: t for t in tasks}
     judgements: dict[str, dict[str, Any]] = {}
+    # A judge call has no known cost until it returns.  Reserve a conservative amount while it is in flight,
+    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend.
+    judge_reservation = 2.0
+    budget_lock = threading.Lock()
+    reserved_usd = 0.0
 
     def judge(tid: str) -> None:
+        nonlocal reserved_usd
+        reserved = False
         try:  # the budget read too: a ledger error must not end the pass and lose the paid judgements
-            if run_spent(db, since, run_id) >= args.max_usd:
-                judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
-                return
+            with budget_lock:
+                spent = run_spent(db, since, run_id)
+                if spent + reserved_usd + judge_reservation >= args.max_usd:
+                    judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+                    return
+                reserved_usd += judge_reservation
+                reserved = True
             judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
         except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
             judgements[tid] = {"labels": {}, "judgement": None, "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            if reserved:
+                with budget_lock:
+                    reserved_usd -= judge_reservation
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
         list(ex.map(judge, list(by_task)))

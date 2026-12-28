@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from auditor import chancellor_deferrals
 from auditor.chancellor_deferrals import (
     STORE_NAME,
     DeferralError,
@@ -172,4 +173,129 @@ def test_evaluate_deferral_without_baseline_fingerprint_waits_for_timer(tmp_path
     assert evaluate_deferral(rec, current_fingerprint=live_fp, now=now + timedelta(days=2)) == (True, "")
     # Still expires cleanly on schedule
     assert evaluate_deferral(rec, current_fingerprint=live_fp, now=now + timedelta(days=7)) == (False, "expired")
+
+
+def _store_error() -> type[Exception]:
+    # Looked up at runtime so tests collect and fail cleanly on trees without DeferralStoreError.
+    return chancellor_deferrals.DeferralStoreError
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{not valid json",
+        b'{"deferrals": {"pr:repo#1": ',
+        b"\xff\xfe\x00invalid-utf8",
+        b"[]",
+        b"{}",
+        b'{"deferrals": []}',
+        b'{"deferrals": {"pr:repo#1": "not-an-object"}}',
+    ],
+    ids=[
+        "invalid_json",
+        "truncated_json",
+        "invalid_utf8",
+        "non_object_root",
+        "missing_deferrals_key",
+        "deferrals_not_object",
+        "entry_not_object",
+    ],
+)
+def test_corrupt_store_refuses_writes_and_preserves_file(tmp_path: Path, payload: bytes) -> None:
+    store = tmp_path / STORE_NAME
+    store.write_bytes(payload)
+
+    with pytest.raises(_store_error()):
+        defer_item(tmp_path, item_id="pr:repo#2", duration="7d")
+    assert store.read_bytes() == payload
+
+    with pytest.raises(_store_error()):
+        clear_deferral(tmp_path, item_id="pr:repo#1")
+    assert store.read_bytes() == payload
+
+    with pytest.raises(_store_error()):
+        list_deferrals(tmp_path, strict=True)
+    assert list_deferrals(tmp_path) == {}
+
+
+def test_transient_read_error_refuses_writes_and_preserves_existing_deferrals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defer_item(tmp_path, item_id="pr:repo#1", duration="7d", note="keep me")
+    store = tmp_path / STORE_NAME
+    original = store.read_bytes()
+    real_read_text = Path.read_text
+
+    def deny_store(self: Path, *args, **kwargs):
+        if self == store:
+            raise PermissionError("transient EACCES")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_store)
+    with pytest.raises(_store_error()):
+        defer_item(tmp_path, item_id="pr:repo#2", duration="7d")
+    with pytest.raises(_store_error()):
+        clear_deferral(tmp_path, item_id="pr:repo#1")
+    monkeypatch.undo()
+
+    assert store.read_bytes() == original
+    loaded = list_deferrals(tmp_path)
+    assert set(loaded) == {"pr:repo#1"}
+    assert loaded["pr:repo#1"].note == "keep me"
+
+
+def test_http_chancellor_defer_refuses_to_overwrite_corrupt_or_unreadable_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+
+    store = tmp_path / STORE_NAME
+    with TestClient(audit_api.app, raise_server_exceptions=False) as client:
+        seed = client.post(
+            "/audit/chancellor/defer",
+            json={"item_id": "pr:repo#1", "duration": "7d", "note": "existing", "fingerprint": {}},
+        )
+        assert seed.status_code == 200, seed.text
+        original = store.read_bytes()
+
+        # Simulate a transient permission error on the deferrals file during a write request.
+        real_read_text = Path.read_text
+
+        def deny_store(self: Path, *args, **kwargs):
+            if self == store:
+                raise PermissionError("transient EACCES")
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_store)
+        r_perm = client.post(
+            "/audit/chancellor/defer",
+            json={"item_id": "pr:repo#2", "duration": "7d", "fingerprint": {}},
+        )
+        monkeypatch.setattr(Path, "read_text", real_read_text)
+        assert r_perm.status_code == 500
+        assert store.read_bytes() == original
+
+        # Simulate a truncated/corrupt deferrals file on disk before defer and clear requests.
+        corrupt = b'{"schema_version": 1, "deferrals": {"pr:repo#1": '
+        store.write_bytes(corrupt)
+        r_corrupt_defer = client.post(
+            "/audit/chancellor/defer",
+            json={"item_id": "pr:repo#2", "duration": "7d", "fingerprint": {}},
+        )
+        assert r_corrupt_defer.status_code == 500
+        assert store.read_bytes() == corrupt
+
+        r_corrupt_clear = client.post(
+            "/audit/chancellor/defer",
+            json={"item_id": "pr:repo#1", "clear": True},
+        )
+        assert r_corrupt_clear.status_code == 500
+        assert store.read_bytes() == corrupt
+
 

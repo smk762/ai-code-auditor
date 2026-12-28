@@ -90,7 +90,17 @@ def test_an_extra_without_its_ruff_pin_is_caught(monkeypatch, extra: str) -> Non
 
 # Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
 # the Dockerfile's pin, which now installs a hashed set of its own (docker/semgrep-requirements.txt, test_image_tools).
-_UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+_UNLOCKED = re.compile(r"pip install\b(?![^\n;&|]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+
+
+def test_unlocked_install_exemption_does_not_cross_shell_commands(tmp_path: Path) -> None:
+    """An exemption for one chained command must not hide an unlocked install before it."""
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text("run: pip install requests && pip install --no-deps foo\n", encoding="utf-8")
+
+    assert _unlocked_installs([workflow], tmp_path) == [
+        "workflow.yml:1: run: pip install requests && pip install --no-deps foo"
+    ]
 
 
 def _ci_install_files(root: Path) -> list[Path]:

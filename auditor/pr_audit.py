@@ -120,7 +120,10 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
             st.queued += (row,)
         elif kind == "result":
             st.queued = ()
-        if kind == "dealt" and st.dealt is None:
+        # a dealt line with no arm or eligibility is not a deal: keeping it would raise in settled and
+        # stop resume of every other PR (a bad log must not stop the API)
+        if (kind == "dealt" and st.dealt is None and isinstance(row.get("arm"), str)
+                and isinstance(row.get("eligible"), bool)):
             st.dealt, st.queued = row, st.queued[-1:]
         elif kind == "result" and row.get("state") == "done" and st.done is None:
             st.done = row
@@ -411,9 +414,10 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
         return f"The pre-merge audit of PR {name} is still running. Fetch this again in a few minutes."
     if status == "failed":
         # the reason can quote a path of the repo
+        last = st.failures[-1] if st.failures else {}
         return (f"The pre-merge audit of PR {name} failed. It holds nothing up. Registering the PR again retries it, "
                 f"up to {MAX_TRIES} times in all.\n\n{untrusted.NOTE}\n\n"
-                + untrusted.block(str(st.failures[-1].get("reason") or "no reason kept")))
+                + untrusted.block(str(last.get("reason") or "no reason kept")))
     if status == "unknown":
         return (f"No pre-merge audit of PR {name} is recorded or running. If you opened the PR, register it "
                 "(POST /audit/prs/opened); if you already did, registering it again starts the audit.")

@@ -10,6 +10,7 @@ import importlib.util
 import io
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,13 @@ def test_real_stale_copies_are_flagged() -> None:
     missing = [name for name in OBSERVED if not (FIX / name).is_dir()]
     assert not missing, missing
     assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
+
+
+def test_cull_requires_human_approval_for_bug_or_security_waivers() -> None:
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "For bug or security packs" in cull
+    assert "a person must approve the waiver before it can resolve" in cull
+    assert "record that approval with the waiver" in cull
 
 
 def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
@@ -410,7 +418,23 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     assert seen[-1][1] is None
 
 
-@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+def test_github_token_is_not_copied_by_the_redirect_handler(monkeypatch) -> None:
+    """A cross-host 302 must not forward the API token to the raw-content host."""
+    check = _script()
+    req = urllib.request.Request(check.repo_url("o/r"))
+    req.add_unredirected_header("Authorization", "Bearer t0k")
+
+    redirected = check._GuardRedirects().redirect_request(
+        req, object(), 302, "Found", {}, check.copy_url("o/r", "dev", "AGENTS.md")
+    )
+
+    assert redirected is not None
+    assert redirected.host == "raw.githubusercontent.com"
+    assert redirected.unredirected_hdrs.get("Authorization") is None
+    assert redirected.headers.get("Authorization") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd", 
                                  "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
 def test_get_opens_only_https(check, monkeypatch, url) -> None:
     """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
@@ -473,3 +497,10 @@ def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     req = urllib.request.Request(check.repo_url("o/r"))
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")
+
+
+def test_survey_waivers_require_human_review() -> None:
+    rule = (FIX / "argus-survey" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert '"evidence_waiver":"<why>"' in rule
+    assert "human reviewer signs off on the reason" in rule
+    assert "leave the pack `unverified` and ask for that review" in rule

@@ -107,7 +107,7 @@ def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClie
 
     import cli
 
-    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", all=False,
+    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", fix="", all=False,
                               diff=False, json=False)
     assert cli._person_only_action(args) == "harm-label add"  # main() refuses it in an agent session
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")

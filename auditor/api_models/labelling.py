@@ -158,6 +158,13 @@ class HarmLaterPack(Shape):
     title: str
 
 
+class HarmCommit(Shape):
+    sha: str
+    subject: str
+    packs: list[str]
+    shared: int  # files it changes that the later commit changes too
+
+
 class HarmContext(Shape):
     """``auditor/harm_context.py``: what is beside the candidate, from the mirror and the records. Empty where it
     can't be read."""
@@ -166,6 +173,7 @@ class HarmContext(Shape):
     named: str
     message: str
     packs: list[HarmPack]
+    commits: list[HarmCommit]  # the PR's pack commits: what a label can name
     later_packs: list[HarmLaterPack]
     shared_files: list[str]
     pr_files: int
@@ -229,6 +237,7 @@ class HarmCandidate(Shape):
     note: str | None
     by: str | None
     labelled_at: str | None
+    fix: str | None = None
     diff: str | None = None  # left out past the first 50 (``harm_labels.DIFF_ITEMS``), as is the context
     context: HarmContext | None = None
     council: HarmCouncil | None = None
@@ -249,6 +258,7 @@ class SavedHarmLabel(Shape):
     label: str
     note: str
     by: str
+    fix: str | None = None
 
 
 # ── introduced findings ──

@@ -1018,6 +1018,10 @@ def test_a_job_replaying_a_pr_never_undoes_a_resolve_it_has_less_evidence_for(mo
         body = _post(patch=FIX, pack_id=mono["pack"])
     assert body["passed"] and not body["pack"]["updated"] and "status" not in body["pack"], body["pack"]
     assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
+    # the merge bot replays one with the author's own token, and says so
+    body = _post(patch=FIX, pack_id=mono["pack"], replay=True)
+    assert body["passed"] and body["pack"]["stays"] == "resolved", body["pack"]
+    assert load_pack(mono["out"], mono["pack"])["status"] == "resolved"
     assert _post(patch=FIX, pack_id=mono["pack"])["pack"]["status"] == "unverified"  # an agent's own run still may
 
 
@@ -1469,6 +1473,25 @@ def test_pack_tests_names_a_packs_evidence_and_refuses_strangers(mono) -> None:
     resp = _client().post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_ids": [mono["pack"]], "pack_tests": {"pack-typo": ["t.py"]}})
     assert resp.status_code == 422 and "pack-typo" in resp.text
+
+
+def test_a_replay_that_shows_only_some_of_its_packs_is_not_recorded_for_merge_trust(mono) -> None:
+    """Decide takes a PR's tier from the packs recorded on its diff: one left out would let the PR merge at the rank of
+    the lower packs beside it."""
+    from auditor import merge_trust
+
+    record = Path(mono["out"]) / merge_trust.RECORD_NAME
+    other = _bug_pack_in(mono, "svc/app/lease_vetting.py", "lease_vetting lets a metadata address through")
+    ids = [mono["pack"], other]
+    _post(patch=FIX + NEW_TEST, pack_ids=ids, pack_tests={other: ["svc/tests/test_calc.py"]})
+    assert len(record.read_text().splitlines()) == 1
+    later = FIX.replace("a + b", "b + a") + NEW_TEST  # what a follow-up session pushed
+    body = _post(patch=later, pack_ids=ids, replay=True)
+    assert body["passed"] and [p.get("stays") for p in body["packs"]] == [None, "resolved"], body["packs"]
+    assert other in body["merge_trust_note"] and len(record.read_text().splitlines()) == 1
+    # with every pack shown again, it is recorded
+    body = _post(patch=later, pack_ids=ids, pack_tests={other: ["svc/tests/test_calc.py"]}, replay=True)
+    assert "merge_trust_note" not in body and len(record.read_text().splitlines()) == 2
 
 
 def test_a_bare_test_list_names_the_one_pack_and_is_refused_for_several(mono) -> None:

@@ -14,10 +14,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants, trust_status)
+from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+                     profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -442,6 +443,25 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert "pull/1" not in d["text"], "a count and where to look, not every event"
     o = _tag(world, "nightly")
     assert o.tagged and o.facts["harm"][kind] == 2
+
+
+def test_a_pr_row_with_no_url_or_number_keeps_its_own_harm_events(world) -> None:
+    """A trust report row naming neither a PR url nor a number has no identity to dedup on: two such rows must not
+    share the one key "None" (the second's reverts would be silently dropped), and the events must name the row
+    rather than report a `pr` of None."""
+    _grant(world, "nightly")
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    rows = [{"repo": "demo", "url": None, "number": None, "merged_at": "2026-12-01T10:00:00Z", "reverts": [rev]},
+            {"repo": "demo", "url": "", "number": None, "merged_at": "2026-12-02T10:00:00Z", "reverts": [rev]}]
+    _trust(world["out"], rows)
+    o = _refused(world, "nightly", "harm_open")
+    assert "2 confirmed harm event(s)" in o.reasons[-1], o.reasons
+    assert "None:" not in o.reasons[-1], o.reasons
+    events = server_tag.harm_events("demo", world["out"], world["cfg"], lambda sha: "2026-12-08T09:00:00Z")
+    assert [e["merged_at"] for e in events] == ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"], events
+    assert all(e["pr"] and "none" not in str(e["pr"]).lower() for e in events), events
+    assert len({e["pr"] for e in events}) == 2, events
 
 
 def test_every_harm_where_path_is_a_current_web_page() -> None:
@@ -982,6 +1002,37 @@ def test_live_tag_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Pat
     assert [g["id"] for g in tag_grants.live(other, now=NOW)] == ["tg-soon", "tg-late"]
 
 
+def test_live_merge_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3056d3568c: a grant line that reuses an id, or a log not written in time order, still
+    comes back oldest first, as the docstring says (the tag grants already did)."""
+    reason = "merge on green for epic 546"
+
+    def line(gid: str, at: datetime, tier: str | None = "HIGH") -> str:
+        return json.dumps({"action": "grant", "id": gid, "at": at.isoformat(timespec="seconds"), "agent": "*",
+                            "repos": ["demo"], "tier_ceiling": tier, "reason": reason, "by": "owner",
+                            "recorded_by": "cli", "expires": (NOW + timedelta(days=10)).isoformat(timespec="seconds")})
+
+    # Re-recording an id without a revoke must sort by the new line's at, not keep the id's first slot.
+    (tmp_path / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-early", NOW - timedelta(days=5)),
+        line("mg-mid", NOW - timedelta(days=2)),
+        line("mg-early", NOW - timedelta(hours=1), "LOW"),
+    ]) + "\n")
+    live = merge_grants.live(tmp_path, now=NOW)
+    assert [g["id"] for g in live] == ["mg-mid", "mg-early"]
+    assert live[1]["at"] == (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+    assert live[1]["tier_ceiling"] == "LOW"
+
+    # A later line with an earlier date must not stay behind the line written first.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-late", NOW - timedelta(days=1)),
+        line("mg-soon", NOW - timedelta(days=4)),
+    ]) + "\n")
+    assert [g["id"] for g in merge_grants.live(other, now=NOW)] == ["mg-soon", "mg-late"]
+
+
 def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:
     c, out = world["client"], world["out"]
     body = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
@@ -1065,6 +1116,8 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     # "tag" (…/test_the_tag_config_is_validated0/a.yaml) and a bare match="tag" passes on any ValueError that quotes
     # the path - a parse error, an empty file - with the tag section never looked at.
     hours = "tag.trust_max_age_hours: must be a number above 0"
+    large_hours = "tag: {trust_max_age_hours: 1.0e+12}"
+    assert isinstance(yaml.safe_load(large_hours)["tag"]["trust_max_age_hours"], float)
     for bad, why in (("tag: {rc_age_nights: 0}", "tag.rc_age_nights: must be a positive integer"),
                      ("tag: {next_version: {demo: v1.2.3}}", "tag.next_version.demo: 'v1.2.3' must be a version X.Y.Z"),
                      ("tag: {next_version: {demo: 1.2}}", "tag.next_version.demo: 1.2 must be a version X.Y.Z"),
@@ -1074,7 +1127,7 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
                      ("tag: {trust_max_age_hours: 0}", hours),
                      ("tag: {trust_max_age_hours: -1}", hours),
                      ("tag: {trust_max_age_hours: 25}", hours),
-                     ("tag: {trust_max_age_hours: 1.0e12}", hours),
+                     ("tag: {trust_max_age_hours: 1.0e+12}", hours),
                      ("tag: {trust_max_age_hours: .nan}", hours),
                      ("tag: {trust_max_age_hours: .inf}", hours),
                      ("tag: {trust_max_age_hours: true}", hours),

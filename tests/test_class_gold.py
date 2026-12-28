@@ -291,15 +291,17 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
 
     real_load = cg.load_labels
     entered = threading.Event()
-    gate = threading.Barrier(2)
+    release_save = threading.Event()
+    promote_started = threading.Event()
+    promote_loaded = threading.Event()
 
     def slow_load(directory=None):
         got = real_load(directory)
-        entered.set()
-        try:
-            gate.wait(timeout=0.3)
-        except threading.BrokenBarrierError:
-            pass
+        if threading.current_thread().name == "save-label":
+            entered.set()
+            release_save.wait(timeout=2)
+        else:
+            promote_loaded.set()
         return got
 
     monkeypatch.setattr(cg, "load_labels", slow_load)
@@ -311,11 +313,21 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
         except (KeyError, ValueError, OSError) as exc:
             errors.append(exc)
 
-    t_save = threading.Thread(target=run, args=(lambda: cg.save_label(a, "injection", directory=ed),))
+    t_save = threading.Thread(name="save-label", target=run,
+                               args=(lambda: cg.save_label(a, "injection", directory=ed),))
     t_save.start()
     assert entered.wait(timeout=2)
-    t_promote = threading.Thread(target=run, args=(lambda: cg.promote(ed),))
+    def run_promote() -> None:
+        promote_started.set()
+        run(lambda: cg.promote(ed))
+
+    t_promote = threading.Thread(name="promote", target=run_promote)
     t_promote.start()
+    assert promote_started.wait(timeout=2)
+    # save_label is still inside its critical section: promote must not even load the labels snapshot.
+    assert not promote_loaded.wait(timeout=0.15)
+    assert t_save.is_alive()
+    release_save.set()
     t_save.join(timeout=8)
     t_promote.join(timeout=8)
     assert errors == [] and not t_save.is_alive() and not t_promote.is_alive()
