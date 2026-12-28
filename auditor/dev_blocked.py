@@ -298,15 +298,19 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
     read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
     raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
+    forge_api = api or gh_api
     for item in items:
         url, head = item["url"], item["head"]
         m = _PR.match(url)
         if item.get("lease") or not (m and head):
             continue
         try:
-            forge = api or gh_api
+            forge = forge_api
             what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
-            # The event API is occasionally unavailable; use the local parking timestamp as a fallback.
+            # The event API is occasionally unavailable (and callers such as the pack loop already have a
+            # trustworthy local timestamp for when they first observed the parking label).  Do not hand a PR to a
+            # person before that local parking interval has elapsed merely because the forge could not report the
+            # label event.
             parked_at = when(item.get("parked_at"))
             if what == "person" and parked_at and now - parked_at < WAIT:
                 what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
@@ -318,6 +322,9 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
                     behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
                     if not behind or behind[0].get("behind_by") != 0:
                         what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            # A clear verdict is only safe when the branch has no red checks left.  Keep this separate from the
+            # dev comparison above: the latter answers whether a red check is external, while this protects callers
+            # supplying a custom asker from releasing a still-red PR.
             if what == "clear" and red_checks(m.group(1), head, forge):
                 what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
