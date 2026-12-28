@@ -8,8 +8,19 @@ describe("the eslint config", () => {
   const config = readFileSync(join(web, "eslint.config.mjs"), "utf8");
   const component = readFileSync(join(web, "src/components/Markdown.tsx"), "utf8");
 
+  const markdownExemption = /files:\s*\[\s*"src\/components\/Markdown\.tsx"\s*\][^}]*"no-restricted-syntax":\s*"off"/;
+
   it("exempts <Markdown> from the dangerouslySetInnerHTML ban in the config itself", () => {
-    expect(config).toMatch(/files:\s*\[\s*"src\/components\/Markdown\.tsx"\s*\][\s\S]*?"no-restricted-syntax":\s*"off"/);
+    expect(config).toMatch(markdownExemption);
+  });
+
+  it("does not find an exemption in a different config block", () => {
+    const configWithExemptionInAnotherBlock = `
+      { files: ["src/components/Markdown.tsx"], rules: {} },
+      { rules: { "no-restricted-syntax": "off" } },
+    `;
+
+    expect(configWithExemptionInAnotherBlock).not.toMatch(markdownExemption);
   });
 
   it("keeps the ban on everywhere else", () => {
