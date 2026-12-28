@@ -868,13 +868,16 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     missing = object()
     for p in proposals:
         row = dict(p)
-        # A decision on the row was put on by an earlier read and saved. Only the status written beside it is
-        # ours; ``base_status`` is what the proposal had before that. Work both out again here.
+        # A decision on the row was put on by an earlier read and saved. ``base_status``, when it was recorded,
+        # is what the proposal had before the status written beside that decision. Work both out again here.
         saved_decision = row.pop("decision", None)
         base_status = row.pop("base_status", missing)
-        if saved_decision is not None:
+        # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
+        # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
+        # saved decision when a recorded base_status is there to put back, and never replace a recorded one with None.
+        if saved_decision is not None and base_status is not missing:
             row.pop("status", None)
-            if base_status not in (missing, None):
+            if base_status is not None:
                 row["status"] = base_status
         row.pop("returned_because", None)
         proposal_id = row.get("proposal_id")
@@ -883,7 +886,7 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
             if base_status is missing:
-                base_status = None if saved_decision is not None else row.get("status")
+                base_status = row.get("status")
             row["base_status"] = base_status
             row["decision"] = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             row["status"] = "pending" if why else "rejected"

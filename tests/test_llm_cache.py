@@ -307,3 +307,56 @@ def test_unit_key_anchors_relative_file_path_to_root_regardless_of_cwd(
     assert rel_root_a == rel_root_b == expected
     assert prefixed_a == prefixed_b == expected
 
+
+def test_unit_key_absolute_file_path_is_independent_of_checkout_and_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absolute file_path must not put the checkout or the process cwd into the deal id.
+
+    scan_repo records absolute paths (resolve_scan_root). unit_key is what a mix deals on.
+    A path from another checkout, or a relative root, used to go through os.path.relpath and
+    embed a '../' chain of this host — a different key per checkout, and per cwd when root
+    is relative. The relative-path branch already counts from the repo; the absolute branch
+    has to agree.
+    """
+    from auditor.llm_cache import unit_key
+
+    text = "def fn():\n    return 1\n"
+
+    def make(path: str) -> CodeUnit:
+        return CodeUnit(
+            id="u1", repo="demo", file_path=path, symbol="fn",
+            kind="function", language="python", start_line=1, end_line=2, raw_text=text,
+        )
+
+    here = tmp_path / "demo"
+    rel = make("pkg/mod.py")
+    stable = unit_key(rel, here)
+    recorded = "/old/mirrors/demo/pkg/mod.py"
+
+    assert unit_key(make(str(here / "pkg" / "mod.py")), here) == stable
+    assert unit_key(make(recorded), here) == stable
+    assert unit_key(make(recorded), "/new/mirrors/demo") == stable
+    # '..' under the root still counts from the root, not from the host.
+    assert unit_key(make(str(here / "x" / ".." / "pkg" / "mod.py")), here) == stable
+
+    shallow, deep = tmp_path / "cwd", tmp_path / "cwd" / "deep" / "down"
+    shallow.mkdir()
+    deep.mkdir(parents=True)
+    monkeypatch.chdir(shallow)
+    from_shallow = unit_key(make(recorded), Path("demo"))
+    other_root = unit_key(make(recorded), Path("not-a-checkout"))
+    monkeypatch.chdir(deep)
+    from_deep = unit_key(make(recorded), Path("demo"))
+    other_root_deep = unit_key(make(recorded), Path("not-a-checkout"))
+    assert from_shallow == from_deep == stable
+    assert other_root == other_root_deep == stable
+
+    # Relative root names the checkout directory, not the repo: strip that prefix, same as the
+    # relative-path branch, rather than a cwd-resolved '../' chain.
+    checkout_abs = make(str(tmp_path / "checkout" / "pkg" / "mod.py"))
+    monkeypatch.chdir(shallow)
+    assert unit_key(checkout_abs, Path("checkout")) == unit_key(rel, Path("checkout")) == stable
+    monkeypatch.chdir(deep)
+    assert unit_key(checkout_abs, Path("checkout")) == stable
+

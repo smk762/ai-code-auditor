@@ -15,10 +15,11 @@ of the pack loop (it parks PRs too, and goes on when the bot is off or its term 
 
 * ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that started after the
   check first failed on the PR (a rerun that fails again doesn't move that). A run from before it proves nothing:
-  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. The PR is marked for
+  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. Nor does it while
+  another check is still running: that may still fail, so the verdict waits. The PR is marked for
   the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
 * ``clear``: nothing is red any more, or dev has passed the red checks since and the branch already holds all of
-  ``dev``, so what is red is its own. The label comes off and the PR is worked like any other.
+  ``dev``, so what is red is its own — and nothing is still running. The label comes off and the PR is worked like any other.
 * ``person``: still blocked :data:`WAIT` after its failure and after the label went on. Somebody has to fix ``dev``,
   so a person is told. Once :data:`NOTICE_AT` PRs of a repo wait for one check, the watchdog says so without that wait
   (:func:`waiting`).
@@ -174,21 +175,28 @@ def waiting(prs: Mapping[str, Mapping[str, Any]]) -> dict[tuple[str, str], list[
     return got
 
 
-def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None:
-    """When *label* last went on. Events are oldest-first, a hundred a page, so every page is read."""
+def _labelled_at_info(slug: str, number: int, label: str, api: Api) -> tuple[datetime | None, bool]:
+    """Return the last label time and whether the forge supplied a real events page."""
     on: list[datetime | None] = []
     # Labeled rows, then the raw page length. The filter drops the rest, so the reply's own length is not
     # the page's; an api that already paginates returns every page's length in one reply, short last page included.
     jq = ('(.[] | select(.event == "labeled") | {name: .label.name, at: .created_at}), {n: length}')
+    known = False
     for page in range(1, _EVENT_PAGES + 1):
         rows = api(f"repos/{slug}/issues/{number}/events?per_page=100&page={page}", jq)
-        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         counts = [n for r in rows if isinstance(n := r.get("n"), int) and "at" not in r]
+        known |= bool(counts)
+        on += [when(r.get("at")) for r in rows if str(r.get("name") or "").lower() == label]
         if not counts or any(n < 100 for n in counts):
             break
     else:
         raise ValueError(f"{slug}#{number}: more than {_EVENT_PAGES} pages of issue events")
-    return max((t for t in on if t), default=None)
+    return max((t for t in on if t), default=None), known
+
+
+def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None:
+    """When *label* last went on, or None when it is not in the readable event history."""
+    return _labelled_at_info(slug, number, label, api)[0]
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
@@ -201,9 +209,13 @@ def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[st
     """
     what, why = verdict(slug, head, api, now)
     if what == "person":
-        since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since is not None and now - since < WAIT:
-            return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
+        since, history = _labelled_at_info(slug, number, pr_labels.BLOCKED_BY_DEV, api)
+        # A readable events page without this label means it was only just parked (or
+        # the label event has not appeared yet).  Keep it parked; an old-style or
+        # unreadable forge response has no evidence and preserves the legacy hand-off.
+        if (history and since is None) or (since and now - since < WAIT):
+            parked = since.isoformat(timespec="minutes") if since else "an unknown time"
+            return "wait", f"{why}, but parked only since {parked}"
     return what, why
 
 
@@ -231,6 +243,9 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
                 and began and failed_at and began > failed_at):
             unmet.append(name)
     if not unmet:
+        # a check still running may fail; don't merge, or clear, until it finishes
+        if running:
+            return "wait", f"{', '.join(running)} still running"
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
         behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
         if behind and behind[0].get("behind_by") == 0:
@@ -283,24 +298,19 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
     read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason, and
     raises when it couldn't: that PR stays parked and is asked about again."""
     done: dict[str, str] = {}
+    forge_api = api or gh_api
     for item in items:
         url, head = item["url"], item["head"]
         m = _PR.match(url)
         if item.get("lease") or not (m and head):
             continue
         try:
-            # Use the supplied forge API consistently, including for caller-provided ask functions.
-            forge = api or gh_api
+            forge = forge_api
             what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
-            # A caller may supply an ask function less specific than the parking rule. Never release a
-            # still-blocked branch merely because that verdict said it was clear or mergeable.
-            if what in ("clear", "merge") and label == pr_labels.BLOCKED_BY_DEV:
-                blocked = red_on_dev(url, head, api=forge)
-                if blocked:
-                    comparison = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
-                    if not comparison or comparison[0].get("behind_by") != 0:
-                        what, why = "wait", f"{', '.join(blocked)} still fails on dev"
-            # The event API is occasionally unavailable; use the local parking timestamp as a fallback.
+            # The event API is occasionally unavailable (and callers such as the pack loop already have a
+            # trustworthy local timestamp for when they first observed the parking label).  Do not hand a PR to a
+            # person before that local parking interval has elapsed merely because the forge could not report the
+            # label event.
             parked_at = when(item.get("parked_at"))
             if what == "person" and parked_at and now - parked_at < WAIT:
                 what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
@@ -312,6 +322,9 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
                     behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
                     if not behind or behind[0].get("behind_by") != 0:
                         what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            # A clear verdict is only safe when the branch has no red checks left.  Keep this separate from the
+            # dev comparison above: the latter answers whether a red check is external, while this protects callers
+            # supplying a custom asker from releasing a still-red PR.
             if what == "clear" and red_checks(m.group(1), head, forge):
                 what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for

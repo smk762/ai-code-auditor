@@ -58,6 +58,35 @@ def test_a_non_string_visibility_value_is_refused_rather_than_read_as_private(
     assert snapped == [] and not runs.exists()
 
 
+@pytest.mark.parametrize("bad_value", ["publc", "Public", "PUBLIC ", "private", ""])
+def test_a_string_visibility_value_other_than_public_or_private_is_refused(
+    tmp_path: Path, monkeypatch, capsys, bad_value,
+) -> None:
+    vis = tmp_path / "vis.json"
+    vis.write_text(json.dumps({"argus-good": bad_value, "argus-bad": "PRIVATE"}))
+    code, snapped, runs = _run(tmp_path, monkeypatch, vis)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert str(vis) in err
+    assert f"argus-good={bad_value!r}" in err
+    assert "argus-bad" not in err
+    assert "PUBLIC|PRIVATE" in err
+    assert snapped == [] and not runs.exists()
+
+
+def test_multiple_invalid_string_visibility_values_are_all_reported(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    vis = tmp_path / "vis.json"
+    vis.write_text(json.dumps({"argus-bad": "priv", "argus-good": "publc"}))
+    code, snapped, runs = _run(tmp_path, monkeypatch, vis)
+    err = capsys.readouterr().err
+    assert code == 1
+    assert str(vis) in err
+    assert "argus-bad='priv', argus-good='publc'" in err
+    assert snapped == [] and not runs.exists()
+
+
 def test_a_valid_visibility_object_still_audits_every_repo(tmp_path: Path, monkeypatch) -> None:
     vis = tmp_path / "vis.json"
     vis.write_text(json.dumps({"argus-good": "PUBLIC", "argus-bad": "PRIVATE"}))
