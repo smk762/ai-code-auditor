@@ -304,11 +304,11 @@ def test_a_models_counsel_keeps_why_it_is_back_and_the_command_that_rejects_it(t
     _run(tmp_path, {**PROMOTE, "evidence": {"challenger": {"n_total": 64}}})
     item = f"eval:{PROMOTE['proposal_id']}"
     counsel = json.dumps({"cards": {item: {"why_needed": "Luna is cheaper.", "options": [
-        {"id": "a", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
+        {"id": "approve_proposal", "label": "Approve"}, {"id": "b", "label": "Reject it", "action": "Say no"}]}}})
     src = chancellor.DefaultChancellorSources(tmp_path, mirrors={}, forge=NoForge())
     (card,) = chancellor.build_digest(tmp_path, sources=src, feed="eval_proposals",
                                       llm_complete=lambda model, prompt: counsel).cards
     assert card.why_needed.startswith("Luna is cheaper.")
     assert WHY in card.why_needed and "from 32 to 64" in card.why_needed
-    assert [o.id for o in card.options] == ["a", "reject_proposal", "decide_later"]
+    assert [o.id for o in card.options] == ["approve_proposal", "reject_proposal", "decide_later"]
     assert card.options[1].action.startswith(f"ai-audit chancellor reject {item} ")

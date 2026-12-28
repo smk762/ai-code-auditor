@@ -681,7 +681,7 @@ def test_prescreen_and_counsel_llm_callbacks_respect_protected_items_and_decide_
                     "counsel": "Custom Opus counsel",
                     "options": [
                         {
-                            "id": "custom_approve",
+                            "id": "approve_and_unblock",
                             "label": "Approve immediately",
                             "tradeoffs": "Fastest unblock",
                             "recommended": True,
@@ -712,7 +712,7 @@ def test_prescreen_and_counsel_llm_callbacks_respect_protected_items_and_decide_
     card_10 = next(c for c in digest.cards if c.item_id == "pr:ai-code-auditor#10")
     assert card_10.why_needed == "Custom LLM why"
     assert card_10.counsel == "Custom Opus counsel"
-    assert [o.id for o in card_10.options] == ["custom_approve", "decide_later"]
+    assert [o.id for o in card_10.options] == ["approve_and_unblock", "decide_later"]
 
 
 def test_counsel_merge_discards_llm_supplied_action_strings_and_uses_card_allowlist(tmp_path: Path) -> None:
@@ -761,11 +761,49 @@ def test_counsel_merge_discards_llm_supplied_action_strings_and_uses_card_allowl
     assert by_id["approve_and_unblock"].recommended is True
     assert by_id["approve_and_unblock"].action == "gh pr review 10 -R smk762/ai-code-auditor --approve"
 
-    assert by_id["custom_injected_opt"].label == "Run injected helper"
-    assert by_id["custom_injected_opt"].action == ""
+    assert "custom_injected_opt" not in by_id
 
     assert by_id["decide_later"].label == "Snooze for a week"
     assert by_id["decide_later"].action == "ai-audit chancellor defer pr:ai-code-auditor#10 --for 7d"
+
+
+def test_counsel_merge_skips_model_invented_option_ids_and_falls_back_to_card_options(tmp_path: Path) -> None:
+    sources = FakeSources(open_prs=[_pr(10, title="PR with invented counsel options")])
+
+    def invented_only_counsel(model: str, prompt: str) -> str:
+        _ = (model, prompt)
+        return json.dumps({
+            "cards": {
+                "pr:ai-code-auditor#10": {
+                    "why_needed": "Model why",
+                    "counsel": "Model counsel",
+                    "options": [
+                        {
+                            "id": "invented_option",
+                            "label": "Invented choice",
+                            "tradeoffs": "None",
+                            "recommended": True,
+                            "action": "echo pwn",
+                        },
+                        {
+                            "label": "Nameless choice",
+                            "tradeoffs": "None",
+                            "recommended": False,
+                        },
+                    ],
+                }
+            }
+        })
+
+    digest = build_digest(tmp_path, sources=sources, dry_run=False, llm_complete=invented_only_counsel)
+    (card,) = digest.cards
+    assert [o.id for o in card.options] == [
+        "approve_and_unblock",
+        "request_changes",
+        "close_pr",
+        "decide_later",
+    ]
+    assert all(o.action for o in card.options)
 
 
 def test_raw_feed_item_to_dict_and_prompt_helpers() -> None:
