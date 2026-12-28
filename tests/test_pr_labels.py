@@ -151,6 +151,31 @@ def test_a_failure_on_an_earlier_change_is_stale_not_failing(tmp_path, ran_on, l
     assert set(want) == {pr_labels.NEEDS_EVIDENCE, label}
 
 
+def test_a_failure_on_a_change_with_a_binary_file_is_failing(tmp_path) -> None:
+    """validate_patch keeps the fingerprint of git's diff, which writes a binary file another way than GitHub's."""
+    from auditor.audit_api import _change_fingerprint
+
+    head = "diff --git a/i.png b/i.png\n"
+    ours = f"{_diff()}{head}index {'1' * 40}..{'2' * 40} 100644\nGIT binary patch\nliteral 3\nKcmZ\n\n"
+    theirs = f"{_diff()}{head}index 1111111..2222222 100644\nBinary files a/i.png and b/i.png differ\n"
+    _pack(tmp_path, status="open", kind="none", attempts=[
+        {"outcome": "failed", "reason": "E boom", "tool": "pytest", "change": _change_fingerprint(ours)}])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(theirs)).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING}
+
+
+@pytest.mark.parametrize(("then", "label"), [
+    ([], pr_labels.TEST_FAILING), (["unverified"], pr_labels.EVIDENCE_STALE)])
+def test_a_change_that_failed_stays_failing_after_a_failure_on_another(tmp_path, then, label) -> None:
+    """Two PRs can name one pack, and an agent can try a change it never pushed. What counts is this change's own
+    last attempt."""
+    mine, other = merge_trust.fingerprint(_diff()), merge_trust.fingerprint(_diff("src/other.py"))
+    runs = [("failed", mine), *((o, mine) for o in then), ("failed", other)]
+    _pack(tmp_path, status="open", kind="none", attempts=[
+        {"outcome": o, "reason": "E boom", "tool": "pytest", "change": c} for o, c in runs])
+    assert label in pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
+
+
 @pytest.mark.parametrize(("pack", "label"), [
     (_ev(status="unverified", kind="none", last_outcome="unverified",
          last_reason="none of the patch's tests fails on dev"), pr_labels.TEST_MISSING),

@@ -4,7 +4,8 @@ Agents used to label their own PRs by hand. They wrote "draft: changes auth" or 
 and left the label off, and the pack loop's own ``gh pr edit --add-label`` failed silently on every repo. Now the
 facts decide. :func:`wanted` reads a PR's diff, title, packs and the validate_patch runs on its exact diff, and
 :func:`apply` adds the labels through the REST API. The server does this when an agent registers a PR
-(``POST /audit/prs/opened``), and :func:`sweep` does it each night for every open agent PR in the suite.
+(``POST /audit/prs/opened``) and within minutes of a change to what they are read from (:mod:`auditor.pr_state`), and
+:func:`sweep` does it each night for every open agent PR in the suite.
 
 Two primary labels gate work. A PR with one always gets at least one secondary label that says why:
 
@@ -186,6 +187,7 @@ class PackEvidence:
     last_reason: str = ""
     last_tool: str = ""
     last_change: str = ""  # the fingerprint of the change the last attempt ran on; "" on one from before it was kept
+    failing: tuple[str, ...] = ()  # the changes whose own last attempt failed, sorted: pr_state digests this record
     finding_class: str = ""
     title: str = ""
 
@@ -204,10 +206,12 @@ class PackEvidence:
         ev = _part(ver, "evidence")
         att = [a for a in ver.get("attempts") or [] if isinstance(a, dict)]
         last: dict[str, Any] = att[-1] if att else {}
+        by_change = {str(a["change"]): a.get("outcome") for a in att if a.get("change")}  # the latest of each
         fc = gov.get("finding_class")
         return cls(pack_id, status=str(pk.get("status") or ""), kind=str(ev.get("kind") or ""),
                    last_outcome=str(last.get("outcome") or ""), last_reason=str(last.get("reason") or ""),
                    last_tool=str(last.get("tool") or ""), last_change=str(last.get("change") or ""),
+                   failing=tuple(sorted(c for c, outcome in by_change.items() if outcome == "failed")),
                    finding_class=str(fc.get("id") or "") if isinstance(fc, dict) else str(fc or ""),
                    title=str(nar.get("title") or ""))
 
@@ -219,7 +223,8 @@ class PackEvidence:
     def missing(self, change: str = "") -> tuple[str, str]:
         """``(evidence label, why)`` for a pack that isn't proven. *change* is the PR's own fingerprint
         (``merge_trust.fingerprint``): a failure on another change says nothing about this one, and calling it failing
-        would start a fix session on a PR that was fixed since."""
+        would start a fix session on a PR that was fixed since. One that failed itself stays failing, whatever was
+        tried after it (another PR's change, or one not pushed)."""
         last = f"{self.last_outcome}: {self.last_reason}"[:200]
         if not self.found:
             return EVIDENCE_STALE, f"{self.id}: no such pack on the server"
@@ -229,7 +234,8 @@ class PackEvidence:
             return TEST_TIMEOUT, f"{self.id}: {last}"
         if self.last_outcome == "not_applied":
             return EVIDENCE_STALE, f"{self.id}: the patch didn't apply to dev: {self.last_reason[:150]}"
-        if self.last_outcome == "failed" and change and self.last_change and self.last_change != change:
+        if (self.last_outcome == "failed" and change and self.last_change and self.last_change != change
+                and change not in self.failing):
             return EVIDENCE_STALE, f"{self.id}: failed on another change than this PR's: {self.last_reason[:150]}"
         if self.last_outcome == "failed":
             return TEST_FAILING, f"{self.id}: {last}"

@@ -156,8 +156,9 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
     found = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
     cut_off = [p for p in found if p.get("error")]
     rows += [{"url": str(p.get("url") or ""), "error": str(p["error"])[:300]} for p in cut_off]
-    # a PR a cut-off search left out may still be open: its row stays
-    keep = dict(known) if cut_off else {}
+    # a PR a cut-off search left out may still be open: its row stays. An error naming one PR left out only that one
+    keep = (dict(known) if any(not p.get("repo") for p in cut_off)
+            else {u: known[u] for p in cut_off if (u := str(p.get("url") or "")) in known})
     due: list[tuple[int, dict[str, Any], str]] = []
     looked_at = 0
     for p in found:
@@ -211,13 +212,12 @@ def render(rep: Mapping[str, Any]) -> str:
         return f"pr-state skipped: {rep['skipped']}"
     lines = []
     for r in rep["prs"]:
+        did = [*(f"+{n}" for n in r.get("added") or []), *(f"-{n}" for n in r.get("removed") or []),
+               *(["ready"] if r.get("ready") else []), *(["card"] if r.get("card") else [])]
+        if did:  # its labels can go on and its card not: both are said
+            lines.append(f"  {'would do' if rep['dry_run'] else 'changed '} {r['url']}  {' '.join(did)}")
         if r.get("error") or r.get("problem"):
             lines.append(f"  left     {r['url']}  {r.get('error') or r['problem']}"[:300])
-            continue
-        did = [*(f"+{n}" for n in r["added"]), *(f"-{n}" for n in r["removed"]),
-               *(["ready"] if r["ready"] else []), *(["card"] if r["card"] else [])]
-        if did:
-            lines.append(f"  {'would do' if rep['dry_run'] else 'changed '} {r['url']}  {' '.join(did)}")
     more = f", {rep['waiting']} left for the next pass" if rep["waiting"] else ""
     return "\n".join([*lines, f"{rep['looked_at']} open PRs, {len(rep['prs'])} looked into, {rep['changed']} "
                               f"{'would change' if rep['dry_run'] else 'changed'}, {rep['errors']} errors{more}"])

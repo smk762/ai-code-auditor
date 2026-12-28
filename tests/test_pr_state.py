@@ -252,6 +252,26 @@ def test_a_cut_off_search_forgets_nobody(tmp_path: Path, forge: Forge) -> None:
     assert (tmp_path / pr_state.NAME).read_text() == "{}"
 
 
+def test_one_unreadable_pr_keeps_only_its_own_row(tmp_path: Path, forge: Forge,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """One PR with too many commits to list is an error on every pass: merged PRs' rows must still go."""
+    forge.add(1)
+    forge.add(2)
+    _settle(tmp_path, forge)
+    monkeypatch.setattr(forge, "open_prs", lambda *_a, **_kw: [
+        {"url": f"{URL}1", "repo": REPO, "error": "commits unreadable: 250+"}])
+    _pass(tmp_path, forge)
+    assert set(json.loads((tmp_path / pr_state.NAME).read_text())) == {f"{URL}1"}
+
+
+def test_the_report_says_what_changed_on_a_pr_with_a_problem(tmp_path: Path, forge: Forge,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    forge.add(1)
+    monkeypatch.setattr(pr_card, "sync_pr", lambda *_a, **_kw: {"changed": False, "problem": "the body is too long"})
+    text = pr_state.render(_pass(tmp_path, forge))
+    assert "+needs-evidence" in text and "the body is too long" in text
+
+
 def test_a_pass_has_a_limit_and_takes_what_changed_first(tmp_path: Path, forge: Forge,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     forge.add(1)
