@@ -158,6 +158,23 @@ def test_an_untracked_directory_is_counted_by_the_files_in_it(repo: Path, tmp_pa
     assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
 
 
+def test_a_directory_containing_only_a_linked_worktree_is_not_stranded(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other")
+    inner = repo / ".sessions" / "one"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/one", str(inner), "origin/dev")
+    trees = st.worktrees(repo)
+    calls = 0
+
+    def worktrees(path: Path):
+        nonlocal calls
+        calls += 1
+        return trees if calls == 1 else trees[:1]
+
+    monkeypatch.setattr(st, "worktrees", worktrees)
+    cursor = _stop(tmp_path, repo, {"command": "ls .sessions"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=no_pr) is None
+
+
 def test_a_linked_worktree_beside_a_leftover_does_not_make_it_new(repo: Path, tmp_path: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feat/other")
     inner = repo / ".worktrees" / "one"
