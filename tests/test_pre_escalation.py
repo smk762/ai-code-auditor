@@ -1668,3 +1668,79 @@ def test_a_raised_pack_nobody_can_take_never_falls_back_to_a_session(tmp_path, m
     monkeypatch.setattr(pack_loop, "route", lambda *_a, **_k: r)
     o = pack_loop.work_one(pick, api=object(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
     assert "no model is left" in o.error and not o.started
+
+
+def test_consult_senior_claims_pr_url_atomically_under_concurrency(tmp_path: Path) -> None:
+    import concurrent.futures
+    import threading
+    import time
+
+    pr_url = "https://github.com/org/repo/pull/999"
+    calls = 0
+    calls_lock = threading.Lock()
+    entered = threading.Event()
+
+    def slow_llm(_model: str, _prompt: str) -> tuple[str, float]:
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        time.sleep(0.1)
+        return ('{"verdict": "escalate_human", "diagnosis": "needs human review"}', 0.25)
+
+    def invoke() -> pre_escalation.SeniorConsult | None:
+        return pre_escalation.consult_senior(
+            tmp_path,
+            pr_url=pr_url,
+            head="abc123",
+            state="test_failing",
+            reason="ci red",
+            pack_ids=["pack-1"],
+            senior_llm_fn=slow_llm,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(invoke)
+        entered.wait(timeout=2.0)
+        f2 = pool.submit(invoke)
+        results = [f1.result(timeout=5.0), f2.result(timeout=5.0)]
+
+    assert calls == 1
+    non_none = [r for r in results if r is not None]
+    assert len(non_none) == 1
+    assert non_none[0].verdict == "escalate_human"
+    assert pre_escalation.get_consult(tmp_path, pr_url) is not None
+
+
+def test_consult_senior_releases_claim_on_failure(tmp_path: Path) -> None:
+    pr_url = "https://github.com/org/repo/pull/1000"
+
+    def failing_llm(_model: str, _prompt: str) -> str:
+        raise RuntimeError("transient network error")
+
+    first = pre_escalation.consult_senior(
+        tmp_path,
+        pr_url=pr_url,
+        head="abc123",
+        state="test_failing",
+        reason="ci red",
+        pack_ids=["pack-1"],
+        senior_llm_fn=failing_llm,
+    )
+    assert first is None
+    assert pre_escalation.get_consult(tmp_path, pr_url) is None
+
+    def succeeding_llm(_model: str, _prompt: str) -> tuple[str, float]:
+        return ('{"verdict": "escalate_human", "diagnosis": "recovered"}', 0.1)
+
+    second = pre_escalation.consult_senior(
+        tmp_path,
+        pr_url=pr_url,
+        head="abc123",
+        state="test_failing",
+        reason="ci red",
+        pack_ids=["pack-1"],
+        senior_llm_fn=succeeding_llm,
+    )
+    assert second is not None
+    assert second.diagnosis == "recovered"
