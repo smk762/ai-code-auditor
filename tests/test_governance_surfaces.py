@@ -1108,6 +1108,39 @@ def test_eval_bot_llm_narrative_spend_ledger_and_standing_agent(
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize("registry", ["missing file", "agent not listed"])
+def test_paid_llm_run_refused_when_standing_agent_is_unregistered(
+    tmp_path: Path,
+    standalone_mode: None,
+    registry: str,
+) -> None:
+    """No registry entry means no spend cap to check, so a paid run refuses before its first call."""
+    from auditor.spend_ledger import SpendLedger
+
+    _seed_pack_loop(tmp_path)
+    _seed_eval_proposals(tmp_path)
+    cfg = tmp_path / "agents.yaml"
+    if registry == "agent not listed":
+        cfg.write_text("agents: {}\n", encoding="utf-8")
+    ledger = SpendLedger(tmp_path / "spend.db")
+    sent: list[dict[str, Any]] = []
+    client = _fake_anthropic_client(["Executive summary."], sent)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="'eval-bot' is not registered"):
+        governance_surfaces.run_eval_bot_surface(
+            tmp_path, use_llm=True, standing_config_path=cfg, llm_client=client, ledger=ledger,
+        )
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="'chancellor' is not registered"):
+        governance_surfaces.get_chancellor_digest(
+            tmp_path, llm=True, standing_config_path=cfg, llm_client=client, ledger=ledger,
+        )
+    assert sent == []
+
+    # A run that spends nothing still works without a registry entry; it is just not recorded.
+    free = governance_surfaces.run_eval_bot_surface(tmp_path, record_run=True, standing_config_path=cfg)
+    assert free["standing_agent_record"]["reason"] == "unregistered"
+
+
 def test_dependency_sweeper_deterministic_pass_and_module_cli(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
