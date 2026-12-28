@@ -205,11 +205,15 @@ def _one(them: list[Unit]) -> Unit:
 
 
 def _parse_replies(units: Iterable[Unit]) -> None:
-    from auditor.batch_review import _placeholder_unit
+    from auditor.contracts import CodeUnit
     from auditor.llm_client import _parse_findings_json
 
     for u in units:
-        u.findings = _parse_findings_json(u.reply or "[]", _placeholder_unit()) or []
+        # The cache records this unit's id and repo, not its file, symbol or source. Parse against those, not a
+        # shared placeholder, so a finding can be traced to the unit that produced the reply.
+        u.findings = _parse_findings_json(u.reply or "[]", CodeUnit(
+            id=u.unit, repo=u.repo, file_path="", symbol="", kind="", language="", start_line=0, end_line=0,
+        )) or []
 
 
 def _ts(v: Any) -> float | None:
