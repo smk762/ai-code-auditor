@@ -46,8 +46,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "auditor/agent_box.py": (1, "no request: the boxed session's MCP config file, which names the header its client "
                                 "sends to the audit API"),
     "auditor/awaiting_evidence.py": (1, _NOT_MOVED),
-    "auditor/bombadil.py": (2, _NOT_MOVED),
-    "auditor/fix_loop.py": (1, _NOT_MOVED),
+    "auditor/bombadil.py": (1, _NOT_MOVED),
     "auditor/fixer_proxy.py": (1, _NOT_MOVED),
     "auditor/llm_client.py": (2, _NOT_MOVED),
     "auditor/merge_bot.py": (1, _NOT_MOVED),

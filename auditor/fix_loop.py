@@ -66,7 +66,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_name
+from argus_cortex.fs import PathRefused, is_within, safe_name
 
 from auditor import (action_log, agent_tokens, http_credential, http_open, lost_tests, model_scope, pack_feedback,
                      review_findings, secret_screen, session_archive, trailers, untrusted)
@@ -690,7 +690,7 @@ class Chat:
         body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
                 "messages": secret_screen.screen_request(self.messages, where=self.note),
                 **({"reasoning_effort": self.effort} if self.effort else {})}
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        headers = http_credential.with_bearer(ENDPOINTS[provider], key, {"Content-Type": "application/json"})
         if provider == "xai":  # its prompt cache is per server (docs.x.ai, "Maximizing Cache Hits")
             headers["x-grok-conv-id"] = self.session
         post = self.post or requests.post
@@ -1340,7 +1340,8 @@ def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[
         target = worktree / path
         if not {"2", "3"} <= seen:
             return list(stages), f"one side deleted or renamed {path}"
-        if target.is_symlink() or not target.is_file() or not _MARKER.search(_lenient(target)):
+        if (target.is_symlink() or not is_within(worktree, target) or not target.is_file()
+                or not _MARKER.search(_lenient(target))):
             return list(stages), f"{path} has no text conflict to resolve"
         if path.split("/", 1)[0] in REFUSED_DIRS or any(
                 fnmatch.fnmatch(path, pat) or fnmatch.fnmatch("/" + path, pat) for pat in harness_paths):

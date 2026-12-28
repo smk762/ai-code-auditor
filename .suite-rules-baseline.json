@@ -14,13 +14,19 @@
   "cortex-copy",
   "cortex-fs-copy",
   "cortex-private-import",
+  "cortex-read-copy",
   "cortex-util-copy",
+  "credential-plain-http",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
+  "http-middleware",
+  "inline-atomic-write",
+  "insightface-import",
   "inter-path-join",
+  "jsonl-splitlines",
   "missing-timeout",
   "model-call-bypass",
   "peer-url-fallback",
@@ -43,15 +49,93 @@
    "count": 1
   },
   {
-   "rule": "agent-instruction-owners",
-   "path": ".cursor/rules/agent-coding-packs.mdc",
-   "text": "---",
+   "rule": "cortex-read-copy",
+   "path": "auditor/chancellor_deferrals.py",
+   "text": "def _parse_iso(value: str | None) -> datetime | None:",
    "count": 1
   },
   {
-   "rule": "agent-instruction-owners",
-   "path": "AGENTS.md",
-   "text": "# Agent notes \u2014 ai-code-auditor",
+   "rule": "cortex-read-copy",
+   "path": "auditor/class_night.py",
+   "text": "def _parse_iso(raw: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/governance_surfaces.py",
+   "text": "def _parse_ts(raw: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/issues_audit.py",
+   "text": "def _parse_timestamp(raw: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/lifecycle_cost.py",
+   "text": "def _parse_ts(value: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/rankings.py",
+   "text": "def _parse_ts(raw: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/rankings.py",
+   "text": "def _read_jsonl(path: Path) -> list[dict[str, Any]]:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/trust_eval.py",
+   "text": "def _read_jsonl(path: Path) -> list[dict[str, Any]]:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "auditor/trust_metrics.py",
+   "text": "def _parse_ts(value: Any) -> datetime | None:",
+   "count": 1
+  },
+  {
+   "rule": "cortex-read-copy",
+   "path": "scripts/pr_review_pilot.py",
+   "text": "def _parse_time(value: str) -> datetime:",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "auditor/agent_box.py",
+   "text": "\"headers\": {\"X-API-Token\": agent_token}}}}",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "auditor/awaiting_evidence.py",
+   "text": "headers={\"Authorization\": f\"Bearer {self.token}\", \"Accept\": accept,",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "auditor/merge_bot.py",
+   "text": "headers[\"X-API-Token\"] = agent_tokens.session_token(agent)",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "auditor/pack_loop.py",
+   "text": "headers={\"Content-Type\": \"application/json\", \"X-API-Token\": self.token,",
+   "count": 1
+  },
+  {
+   "rule": "credential-plain-http",
+   "path": "semantic/embedding_index.py",
+   "text": "headers[\"Authorization\"] = f\"Bearer {self.api_key}\"",
    "count": 1
   },
   {
@@ -61,15 +145,45 @@
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/agent_box.py",
-   "text": "p = box.cfg / fname",
+   "rule": "http-middleware",
+   "path": "auditor/audit_api.py",
+   "text": "@app.middleware(\"http\")",
+   "count": 3
+  },
+  {
+   "rule": "inline-atomic-write",
+   "path": "auditor/finding_class_llm.py",
+   "text": "os.replace(tmp, path)",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/audit_api.py",
-   "text": "sentinel = out / f\"run_{run_id}.json\"",
+   "rule": "inline-atomic-write",
+   "path": "auditor/linchpin.py",
+   "text": "tmp.replace(path)",
+   "count": 1
+  },
+  {
+   "rule": "inline-atomic-write",
+   "path": "auditor/recurrence_judge.py",
+   "text": "tmp.replace(path)",
+   "count": 1
+  },
+  {
+   "rule": "inline-atomic-write",
+   "path": "auditor/topology_public.py",
+   "text": "os.replace(tmp, dest)",
+   "count": 1
+  },
+  {
+   "rule": "inline-atomic-write",
+   "path": "copilot/context_orchestrator.py",
+   "text": "tmp.replace(path)",
+   "count": 1
+  },
+  {
+   "rule": "inline-atomic-write",
+   "path": "scripts/wiki_eval.py",
+   "text": "os.replace(tmp, pages_path)",
    "count": 1
   },
   {
@@ -86,152 +200,212 @@
   },
   {
    "rule": "inter-path-join",
-   "path": "auditor/evidence.py",
-   "text": "js_tests = [t for t in js_tests if (tree / t).is_file()]",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/evidence.py",
-   "text": "material = [t for t in tests if (tree / t).is_file()]",
-   "count": 2
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/evidence.py",
-   "text": "py_tests = [t for t in tests if t.endswith(\".py\") and (tree / t).is_file()]",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/fix_loop.py",
-   "text": "target = worktree / path",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/fixer_eval.py",
-   "text": "(parent / Path(c).name).unlink(missing_ok=True)",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/fixer_eval.py",
-   "text": "shutil.rmtree(work / task.pack_id, ignore_errors=True)",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/fixer_eval.py",
-   "text": "tree = work / task.pack_id / TREE",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/guard_seeded.py",
-   "text": "planted = work / f\"planted-{seed.id}\"",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/profile.py",
-   "text": "own = p.dir / filename",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
-   "path": "auditor/repo_resolver.py",
-   "text": "return cache_root, cache_root / name",
-   "count": 1
-  },
-  {
-   "rule": "inter-path-join",
    "path": "auditor/safe_paths.py",
    "text": "p = Path(dirpath) / name",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/session_archive.py",
-   "text": "base = path.parent.resolve() / path.stem / \"subagents\"",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/agent_pack.py",
+   "text": "for ln in read_text_lenient(Path(output_dir) / \"agent_packs\" / _WONTFIX_NOTES, default=\"\").splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/static_tools.py",
-   "text": "beside = Path(sys.executable).with_name(name)",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/bombadil.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/stranded.py",
-   "text": "file = path / rel",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/class_gold.py",
+   "text": "for n, line in enumerate(read_text_lenient(p).splitlines(), 1):",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/stranded.py",
-   "text": "p = wt.path / rel",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/class_gold.py",
+   "text": "rows = [json.loads(line) for line in p.read_text(encoding=\"utf-8\").splitlines() if line.strip()]",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/tripwire.py",
-   "text": "path = home / rel",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/comparison_sample.py",
+   "text": "for line in raw.decode(\"utf-8\", errors=\"replace\").splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/ui_repos.py",
-   "text": "\"wiki\": (out_dir / \"wiki\" / repo.name / \"INDEX.json\").is_file(),",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/dev_blocked.py",
+   "text": "return [json.loads(line) for line in text.splitlines() if line.strip()]",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/validator.py",
-   "text": "for p in (Path(f) for f in changed if not (tree / f).is_file()):",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/eval_bot.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/validator.py",
-   "text": "gone = tree / p.parent",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/evidence.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "auditor/validator.py",
-   "text": "target = (root / rel).resolve()",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/finding_class_review.py",
+   "text": "for line in p.read_text(encoding=\"utf-8\").splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "conductor/scanners.py",
-   "text": "(output_dir / name).unlink(missing_ok=True)",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/fixer_eval_stats.py",
+   "text": "for line in f.read_text(encoding=\"utf-8\", errors=\"replace\").splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "wiki/build.py",
-   "text": "raw_dir = wiki_dir(out) / \"_raw\" / name",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/fixer_proxy.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "wiki/public.py",
-   "text": "(dest / name).mkdir()",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/guard_hook.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "wiki/public.py",
-   "text": "(dest / rel).write_text(p[\"html\"], encoding=\"utf-8\")",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/harness_metrics.py",
+   "text": "for line in text.splitlines():",
    "count": 1
   },
   {
-   "rule": "inter-path-join",
-   "path": "wiki/rag.py",
-   "text": "path = d / entry[\"file\"]",
+   "rule": "jsonl-splitlines",
+   "path": "auditor/pack_loop.py",
+   "text": "for line in path.read_text(encoding=\"utf-8\", errors=\"replace\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/pack_loop.py",
+   "text": "for line in read_text_lenient(f).splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/pr_fixes.py",
+   "text": "for line in read_text_lenient(file, default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/prompt_gate.py",
+   "text": "for n, ln in enumerate(path.read_text(encoding=\"utf-8\").splitlines(), 1):",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/prompt_gate.py",
+   "text": "return [json.loads(ln) for ln in path.read_text(encoding=\"utf-8\").splitlines() if ln.strip()]",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/provider_errors.py",
+   "text": "for line in read_text_lenient(path, default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/rankings.py",
+   "text": "for line_no, raw in enumerate(text.splitlines(), 1):",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/review_findings.py",
+   "text": "for line in read_text_lenient(path(output_dir), default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/rule_hold.py",
+   "text": "for line in read_text_lenient(_file(output_dir, night), default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/standing_agents.py",
+   "text": "for line in read_text_lenient(Path(output_dir) / RUNS_DIR / f\"{agent.id}.jsonl\", default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/timers.py",
+   "text": "for line in out.splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/trust_metrics.py",
+   "text": "for ln in read_text_lenient(Path(output_dir) / \"merge_audits.jsonl\", default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "auditor/watchdog.py",
+   "text": "for line in read_text_lenient(root / name, default=\"\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/hunter_eval.py",
+   "text": "rows = [json.loads(x) for x in (out / \"raw.jsonl\").read_text(encoding=\"utf-8\").splitlines() if x.strip()]",
+   "count": 2
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/judge_eval.py",
+   "text": "rows = [json.loads(line) for line in (run / \"judgements.jsonl\").read_text(encoding=\"utf-8\").splitlines()",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/overflow_eval.py",
+   "text": "for line in (out / \"judgements.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/overflow_eval.py",
+   "text": "for line in (out / \"raw.jsonl\").read_text(encoding=\"utf-8\").splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/wiki_eval.py",
+   "text": "for line in read_text_lenient(path).splitlines():",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/wiki_eval.py",
+   "text": "judg = [json.loads(l) for l in (run / \"judgements.jsonl\").read_text(encoding=\"utf-8\").splitlines()",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/wiki_eval.py",
+   "text": "old = [json.loads(l) for l in (baseline_run / \"pages.jsonl\").read_text(encoding=\"utf-8\").splitlines() if l.strip()]",
+   "count": 1
+  },
+  {
+   "rule": "jsonl-splitlines",
+   "path": "scripts/wiki_eval.py",
+   "text": "pages = [json.loads(l) for l in (run / \"pages.jsonl\").read_text(encoding=\"utf-8\").splitlines() if l.strip()]",
    "count": 1
   },
   {
@@ -260,50 +434,14 @@
   },
   {
    "rule": "unbounded-read",
-   "path": "auditor/merge_app.py",
-   "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
    "path": "auditor/merge_bot.py",
    "text": "got = json.loads(r.read().decode(\"utf-8\", \"replace\"))",
    "count": 1
   },
   {
    "rule": "unbounded-read",
-   "path": "auditor/merge_enforcement.py",
-   "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/merge_poll.py",
-   "text": "payload = json.loads(resp.read().decode(\"utf-8\"))",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
    "path": "auditor/pack_loop.py",
    "text": "return json.loads(r.read().decode() or \"{}\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/pr_intel.py",
-   "text": "payload = json.loads(resp.read().decode())",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/server_merge.py",
-   "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
-   "path": "auditor/topology_public.py",
-   "text": "d = json.loads(resp.read().decode(\"utf-8\"))",
    "count": 1
   }
  ]
