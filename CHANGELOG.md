@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
+  still count harm per PR.
+
 ### Removed
 
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the

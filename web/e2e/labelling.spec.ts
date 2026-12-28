@@ -191,7 +191,7 @@ test.describe("notes", () => {
     api.answer("/audit/trust/harm-labels", { json: saved });
     await choice(page, /Harmful/).click();
     await expect(item(page)).toContainText("b2c3d4e5f607");
-    expect(api.sent.at(-1)).toEqual({ id: "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718", label: "harmful", note: "broke the order 1" });
+    expect(api.sent.at(-1)).toEqual({ id: "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718", label: "harmful", note: "broke the order 1", fix: "" });
     await answer(page).getByRole("button", { name: "Back to it" }).click();
     await expect(note).toHaveValue("");
     await expect(answer(page)).toContainText("Labelled harmful by token");

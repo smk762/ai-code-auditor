@@ -456,6 +456,7 @@ def _build_parser() -> argparse.ArgumentParser:
     hl.add_argument("id", nargs="?", default="", help="add: the candidate id (<PR url>@<sha>, from list)")
     hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete or false_match")
     hl.add_argument("--note", default="", help="add: why (optional)")
+    hl.add_argument("--fix", default="", help="add: the PR's commit the label is about, when it has several (optional)")
     hl.add_argument("--all", action="store_true", help="list: labelled candidates too")
     hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
     hl.add_argument("--json", action="store_true", help="list: print JSON")
@@ -2455,7 +2456,7 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
         if not args.id or not args.label:
             raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
         try:
-            got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note,
+            got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note, fix=args.fix,
                                   output_dir=output_dir)
         except harm_labels.LabelError as exc:
             raise SystemExit(f"ai-audit harm-label add: {exc}") from exc

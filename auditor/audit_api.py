@@ -2121,6 +2121,7 @@ class _HarmLabel(BaseModel):
     id: str = Field(min_length=3, max_length=600)
     label: str = Field(max_length=40)
     note: str = Field(default="", max_length=500)
+    fix: str = Field(default="", max_length=64)  # the PR's commit the label is about, when it is one of several
 
 
 @app.post("/audit/trust/harm-labels", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
@@ -2131,7 +2132,8 @@ def post_harm_label(body: _HarmLabel) -> JSONResponse:
 
     by = action_log.caller() or "person"
     try:
-        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, output_dir=_output_dir()))
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=body.fix,
+                                            output_dir=_output_dir()))
     except harm_labels.LabelError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:

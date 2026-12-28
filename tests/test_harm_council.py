@@ -15,7 +15,7 @@ PR = "https://github.com/o/demo/pull/7"
 A, B = f"{PR}@aaaa1111", f"{PR}@bbbb2222"
 POOL = ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6", "grok-4.7", "gemini-4-neon"]
 CTX = {"pr_title": "t", "named": untrusted.block("names #7"), "message": untrusted.block("fix: it"), "packs": [],
-       "later_packs": [], "shared_files": ["a.py"], "pr_files": 1, "later_files": 1,
+       "later_packs": [], "commits": [], "shared_files": ["a.py"], "pr_files": 1, "later_files": 1,
        "pr_diff": untrusted.block("+pr"), "diff": untrusted.block("+later")}
 
 
