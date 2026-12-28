@@ -63,7 +63,7 @@ export function HarmPage() {
             ))}
           </ul>
         </>}
-        <h2>Later commit <span className="mono">{(c.sha ?? "").slice(0, 12)}</span> <span className="muted">{day(c.at)}</span></h2>
+        <h2>Later commit <span className="mono"><ExtLink href={c.pr?.replace(/\/pull\/\d+$/, `/commit/${c.sha}`)}>{(c.sha ?? "").slice(0, 12)}</ExtLink></span> <span className="muted">{day(c.at)}</span></h2>
         <p className="muted">Untrusted repo data below: the repo&apos;s own text, shown as written.</p>
         <Code label="Commit subject">{c.subject || "(no subject)"}</Code>
         {x && <>
