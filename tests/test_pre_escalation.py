@@ -1367,7 +1367,7 @@ def _raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits: Any, **
     monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
     monkeypatch.setattr(model_scope, "public", lambda _repo: True)
     monkeypatch.setattr(model_scope, "opted_in", lambda _repo: True)
-    set_limits({"spend.pack_loop_night_usd.gemini": 50})
+    set_limits({"spend.pack_loop_night_usd.gemini": 50, "spend.pack_loop_night_usd.xai": 50})
     for key in ("GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.setenv(key, "test")
 
@@ -1393,7 +1393,7 @@ def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, 
         order.append(pack_loop.session_agent(pack_loop.route(picks[0], output_dir=out).model))
         failed(*order)
     assert sorted(order[:3]) == ["claude-code:claude-opus-5.5", "claude-code:claude-opus-5.6",
-                                 "fix-loop:gemini-4-neon"]
+                                 "fix-loop:grok-4.7"]
     assert order[3:] == ["fix-loop:gemini-4-carbon", "claude-code:claude-fable-5.2"]
     assert "no model is left" in skipped[0]["why"]
 
@@ -1427,7 +1427,7 @@ def test_a_raised_security_pack_stays_with_opus_and_its_two_tries(tmp_path, monk
 
 def test_a_model_never_starts_a_second_try_at_a_raised_pack(tmp_path, monkeypatch, set_limits):
     out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
-    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:gemini-4-neon",
+    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:grok-4.7",
            "claude-code:claude-fable-5.2")
     [pick] = chosen()[0]
     monkeypatch.delenv("GEMINI_API_KEY")  # Carbon was left when it was picked, and can't start now
