@@ -688,7 +688,7 @@ def load_routing_circuit(output_dir: str | Path) -> list[dict[str, Any]]:
             continue
         model = str(entry.get("model") or "").strip()
         agent = str(entry.get("agent") or "").strip()
-        task_type = str(entry.get("task_type") or "").strip()
+        task_type = str(entry.get("task_type") or "").strip().lower()
         severity = str(entry.get("severity") or "").strip().upper()
         if not model and not agent and key:
             parts = key.split("|")
@@ -912,8 +912,8 @@ def compute_rankings(
                 tripped_entries,
                 agent=agent,
                 model=model,
-                task_type=g_task,
-                severity=g_sev,
+                task_type=g_task or want_task or None,
+                severity=g_sev or want_sev or None,
             )
             if circuit_tripped:
                 tripped_models.add(model)

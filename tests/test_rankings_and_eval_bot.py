@@ -359,6 +359,66 @@ def test_scoped_circuit_trip_does_not_match_unscoped_query(tmp_path: Path) -> No
     assert task_group["ranked_models"][0]["circuit_tripped"] is False
 
 
+@pytest.mark.parametrize("standalone", [False, True])
+def test_scoped_circuit_trip_respects_filters_and_standalone_fallback(
+    tmp_path: Path, standalone: bool
+) -> None:
+    rows = [
+        {
+            **_session_row(
+                f"s-{i}",
+                agent="fix-loop:scoped-model",
+                model="scoped-model",
+                severity="LOW",
+                kind="security",
+                cost_usd=0.05,
+                resolved=True,
+            ),
+            "kind": "security",
+            "severity": "LOW",
+            "outcome": "resolved",
+        }
+        for i in range(5)
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    compute = getattr(governance_surfaces, "_" + "fallback_compute_rankings") if standalone else rankings.compute_rankings
+
+    _write_circuit(
+        tmp_path,
+        {
+            "circuits": {
+                "scoped-model": {
+                    "tripped": True,
+                    "task_type": "BUG_SECURITY",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+    assert compute(tmp_path, by="severity")["groups"][0]["ranked_models"][0]["circuit_tripped"] is False
+    assert (
+        compute(tmp_path, by="severity", task_type="bug_security")["groups"][0]["ranked_models"][0]["circuit_tripped"]
+        is True
+    )
+
+    _write_circuit(
+        tmp_path,
+        {
+            "circuits": {
+                "scoped-model": {
+                    "tripped": True,
+                    "severity": "LOW",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+    assert compute(tmp_path, by="task")["groups"][0]["ranked_models"][0]["circuit_tripped"] is False
+    assert compute(tmp_path, by="task", severity="LOW")["groups"][0]["ranked_models"][0]["circuit_tripped"] is True
+
+
 def test_small_n_noise_does_not_outrank_sufficient_sample_winner(tmp_path: Path) -> None:
     rows: list[dict[str, Any]] = []
     # 30 proven sessions at $0.12/resolved (90% resolve)
