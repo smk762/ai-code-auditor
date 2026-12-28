@@ -525,14 +525,27 @@ def _meter_injected_completion(
                 f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
                 f"reached remaining cap ${max_run_usd:.4f}"
             )
-        result = callback(model, prompt)
-        text = _completion_text(result)
-        # A caller can under-report (or return only text). Charge at least the visible-text price,
-        # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
-        usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
-        costs[bucket] = round(costs[bucket] + usd, 6)
-        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
-        return text
+
+        def record(usd: float) -> None:
+            costs[bucket] = round(costs[bucket] + usd, 6)
+            costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+
+        completed = False
+        try:
+            result = callback(model, prompt)
+            text = _completion_text(result)
+            # A caller can under-report (or return only text). Charge at least the visible-text price,
+            # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
+            usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
+            completed = True
+            return text
+        finally:
+            # A provider may have billed before an injected callback raises. The prompt is the only
+            # visible usage available on this failure path, so charge its conservative estimate.
+            if not completed:
+                usd = _estimate_completion_usd(model, prompt, "")
+            record(usd)
+
 
     return wrapped
 
