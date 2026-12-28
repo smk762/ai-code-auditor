@@ -917,15 +917,15 @@ def _safe_harness_action(cmd: str, *, repo: str, pr_number: Any) -> str:
     other command, unknown flag, stray word (``;``, ``&&``, a pipe) or bad value leaves nothing to execute.
     """
     try:
-        tokens = shlex.split(cmd)
+        words = shlex.split(cmd)
     except ValueError:
         return ""
-    if tokens[:3] != ["ai-audit", "harness-change", "add"]:
+    if words[:3] != ["ai-audit", "harness-change", "add"]:
         return ""
     values: dict[str, str] = {}
-    rest = iter(tokens[3:])
-    for tok in rest:
-        flag, eq, value = tok.partition("=")
+    rest = iter(words[3:])
+    for word in rest:
+        flag, eq, value = word.partition("=")
         name = _ACTION_FLAGS.get(flag)
         if name is None or name in values:
             return ""
