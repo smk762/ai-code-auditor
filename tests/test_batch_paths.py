@@ -58,6 +58,8 @@ SYNC_CALLERS: dict[str, str] = {
     "auditor/harm_council.py::ask": BY_HAND + " (harm-council run: a few dozen calls on the backlog, then about three "
                                               "candidates a week; its Grok seat is a sync call either way)",
     "auditor/prose_rules.py::llm_pass": BY_HAND + " (prose-rules --llm, one call per repo, cached)",
+    "auditor/governance_surfaces.py::_call_anthropic_text": BY_HAND + " (chancellor --llm / eval-bot --use-llm, opt-in CLI)",
+    "auditor/pre_escalation.py::_call_live_senior_llm": PERSON_WAITS + ": real-time pre-escalation senior diagnosis before needs-human (max 1 consult per PR)",
     "scripts/repo_readiness.py::llm_review": BY_HAND + " (--llm)",
     "scripts/wiki_eval.py::call": BY_HAND,
     "scripts/overflow_eval.py::step_judge._baseline": BY_HAND + " (the overflow trial; use "
@@ -127,15 +129,16 @@ def call_sites(root: Path | None = None) -> dict[str, set[str]]:
 def _model_eval_names(tree: ast.AST) -> set[str]:
     """The names ``scripts/model_eval.py`` is bound to in this file, so a call on any of them is its ``call``.
 
-    ``import model_eval as me`` binds ``me``, ``import model_eval`` binds ``model_eval``, and
-    ``from scripts import model_eval as m`` binds ``m``.
+    ``import model_eval as me`` binds ``me``, ``import model_eval`` binds ``model_eval``,
+    ``import scripts.model_eval`` binds the package name ``scripts``, and ``from scripts import model_eval as m``
+    binds ``m``.
     """
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in ("model_eval", "scripts.model_eval"):
-                    names.add(alias.asname or alias.name)
+                    names.add(alias.asname or alias.name.split(".", 1)[0])
         elif isinstance(node, ast.ImportFrom) and node.module in ("model_eval", "scripts.model_eval"):
             for alias in node.names:
                 if alias.name == "model_eval":
@@ -152,10 +155,12 @@ def _sender(f: ast.expr, model_eval_names: set[str] = frozenset()) -> str | None
     if isinstance(f, ast.Attribute) and f.attr in SENDERS:
         return f.attr
     # the eval scripts' sync call: model_eval.call, whichever name this file imports the module under
-    # (the literal names stay in the set for a receiver the import table cannot see)
-    if isinstance(f, ast.Attribute) and f.attr == "call" and isinstance(f.value, ast.Name) \
-            and f.value.id in model_eval_names | {"me", "model_eval"}:
-        return "model_eval.call"
+    if isinstance(f, ast.Attribute) and f.attr == "call":
+        if isinstance(f.value, ast.Name) and f.value.id in model_eval_names | {"me", "model_eval"}:
+            return "model_eval.call"
+        if isinstance(f.value, ast.Attribute) and f.value.attr == "model_eval" \
+                and isinstance(f.value.value, ast.Name) and f.value.value.id in model_eval_names:
+            return "model_eval.call"
     return None
 
 
@@ -217,6 +222,19 @@ def test_a_call_through_an_aliased_model_eval_import_is_found(tmp_path: Path) ->
         encoding="utf-8")
     (tmp_path / "cli.py").write_text("", encoding="utf-8")
     assert call_sites(tmp_path) == {"scripts/aliased.py::run": {"model_eval.call"}}
+
+
+def test_plain_dotted_model_eval_import_is_found(tmp_path: Path) -> None:
+    """A plain dotted import binds its first package segment, so ``scripts.model_eval.call`` is found."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "plain.py").write_text(
+        "import scripts.model_eval\n\n"
+        "def run(client):\n"
+        "    scripts.model_eval.call(client, 'arm', 'prompt', 1000)\n",
+        encoding="utf-8")
+    (tmp_path / "cli.py").write_text("", encoding="utf-8")
+    assert call_sites(tmp_path) == {"scripts/plain.py::run": {"model_eval.call"}}
 
 
 def test_a_renamed_import_is_not_a_sync_call(tmp_path: Path) -> None:

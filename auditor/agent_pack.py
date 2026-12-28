@@ -62,7 +62,7 @@ _STATUS_HISTORY_MAX = 20
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
 _MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 
 # Bundle sizing: token_budget is approximated as chars / CHARS_PER_TOKEN.
 CHARS_PER_TOKEN = 4
@@ -1371,8 +1371,11 @@ def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: date
         if at < since:
             continue
         keep.append(ln)
-        if row.get("key") == key and row.get("pack") != pack_id:
-            uses.add(str(row.get("pack")))
+        other_pack = row.get("pack")
+        if row.get("key") == key and other_pack != pack_id and isinstance(other_pack, str) and other_pack:
+            # A row with no usable ``pack`` is not evidence any other pack got this note: str(None)
+            # would be one more "pack" every malformed row shares, inflating the bulk-close count.
+            uses.add(other_pack)
     return len(uses), keep
 
 

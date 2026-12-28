@@ -272,6 +272,16 @@ def test_a_missing_exclude_file_excludes_nothing(monkeypatch: pytest.MonkeyPatch
     assert static_tools.semgrep_excludes(tmp_path / "gone.yaml") == ([], [])
 
 
+def test_unreadable_exclude_config_has_a_distinct_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    config = tmp_path / "exclude.yaml"
+    config.write_text("rules: [a.b.c,", encoding="utf-8")
+    monkeypatch.setattr(static_tools, "semgrep_excludes", lambda path: (["a.b.c"], []))
+    assert static_tools.semgrep_exclude_reasons(config) == {
+        "a.b.c": "excluded by semgrep exclude config (config unreadable)"
+    }
+
+
 def test_a_test_reaching_the_registry_fails_fast_instead_of_stalling(tmp_path: Path, monkeypatch) -> None:
     # In validate_patch's sandbox (no network) the real semgrep stalled ~97 s fetching p/default, three times a run,
     # and put ai-code-auditor's suite past the validator's limit (#545). conftest refuses it at once.

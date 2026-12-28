@@ -68,6 +68,13 @@ class Agent:
     stop_after_failures: int
     spend_cap_usd: float
 
+    def __post_init__(self) -> None:
+        # An Agent is only ever built from a validated file, so a 0 here means a hand-built one: a job stops after
+        # one failed run at the fewest, and `state` reads the last stop_after_failures runs without a zero case.
+        if isinstance(self.stop_after_failures, bool) or not isinstance(self.stop_after_failures, int) \
+                or self.stop_after_failures < 1:
+            raise ValueError(f"stop_after_failures must be a whole number from 1, not {self.stop_after_failures!r}")
+
     @property
     def ends(self) -> datetime:
         """The end of its last day, UTC."""
@@ -214,8 +221,8 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
 
     if verdict := next((r for r in rows if r["outcome"] == "done"), None):
         return at("ended", f"ended with a verdict: {verdict['note']}")
-    tail = rows[-agent.stop_after_failures:]
-    if len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
+    tail = rows[-agent.stop_after_failures:] if agent.stop_after_failures > 0 else []
+    if tail and len(tail) == agent.stop_after_failures and all(r["outcome"] == "failed" for r in tail):
         return at("stopped", f"{len(tail)} failed run(s) in a row, the last: {tail[-1]['note']}")
     if spent > agent.spend_cap_usd:
         return at("stopped", f"spent ${spent:.2f}, over its ${agent.spend_cap_usd:.2f} cap")

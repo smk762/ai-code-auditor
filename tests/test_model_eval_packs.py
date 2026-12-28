@@ -491,12 +491,20 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
     from conductor.hunter_tools import ToolError
 
     me = _load(monkeypatch)
+    home_paths: list = []
+
+    def has_file(p):
+        # records every path the reviewed repo is asked about, so a non-string that gets past
+        # SuiteReader.has_file's guard is seen, not hidden by the stub's own False
+        home_paths.append(p)
+        return p == "ok.py"
+
     home = SimpleNamespace(
         root=tmp_path,
         sha="0" * 40,
         ref="HEAD",
         call=lambda name, args: f"{name}:{args}",
-        has_file=lambda p: p == "ok.py",
+        has_file=has_file,
     )
     sr = me.SuiteReader("home-repo", home, {"sib": tmp_path / "sib"})
     for bad_repo in (["sib"], {"name": "sib"}, 42, True):
@@ -504,7 +512,9 @@ def test_suite_reader_rejects_non_string_repo_and_path_without_crashing(tmp_path
             sr.call("list_dir", {"repo": bad_repo})
     for bad_path in (["ok.py"], {"path": "ok.py"}, None, 123):
         assert sr.has_file(bad_path) is False
+    assert home_paths == []  # refused before the reviewed repo's has_file ever sees it
     assert sr.has_file("ok.py") is True
+    assert home_paths == ["ok.py"]
 
 
 
@@ -531,8 +541,9 @@ def test_retention_audit_trail_keeps_identifiers_when_the_payload_repeats_them(t
                 for j in jobs}
 
     monkeypatch.setattr(me, "call_many", fake_call_many)
+    rkey = me.retention_key(known, unit)
     me.run_retention(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [(known, unit)],
-                     {("v2", "u1"): "p", ("v3", "u1"): "p"}, {"u1": "ctx"}, tmp_path, 1)
+                     {("v2", rkey): "p", ("v3", rkey): "p"}, {rkey: "ctx"}, tmp_path, 1)
     raw = [json.loads(line) for line in (tmp_path / "raw_retention.jsonl").read_text().splitlines()]
     assert {(r["run"], r["arm"], r["unit"], r["pack"]) for r in raw} == {(1, "v2", "u1", "p1"), (1, "v3", "u1", "p1")}
     matches = [json.loads(line) for line in (tmp_path / "matches_retention.jsonl").read_text().splitlines()]
@@ -637,3 +648,54 @@ def test_parallel_judge_turns_cannot_overshoot_the_total_cap(tmp_path: Path, mon
     from auditor import spend_ledger
 
     assert spend_ledger.get_ledger().spent("eval") <= est * 1.5
+
+
+def test_retention_keeps_distinct_issues_that_share_a_unit_id(tmp_path: Path, monkeypatch) -> None:
+    """Two retention issues sharing unit.id (e.g. same symbol at different commits) must each keep
+    their own review prompt, matcher context, and output rows instead of overwriting each other."""
+    import json
+
+    from auditor import prompt_retention
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    monkeypatch.setattr(me, "ROOT", tmp_path)
+    monkeypatch.setattr(me, "sample_units", lambda *a, **k: [])
+    monkeypatch.setattr(me.anthropic, "Anthropic", lambda **k: object())
+
+    u1 = CodeUnit(id="r::f.py::f", repo="r", file_path="f.py", symbol="f", kind="function", language="python",
+                  start_line=1, end_line=2, raw_text="def f():\n    return OLD_BUG_1\n")
+    u2 = CodeUnit(id="r::f.py::f", repo="r", file_path="f.py", symbol="f", kind="function", language="python",
+                  start_line=1, end_line=2, raw_text="def f():\n    return OLD_BUG_2\n")
+    k1 = prompt_retention.Known(pack="pack-1", repo="r", severity="HIGH", title="bug 1", description="d1",
+                                rel_path="f.py", line=2, symbol="f", base_sha="sha1")
+    k2 = prompt_retention.Known(pack="pack-2", repo="r", severity="HIGH", title="bug 2", description="d2",
+                                rel_path="f.py", line=2, symbol="f", base_sha="sha2")
+    monkeypatch.setattr(me, "sample_retention", lambda *a, **k: [(k1, u1, str(tmp_path), "b"),
+                                                                 (k2, u2, str(tmp_path), "b")])
+
+    seen_review: list[str] = []
+    seen_match: list[str] = []
+
+    def fake_call_many(client, phase, jobs, concurrency=6):
+        if phase.endswith("-review"):
+            seen_review.extend(j.content for j in jobs)
+            return {j.key: {"text": "[]", "stop_reason": "end_turn", "cost": 0.001} for j in jobs}
+        seen_match.extend(j.content for j in jobs)
+        return {j.key: {"text": json.dumps({"known_issue_severity": "HIGH", "matching_findings": []}),
+                        "cost": 0.001} for j in jobs}
+
+    monkeypatch.setattr(me, "call_many", fake_call_many)
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--sync", "--n", "0",
+                                      "--arms", "haiku-v2,haiku-v3",
+                                      "--compare", "haiku-v2:haiku-v3", "--retention", "2"])
+    assert me.main() == 0
+
+    assert any("OLD_BUG_1" in p for p in seen_review)
+    assert any("OLD_BUG_2" in p for p in seen_review)
+    assert any("OLD_BUG_1" in p for p in seen_match)
+    assert any("OLD_BUG_2" in p for p in seen_match)
+
+    run_dir = next((tmp_path / "reports" / "model_eval").iterdir())
+    matches = [json.loads(line) for line in (run_dir / "matches_retention.jsonl").read_text().splitlines()]
+    assert {(r["unit"], r["pack"]) for r in matches} == {("r::f.py::f", "pack-1"), ("r::f.py::f", "pack-2")}

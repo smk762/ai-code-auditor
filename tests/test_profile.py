@@ -84,8 +84,7 @@ _READS_THE_SUITE_ON_PURPOSE = {
     "auditor/autonomy.py": "CONFIG_PATH is the default's path, passed to config_path; and the suite's irreversible floor",
     "auditor/git_ops.py": "scan_source_paths protects the suite's mirrors and the profile's",
     "scripts/build_example_reports.py": "writes a throwaway workspace's own config",
-    "auditor/person_packs.py": "HARNESS_PATHS are globs on a pack's file in a scanned repo, so the loop skips packs that "
-                               "change the harness; it reads nothing",
+    "auditor/protected_paths.py": "globs on the paths a PR or a pack touches, in any repo; it reads nothing",
 }
 
 
@@ -270,6 +269,21 @@ def _bad_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         tmp_path, "samerag", profile_yaml={"rag": {"collection": "audit_docs", "ingest_url_env": "X"}})
     yield "not a profile name", make_profile(tmp_path, "Not_A_Name")
     yield "the checked-in example, in place", ROOT / "contrib" / "profiles" / "example"
+
+
+def test_sqlite_tilde_path_is_checked_as_sqlite_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PROFILE_DB", "sqlite:///~/data/app.db")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
+
+
+def test_sqlite_database_inside_repo_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    d = make_profile(tmp_path, profile_yaml={"database_url_env": "PROFILE_DB"})
+    monkeypatch.setenv("PROFILE_DB", f"sqlite:///{ROOT / 'reports' / 'audit.db'}")
+    with pytest.raises(ProfileError, match="database .* inside this repo"):
+        profile.load(d)
 
 
 def test_a_bad_profile_is_an_error_never_the_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -696,10 +710,12 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-merge-poll",
                                                                                  "ai-audit-watchdog",
                                                                                  "ai-audit-provider-usage",
+                                                                                 "ai-audit-pr-state",
                                                                                  "ai-audit-conflict-resolution-bot",
                                                                                  "ai-audit-red-ci-bot",
                                                                                  "ai-audit-review-bot",
-                                                                                 "ai-audit-merge-bot"}
+                                                                                 "ai-audit-merge-bot",
+                                                                                 "ai-audit-dependency-sweeper"}
     assert timers <= {b.name for b in profile.busy_windows()}  # these run all day, a pass at a time
 
 

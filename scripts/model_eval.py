@@ -904,41 +904,51 @@ def sample_retention(n: int, seed: int, packs_dir: Path) -> list[tuple[prompt_re
     return out
 
 
+RetKey = tuple[str, str, str]  # (pack, base_sha, unit.id)
+
+
+def retention_key(known: prompt_retention.Known, unit: CodeUnit) -> RetKey:
+    return (known.pack, known.base_sha, unit.id)
+
+
 def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm],
-                  items: list[tuple[prompt_retention.Known, CodeUnit]], arm_prompts: dict[tuple[str, str], str],
-                  context: dict[str, str], out: Path, concurrency: int) -> tuple[list[dict[str, Any]], float, int]:
+                  items: list[tuple[prompt_retention.Known, CodeUnit]], arm_prompts: dict[tuple[str, RetKey], str],
+                  context: dict[RetKey, str], out: Path, concurrency: int) -> tuple[list[dict[str, Any]], float, int]:
     """Both compared arms review each retention unit, one match call per unit says which findings describe its
     known issue, and the units where exactly one arm found it are reviewed and matched once more. Returns the
     rows, the spend and the number of units rerun."""
-    units = {u.id: u for _, u in items}
-    known = {u.id: k for k, u in items}
-    reviews: dict[tuple[int, str, str], dict] = {}  # (run, arm, unit)
-    matches: dict[tuple[int, str], dict] = {}  # (run, unit)
+    units = {retention_key(k, u): u for k, u in items}
+    known = {retention_key(k, u): k for k, u in items}
+    reviews: dict[tuple[int, str, RetKey], dict] = {}  # (run, arm, key)
+    matches: dict[tuple[int, RetKey], dict] = {}  # (run, key)
 
-    def review(run: int, todo: list[str]) -> None:
-        pairs = [(n, uid) for n in compare for uid in todo]
-        got = call_many(client, f"ret{run}-review", [Job(f"{n}::{uid}", by_name[n],
-                                                         arm_prompts[(by_name[n].prompt, uid)], 8192)
-                                                     for n, uid in pairs], concurrency)
-        for n, uid in pairs:
-            r = got[f"{n}::{uid}"]
-            parsed = _parse_findings_json(r.get("text", ""), units[uid]) if "text" in r else None
+    def job_id(rkey: RetKey) -> str:
+        return "::".join(rkey)
+
+    def review(run: int, todo: list[RetKey]) -> None:
+        pairs = [(n, rkey) for n in compare for rkey in todo]
+        got = call_many(client, f"ret{run}-review", [Job(f"{n}::{job_id(rkey)}", by_name[n],
+                                                         arm_prompts[(by_name[n].prompt, rkey)], 8192)
+                                                     for n, rkey in pairs], concurrency)
+        for n, rkey in pairs:
+            r = got[f"{n}::{job_id(rkey)}"]
+            parsed = _parse_findings_json(r.get("text", ""), units[rkey]) if "text" in r else None
             r["parse_ok"] = parsed is not None
             r["findings"] = [asdict(f) for f in (parsed or [])]
-            reviews[(run, n, uid)] = r
+            reviews[(run, n, rkey)] = r
 
-    def match(run: int, todo: list[str]) -> None:
-        shown: dict[str, list[dict]] = {}
+    def match(run: int, todo: list[RetKey]) -> None:
+        shown: dict[RetKey, list[dict]] = {}
         jobs = []
-        for uid in todo:
-            pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, uid)].get("findings", [])]
-            random.Random(f"{uid}:{run}").shuffle(pooled)
-            shown[uid] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
-            jobs.append(Job(uid, MATCHER, match_prompt(context[uid], known[uid], shown[uid]), 4000,
+        for rkey in todo:
+            pooled = [{**f, "arm": n} for n in compare for f in reviews[(run, n, rkey)].get("findings", [])]
+            random.Random(f"{job_id(rkey)}:{run}").shuffle(pooled)
+            shown[rkey] = [{**f, "id": f"F{i + 1}"} for i, f in enumerate(pooled)]
+            jobs.append(Job(job_id(rkey), MATCHER, match_prompt(context[rkey], known[rkey], shown[rkey]), 4000,
                             schema=MATCH_SCHEMA, out_tokens=MATCH_OUT_TOKENS))
         got = call_many(client, f"ret{run}-match", jobs, concurrency)
-        for uid in todo:
-            r, labelled = got[uid], shown[uid]
+        for rkey in todo:
+            r, labelled = got[job_id(rkey)], shown[rkey]
             try:
                 r["judgement"] = json.loads(r.get("text", ""))
             except json.JSONDecodeError:
@@ -946,40 +956,41 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
             r["labels"] = {f["id"]: f["arm"] for f in labelled}
             r["shown"] = [{k: f.get(k) for k in ("id", "arm", "severity", "line", "type", "title", "description")}
                           for f in labelled]
-            matches[(run, uid)] = r
+            matches[(run, rkey)] = r
 
     def rows() -> list[dict[str, Any]]:
-        def scored(uid: str) -> list[tuple[dict[str, Any] | None, dict[str, str]]]:
+        def scored(rkey: RetKey) -> list[tuple[dict[str, Any] | None, dict[str, str]]]:
             out = []
             for run in (1, 2):
-                if (run, uid) not in matches:
+                if (run, rkey) not in matches:
                     continue
                 # a failed or unparseable review is not "the arm missed the known issue"
-                if any(not reviews[(run, n, uid)].get("parse_ok") for n in compare):
+                if any(not reviews[(run, n, rkey)].get("parse_ok") for n in compare):
                     continue
-                out.append((matches[(run, uid)].get("judgement"), matches[(run, uid)]["labels"]))
+                out.append((matches[(run, rkey)].get("judgement"), matches[(run, rkey)]["labels"]))
             return out
 
         return [prompt_gate.retention_row(
-            uid, {"pack": known[uid].pack, "repo": known[uid].repo, "severity": known[uid].severity},
-            scored(uid), list(compare)) for uid in sorted(units)]
+            units[rkey].id, {"pack": known[rkey].pack, "repo": known[rkey].repo, "severity": known[rkey].severity},
+            scored(rkey), list(compare)) for rkey in sorted(units)]
 
-    redo: list[str] = []
+    redo: list[RetKey] = []
     for run in (1, 2):
         todo = sorted(units) if run == 1 else redo
         review(run, todo)
         match(run, todo)
         if run == 1:
-            redo = prompt_gate.disagreements(rows(), *compare)
+            redo = [rkey for rkey, row in zip(sorted(units), rows(), strict=True)
+                    if prompt_gate.disagreements([row], *compare)]
     with (out / "raw_retention.jsonl").open("w") as fh:
-        for (run, name, uid), r in sorted(reviews.items()):
+        for (run, name, rkey), r in sorted(reviews.items()):
             # the identifying fields come last: a payload key of the same name must not replace them
             fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
-                                 "run": run, "arm": name, "unit": uid, "pack": known[uid].pack}) + "\n")
+                                 "run": run, "arm": name, "unit": units[rkey].id, "pack": known[rkey].pack}) + "\n")
     with (out / "matches_retention.jsonl").open("w") as fh:
-        for (run, uid), r in sorted(matches.items()):
+        for (run, rkey), r in sorted(matches.items()):
             fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"},
-                                 "run": run, "unit": uid, "pack": known[uid].pack}) + "\n")
+                                 "run": run, "unit": units[rkey].id, "pack": known[rkey].pack}) + "\n")
     cost = sum(r.get("cost", 0.0) for r in reviews.values()) + sum(r.get("cost", 0.0) for r in matches.values())
     return rows(), cost, len(redo)
 
@@ -1149,15 +1160,16 @@ def _main() -> int:
         prompts[unit.id] = (llm.build_prompt(unit, repo_path=root, instructions="") if neutral
                             else arm_prompts[(versions[0], unit.id)])
     # the retention set's prompts apart: its unit is cut at an older commit, and may share an id with a sampled one
-    ret_prompts: dict[tuple[str, str], str] = {}
-    ret_context: dict[str, str] = {}  # what the matcher sees: code and context, no arm's instructions
+    ret_prompts: dict[tuple[str, RetKey], str] = {}
+    ret_context: dict[RetKey, str] = {}  # what the matcher sees: code and context, no arm's instructions
     for known, unit, root, briefing in retained:
+        rkey = retention_key(known, unit)
         llm = LLMClient(provider_config=ModelProviderConfig(provider="anthropic", model="eval", endpoint=""),
                         repo_briefing=briefing)
         for v in versions:
-            ret_prompts[(v, unit.id)] = llm.build_prompt(unit, repo_path=root,
-                                                         instructions=PROMPTS[v] if v else None)
-        ret_context[unit.id] = llm.build_prompt(unit, repo_path=root, instructions="")
+            ret_prompts[(v, rkey)] = llm.build_prompt(unit, repo_path=root,
+                                                      instructions=PROMPTS[v] if v else None)
+        ret_context[rkey] = llm.build_prompt(unit, repo_path=root, instructions="")
     write_sample(out / "sample.json",
                  json.dumps([{**asdict(u), "raw_text": None} for u, _, _ in sample], indent=1, default=str))
     if retained:
@@ -1190,7 +1202,7 @@ def _main() -> int:
               f"arms: {[a.name for a in arms]}; rough cost estimate ${est:.2f}")
     if retained and compare:
         share = 1 + RERUN_SHARE  # every unit once, the disagreeing ones again
-        ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, u.id)]) for _, u, _, _ in retained) / 3.5
+        ret_arms = sum((sum(len(ret_prompts[(by_name[n].prompt, retention_key(k, u))]) for k, u, _, _ in retained) / 3.5
                         * PRICES[by_name[n].model][0] + len(retained) * 1500 * PRICES[by_name[n].model][1]) / 1e6
                        for n in compare) * share * rate
         # the matcher reads the code and context plus both arms' findings (~1500 output tokens' worth of text)

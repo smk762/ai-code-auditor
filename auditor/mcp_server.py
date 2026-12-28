@@ -207,7 +207,7 @@ async def packs_bundle(ctx: Context, repo: str, token_budget: int = 2500, q: str
         **got,
         "world_model": [w["work_item_id"] for w in got["world_model"]],
         "specialists": [{"work_item_id": p["work_item_id"], "kind": p["kind"],
-                         "severity": p["priority"].get("severity", "MEDIUM"),
+                         "severity": p["priority"].get("severity") or "MEDIUM",
                          **{k: p[k] for k in ("status", "bundle_rank", "in_brief")}} for p in packs],
         "titles": untrusted.block(titles) if titles else "",
         "hints": ["Read briefs_markdown first; pack_brief(pack_id) gives any pack's whole brief.",

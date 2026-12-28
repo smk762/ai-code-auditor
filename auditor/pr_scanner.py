@@ -56,7 +56,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import agents_config, dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
+from auditor import agents_config, dev_blocked, limits, local_models, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -90,8 +90,19 @@ class Bot:
         """Its canonical hyphenated entry in config/agents.yaml (or legacy config/standing_agents.yaml)."""
         return agents_config.canonical_agent_id(self.name)
 
+    @property
+    def states(self) -> tuple[str, ...]:
+        """Every unblock state this bot works (``red_ci_bot`` handles both ``red`` and ``test_missing``)."""
+        return STATES_FOR.get(self.name, (self.state,))
+
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
+# Every unblock state each session bot works: red_ci_bot (examiner) works both red CI and missing evidence tests.
+STATES_FOR: dict[str, tuple[str, ...]] = {
+    "conflict_resolution_bot": ("conflict",),
+    "red_ci_bot": ("red", "test_missing"),
+    "review_bot": ("review",),
+}
 # these two run no session: auditor/merge_bot.py, auditor/issues_audit.py
 BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
@@ -271,6 +282,8 @@ def _outside_refusal(repo: str, model: str) -> str:
     if providers.is_free_variant(model):
         return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
     try:
@@ -377,9 +390,10 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
+    state_of_url: dict[str, str] = {}
     followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
-        if item["state"] != who.state:  # another bot's
+        if item["state"] not in who.states:  # another bot's
             continue
         rep.looked_at += 1
         url = item["url"]
@@ -392,7 +406,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             rep.left[url] = REGISTERED_WHY if url not in followed else want[1]
         elif followed.get(url, {}).get("needs_human"):
             rep.left[url] = "handed to a person: the loop sends it no more sessions"
-        elif pack_loop.is_outside(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
+        elif providers.runs_in_fix_loop(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
             rep.left[url] = why
         elif url not in followed and (why := adopt(
                 out, item, want[0], lines=pr_fixes.timelines(out), now=now, write=not dry_run)):
@@ -400,6 +414,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         else:
             sessions.append(url)
             provider_of[url] = pack_loop.provider_of(want[0])
+            state_of_url[url] = str(item["state"])
     for url, why in rep.left.items():
         logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
@@ -407,7 +422,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         for url in [] if rep.requested_by else list(sessions):
             entry = prs.get(url, {})
             # an entry from before the attempts were kept per kind has only the last one's time
-            last_at = (entry.get("attempts_at") or {}).get(pack_loop.COUNTERS[who.state]) if "attempts_at" in entry \
+            counter = pack_loop.COUNTERS[state_of_url.get(url, who.state)]
+            last_at = (entry.get("attempts_at") or {}).get(counter) if "attempts_at" in entry \
                 else entry.get("attempt_at")
             try:
                 last = datetime.fromisoformat(str(last_at or ""))
@@ -453,16 +469,19 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            left_usd = min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            return left_usd if left_usd >= pack_loop.CLAUDE_MIN_FIX_USD else 0.0
 
         with _hold(out, batch[0], fits) as here:
+            if batch is not label_only and here < pack_loop.CLAUDE_MIN_FIX_USD:
+                continue
 
             def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
                 return here
 
             with pack_loop.in_lane(LANE):
                 done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
-                          view=view or pack_loop.gh_view, urls=batch, states_only=[who.state], sync=_no_mirror_fetch)
+                          view=view or pack_loop.gh_view, urls=batch, states_only=list(who.states), sync=_no_mirror_fetch)
         for r in done:
             r.bot = who.name
         rep.ci += done

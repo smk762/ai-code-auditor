@@ -781,7 +781,7 @@ def judge(rule: Rule, idx: Index, rows: list[Rule] | None = None, other: Any = N
         rule.status = MATCHED
         rule.candidates = [{"kind": "rule", "ref": f"{row.doc}:{row.line}", "shared": sorted(
             words(f"{rule.text} {rule.context}") & words(row.text)), "by": "restates an enforced rule",
-                            "checks": [c["ref"] for c in row.checks][:5]}]
+                            "checks": [c["ref"] for c in row.checks or []][:5]}]
     elif cands := candidates(rule, idx):
         rule.status, rule.candidates = MATCHED, cands
     else:
@@ -1039,12 +1039,14 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
     for name in sorted(paths):
         if repos and name not in repos:
             results[name] = prev[name] if name in prev else {
-                "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [], "counts": {}}
+                "dev_sha": None, "status": UNKNOWN, "reason": "not scanned in this run", "docs": [], "rules": [],
+                "counts": {}}
             continue
         try:
             tree = mirrors.tree(name)
         except Unreadable as exc:
-            results[name] = {"status": UNKNOWN, "reason": str(exc)[:300], "docs": [], "rules": [], "counts": {}}
+            results[name] = {"dev_sha": None, "status": UNKNOWN, "reason": str(exc)[:300], "docs": [], "rules": [],
+                             "counts": {}}
             continue
         try:
             r = assess(name, tree, Ctx(name, mirrors, None))

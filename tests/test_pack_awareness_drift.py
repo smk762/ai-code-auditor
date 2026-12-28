@@ -180,6 +180,65 @@ def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None
     assert pa.INSTALLER not in out
 
 
+def _target_one_repo(check):
+    return [check.Target("argus-x", "smk762/argus-x", "dev")]
+
+
+def test_a_missing_file_beside_a_failed_read_is_still_drift(check, monkeypatch, capsys) -> None:
+    """pack-ai-code-auditor-d2a81230f9: one file's 503 must not swallow the other file's 404.
+
+    AGENTS.md 404s and the Cursor rule fails transiently. The repo and its branch are both served,
+    so the 404 is the block never having been committed: drift, not something to drop.
+    """
+    monkeypatch.setattr(check, "suite_targets", lambda: _target_one_repo(check))
+
+    def fake_fetch(_slug, _branch, rel):
+        if rel == pa.AWARENESS_FILES[0]:
+            return None
+        raise check.ReadFailure("HTTP 503")
+
+    def fake_get(url, timeout=20):
+        if url in ("https://api.github.com/repos/smk762/argus-x",
+                   "https://api.github.com/repos/smk762/argus-x/branches/dev"):
+            return 200, b"{}"
+        raise AssertionError(url)
+
+    monkeypatch.setattr(check, "fetch_file", fake_fetch)
+    monkeypatch.setattr(check, "_get", fake_get)
+    assert check.main([]) == 2  # the failed read still ends the run red
+    out = capsys.readouterr().out
+    assert f"argus-x {pa.AWARENESS_FILES[0]}:" in out
+    assert pa.INSTALLER in out
+    assert f"argus-x {pa.AWARENESS_FILES[1]}: could not be read (HTTP 503)" in out
+
+
+def test_a_missing_file_beside_a_failed_read_on_an_absent_branch_is_not_drift(
+    check, monkeypatch, capsys
+) -> None:
+    """The same 404 stays undecided when the branch itself is gone: not checked, not drift."""
+    monkeypatch.setattr(check, "suite_targets", lambda: _target_one_repo(check))
+
+    def fake_fetch(_slug, _branch, rel):
+        if rel == pa.AWARENESS_FILES[0]:
+            return None
+        raise check.ReadFailure("HTTP 503")
+
+    def fake_get(url, timeout=20):
+        if url == "https://api.github.com/repos/smk762/argus-x":
+            return 200, b"{}"
+        if url == "https://api.github.com/repos/smk762/argus-x/branches/dev":
+            return 404, b""
+        raise AssertionError(url)
+
+    monkeypatch.setattr(check, "fetch_file", fake_fetch)
+    monkeypatch.setattr(check, "_get", fake_get)
+    assert check.main([]) == 2
+    out = capsys.readouterr().out
+    assert "argus-x: not checked (github.com/smk762/argus-x branch dev returned HTTP 404)." in out
+    assert f"argus-x {pa.AWARENESS_FILES[1]}: could not be read (HTTP 503)" in out
+    assert pa.INSTALLER not in out
+
+
 def test_the_workflow_runs_the_checker() -> None:
     text = (ROOT / ".github" / "workflows" / "pack-awareness.yml").read_text(encoding="utf-8")
     data = yamlio.safe_load(text)
@@ -274,6 +333,23 @@ def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path:
     assert written == [] and "symlink" in why
     assert (outside / "agent-coding-packs.mdc").read_text(encoding="utf-8").endswith("mine\n" + pa.MARKER_END)
     assert not (work / "AGENTS.md").exists()
+
+
+def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-8c12b74ba1: the clone's AGENTS.md holds one invalid byte, so write_text raised
+    UnicodeDecodeError and took the whole migration run down mid-PR. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor" / "rules").mkdir(parents=True)
+    (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
+                                    pa.MARKER_END.encode() + b"\n")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    before = (work / "AGENTS.md").read_bytes()
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be read" in why, why
+    assert (work / "AGENTS.md").read_bytes() == before  # nothing overwrote text nobody could read
+    assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
 
 
 def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:

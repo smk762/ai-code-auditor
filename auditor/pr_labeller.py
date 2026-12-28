@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from auditor import protected_paths
 from auditor.pr_labels import (
     NEEDS_HUMAN,
     TOUCHES_AUTH,
@@ -50,15 +51,8 @@ CLASS_LABEL = {"secret_exposure": TOUCHES_SECRETS, "fail_open": TOUCHES_AUTH}
 _AUTH_WORD = re.compile(r"^(auth\w*|login|permissions?|privilege\w*|role checks?|csrf|signatures?|replay)$", re.I)
 _SECRET_WORD = re.compile(r"^(password|credential\w*|secrets?|tokens?)$", re.I)
 WORKFLOW_PATHS = (".github/workflows/*", ".github/actions/*")
-# What steers the agents beyond the merge policy (autonomy.POLICY_PATHS, which counts too): prompts, guards, agent
-# instructions and their config. In a suite repo that is its CLAUDE.md, AGENTS.md and rules files. Globs on a diff's
-# paths, matched lowercased: nothing here reads a file.
-HARNESS_PATHS = (
-    "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
-    "config/agent_box.yaml",
-    "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py", "claude.md", "*/claude.md", "agents.md", "*/agents.md",
-    ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
-)
+# What steers the agents, beyond autonomy.POLICY_PATHS, which counts too.
+HARNESS_PATHS = protected_paths.AGENT_TEXT
 
 
 def _hit(path: str, globs: Iterable[str]) -> str:
@@ -155,14 +149,16 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
     if packs:  # a PR no pack produced carries no validate_patch evidence: its gate is the pre-merge review
         from auditor import readiness_shown
 
-        v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, str(pr.get("diff") or ""))))
+        diff = str(pr.get("diff") or "")
+        v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, diff),
+                               change=merge_trust.attempt_fingerprint(diff)))  # derive read this diff, so it parses
         v.evidence_known = True
     return v
 
 
 def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None, current: Iterable[str] | None = None,
              fetch: Callable[[str, int], dict[str, Any]] | None = None, dry_run: bool = False) -> dict[str, Any]:
-    """Work out PR *number*'s labels and put them on. ``{added, removed, want, problem}``; raises on a forge error."""
+    """Work out PR *number*'s labels and put them on. ``{added, removed, ready, readable, want, problem}``; raises on a forge error."""
     from auditor.merge_trust import github_slug
 
     slug = github_slug(repo)
@@ -189,7 +185,7 @@ def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
                 hub.comment(slug, int(number), READY_COMMENT)
             except (OSError, ValueError) as exc:  # it is ready either way; the comment only says why
                 logger.warning("pr labels: ready comment on %s#%s failed: %s", slug, number, exc)
-    return {"added": add, "removed": remove, "ready": ready, **v.as_dict()}
+    return {"added": add, "removed": remove, "ready": ready, "readable": v.readable, **v.as_dict()}
 
 
 READY_COMMENT = ("Marked ready for review: this draft waited on evidence alone (its `Draft:` line), and validate_patch "

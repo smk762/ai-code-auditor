@@ -14,12 +14,14 @@ import importlib
 import json
 import logging
 import math
+import os
 import re
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,7 +33,7 @@ from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import Context
 from pydantic import BaseModel, Field
 
-from auditor import binomial, model_registry, profile, risk, yamlio
+from auditor import accuracy_bar, agents_config, binomial, model_registry, profile, risk, standing_agents, untrusted, yamlio
 from auditor.fsutil import atomic_write_text
 from auditor.routes import output_dir as dep_output_dir
 from auditor.textio import read_text_lenient
@@ -63,19 +65,29 @@ ADR_SKIP_FILES = frozenset({"0000-template.md", "readme.md"})
 
 MIN_CONFIDENT_N = 30
 SHORT_SAMPLE_N = 10
-ACCURACY_FLOOR = 0.50
 CI_ONE_SIDED_CONF = 0.975
 
 PROPOSALS_FILENAME = "eval_proposals.json"
+CHANCELLOR_LATEST_FILENAME = "chancellor_latest.json"
 DEFERRALS_FILENAME = "chancellor_deferrals.json"
 HARNESS_CHANGES_FILENAME = "harness_changes.jsonl"
 TARGET_ROUTING_FILE = "config/routing.yaml"
+
+GOVERNANCE_SPEND_LANE = "conductor"
+CHANCELLOR_AGENT_ID = "chancellor"
+EVAL_BOT_AGENT_ID = "eval-bot"
+DEPENDENCY_SWEEPER_AGENT_ID = "dependency-sweeper"
 
 DEFAULT_EVAL_LLM_MODEL = "claude-sonnet-5-6"
 DEFAULT_EVAL_INPUT_TOKENS = 8_000
 DEFAULT_EVAL_OUTPUT_TOKENS = 1_500
 DEFAULT_PRESCREEN_MODEL = "claude-haiku-5-5"
 DEFAULT_COUNSEL_MODEL = "claude-opus-5-6"
+DEFAULT_PRESCREEN_MAX_TOKENS = 1024
+DEFAULT_COUNSEL_MAX_TOKENS = 4096
+DEFAULT_EVAL_NARRATIVE_MAX_TOKENS = 1500
+
+_JSON_FENCE_RE = re.compile(r"\A\s*```(?:json)?\s*\n(.*?)\n```\s*\Z", re.DOTALL | re.IGNORECASE)
 
 _RESULT_RE = re.compile(r"RESULT:\s*([a-z_]+)")
 _STOOD_VERDICT = frozenset({"wontfix", "obsolete"})
@@ -171,6 +183,381 @@ def _safe_child(root: Path, *parts: str) -> Path | None:
         return None
 
 
+# ── Standing-agent watchdog integration & pinned LLM callbacks (#2328) ──────
+
+
+class StandingAgentRefusedError(RuntimeError):
+    """Raised before spending when a standing agent is stopped, ended, expired, or over its spend cap."""
+
+
+@dataclass(frozen=True)
+class PinnedRoleConfig:
+    """Resolved pinned model entry from ``config/routing.yaml``."""
+
+    role: str
+    agent: str
+    model: str
+    effort: str
+
+
+def resolve_pinned_models(
+    routing_config_path: str | Path | None = None,
+) -> dict[str, PinnedRoleConfig]:
+    """Resolve pinned governance models (``chancellor_prescreen``, ``chancellor``) from ``config/routing.yaml``."""
+    defaults = {
+        "chancellor_prescreen": PinnedRoleConfig(
+            role="chancellor_prescreen",
+            agent="claude-code:claude-haiku-5.5",
+            model=DEFAULT_PRESCREEN_MODEL,
+            effort="low",
+        ),
+        "chancellor": PinnedRoleConfig(
+            role="chancellor",
+            agent="claude-code:claude-opus-5.6",
+            model=DEFAULT_COUNSEL_MODEL,
+            effort="high",
+        ),
+    }
+    try:
+        cfg = agents_config.load_routing_config(routing_config_path)
+    except agents_config.AgentsConfigError as exc:
+        if routing_config_path is not None:
+            raise ValueError(f"cannot load pinned models from {routing_config_path}: {exc}") from exc
+        logger.warning("governance_surfaces: routing.yaml unavailable (%s); using default pinned models", exc)
+        return defaults
+    resolved = dict(defaults)
+    for role, pin in cfg.pinned.items():
+        resolved[role] = PinnedRoleConfig(
+            role=role,
+            agent=pin.agent,
+            model=pin.model,
+            effort=pin.effort,
+        )
+    return resolved
+
+
+def _standing_agent_state(
+    agent_id: str,
+    output_dir: str | Path,
+    *,
+    now: datetime | None = None,
+    config_path: str | Path | None = None,
+) -> tuple[standing_agents.Agent | None, standing_agents.State | None]:
+    agents = standing_agents.load(config_path)
+    agent = agents.get(agent_id)
+    if agent is None:
+        return None, None
+    return agent, standing_agents.state(agent, output_dir, now=now)
+
+
+def check_standing_agent_runnable(
+    agent_id: str,
+    output_dir: str | Path,
+    *,
+    require_llm_budget: bool = False,
+    now: datetime | None = None,
+    config_path: str | Path | None = None,
+) -> tuple[standing_agents.Agent | None, standing_agents.State | None]:
+    """Refuse cleanly before spending if *agent_id* is stopped, ended, expired, or out of spend cap.
+
+    A ``waiting`` agent (``started`` in the future, e.g. ``2027-01-01`` in ``config/agents.yaml``) is
+    permitted to run manually without failing; recording skips cleanly until ``started`` arrives.
+    """
+    agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
+    if agent is None or st is None:
+        if require_llm_budget:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} could not be resolved; paid LLM calls are forbidden"
+            )
+        return None, None
+    if st.status in ("stopped", "ended", "expired"):
+        raise StandingAgentRefusedError(
+            f"standing agent {agent_id!r} is {st.status}: {st.why}"
+        )
+    if require_llm_budget:
+        if agent.spend_cap_usd <= 0.0:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} has spend_cap_usd=${agent.spend_cap_usd:.2f}; "
+                "paid LLM calls are forbidden"
+            )
+        if st.spent_usd >= agent.spend_cap_usd:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} reached its ${agent.spend_cap_usd:.2f} spend cap "
+                f"(spent ${st.spent_usd:.2f})"
+            )
+    return agent, st
+
+
+def record_standing_agent_run(
+    agent_id: str,
+    output_dir: str | Path,
+    *,
+    outcome: str,
+    note: str = "",
+    cost_usd: float = 0.0,
+    now: datetime | None = None,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Record one run in ``<output_dir>/standing_agents/<agent_id>.jsonl`` when active.
+
+    Pre-start (``waiting``) and already-stopped/ended jobs skip cleanly without raising so pre-2027
+    manual CLI invocations succeed.
+    """
+    at = now or datetime.now(UTC)
+    agent, st = _standing_agent_state(agent_id, output_dir, now=at, config_path=config_path)
+    if agent is None or st is None:
+        return {"recorded": False, "agent_id": agent_id, "reason": "unregistered"}
+    if st.status == "waiting":
+        logger.info("governance_surfaces: %s not recorded (waiting until %s)", agent_id, agent.started.date())
+        return {
+            "recorded": False,
+            "agent_id": agent_id,
+            "reason": "waiting",
+            "starts": agent.started.date().isoformat(),
+        }
+    if not st.runnable:
+        logger.info("governance_surfaces: %s not recorded (%s: %s)", agent_id, st.status, st.why)
+        return {"recorded": False, "agent_id": agent_id, "reason": st.status, "why": st.why}
+    clean_note = " ".join(str(note or "").split())[:standing_agents.NOTE_MAX]
+    if outcome != "quiet" and not clean_note:
+        clean_note = f"{agent_id} {outcome}"
+    safe_cost = round(max(0.0, float(cost_usd)), 6)
+    try:
+        new_state = standing_agents.record(
+            agent_id,
+            output_dir,
+            outcome=outcome,
+            note=clean_note,
+            cost_usd=safe_cost,
+            now=at,
+            path=config_path,
+        )
+    except (KeyError, ValueError, OSError) as exc:
+        logger.warning("governance_surfaces: could not record standing agent %s: %s", agent_id, exc)
+        return {"recorded": False, "agent_id": agent_id, "reason": str(exc)}
+    return {
+        "recorded": True,
+        "agent_id": agent_id,
+        "outcome": outcome,
+        "cost_usd": safe_cost,
+        "status": new_state.status,
+        "spent_usd": new_state.spent_usd,
+    }
+
+
+def _validate_spend_lane(lane: str) -> str:
+    from auditor import limits
+
+    cleaned = str(lane or "").strip()
+    if cleaned not in limits.LANE_DEFAULTS:
+        raise ValueError(
+            f"unknown spend_ledger lane {cleaned!r}; expected one of {', '.join(sorted(limits.LANE_DEFAULTS))}"
+        )
+    return cleaned
+
+
+def _strip_json_fence(raw: str) -> str:
+    match = _JSON_FENCE_RE.match(raw)
+    return match.group(1).strip() if match else raw.strip()
+
+
+def _call_anthropic_text(
+    *,
+    lane: str,
+    model: str,
+    prompt: str,
+    effort: str = "",
+    max_tokens: int = DEFAULT_COUNSEL_MAX_TOKENS,
+    note: str = "",
+    client: Any = None,
+    ledger: Any = None,
+) -> tuple[str, float]:
+    """Send one metered Anthropic call through :func:`auditor.llm_client.anthropic_create`."""
+    from auditor.llm_client import anthropic_create
+
+    valid_lane = _validate_spend_lane(lane)
+    params: dict[str, Any] = {
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if effort:
+        params["output_config"] = {"effort": effort}
+    msg, usd = anthropic_create(
+        valid_lane,
+        model,
+        note=note,
+        client=client,
+        ledger=ledger,
+        **params,
+    )
+    text = "".join(
+        getattr(block, "text", "")
+        for block in (getattr(msg, "content", None) or ())
+        if getattr(block, "type", None) == "text"
+    )
+    return _strip_json_fence(text), float(usd)
+
+
+def build_chancellor_llm_callbacks(
+    *,
+    prescreen_pin: PinnedRoleConfig,
+    counsel_pin: PinnedRoleConfig,
+    spend_lane: str = GOVERNANCE_SPEND_LANE,
+    max_run_usd: float | None = None,
+    client: Any = None,
+    ledger: Any = None,
+) -> tuple[Callable[[str, str], str], Callable[[str, str], str], dict[str, float]]:
+    """Build metered ``prescreen_complete`` and ``llm_complete`` callbacks for ``chancellor.build_digest``."""
+    valid_lane = _validate_spend_lane(spend_lane)
+    costs: dict[str, float] = {"prescreen_usd": 0.0, "counsel_usd": 0.0, "total_usd": 0.0}
+
+    def _check_run_cap(stage: str) -> None:
+        if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
+            raise StandingAgentRefusedError(
+                f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
+                f"reached remaining cap ${max_run_usd:.4f}"
+            )
+
+    def _prescreen(model: str, prompt: str) -> str:
+        _check_run_cap("prescreen")
+        target_model = model or prescreen_pin.model
+        text, usd = _call_anthropic_text(
+            lane=valid_lane,
+            model=target_model,
+            prompt=prompt,
+            effort=prescreen_pin.effort,
+            max_tokens=DEFAULT_PRESCREEN_MAX_TOKENS,
+            note="chancellor:prescreen",
+            client=client,
+            ledger=ledger,
+        )
+        costs["prescreen_usd"] = round(costs["prescreen_usd"] + usd, 6)
+        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        return text
+
+    def _counsel(model: str, prompt: str) -> str:
+        _check_run_cap("counsel")
+        target_model = model or counsel_pin.model
+        text, usd = _call_anthropic_text(
+            lane=valid_lane,
+            model=target_model,
+            prompt=prompt,
+            effort=counsel_pin.effort,
+            max_tokens=DEFAULT_COUNSEL_MAX_TOKENS,
+            note="chancellor:counsel",
+            client=client,
+            ledger=ledger,
+        )
+        costs["counsel_usd"] = round(costs["counsel_usd"] + usd, 6)
+        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        return text
+
+    return _prescreen, _counsel, costs
+
+
+def _completion_token_count(text: str) -> int:
+    """Approximate tokens the same way Chancellor prices a prompt (~4 chars/token)."""
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _estimate_completion_usd(model: str, prompt: str, text: str) -> float:
+    """Price one completion from visible prompt and response text. Never $0 for non-empty text on a priced model."""
+    from auditor.spend_ledger import cost_usd
+
+    return round(
+        max(
+            0.0,
+            cost_usd(
+                model or "",
+                _completion_token_count(prompt),
+                _completion_token_count(text),
+            ),
+        ),
+        6,
+    )
+
+
+def _completion_text(result: Any) -> str:
+    if isinstance(result, tuple):
+        if not result or result[0] is None:
+            return ""
+        return str(result[0])
+    if result is None:
+        return ""
+    return str(result)
+
+
+def _reported_completion_usd(result: Any) -> float | None:
+    """Honor an explicit ``(text, usd)`` report, but never a non-numeric or negative second element."""
+    if not isinstance(result, tuple) or len(result) < 2 or isinstance(result[1], bool):
+        return None
+    try:
+        usd = float(result[1])
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(usd) or usd < 0.0:
+        return None
+    return round(usd, 6)
+
+
+def _meter_injected_completion(
+    callback: Callable[..., Any],
+    *,
+    stage: str,
+    bucket: str,
+    costs: dict[str, float],
+    max_run_usd: float | None,
+) -> Callable[[str, str], str]:
+    """Wrap a caller-supplied completion so its spend lands in *costs* and the run cap still applies.
+
+    The default callbacks from :func:`build_chancellor_llm_callbacks` already meter themselves.
+    A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
+    the standing-agent cap is not reduced.
+    """
+
+    def wrapped(model: str, prompt: str) -> str:
+        if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
+            raise StandingAgentRefusedError(
+                f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
+                f"reached remaining cap ${max_run_usd:.4f}"
+            )
+        result = callback(model, prompt)
+        text = _completion_text(result)
+        # A caller can under-report (or return only text). Charge at least the visible-text price,
+        # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
+        usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
+        costs[bucket] = round(costs[bucket] + usd, 6)
+        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        return text
+
+    return wrapped
+
+
+def _build_eval_narrative_prompt(proposals: Sequence[Mapping[str, Any]]) -> str:
+    serialized = json.dumps(list(proposals), indent=2, default=str)
+    return "\n".join(
+        [
+            "You are eval-bot narrative counsel summarizing strict-Weismann germline routing proposals.",
+            "Write a concise 3-5 sentence executive brief highlighting the highest-impact proposals and tradeoffs.",
+            "Never suggest auto-applying edits to config/routing.yaml.",
+            untrusted.NOTE,
+            "",
+            untrusted.block(serialized),
+        ]
+    )
+
+
+def _persist_chancellor_latest(output_dir: Path, digest: Mapping[str, Any]) -> Path:
+    target = _safe_child(output_dir, CHANCELLOR_LATEST_FILENAME)
+    if target is None:
+        raise ValueError(f"Refused unsafe Chancellor digest path inside {output_dir}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(target, json.dumps(dict(digest), indent=2) + "\n")
+    return target
+
+
 # ── Rankings (delegated + standalone fallback) ───────────────────────────────
 
 
@@ -194,11 +581,15 @@ class _FallbackLifecycleRow:
 
 def _classify_task_type(*, kind: str = "", pack_id: str = "", title: str = "") -> str:
     blob = " ".join(part.strip().lower() for part in (kind, pack_id, title) if part)
-    if any(tok in blob for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
+
+    def contains_token(token: str) -> bool:
+        return re.search(rf"\b{re.escape(token)}\b", blob) is not None
+
+    if any(contains_token(tok) for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
         return "module_cycle"
-    if any(tok in blob for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
+    if any(contains_token(tok) for tok in ("cortex_dedupe", "cortex-dedupe", "dedupe", "extraction", "duplicate_helper")):
         return "cortex_dedupe"
-    if any(tok in blob for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
+    if any(contains_token(tok) for tok in ("architecture", "pack-arch", "layer_violation", "boundary")):
         return "architecture"
     return "bug_security"
 
@@ -354,9 +745,9 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
         success = resolved or bool(row.get("success")) or outcome_raw in _STOOD_VERDICT
         initial_usd = _float_field(row, "cost_usd", "initial_usd", "usd", "total_usd", "spend_usd")
         pr_url = str(row.get("pr_url") or row.get("pr") or "").strip()
-        cleanup_usd = _float_field(row, "cleanup_usd") + (
-            cleanup_by_pr.get(pr_url, 0.0) if pr_url else cleanup_by_pack.get(pack_id, 0.0)
-        )
+        pr_cleanup = cleanup_by_pr.pop(pr_url, 0.0) if pr_url else 0.0
+        pack_cleanup = cleanup_by_pack.pop(pack_id, 0.0) if pack_id else 0.0
+        cleanup_usd = _float_field(row, "cleanup_usd") + pr_cleanup + pack_cleanup
         started_at = str(row.get("started_at") or row.get("timestamp") or row.get("created_at") or "")
         records.append(
             _FallbackLifecycleRow(
@@ -448,7 +839,8 @@ def _fallback_compute_rankings(
             )
             sufficient_sample = n_total >= MIN_CONFIDENT_N
             confidence = "high" if sufficient_sample else ("short" if n_total >= SHORT_SAMPLE_N else "low")
-            meets_accuracy_floor = n_resolved > 0 and resolve_ci_high >= ACCURACY_FLOOR
+            meets_accuracy_floor = accuracy_bar.could_meet(n_resolved, ci_hi, g_sev)
+            accuracy_proven = sufficient_sample and accuracy_bar.proven(ci_lo, g_sev)
 
             circuit_tripped = False
             circuit_reason = ""
@@ -492,6 +884,8 @@ def _fallback_compute_rankings(
                     "sufficient_sample": sufficient_sample,
                     "confidence": confidence,
                     "meets_accuracy_floor": meets_accuracy_floor,
+                    "accuracy_proven": accuracy_proven,
+                    "accuracy_floor": accuracy_bar.floor_for(g_sev),
                     "initial_usd": initial_usd,
                     "cleanup_usd": cleanup_usd,
                     "total_lifecycle_usd": total_lifecycle_usd,
@@ -510,12 +904,13 @@ def _fallback_compute_rankings(
 
         def _sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
             tripped = bool(row["circuit_tripped"])
-            sufficient = bool(row["sufficient_sample"])
+            proven = bool(row["accuracy_proven"])
             meets = bool(row["meets_accuracy_floor"])
             upr = row["usd_per_resolved"]
-            tier = 3 if tripped else (0 if (sufficient and meets and upr is not None) else (1 if (meets and upr is not None) else 2))
+            tier = 3 if tripped else (0 if (proven and upr is not None) else (1 if (meets and upr is not None) else 2))
             return (
                 tier,
+                tier == 1 and not row["sufficient_sample"],
                 float(upr) if upr is not None else math.inf,
                 -float(row["resolve_rate"]),
                 -float(row["resolve_ci_low"]),
@@ -533,8 +928,7 @@ def _fallback_compute_rankings(
                 r
                 for r in ranked_models
                 if not r["circuit_tripped"]
-                and r["sufficient_sample"]
-                and r["meets_accuracy_floor"]
+                and r["accuracy_proven"]
                 and r["usd_per_resolved"] is not None
             ),
             None,
@@ -708,41 +1102,132 @@ def run_eval_bot_surface(
     *,
     dry_run: bool = False,
     use_llm: bool = False,
+    record_run: bool = False,
+    now: datetime | None = None,
+    standing_config_path: str | Path | None = None,
+    spend_lane: str = GOVERNANCE_SPEND_LANE,
+    narrative_complete: Callable[[str, str], tuple[str, float] | str] | None = None,
+    llm_client: Any = None,
+    ledger: Any = None,
 ) -> dict[str, Any]:
-    """Run eval-bot via ``auditor.eval_bot.run_eval_bot`` when installed, else standalone fallback."""
-    mod = _load_optional_module("auditor.eval_bot")
-    fn = getattr(mod, "run_eval_bot", None) if mod is not None else None
-    if callable(fn):
-        return _to_plain_dict(fn(output_dir, dry_run=dry_run, use_llm=use_llm))
+    """Run eval-bot via ``auditor.eval_bot.run_eval_bot`` when installed, else standalone fallback.
 
-    est_fn = getattr(mod, "estimate_eval_cost", None) if mod is not None else None
-    cost_estimate = (
-        _to_plain_dict(est_fn(use_llm=use_llm))
-        if callable(est_fn)
-        else _fallback_estimate_eval_cost(use_llm=use_llm)
-    )
+    Enforces the ``eval-bot`` standing-agent watchdog contract before spending, supports optional
+    metered LLM narrative synthesis when ``use_llm=True`` and ``not dry_run`` (Strict Weismann
+    Barrier preserved: writes only JSON inside *output_dir*), and records outcomes when
+    ``record_run=True`` and ``not dry_run``.
+    """
     out_dir = Path(output_dir)
-    target = _safe_child(out_dir, PROPOSALS_FILENAME)
-    if target is None:
-        raise ValueError(f"Refused unsafe eval proposals path inside {out_dir}")
+    at = now or datetime.now(UTC)
 
-    rank_report = get_rankings(out_dir, by="task_severity")
-    existing = get_eval_proposals(out_dir)
-    proposals = list(existing.get("proposals") or [])
-    payload: dict[str, Any] = {
-        "generated_at": utc_now_iso(),
-        "weismann_compliant": True,
-        "target_file": TARGET_ROUTING_FILE,
-        "output_path": str(target),
-        "dry_run": dry_run,
-        "cost_estimate": cost_estimate,
-        "rankings_summary": rank_report.get("summary") or {},
-        "proposal_count": len(proposals),
-        "proposals": proposals,
-    }
-    if not dry_run:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(target, json.dumps(payload, indent=2) + "\n")
+    if not dry_run and (use_llm or record_run):
+        check_standing_agent_runnable(
+            EVAL_BOT_AGENT_ID,
+            out_dir,
+            require_llm_budget=use_llm,
+            now=at,
+            config_path=standing_config_path,
+        )
+
+    actual_cost_usd = 0.0
+    try:
+        mod = _load_optional_module("auditor.eval_bot")
+        fn = getattr(mod, "run_eval_bot", None) if mod is not None else None
+        if callable(fn):
+            payload = _to_plain_dict(fn(out_dir, dry_run=dry_run, use_llm=use_llm))
+        else:
+            est_fn = getattr(mod, "estimate_eval_cost", None) if mod is not None else None
+            cost_estimate = (
+                _to_plain_dict(est_fn(use_llm=use_llm))
+                if callable(est_fn)
+                else _fallback_estimate_eval_cost(use_llm=use_llm)
+            )
+            target = _safe_child(out_dir, PROPOSALS_FILENAME)
+            if target is None:
+                raise ValueError(f"Refused unsafe eval proposals path inside {out_dir}")
+
+            rank_report = get_rankings(out_dir, by="task_severity")
+            existing = get_eval_proposals(out_dir)
+            proposals = list(existing.get("proposals") or [])
+            payload = {
+                "generated_at": utc_now_iso(),
+                "weismann_compliant": True,
+                "target_file": TARGET_ROUTING_FILE,
+                "output_path": str(target),
+                "dry_run": dry_run,
+                "cost_estimate": cost_estimate,
+                "rankings_summary": rank_report.get("summary") or {},
+                "proposal_count": len(proposals),
+                "proposals": proposals,
+            }
+            if not dry_run:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(target, json.dumps(payload, indent=2) + "\n")
+
+        if use_llm and not dry_run:
+            raw_props = payload.get("proposals")
+            # One a person rejected is not summarised (and paid for) again.
+            props_list = [p for p in raw_props if isinstance(p, Mapping) and p.get("status") != "rejected"
+                          ] if isinstance(raw_props, list) else []
+            if props_list:
+                prompt = _build_eval_narrative_prompt(props_list)
+                if narrative_complete is not None:
+                    result = narrative_complete(DEFAULT_EVAL_LLM_MODEL, prompt)
+                    if isinstance(result, tuple):
+                        narrative_text = str(result[0])
+                        actual_cost_usd = round(max(0.0, float(result[1])), 6)
+                    else:
+                        narrative_text = str(result)
+                else:
+                    narrative_text, usd = _call_anthropic_text(
+                        lane=spend_lane,
+                        model=DEFAULT_EVAL_LLM_MODEL,
+                        prompt=prompt,
+                        max_tokens=DEFAULT_EVAL_NARRATIVE_MAX_TOKENS,
+                        note="eval-bot:narrative",
+                        client=llm_client,
+                        ledger=ledger,
+                    )
+                    actual_cost_usd = round(max(0.0, usd), 6)
+                payload["llm_narrative"] = narrative_text
+            else:
+                payload["llm_narrative"] = ""
+            payload["actual_cost_usd"] = actual_cost_usd
+            payload["spend_lane"] = _validate_spend_lane(spend_lane)
+            target_json = _safe_child(out_dir, PROPOSALS_FILENAME)
+            if target_json is None:
+                raise ValueError(f"Refused unsafe eval proposals path inside {out_dir}")
+            target_json.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(target_json, json.dumps(payload, indent=2) + "\n")
+    except Exception as exc:
+        if record_run and not dry_run:
+            record_standing_agent_run(
+                EVAL_BOT_AGENT_ID,
+                out_dir,
+                outcome="failed",
+                note=f"{type(exc).__name__}: {exc}",
+                cost_usd=actual_cost_usd,
+                now=at,
+                config_path=standing_config_path,
+            )
+        raise
+
+    if record_run and not dry_run:
+        rows = payload.get("proposals") or []
+        rejected = sum(1 for p in rows if isinstance(p, Mapping) and p.get("status") == "rejected")
+        prop_count = max(0, int(payload.get("proposal_count") or len(rows)) - rejected)
+        outcome = "messaged" if prop_count > 0 else "quiet"
+        note = f"{prop_count} routing proposal(s)" if prop_count > 0 else "no routing proposals"
+        payload["standing_agent_record"] = record_standing_agent_run(
+            EVAL_BOT_AGENT_ID,
+            out_dir,
+            outcome=outcome,
+            note=note,
+            cost_usd=actual_cost_usd,
+            now=at,
+            config_path=standing_config_path,
+        )
+
     return payload
 
 
@@ -816,8 +1301,32 @@ def get_deferrals(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     return _fallback_read_deferrals(Path(output_dir))
 
 
+def _canonical_fingerprint_value(value: Any) -> Any:
+    """JSON-stable form of a fingerprint value.
+
+    Sets and frozensets become sorted lists so the digest does not follow hash-seed
+    iteration order. Anything ``json.dumps`` cannot encode raises ``TypeError`` instead
+    of being passed through ``default=str``, which would embed ``<Foo object at 0x...>``
+    or other run-specific text.
+    """
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, Mapping):
+        return {key: _canonical_fingerprint_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_fingerprint_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_canonical_fingerprint_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+    raise TypeError(f"fingerprint value of type {type(value).__name__} has no stable JSON form")
+
+
 def _fingerprint_digest(fingerprint: Mapping[str, Any]) -> str:
-    payload = json.dumps(dict(fingerprint), sort_keys=True, separators=(",", ":"), default=str)
+    payload = json.dumps(
+        _canonical_fingerprint_value(dict(fingerprint)),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return sha256_hex(payload.encode("utf-8"))
 
 
@@ -834,7 +1343,16 @@ def _card_fingerprint(card: Mapping[str, Any]) -> dict[str, Any]:
     if "blocks_count" in card:
         snap["blocks_count"] = card["blocks_count"]
     if "rethink_suggested" in card:
-        snap["rethink_suggested"] = bool(card["rethink_suggested"])
+        rethink_suggested = card["rethink_suggested"]
+        if isinstance(rethink_suggested, str):
+            normalized = {"true": True, "false": False, "1": True, "0": False}.get(
+                rethink_suggested.strip().lower()
+            )
+            snap["rethink_suggested"] = (
+                normalized if normalized is not None else rethink_suggested
+            )
+        else:
+            snap["rethink_suggested"] = rethink_suggested
     if isinstance(meta, Mapping):
         for key in ("head_sha", "labels", "reverts", "drift_commits", "open_packs", "status", "state", "proposal_id"):
             if key in meta and meta[key] is not None:
@@ -893,11 +1411,12 @@ def apply_chancellor_deferral(
 
     cid = _validate_item_id(item_id)
     dur = _validate_duration(duration)
-    resolved_fp: dict[str, Any] = (
-        dict(fingerprint)
-        if fingerprint is not None
-        else _snapshot_card_fingerprint(output_dir, cid)
-    )
+    raw_fp = dict(fingerprint) if fingerprint is not None else _snapshot_card_fingerprint(output_dir, cid)
+    # Canonicalise before hashing and storing. The fallback writer uses json.dumps
+    # with no default, and the digest must not fall back to default=str either.
+    resolved_fp = _canonical_fingerprint_value(raw_fp)
+    if not isinstance(resolved_fp, dict):
+        raise TypeError("fingerprint must be a JSON object")
     defer_fn = getattr(mod, "defer_item", None) if mod is not None else None
     if callable(defer_fn):
         record_dict = _to_plain_dict(
@@ -928,6 +1447,20 @@ def apply_chancellor_deferral(
         "deferred": True,
         "record": record_dict,
     }
+
+
+def decide_eval_proposal(
+    output_dir: str | Path, *, item_id: str, reason: str = "", reopen: bool = False, recorded_by: str
+) -> dict[str, Any]:
+    """Record a person's rejection of an eval-bot proposal, or take one back (:func:`auditor.eval_bot.reject`)."""
+    from auditor import eval_bot
+
+    if reopen:
+        return eval_bot.reopen(output_dir, item_id, recorded_by=recorded_by)
+    row = eval_bot.reject(output_dir, item_id, reason=reason, recorded_by=recorded_by)
+    # An earlier snooze ends with the decision, or it would hide the proposal when new evidence brings it back.
+    apply_chancellor_deferral(output_dir, item_id=f"eval:{row['proposal_id']}", clear=True)
+    return row
 
 
 # ── Chancellor Digest (delegated + standalone fallback) ──────────────────────
@@ -1112,7 +1645,7 @@ def _fallback_collect_eval_proposals(out_dir: Path) -> list[dict[str, Any]]:
         return []
     cards: list[dict[str, Any]] = []
     for prop in proposals:
-        if not isinstance(prop, Mapping):
+        if not isinstance(prop, Mapping) or prop.get("status") == "rejected":
             continue
         pid = str(prop.get("proposal_id") or "").strip()
         if not pid:
@@ -1224,34 +1757,294 @@ def get_chancellor_digest(
     limit: int = 25,
     dry_run: bool = False,
     llm: bool = False,
+    persist: bool = False,
+    record_run: bool = False,
     adr_root: Path | None = None,
+    now: datetime | None = None,
+    standing_config_path: str | Path | None = None,
+    routing_config_path: str | Path | None = None,
+    spend_lane: str = GOVERNANCE_SPEND_LANE,
+    prescreen_complete: Callable[[str, str], str] | None = None,
+    llm_complete: Callable[[str, str], str] | None = None,
+    llm_client: Any = None,
+    ledger: Any = None,
 ) -> dict[str, Any]:
-    """Build Chancellor digest via ``auditor.chancellor.build_digest`` when installed, else fallback."""
+    """Build Chancellor digest via ``auditor.chancellor.build_digest`` when installed, else fallback.
+
+    Paid LLM calls are ONLY enabled when ``llm=True`` and ``dry_run=False`` (HTTP ``GET /audit/chancellor``
+    and MCP ``chancellor_digest`` always pass ``llm=False, persist=False, record_run=False``).
+    """
     if limit < 1:
         raise ValueError(f"limit must be >= 1, got {limit}")
-    mod = _load_optional_module("auditor.chancellor")
-    fn = getattr(mod, "build_digest", None) if mod is not None else None
-    if callable(fn):
-        # Note: paid LLM calls are only ever enabled when caller explicitly opts in via CLI --llm
-        # and not dry_run; GET /audit/chancellor always passes llm=False.
-        kwargs: dict[str, Any] = {
-            "include_deferred": include_deferred,
+
+    out_dir = Path(output_dir)
+    at = now or datetime.now(UTC)
+    run_live_llm = bool(llm and not dry_run)
+
+    agent: standing_agents.Agent | None = None
+    st: standing_agents.State | None = None
+    if not dry_run and (run_live_llm or record_run):
+        agent, st = check_standing_agent_runnable(
+            CHANCELLOR_AGENT_ID,
+            out_dir,
+            require_llm_budget=run_live_llm,
+            now=at,
+            config_path=standing_config_path,
+        )
+
+    costs: dict[str, float] = {"prescreen_usd": 0.0, "counsel_usd": 0.0, "total_usd": 0.0}
+    try:
+        mod = _load_optional_module("auditor.chancellor")
+        fn = getattr(mod, "build_digest", None) if mod is not None else None
+        if callable(fn):
+            kwargs: dict[str, Any] = {
+                "include_deferred": include_deferred,
+                "limit": limit,
+                "dry_run": dry_run,
+            }
+            if run_live_llm:
+                pins = resolve_pinned_models(routing_config_path)
+                prescreen_pin = pins["chancellor_prescreen"]
+                counsel_pin = pins["chancellor"]
+                remaining_cap = (
+                    max(0.0, agent.spend_cap_usd - st.spent_usd)
+                    if (agent is not None and st is not None)
+                    else None
+                )
+                default_pre, default_counsel, costs = build_chancellor_llm_callbacks(
+                    prescreen_pin=prescreen_pin,
+                    counsel_pin=counsel_pin,
+                    spend_lane=spend_lane,
+                    max_run_usd=remaining_cap,
+                    client=llm_client,
+                    ledger=ledger,
+                )
+                kwargs["prescreen_model"] = prescreen_pin.model
+                kwargs["counsel_model"] = counsel_pin.model
+                # Every callback passed to build_digest must update ``costs``. Defaults already do;
+                # a caller override would otherwise replace them and leave the cap unreduced.
+                kwargs["prescreen_complete"] = (
+                    _meter_injected_completion(
+                        prescreen_complete,
+                        stage="prescreen",
+                        bucket="prescreen_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if prescreen_complete is not None
+                    else default_pre
+                )
+                kwargs["llm_complete"] = (
+                    _meter_injected_completion(
+                        llm_complete,
+                        stage="counsel",
+                        bucket="counsel_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if llm_complete is not None
+                    else default_counsel
+                )
+                logger.info(
+                    "governance_surfaces: chancellor --llm active (prescreen=%s, counsel=%s, lane=%s)",
+                    prescreen_pin.model,
+                    counsel_pin.model,
+                    spend_lane,
+                )
+            digest = _to_plain_dict(fn(out_dir, **kwargs))
+            cards = digest.get("cards")
+            if isinstance(cards, list):
+                digest["cards"] = cards[:limit]
+        else:
+            digest = _fallback_build_digest(
+                out_dir,
+                include_deferred=include_deferred,
+                limit=limit,
+                dry_run=dry_run,
+                adr_root=adr_root,
+            )
+
+        if run_live_llm:
+            digest["llm_used"] = True
+            digest["actual_cost_usd"] = costs["total_usd"]
+            digest["spend_lane"] = _validate_spend_lane(spend_lane)
+
+        if persist and not dry_run:
+            saved = _persist_chancellor_latest(out_dir, digest)
+            digest["output_path"] = str(saved)
+    except Exception as exc:
+        if record_run and not dry_run:
+            record_standing_agent_run(
+                CHANCELLOR_AGENT_ID,
+                out_dir,
+                outcome="failed",
+                note=f"{type(exc).__name__}: {exc}",
+                cost_usd=costs["total_usd"],
+                now=at,
+                config_path=standing_config_path,
+            )
+        raise
+
+    if record_run and not dry_run:
+        raw_cards = digest.get("cards")
+        cards_list: list[Any] = raw_cards if isinstance(raw_cards, list) else []
+        active_count = sum(1 for c in cards_list if isinstance(c, Mapping) and not c.get("deferred"))
+        outcome = "messaged" if active_count > 0 else "quiet"
+        note = f"{active_count} active decision card(s)" if active_count > 0 else "no active decision cards"
+        digest["standing_agent_record"] = record_standing_agent_run(
+            CHANCELLOR_AGENT_ID,
+            out_dir,
+            outcome=outcome,
+            note=note,
+            cost_usd=costs["total_usd"],
+            now=at,
+            config_path=standing_config_path,
+        )
+
+    return digest
+
+
+def run_dependency_sweeper(
+    output_dir: str | Path,
+    *,
+    dry_run: bool = False,
+    record_run: bool = True,
+    now: datetime | None = None,
+    standing_config_path: str | Path | None = None,
+    view: Callable[[str], dict[str, Any]] | None = None,
+    api: Any = None,
+    hand_over: Callable[[str, str], None] | None = None,
+    unlabel: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Deterministic ($0) hourly sweep releasing ``blocked-by-dev`` and ``waiting-for-pr`` PRs."""
+    from auditor import dev_blocked, pack_loop, suspension, unblock, waiting_pr
+
+    out_dir = Path(output_dir)
+    at = now or datetime.now(UTC)
+
+    if not dry_run and record_run:
+        check_standing_agent_runnable(
+            DEPENDENCY_SWEEPER_AGENT_ID,
+            out_dir,
+            require_llm_budget=False,
+            now=at,
+            config_path=standing_config_path,
+        )
+
+    halted = suspension.covering(output_dir=out_dir)
+    if halted:
+        reason = f"autonomy suspended ({halted['id']}): {halted['reason']}"
+        report: dict[str, Any] = {
+            "generated_at": at.isoformat(timespec="seconds"),
             "dry_run": dry_run,
+            "stopped": reason,
+            "cost_usd": 0.0,
+            "blocked_by_dev": {},
+            "waiting_for_pr": {},
+            "released_count": 0,
         }
-        if llm and not dry_run:
-            logger.info("governance_surfaces: chancellor --llm requested; delegating to auditor.chancellor.build_digest")
-        digest = _to_plain_dict(fn(output_dir, **kwargs))
-        cards = digest.get("cards")
-        if isinstance(cards, list):
-            digest["cards"] = cards[:limit]
-        return digest
-    return _fallback_build_digest(
-        output_dir,
-        include_deferred=include_deferred,
-        limit=limit,
-        dry_run=dry_run,
-        adr_root=adr_root,
-    )
+        if record_run and not dry_run:
+            report["standing_agent_record"] = record_standing_agent_run(
+                DEPENDENCY_SWEEPER_AGENT_ID,
+                out_dir,
+                outcome="quiet",
+                note=reason,
+                cost_usd=0.0,
+                now=at,
+                config_path=standing_config_path,
+            )
+        return report
+
+    try:
+        dev_parked = unblock.selection(out_dir, view=view, now=at, states=(dev_blocked.STATE,), with_head=True)
+        wait_parked = unblock.selection(out_dir, view=view, now=at, states=(waiting_pr.STATE,), with_head=True)
+        if dry_run:
+            return {
+                "generated_at": at.isoformat(timespec="seconds"),
+                "dry_run": True,
+                "stopped": "",
+                "cost_usd": 0.0,
+                "blocked_by_dev_parked": [str(item.get("url") or "") for item in dev_parked],
+                "waiting_for_pr_parked": [str(item.get("url") or "") for item in wait_parked],
+                "blocked_by_dev": {},
+                "waiting_for_pr": {},
+                "released_count": 0,
+            }
+
+        handoff_fn = hand_over or partial(pack_loop.hand_over_parked, Path.home())
+        dev_outcomes = (
+            dev_blocked.release(out_dir, dev_parked, now=at, hand_over=handoff_fn, api=api, unlabel=unlabel)
+            if dev_parked
+            else {}
+        )
+        if dev_outcomes:
+            prs_path = _safe_child(out_dir, pack_loop.REPORT_DIR, pack_loop.PRS_NAME)
+            prs_doc: dict[str, Any] = {}
+            if prs_path is not None and prs_path.is_file() and not prs_path.is_symlink():
+                try:
+                    loaded_prs = json.loads(read_text_lenient(prs_path))
+                    if isinstance(loaded_prs, dict):
+                        prs_doc = loaded_prs
+                except (OSError, ValueError) as exc:
+                    logger.warning("governance_surfaces: unreadable %s: %s", prs_path, exc)
+            for url, came in dev_outcomes.items():
+                entry = prs_doc.get(url)
+                if isinstance(entry, dict) and not str(came).startswith("wait"):
+                    pack_loop.set_dev_red(out_dir, url, entry, [])
+        wait_outcomes = (
+            waiting_pr.release(out_dir, wait_parked, now=at, hand_over=handoff_fn, api=api, unlabel=unlabel)
+            if wait_parked
+            else {}
+        )
+    except Exception as exc:
+        if record_run and not dry_run:
+            try:
+                record_standing_agent_run(
+                    DEPENDENCY_SWEEPER_AGENT_ID,
+                    out_dir,
+                    outcome="failed",
+                    note=f"{type(exc).__name__}: {exc}",
+                    cost_usd=0.0,
+                    now=at,
+                    config_path=standing_config_path,
+                )
+            except Exception as record_exc:
+                logger.warning("governance_surfaces: failed to record dependency sweep failure: %s", record_exc,
+                               exc_info=True)
+        raise
+
+    released = [
+        url
+        for outcomes in (dev_outcomes, wait_outcomes)
+        for url, res in outcomes.items()
+        if not str(res).startswith("wait")
+    ]
+    report = {
+        "generated_at": at.isoformat(timespec="seconds"),
+        "dry_run": False,
+        "stopped": "",
+        "cost_usd": 0.0,
+        "blocked_by_dev": dev_outcomes,
+        "waiting_for_pr": wait_outcomes,
+        "released_count": len(released),
+    }
+    if record_run:
+        outcome = "messaged" if released else "quiet"
+        note = (
+            f"released {len(released)} parked PR(s)"
+            if released
+            else f"checked {len(dev_parked) + len(wait_parked)} parked PR(s); none ready"
+        )
+        report["standing_agent_record"] = record_standing_agent_run(
+            DEPENDENCY_SWEEPER_AGENT_ID,
+            out_dir,
+            outcome=outcome,
+            note=note,
+            cost_usd=0.0,
+            now=at,
+            config_path=standing_config_path,
+        )
+    return report
 
 
 # ── HTTP API Router (mounted in auditor/audit_api.py; NO ui tag) ─────────────
@@ -1268,6 +2061,14 @@ class ChancellorDeferRequest(BaseModel):
         default=None,
         description="Optional material-state snapshot for smart auto-wake and until-change deferrals",
     )
+
+
+class ChancellorRejectRequest(BaseModel):
+    """Request body for ``POST /audit/chancellor/reject``."""
+
+    item_id: str = Field(..., min_length=1, max_length=200, description="An eval-bot proposal: eval:ep-… or ep-…")
+    reason: str = Field(default="", max_length=1000, description="Why it is turned down (20 characters or more)")
+    reopen: bool = Field(default=False, description="Take an earlier rejection back instead")
 
 
 def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
@@ -1315,6 +2116,8 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
             limit=limit,
             dry_run=dry_run,
             llm=False,
+            persist=False,
+            record_run=False,
         )
         return JSONResponse(payload)
 
@@ -1335,6 +2138,18 @@ def build_router(*, person_auth: Callable[..., Any]) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(result)
+
+    @router.post("/audit/chancellor/reject", dependencies=[Depends(person_auth)])
+    def post_chancellor_reject_route(
+        body: ChancellorRejectRequest,
+        out_dir: str = Depends(dep_output_dir),
+    ) -> JSONResponse:
+        """Turn an eval-bot routing proposal down, so the next run doesn't ask again without new evidence."""
+        try:
+            return JSONResponse(decide_eval_proposal(
+                out_dir, item_id=body.item_id, reason=body.reason, reopen=body.reopen, recorded_by="api"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return router
 
@@ -1447,6 +2262,12 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     )
     eb.add_argument("--dry-run", action="store_true", help="Price the run and compute proposals without writing")
     eb.add_argument("--use-llm", action="store_true", help="Include optional LLM narrative synthesis cost estimate")
+    eb.add_argument(
+        "--record-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Record run outcome to standing_agents when active (default: enabled on non-dry-run)",
+    )
     eb.add_argument("--json", action="store_true", help="Print proposals and cost estimate as JSON")
 
     ch = sub.add_parser(
@@ -1456,6 +2277,12 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     ch.add_argument("--include-deferred", action="store_true", help="Include active deferred cards in the digest")
     ch.add_argument("--dry-run", action="store_true", help="Estimate prescreen + counsel USD cost without calling models")
     ch.add_argument("--llm", action="store_true", help="Enable paid LLM counsel synthesis (ignored with --dry-run)")
+    ch.add_argument(
+        "--record-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Record run outcome to standing_agents when active (default: enabled on non-dry-run)",
+    )
     ch.add_argument("--limit", type=int, default=25, help="Maximum decision cards to display (default: 25)")
     ch.add_argument("--json", action="store_true", help="Print output as JSON")
 
@@ -1468,6 +2295,12 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
                         help="Estimate USD cost without calling models")
     ch_dig.add_argument("--llm", action="store_true", default=argparse.SUPPRESS,
                         help="Enable paid LLM counsel synthesis")
+    ch_dig.add_argument(
+        "--record-run",
+        action=argparse.BooleanOptionalAction,
+        default=argparse.SUPPRESS,
+        help="Record run outcome to standing_agents when active",
+    )
     ch_dig.add_argument("--limit", type=int, default=argparse.SUPPRESS,
                         help="Maximum decision cards to display")
     ch_dig.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print digest as JSON")
@@ -1492,6 +2325,17 @@ def register_cli_parsers(sub: argparse._SubParsersAction[Any]) -> None:
     ch_und = ch_sub.add_parser("undefer", help="Clear an active deferral so a Chancellor card resurfaces")
     ch_und.add_argument("item_id", help="Canonical Chancellor item ID to clear")
     ch_und.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print result as JSON")
+    _add_reject_parsers(ch_sub)
+
+
+def _add_reject_parsers(ch_sub: argparse._SubParsersAction[Any]) -> None:
+    rej = ch_sub.add_parser("reject", help="Turn an eval-bot routing proposal down; it returns only on new evidence")
+    rej.add_argument("item_id", help="The proposal's card or own ID (eval:ep-… or ep-…)")
+    rej.add_argument("--why", required=True, help="The reason, 20 characters or more")
+    rej.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print the decision as JSON")
+    reo = ch_sub.add_parser("reopen", help="Take back the rejection of an eval-bot routing proposal")
+    reo.add_argument("item_id", help="The proposal's card or own ID (eval:ep-… or ep-…)")
+    reo.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print the decision as JSON")
 
 
 def _print_rankings(report: Mapping[str, Any]) -> None:
@@ -1511,7 +2355,7 @@ def _print_rankings(report: Mapping[str, Any]) -> None:
             print(
                 f"  #{row.get('rank')} {row.get('model')} ({row.get('agent')}) "
                 f"n={row.get('n_total')} res={row.get('n_resolved')} ({float(row.get('resolve_rate') or 0.0):.1%}) "
-                f"{upr_txt} [{row.get('confidence')}]{trip}"
+                f"{upr_txt} [{row.get('confidence')}]{'' if row.get('accuracy_proven') else ' [accuracy not proven]'}{trip}"
             )
 
 
@@ -1524,7 +2368,8 @@ def _print_eval_bot(payload: Mapping[str, Any]) -> None:
         f"estimated_usd=${est_usd:.6f} proposals={payload.get('proposal_count', 0)}"
     )
     for prop in payload.get("proposals") or []:
-        print(f"  - [{prop.get('kind')}] {prop.get('proposal_id')}: {prop.get('summary')}")
+        said = " (rejected)" if prop.get("status") == "rejected" else ""
+        print(f"  - [{prop.get('kind')}] {prop.get('proposal_id')}: {prop.get('summary')}{said}")
 
 
 def _print_chancellor_digest(digest: Mapping[str, Any]) -> None:
@@ -1562,10 +2407,12 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
             return
 
         if args.command == "eval-bot":
+            is_dry = bool(args.dry_run)
             payload = run_eval_bot_surface(
                 output_dir,
-                dry_run=bool(args.dry_run),
+                dry_run=is_dry,
                 use_llm=bool(args.use_llm),
+                record_run=bool(getattr(args, "record_run", True)) and not is_dry,
             )
             if as_json:
                 print(json.dumps(payload, indent=2))
@@ -1605,17 +2452,66 @@ def run_cli(args: argparse.Namespace, output_dir: str | Path) -> None:
                     status = "Cleared deferral for" if result.get("cleared") else "No active deferral found for"
                     print(f"{status} {result['item_id']}")
                 return
+            if subcmd in {"reject", "reopen"}:
+                row = decide_eval_proposal(output_dir, item_id=args.item_id, reason=getattr(args, "why", ""),
+                                           reopen=subcmd == "reopen", recorded_by="cli")
+                print(json.dumps(row, indent=2) if as_json else f"{row['decision']}: {row['proposal_id']}")
+                return
+            is_dry = bool(getattr(args, "dry_run", False))
             digest = get_chancellor_digest(
                 output_dir,
                 include_deferred=bool(getattr(args, "include_deferred", False)),
                 limit=int(getattr(args, "limit", 25)),
-                dry_run=bool(getattr(args, "dry_run", False)),
+                dry_run=is_dry,
                 llm=bool(getattr(args, "llm", False)),
+                persist=not is_dry,
+                record_run=bool(getattr(args, "record_run", True)) and not is_dry,
             )
             if as_json:
                 print(json.dumps(digest, indent=2))
             else:
                 _print_chancellor_digest(digest)
             return
-    except ValueError as exc:
+    except (ValueError, StandingAgentRefusedError) as exc:
         raise SystemExit(str(exc)) from exc
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Module CLI entrypoint for scheduled governance sweepers (e.g. ``dependency-sweep``)."""
+    parser = argparse.ArgumentParser(prog="python -m auditor.governance_surfaces")
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+    dep = sub.add_parser(
+        "dependency-sweep",
+        help="Run one deterministic ($0) pass releasing blocked-by-dev and waiting-for-pr PRs",
+    )
+    dep.add_argument("--dry-run", action="store_true", help="List parked PRs without releasing or recording")
+    dep.add_argument(
+        "--record-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Record run outcome to dependency-sweeper standing agent when active",
+    )
+    dep.add_argument("--json", action="store_true", help="Print report as JSON")
+    dep.add_argument("--output-dir", default="", help="Override output directory (default: AI_AUDIT_OUTPUT_DIR or reports)")
+    parsed = parser.parse_args(list(argv) if argv is not None else None)
+    out_dir = parsed.output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR", "reports")
+    try:
+        report = run_dependency_sweeper(
+            out_dir,
+            dry_run=bool(parsed.dry_run),
+            record_run=bool(parsed.record_run) and not bool(parsed.dry_run),
+        )
+    except (ValueError, StandingAgentRefusedError) as exc:
+        raise SystemExit(str(exc)) from exc
+    if parsed.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            f"dependency-sweeper [{'DRY-RUN' if report.get('dry_run') else 'RUN'}] "
+            f"released={report.get('released_count', 0)} cost_usd=$0.00"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Render docs/statecharts.md: the pack lifecycle as a statechart and the merge and tag decisions as flowcharts,
-in Mermaid (GitHub renders it), from the code so the picture can't drift.
+"""Render docs/statecharts.md: the agent mix, the pack lifecycle and the merge and tag decisions as diagrams, in
+Mermaid (GitHub renders it), from the code so the picture can't drift.
 
     python scripts/render_statecharts.py           # rewrite the doc
     python scripts/render_statecharts.py --check   # exit 1 when it differs (tests/test_statecharts.py)
@@ -9,11 +9,21 @@ The lifecycle's states, which of them a claim may take, which are offered and wh
 ``auditor/agent_pack.py``'s constants; the edges are written here in plain words (who moves a pack, and how), and
 rendering fails when a status has no words or an edge names one that doesn't exist. Each decision step carries the
 line of code it stands for: rendering fails when that line is gone or the steps no longer run in that order.
+
+The agent mix's models and shares come from the checked-in ``config/routing.yaml`` (what the pack loop routes by with
+``AI_AUDIT_USE_TASK_ROUTING`` on) and ``config/models.yaml``. They are read as they stand once every start and stop
+date in the file has passed, so the doc changes only when a file does, never because a day went by. The shares are
+worked out here; ``tests/test_statecharts.py`` deals packs through the pack loop's own router and compares.
 """
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from auditor.agents_config import RoutingArm, RoutingConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -77,6 +87,128 @@ def in_order(path: str, name: str, anchors: list[str]) -> None:
         at = i + len(a)
 
 
+def _short(model: str) -> str:
+    return model.rsplit("/", 1)[-1]
+
+
+def _pct(share: float) -> str:
+    return f"{share:.1f}".removesuffix(".0") + "%" if share >= 1 else "under 1%"
+
+
+def _shares(mix: dict[str, float], sep: str) -> str:
+    """*mix*'s models with their shares, largest first (a tie keeps the config's order)."""
+    return sep.join(f"{_short(m)} {_pct(share)}" for m, share in sorted(mix.items(), key=lambda kv: -kv[1]))
+
+
+def routing() -> RoutingConfig:
+    """The checked-in routing file, never a profile's own."""
+    from auditor import agents_config
+
+    return agents_config.load_routing_config(ROOT / "config" / "routing.yaml")
+
+
+def tier_shares(cfg: RoutingConfig, task_type: str, tier: str,
+                held: Callable[[RoutingArm], bool] = lambda arm: False) -> dict[str, float]:
+    """The part of *tier*'s *task_type* packs each model is dealt, as ``task_routing.route_task`` deals them: the
+    standby slice, then the regular shares. A model that is stopped, or *held* back from the repo, passes its packs to
+    the others of its pool, and a standby pool with nobody left passes its slice to the regular shares."""
+    cell = cfg.policy_for(task_type, tier)
+    regular, standby = ([a for a in pool if not (a.stop or held(a))] for pool in (cell.regular_share, cell.standby))
+    if not regular:
+        raise SystemExit(f"{task_type}/{tier}: no regular model is left: update scripts/render_statecharts.py")
+    slice_pct = cell.standby_pct if standby else 0.0
+    out: dict[str, float] = {}
+    for pool, part in ((regular, 100.0 - slice_pct), (standby, slice_pct)):
+        total = sum(a.share_pct or 0.0 for a in pool)
+        for a in pool if part else ():
+            out[a.model] = out.get(a.model, 0.0) + part * (a.share_pct or 0.0) / total
+    return out
+
+
+def agent_mix(cfg: RoutingConfig | None = None) -> str:
+    from auditor import (
+        model_registry,
+        model_scope,
+        pack_loop,
+        pre_escalation,
+        providers,
+    )
+
+    in_order("auditor/pack_loop.py", "route", ["use_task_routing()", "route_with_task_policy("])
+    in_order("auditor/pack_loop.py", "route_with_task_policy", ["in OPUS_SEVERITIES", "security_reason(",
+                                                                "get_pack_escalation(", "task_routing.route_task("])
+    in_order("auditor/task_routing.py", "route_task", ["in cfg.trials", "in cell.standby", "in cell.regular_share",
+                                                       "split_point < standby_cutoff", "in cfg.last_resort"])
+    in_order("auditor/pre_escalation.py", "evaluate_pre_escalation", ["can_tier_up(", "execute_tier_up(",
+                                                                      "consult_senior("])
+    in_order("auditor/unblock.py", "may_take", ["may_push_commits(", "== 'review'", "LISTED_MODELS"])
+    registry = model_registry.REGISTRY
+    if cfg is None:
+        cfg = routing()
+    finders = {job: registry.jobs[job].mix for job in ("batch_review", "weekly_hunt")}
+    found = {_shares({a.model: a.share_pct for a in mix.arms}, "<br/>") if mix else _short(registry.jobs[job].model) for job, mix in finders.items()}
+    if len(found) != 1:
+        raise SystemExit("the nightly review and the weekly hunt no longer share a mix: update "
+                         "scripts/render_statecharts.py")
+    top = _short(registry.pack_loop_tiers["HIGH"])
+    senior = _short(pre_escalation.pinned_senior_model(ROOT / "config" / "routing.yaml")[0])
+
+    def public_only(arm: RoutingArm) -> bool:
+        return providers.provider_of(arm.model) in model_scope.PUBLIC_ONLY
+
+    def outside(arm: RoutingArm) -> bool:
+        return providers.provider_of(arm.model) != model_scope.ANTHROPIC
+
+    tiers = ("HIGH", "MEDIUM", "LOW")
+    main, *others = cfg.tasks  # the chart draws the first task type: bugs and security, nearly every pack
+
+    def row(task_type: str, tier: str) -> str:
+        return " | ".join(_shares(tier_shares(cfg, task_type, tier, held), ", ")
+                          for held in (lambda arm: False, public_only, outside))
+
+    lines = [
+        "flowchart LR",
+        '    scan["Scanners<br/>no model"] --> pack["Pack"]',
+        f'    find["Finders: nightly review, weekly hunt<br/>{found.pop()}"] --> pack',
+        '    pack --> router{"Router<br/>risk, then a hash of the pack id"}',
+        f'    router -- "CRITICAL, security, sensitive" --> TOP["{top} 100%"]',
+        "    TOP --> validate",
+    ]
+    for t in tiers:
+        lines += [f'    router -- {t} --> {t}["{_shares(tier_shares(cfg, main, t), "<br/>")}"]', f"    {t} --> validate"]
+    lines += [
+        '    validate{"validate_patch<br/>no model"} -- proven --> pr["Pull request"]',
+        '    pr -- "red CI or a conflict" --> crew["Fix session<br/>the PR author\'s model"]',
+        "    crew --> pr",
+        '    pr -- "review required" --> review["Pre-merge review<br/>the author\'s model, in a fresh session"]',
+        "    review --> pr",
+        '    pr -- green --> merge{"Merge decision<br/>no model"}',
+        '    merge -- held --> person(["A person"])',
+        '    merge -- merged --> audit["Merge audit<br/>the configured scan model"]',
+        '    audit -- "new findings" --> pack',
+        '    crew -- "out of attempts" --> tierup{"Can the pack move up a tier?"}',
+        '    tierup -- "yes: PR closed, pack goes back as HIGH" --> router',
+        f'    tierup -- no --> senior["Senior counsel, read only<br/>{senior}"]',
+        '    senior -- "one last try" --> crew',
+        "    senior -- stuck --> person",
+    ]
+    rows = ["| Tier | Public repo | Private repo, outside models allowed | Outside models not allowed |",
+            "|---|---|---|---|"]
+    rows += [f"| {t} | {row(main, t)} |" for t in tiers]
+    rows += [f"| {t}, `{o}` | {row(o, t)} |" for t in tiers for o in others if row(o, t) != row(main, t)]
+    trials = [f"`{c.name}` ({c.tier}: {', '.join(_short(a.model) for a in c.arms if not a.stop)})" for c in cfg.trials]
+    notes = [(f"A PR gets at most {pack_loop.MAX_CI_FIXES} CI fixes, {pack_loop.MAX_CONFLICTS} conflict fixes and "
+              f"{pack_loop.MAX_REVIEWS} reviews before it moves up or goes to a person.")]
+    if trials:
+        notes.append(f"Fixed-sample trials take their own packs first, outside these shares: {'; '.join(trials)}.")
+    if cfg.last_resort:
+        notes.append(f"A pack a lower model failed goes to {' or '.join(_short(a.model) for a in cfg.last_resort)} only "
+                     "when no other model of HIGH may have it.")
+    notes.append("By hand, these models may also work packs or review: "
+                 f"{', '.join(name for name, _, _ in registry.listed_models)}.")
+    return "```mermaid\n" + "\n".join(lines) + "\n```\n\n" + "\n".join(rows) + "\n\n" + "\n\n".join(notes) + "\n"
+
+
 def lifecycle() -> str:
     from auditor.agent_pack import (
         ACTIVE_PACK_STATUSES,
@@ -134,7 +266,7 @@ flowchart TD
     tiers --> lowest["Take the lowest of those ranks"]
     lowest --> sensitive{"Sensitive? auth, secrets, migrations, payments, a security class, deletion or security words"}
     sensitive -- yes --> cap1["pr: a person signs it off"]
-    sensitive -- no --> pol{"Changes the merge policy itself?"}
+    sensitive -- no --> pol{"Changes the merge policy, or the code that judges agents' work?"}
     pol -- yes --> cap2["pr: a person merges it"]
     pol -- no --> proof{"validate_patch by this agent's own token matched the diff, and not a draft?"}
     proof -- no --> cap3["pr at most"]
@@ -176,10 +308,20 @@ def render() -> str:
 
     return f"""# Statecharts
 
-How a pack moves from a finding to a fix, and how the server decides whether an agent's PR merges or a repo gets a
-tag. Generated from the code by `scripts/render_statecharts.py`: don't edit by hand, run the script. A test fails when
-this file differs from what the script renders, or when a step below is no longer in the code in this order.
+Which model does which job, how a pack moves from a finding to a fix, and how the server decides whether an agent's
+PR merges or a repo gets a tag. Generated from the code and config by `scripts/render_statecharts.py`: don't edit by
+hand, run the script. A test fails when this file differs from what the script renders, or when a step below is no
+longer in the code in this order.
 
+## Agent mix
+
+Who finds, fixes, reviews and merges. Each share is the part of a tier's packs a model is dealt, from
+`config/routing.yaml` and `config/models.yaml`, once every start and stop date in them has passed. The pack loop reads
+`config/routing.yaml` only with `AI_AUDIT_USE_TASK_ROUTING` on; without it, `config/comparisons.yaml` deals the packs and
+these shares don't apply. Spend caps and a provider that is down are not in it.
+The chart shows a public repo; the table shows the others.
+
+{agent_mix()}
 ## Pack lifecycle
 
 Each arrow says who moves the pack and how. A pack is `resolved` only two ways: `validate_patch` with evidence, or
