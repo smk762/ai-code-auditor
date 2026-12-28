@@ -41,6 +41,25 @@ def test_spec_for_replay_normalizes_workdir_and_spec_paths() -> None:
     assert Workflow(filename="b.yml", workdir="./", spec="./bombadil/spec.ts").spec_for_replay == "bombadil/spec.ts"
 
 
+@pytest.mark.parametrize(("written", "spec", "replayed"), [
+    ("../e2e/spec.ts", "e2e/spec.ts", "../e2e/spec.ts"),  # beside the working directory
+    ("web/../e2e/spec.ts", "e2e/spec.ts", "../e2e/spec.ts"),  # the same, written from the repo root
+    ("bombadil/spec.ts", "web/bombadil/spec.ts", "bombadil/spec.ts"),
+    ("../../other/spec.ts", "", "bombadil/spec.ts"),  # outside the repo: not named, so the default
+])
+def test_a_spec_is_replayed_by_its_path_from_the_working_directory(written: str, spec: str, replayed: str) -> None:
+    text = REUSABLE.replace("specification: bombadil/spec.ts", f"specification: {written}")
+    wf = parse_workflow(text, "bombadil-nightly.yml")
+    assert wf is not None and (wf.workdir, wf.spec) == ("web", spec)
+    assert replay_command(wf).endswith(f" http://127.0.0.1:4173/ {replayed}")
+
+
+def test_spec_for_replay_of_a_repo_relative_spec_outside_the_workdir() -> None:
+    assert Workflow(filename="b.yml", workdir="web/app", spec="e2e/spec.ts").spec_for_replay == "../../e2e/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web", spec="website/spec.ts").spec_for_replay == "../website/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web/", spec="./web").spec_for_replay == "."
+
+
 NIGHTLY = """\
 name: Bombadil nightly
 on:
