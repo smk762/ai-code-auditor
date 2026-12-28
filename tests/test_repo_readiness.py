@@ -398,14 +398,30 @@ def test_a_run_writes_only_its_report_and_moves_no_pack(tmp_path: Path) -> None:
     assert set(after) - set(before) == {rr.REPORT_NAME} and {k: after[k] for k in before} == before
 
 
+def _readiness_guard_sources(root: Path) -> list[tuple[Path, str]]:
+    """Return every auditor source that the report-only guard must inspect."""
+    allowed = {root / name for name in (
+        "repo_readiness.py", "audit_api.py", "prose_rules.py", "readiness_packs.py", "readiness_shown.py",
+        "repo_tree.py", "secret_screen.py", "server_merge.py", "server_tag.py", "ui_repos.py",
+        "protected_paths.py",
+    )}
+    return [(f, f.read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', ""))
+            for f in root.rglob("*.py") if f not in allowed]
+
+
+def test_a_new_auditor_module_is_included_in_the_report_only_guard(tmp_path: Path) -> None:
+    new_module = tmp_path / "new_auditor_module.py"
+    new_module.write_text("from auditor import repo_readiness\n")
+    with pytest.raises(AssertionError, match="new_auditor_module.py"):
+        for f, src in _readiness_guard_sources(tmp_path):
+            assert "repo_readiness" not in src, f"{f.name} reads repo readiness"
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(rr.__file__).resolve().parent
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "trust_metrics", "autonomy", "suspension", "extraction", "structure_packs", "outcome_causes",
-                "harness_changes", "pack_classes", "work", "mcp_server"):
+    for f, src in _readiness_guard_sources(root):
         # autonomy's POLICY_PATHS names the file as a glob a PR may touch (#546 task 5): a path, not a read
-        src = (root / f"{mod}.py").read_text(encoding="utf-8").replace('"auditor/repo_readiness.py"', "")
-        assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
+        assert "repo_readiness" not in src, f"{f.name} reads repo readiness: it is report-only until it predicts outcomes"
     for f in (root.parent / "conductor").rglob("*.py"):
         assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"
     # the API only serves it: every mention is inside the readiness GET, not merely near its decorator
