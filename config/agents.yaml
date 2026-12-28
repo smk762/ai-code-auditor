@@ -446,8 +446,9 @@ agents:
         2. The API has no method for the SEO report (short descriptions and the like), so apply its rules to the live
            site: fetch every page in https://dragonhound.dev/sitemap-index.xml and check title, meta description
            (120 to 160 characters), one h1, image alt text and canonical URL.
-        3. Leave out what an open or merged dragonhound-site PR already fixes, and what scripts/check-seo.mjs allows on
-           purpose.
+        3. Leave out what an open or merged dragonhound-site PR already fixes or says it leaves as it is, and noindex
+           pages. The 50-character floor in scripts/check-seo.mjs is a build limit, not an allowance: a description
+           under 120 characters is still a finding.
         4. For what is left, open one PR into dev that fixes it and, where a rule can hold it, adds the check to
            scripts/check-seo.mjs or a test, then take it to a result by the house rules.
         5. Put impressions and clicks since the last run in the run's note. Report them; don't call a change a gain on
