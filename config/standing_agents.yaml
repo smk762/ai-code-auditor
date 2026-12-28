@@ -217,4 +217,5 @@ agents:
     term:
       until: 2027-01-31
       stop_after_failures: 3
-      spend_cap_usd: 0
+      # Weekly Claude session through 2027-01-31 (~6 runs). A zero cap stops it on the first recorded spend.
+      spend_cap_usd: 15

@@ -110,3 +110,9 @@ def test_hostile_files_are_read_in_time(text: str) -> None:
 def test_a_tree_git_cannot_read_is_an_error_never_nothing_lost(tmp_path: Path) -> None:
     with pytest.raises(subprocess.CalledProcessError):
         lost_tests.in_worktree(tmp_path)
+
+
+def test_a_table_followed_by_a_gap_longer_than_200_characters_still_names_its_test() -> None:
+    # the whitespace after `.each(table)` is skipped past in full, however many blank lines separate it from the title
+    text = "it.each([[1]])" + "\n" * 300 + "(\"after blank lines\", f);\n"
+    assert lost_tests.names("a.test.ts", text) == ["after blank lines"]

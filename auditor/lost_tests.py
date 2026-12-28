@@ -36,6 +36,7 @@ Read = Callable[[str], str]  # path → its text, "" when the file isn't there
 _PY_DEF = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)", re.MULTILINE)
 _JS = re.compile(r"^[ \t]*(?:test|it)(?=[.(`])", re.MULTILINE)
 _JS_WORD = re.compile(r"\.(\w+)")
+_SPACE = re.compile(r"\s*")  # always matches; reads past any run of whitespace, however long
 _JS_STRING = re.compile(r"""\s*(["'`])((?:(?!\1)[^\\]|\\.){0,2000})\1\s*[,)]""", re.DOTALL)
 _JS_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 _JS_TAKES = ("each", "for", "skipIf", "runIf")  # take arguments of their own before the title
@@ -158,7 +159,8 @@ def _javascript(text: str) -> list[str]:
                     at = _past(text, at)
                     if at < 0:
                         break
-                    at += len(text[at:at + 200]) - len(text[at:at + 200].lstrip())
+                    if space := _SPACE.match(text, at):  # always matches; the guard is for the type checker
+                        at = space.end()
             else:
                 break
         if off:

@@ -356,6 +356,18 @@ class ChancellorSources(Protocol):
 LlmComplete = Callable[[str, str], str]
 
 
+def _parse_iso_utc(iso_ts: str) -> datetime | None:
+    if not iso_ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 class GhForgeClient:
     """Production :class:`ForgeClient` backed by the ``gh`` CLI."""
 
@@ -459,13 +471,29 @@ class GhForgeClient:
         return self._to_record(slug, raw)
 
     def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
-        cutoff = (datetime.now(UTC) - timedelta(days=since_days)).isoformat()
+        cutoff_dt = datetime.now(UTC) - timedelta(days=since_days)
+        search_date = cutoff_dt.date().isoformat()
         fields = "number,title,url,state,labels,body,headRefOid,mergedAt,files,comments"
         repos = self._target_repos(repo)
 
         def _fetch(name: str) -> list[PullRequestRecord]:
             slug = f"{self.owner}/{name}" if "/" not in name else name
-            rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "50", "--json", fields])
+            rows = self._run_gh_json(
+                [
+                    "pr",
+                    "list",
+                    "-R",
+                    slug,
+                    "--state",
+                    "merged",
+                    "--search",
+                    f"merged:>={search_date}",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    fields,
+                ]
+            )
             if not isinstance(rows, list):
                 return []
             batch: list[PullRequestRecord] = []
@@ -473,7 +501,8 @@ class GhForgeClient:
                 if not isinstance(r, Mapping):
                     continue
                 rec = self._to_record(slug, r)
-                if not rec.merged_at or rec.merged_at >= cutoff:
+                merged_dt = _parse_iso_utc(rec.merged_at)
+                if merged_dt is not None and merged_dt >= cutoff_dt:
                     batch.append(rec)
             return batch
 
@@ -899,26 +928,39 @@ def _parse_harness_cmd_args(cmd: str) -> tuple[str, str]:
     return metric, change
 
 
-def _harness_add_argv(cmd: str) -> list[str] | None:
-    """The argv of a plain ``ai-audit harness-change add --flag value ...``, or None for anything else.
+_ALLOWED_HARNESS_FLAGS = frozenset({
+    "--component", "--change", "--metric", "--direction", "--why",
+    "--rationale", "--repo", "--pr", "--window-days", "--baseline",
+})
+_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
 
-    The text comes from a PR body or comment, so only this command, which just records a change, may be offered to
-    run. Callers print the argv with ``shlex.join``: a ``$(...)`` inside a value stays literal text.
-    """
+
+def _safe_harness_action(raw_cmd: str) -> str:
+    """Return a shell-safe allowlisted ``ai-audit harness-change add`` command, or ``""`` if untrusted."""
+    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+        return ""
     try:
-        argv = shlex.split(cmd)
+        parts = shlex.split(raw_cmd)
     except ValueError:
-        return None
-    if argv[:3] != ["ai-audit", "harness-change", "add"] or len(argv) == 3:
-        return None
-    rest = iter(argv[3:])
-    for tok in rest:
-        flag, has_value, _ = tok.partition("=")
-        if not re.fullmatch(r"--[a-z][a-z-]*", flag):
-            return None
-        if not has_value and next(rest, "--").startswith("--"):
-            return None
-    return argv
+        return ""
+    if parts[:3] != ["ai-audit", "harness-change", "add"]:
+        return ""
+    out = ["ai-audit", "harness-change", "add"]
+    i = 3
+    while i < len(parts):
+        part = parts[i]
+        if "=" in part and part.startswith("--"):
+            flag, val = part.split("=", 1)
+            if flag not in _ALLOWED_HARNESS_FLAGS:
+                return ""
+            out.extend([flag, shlex.quote(val)])
+            i += 1
+        elif part in _ALLOWED_HARNESS_FLAGS and i + 1 < len(parts):
+            out.extend([part, shlex.quote(parts[i + 1])])
+            i += 2
+        else:
+            return ""
+    return " ".join(out)
 
 
 def _is_harness_pr_recorded(
@@ -956,12 +998,15 @@ def _is_harness_pr_recorded(
         if not norm_arg:
             continue
         for row in recorded_rows:
+            row_repo = str(row.get("repo") or "").strip().lower()
+            if row_repo and row_repo != repo_lower:
+                continue
             if str(row.get("metric") or "").strip() != metric:
                 continue
             norm_row = " ".join(str(row.get("change") or "").lower().split())
             if not norm_row:
                 continue
-            if norm_arg == norm_row or norm_arg in norm_row or norm_row in norm_arg:
+            if norm_arg == norm_row:
                 return True
     return False
 
@@ -1109,15 +1154,10 @@ def _collect_unapplied_harness_commands(
 
 
 def _age_days(iso_ts: str, now: datetime) -> int | None:
-    if not iso_ts:
+    dt = _parse_iso_utc(iso_ts)
+    if dt is None:
         return None
-    try:
-        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return max(0, int((now - dt.astimezone(UTC)).total_seconds() // 86400))
+    return max(0, int((now - dt).total_seconds() // 86400))
 
 
 def _matching_open_packs(
@@ -1578,38 +1618,35 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             decide_later,
         )
     elif item.feed == "unapplied_harness_commands":
-        argv = _harness_add_argv(str(item.metadata.get("primary_command") or ""))
+        primary_cmd = str(item.metadata.get("primary_command") or "")
+        safe_cmd = _safe_harness_action(primary_cmd)
         pr_num = item.metadata.get("pr_number")
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
             "that has not been recorded in harness_changes.jsonl."
         )
-        if argv:
+        if safe_cmd:
             counsel = (
                 "Run the extracted command now so the nightly observation window and baseline start cleanly "
                 "before later changes confound the metric."
-            )
-            act = DecisionOption(
-                id="run_command",
-                label="Run extracted harness command now",
-                tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
-                recommended=True,
-                action=shlex.join(argv),
             )
         else:
             counsel = (
                 "The command in the PR is not a plain `ai-audit harness-change add`, so it is not offered to run. "
                 "Read it in the PR and decide by hand."
             )
-            act = DecisionOption(
-                id="review_command",
-                label="Review the PR's command by hand",
-                tradeoffs="Anyone who can write on the PR can put a command there; reading it first takes a minute.",
-                recommended=True,
-                action=f"Read the post-merge command in {item.repo}#{pr_num} before running any of it",
-            )
         options = (
-            act,
+            DecisionOption(
+                id="run_command",
+                label="Run extracted harness command now" if safe_cmd else "Review extracted harness command (display-only)",
+                tradeoffs=(
+                    "Records baseline immediately while metrics are fresh; takes seconds."
+                    if safe_cmd
+                    else "Anyone who can write on the PR can put a command there; reading it first takes a minute."
+                ),
+                recommended=bool(safe_cmd),
+                action=safe_cmd,
+            ),
             DecisionOption(
                 id="skip_non_behavioral",
                 label="Skip if refactor-only (no behavioral harness change)",
@@ -1814,18 +1851,21 @@ def _merge_llm_counsel(
         why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
+        allowed_actions = {o.id: o.action for o in card.options}
         opts: list[DecisionOption] = []
         if isinstance(raw_opts, list) and raw_opts:
             for idx, ro in enumerate(raw_opts):
                 if not isinstance(ro, Mapping) or not ro.get("label"):
                     continue
+                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
                 opts.append(
                     DecisionOption(
-                        id=str(ro.get("id") or f"opt_{idx + 1}"),
+                        id=opt_id,
                         label=str(ro["label"]),
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=bool(ro.get("recommended", False)),
-                        action=str(ro.get("action") or ""),
+                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
+                        action=allowed_actions.get(opt_id, ""),
                     )
                 )
         if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):

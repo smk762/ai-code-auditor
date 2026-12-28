@@ -283,9 +283,10 @@ def test_a_failed_arm_review_is_not_scored_as_a_miss(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(mod, "call_many", fake_many)
     arms = {n: mod.Arm(n, "claude-haiku-5-5", "low", "v2" if n == INC else "v3") for n in (INC, CAND)}
+    rkey = mod.retention_key(known, unit)
     rows, _cost, redo = mod.run_retention(
         object(), (INC, CAND), arms, [(known, unit)],
-        {("v2", "u"): "p", ("v3", "u"): "p"}, {"u": "code"}, tmp_path, 1)
+        {("v2", rkey): "p", ("v3", rkey): "p"}, {rkey: "code"}, tmp_path, 1)
     assert redo == 0 and rows[0]["judged"] is False and rows[0]["severity"] == "NONE"
 
 

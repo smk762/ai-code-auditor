@@ -13,6 +13,10 @@ models:
     num_layers: 64        # transformer layers
     layer_size_mb: 310    # VRAM per layer at Q4_K_M
     overhead_mb: 2500     # non-layer footprint (embeddings, KV cache base, etc.)
+  qwen3.6:35b-a3b:        # UD-IQ4_XS, 32K context: 17222 MiB loaded per iris, 18000 with its working set
+    num_layers: 40
+    layer_size_mb: 430.55
+    overhead_mb: 778
   nomic-embed-text:       # F16, 137M params: the finding embedder (#335); 320 MiB loaded per /api/ps
     num_layers: 12
     layer_size_mb: 20
