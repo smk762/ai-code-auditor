@@ -900,7 +900,7 @@ class GitHub:
         req = urllib.request.Request(url, headers=headers, method="GET")
         if self.token:
             # Unredirected, as in open_zip: urllib copies ordinary headers onto a redirect's target.
-            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")  # nosemgrep: credential-plain-http https and the API's host, checked above
         try:
             with http_open.urlopen(req, timeout=self.timeout_s) as resp:
                 return resp.read(MAX_ZIP_BYTES + 1)

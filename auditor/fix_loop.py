@@ -690,7 +690,7 @@ class Chat:
         body = {"model": self.model.split("/", 1)[-1], "tools": tools, "max_tokens": MAX_OUTPUT_TOKENS,
                 "messages": secret_screen.screen_request(self.messages, where=self.note),
                 **({"reasoning_effort": self.effort} if self.effort else {})}
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}  # nosemgrep: credential-plain-http ENDPOINTS are https
         if provider == "xai":  # its prompt cache is per server (docs.x.ai, "Maximizing Cache Hits")
             headers["x-grok-conv-id"] = self.session
         post = self.post or requests.post
@@ -1337,7 +1337,7 @@ def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[
         if path:
             stages.setdefault(path, set()).add(meta.split()[2])
     for path, seen in sorted(stages.items()):
-        target = worktree / path
+        target = worktree / path  # nosemgrep: inter-path-join path comes from git's index
         if not {"2", "3"} <= seen:
             return list(stages), f"one side deleted or renamed {path}"
         if target.is_symlink() or not target.is_file() or not _MARKER.search(_lenient(target)):

@@ -348,7 +348,7 @@ def _touched_since(wt: Worktree, since: float) -> bool:
     an I/O error) answers True: a worktree we can't read may hold work, so it is never taken for idle and pruned."""
     try:
         for rel in _dirty(wt.path, untracked=True):
-            p = wt.path / rel
+            p = wt.path / rel  # nosemgrep: inter-path-join rel comes from git status
             # A deleted path has no mtime of its own: deleting it stamped the directory it was in (or, when
             # that went too, the nearest one left).
             while not os.path.lexists(p) and p != wt.path:
