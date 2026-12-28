@@ -1420,6 +1420,16 @@ def test_a_raised_security_pack_stays_with_opus_and_its_two_tries(tmp_path, monk
     failed(opus)
     [pick] = chosen()[0]
     assert pack_loop.route(pick, output_dir=out).model == pack_loop.MODEL
+
+    class Api:
+        base = ""
+
+        def handoff(self, *_: Any) -> dict[str, Any]:
+            return {"skipped": [{"why": "held here"}]}
+
+    # its second session gets past the one-try rule, to the hand-off
+    o = pack_loop.work_one(pick, api=Api(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "held here" in o.error
     failed(opus, opus)
     picks, skipped = chosen()
     assert not picks and "2 failed validate_patch runs already" in skipped[0]["why"]
