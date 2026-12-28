@@ -153,13 +153,11 @@ def test_a_failure_on_an_earlier_change_is_stale_not_failing(tmp_path, ran_on, l
 
 def test_a_failure_on_a_change_with_a_binary_file_is_failing(tmp_path) -> None:
     """validate_patch keeps the fingerprint of git's diff, which writes a binary file another way than GitHub's."""
-    from auditor.audit_api import _change_fingerprint
-
     head = "diff --git a/i.png b/i.png\n"
     ours = f"{_diff()}{head}index {'1' * 40}..{'2' * 40} 100644\nGIT binary patch\nliteral 3\nKcmZ\n\n"
     theirs = f"{_diff()}{head}index 1111111..2222222 100644\nBinary files a/i.png and b/i.png differ\n"
     _pack(tmp_path, status="open", kind="none", attempts=[
-        {"outcome": "failed", "reason": "E boom", "tool": "pytest", "change": _change_fingerprint(ours)}])
+        {"outcome": "failed", "reason": "E boom", "tool": "pytest", "change": merge_trust.attempt_fingerprint(ours)}])
     want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(theirs)).want
     assert set(want) == {pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING}
 

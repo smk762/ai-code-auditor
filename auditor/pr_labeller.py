@@ -151,8 +151,7 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
 
         diff = str(pr.get("diff") or "")
         v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, diff),
-                               # as audit_api._change_fingerprint makes it; derive read this diff, so it parses
-                               change=merge_trust.fingerprint(diff, binary_marker=True)))
+                               change=merge_trust.attempt_fingerprint(diff)))  # derive read this diff, so it parses
         v.evidence_known = True
     return v
 

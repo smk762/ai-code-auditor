@@ -218,8 +218,8 @@ class PackEvidence:
 
     def missing(self, change: str = "") -> tuple[str, str]:
         """``(evidence label, why)`` for a pack that isn't proven. *change* is the PR's own fingerprint
-        (``merge_trust.fingerprint``): a failure on another change says nothing about this one, and calling it failing
-        would start a fix session on a PR that was fixed since."""
+        (``merge_trust.attempt_fingerprint``): a failure on another change says nothing about this one, and calling it
+        failing would start a fix session on a PR that was fixed since."""
         last = f"{self.last_outcome}: {self.last_reason}"[:200]
         if not self.found:
             return EVIDENCE_STALE, f"{self.id}: no such pack on the server"

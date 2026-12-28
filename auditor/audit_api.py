@@ -3053,12 +3053,11 @@ def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> s
 
 
 def _change_fingerprint(applied: str) -> str:
-    """``merge_trust.fingerprint`` of the change a run tested, or "" when it can't be read. A binary file is one marker:
-    git's diff writes it another way than GitHub's, which this is compared with."""
+    """``merge_trust.attempt_fingerprint`` of the change a run tested, or "" when it can't be read."""
     from auditor import merge_trust
 
     try:
-        return merge_trust.fingerprint(applied, binary_marker=True) if applied else ""
+        return merge_trust.attempt_fingerprint(applied) if applied else ""
     except merge_trust.DiffError as exc:
         logger.info("validate_patch: the applied change has no fingerprint: %s", exc)
         return ""
