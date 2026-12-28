@@ -283,6 +283,14 @@ def test_an_unusable_conductor_model_does_not_abort_the_session(monkeypatch, tmp
     assert isinstance(got, dict) and got.get("status", {}).get("run_id")
 
 
+def test_a_bare_string_gate_is_one_gate_not_its_characters(tmp_path: Path) -> None:
+    # `list("gate1")` splits the string into characters; a bare gate id must be recorded as one gate
+    row = suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates="evidence.seeded_recall",
+                             output_dir=tmp_path)
+    assert row["gates"] == ["evidence.seeded_recall"]
+    assert suspension.held_gates(tmp_path) == {"evidence.seeded_recall"}
+
+
 def test_a_gate_report_stamped_ahead_of_the_clock_is_refused(tmp_path: Path) -> None:
     """pack-ai-code-auditor-e2f1821991: a report stamped up to MAX_GATES_AGE in the future passed the
     freshness check, so it stayed accepted for about twice the age limit. A future stamp beyond a small

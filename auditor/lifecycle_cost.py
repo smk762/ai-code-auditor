@@ -213,8 +213,16 @@ class CellSummary:
 def _parse_ts(value: Any) -> datetime | None:
     if value in (None, ""):
         return None
+    if isinstance(value, bool):
+        return None
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), UTC)
+        try:
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return None
+            return datetime.fromtimestamp(numeric, UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
     text = str(value).strip()
     if not text:
         return None
@@ -378,7 +386,9 @@ def _pick_ci_target(
     ci_pack_id: str,
     ci_agent: str,
     ci_model: str,
-) -> WorkLifecycleRecord:
+) -> WorkLifecycleRecord | None:
+    if not candidates:
+        return None
     if len(candidates) == 1:
         return candidates[0]
 
@@ -529,10 +539,9 @@ def join_lifecycle_records(
                 if (not ci_url or not r.pr_url or r.pr_url == ci_url)
                 and not _ci_before_record(ci_at, rec_started_ts.get(id(r)))
             ]
-        if not candidates:
-            continue
-
         rec = _pick_ci_target(candidates, ci_pack_id=ci_pack_id, ci_agent=ci_agent, ci_model=ci_model)
+        if rec is None:
+            continue
         if ci_url and not rec.pr_url:
             rec.pr_url = ci_url
             by_pr_url[ci_url].append(rec)
