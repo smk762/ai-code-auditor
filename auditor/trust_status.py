@@ -149,7 +149,7 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
             lift = (f"{held}. It lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'} "
                     "on a fresh run, or a person lifts it")
         else:
-            lift = f"{held}. It lifts by itself once its gates pass on a fresh run, or a person lifts it"
+            lift = f"{held}. It lifts by itself once the gates pass on a fresh run, or a person lifts it"
         return {"rank": "pr", "needs": [{"code": "lifted", "text": lift}],
                 "progress": {"run": run, "n": n, "fraction": min(1.0, run / n) if n else 1.0}}
     needs: list[dict[str, Any]]
