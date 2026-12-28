@@ -522,6 +522,43 @@ def test_uncertain_merge_halts_further_merges_in_same_repo_even_with_disjoint_fi
     assert "just moved" in rep.later[_url(2, "a")]
 
 
+def test_file_lookup_exception_halts_repo_post_merge_and_defers_candidate_pre_merge(out: Path, caplog) -> None:
+    # Post-merge lookup raising after PR #1 merges must log, halt repo a, and let repo b continue.
+    _follow(out, (1, "a"), (2, "a"), (3, "b"))
+    files = {_url(2, "a"): {"b.py"}, _url(3, "b"): {"c.py"}}
+
+    def post_boom(url: str) -> set[str] | None:
+        if url == _url(1, "a"):
+            raise OSError("gh unavailable")
+        return files.get(url)
+
+    server = Server({1: YES, 2: YES, 3: YES})
+    with caplog.at_level("WARNING", logger="auditor.merge_bot"):
+        rep = _run(out, server, files_fn=post_boom)
+    assert rep.merged == [_url(1, "a"), _url(3, "b")]
+    assert "just moved" in rep.later[_url(2, "a")]
+    assert any("gh unavailable" in r.getMessage() for r in caplog.records)
+
+    # Pre-merge lookup raising for PR #2 must log, defer PR #2, and still let disjoint PR #3 merge.
+    out2 = out / "pre_boom"
+    (out2 / "pack_loop").mkdir(parents=True)
+    _follow(out2, (1, "a"), (2, "a"), (3, "a"))
+    files2 = {_url(1, "a"): {"a.py"}, _url(3, "a"): {"c.py"}}
+
+    def pre_boom(url: str) -> set[str] | None:
+        if url == _url(2, "a"):
+            raise OSError("gh pre-merge failure")
+        return files2.get(url)
+
+    caplog.clear()
+    server2 = Server({1: YES, 2: YES, 3: YES})
+    with caplog.at_level("WARNING", logger="auditor.merge_bot"):
+        rep2 = _run(out2, server2, files_fn=pre_boom)
+    assert rep2.merged == [_url(1, "a"), _url(3, "a")]
+    assert "changed files unknown" in rep2.later[_url(2, "a")]
+    assert any("gh pre-merge failure" in r.getMessage() for r in caplog.records)
+
+
 def test_gh_pr_files_parses_renames_and_fails_safe_on_errors_or_truncation(monkeypatch) -> None:
     import subprocess
 
