@@ -38,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, is_within, safe_join
 
 from auditor import check_runs
 
@@ -348,7 +348,9 @@ def _touched_since(wt: Worktree, since: float) -> bool:
     an I/O error) answers True: a worktree we can't read may hold work, so it is never taken for idle and pruned."""
     try:
         for rel in _dirty(wt.path, untracked=True):
-            p = wt.path / rel  # nosemgrep: inter-path-join rel comes from git status
+            p = wt.path / rel
+            if not is_within(wt.path, p):  # a link out of the worktree (a shared .venv): adding it stamped its folder
+                p = safe_join(wt.path, Path(rel).parent, allow_root=True, label="dirty path")
             # A deleted path has no mtime of its own: deleting it stamped the directory it was in (or, when
             # that went too, the nearest one left).
             while not os.path.lexists(p) and p != wt.path:
@@ -358,7 +360,7 @@ def _touched_since(wt: Worktree, since: float) -> bool:
         git_dir = Path(_git(wt.path, "rev-parse", "--absolute-git-dir").strip())
         log = git_dir / "logs" / "HEAD"
         return log.exists() and log.stat().st_mtime >= since
-    except (subprocess.SubprocessError, OSError) as exc:
+    except (subprocess.SubprocessError, OSError, PathRefused) as exc:
         logger.warning("can't tell whether %s was touched (%s); keeping it", wt.path, exc)
         return True
 

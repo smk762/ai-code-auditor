@@ -59,7 +59,7 @@ from urllib.parse import quote, urlsplit
 
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import http_open, yamlio
+from auditor import http_credential, http_open, yamlio
 from auditor.contracts import Finding
 from auditor.github_auth import github_token
 from auditor.merge_poll import parse_github_slug
@@ -897,10 +897,8 @@ class GitHub:
             "User-Agent": "ai-code-auditor-bombadil",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        if self.token:
-            # Unredirected, as in open_zip: urllib copies ordinary headers onto a redirect's target.
-            req.add_unredirected_header("Authorization", f"Bearer {self.token}")  # nosemgrep: credential-plain-http https and the API's host, checked above
+        # As in open_zip, the token never follows a redirect to another host (http_credential.request).
+        req = http_credential.request(url, bearer=self.token, headers=headers, method="GET")
         try:
             with http_open.urlopen(req, timeout=self.timeout_s) as resp:
                 return resp.read(MAX_ZIP_BYTES + 1)
