@@ -153,7 +153,7 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
 
-def _pool_shares(tasks: Mapping[str, Any], tiers: Iterable[str], pools: Iterable[str]) -> dict[str, float]:
+def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...]) -> dict[str, float]:
     """Each model token in *pools* of *tiers*, with the largest regular share it holds there (0 for a standby arm)."""
     shares: dict[str, float] = {}
     for by_tier in tasks.values():
