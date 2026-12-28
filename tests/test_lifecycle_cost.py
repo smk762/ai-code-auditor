@@ -122,6 +122,12 @@ def test_loop_fixture_uses_private_unique_checkout_paths() -> None:
 # ── Constants & classifiers ──────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("started_at", [float("nan"), float("inf"), float("-inf"), 10**100, True, False])
+def test_lifecycle_join_ignores_invalid_numeric_timestamps(started_at: Any) -> None:
+    row = _loop_row("pack-invalid-timestamp", started_at=started_at)
+    assert len(lc.join_lifecycle_records([row], [])) == 1
+
+
 def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
     pack_id = "pack-non-finite-cost"
     loop_runs = [_loop_row(pack_id, cost_usd="1e400", pr_url="https://example.test/pull/1")]

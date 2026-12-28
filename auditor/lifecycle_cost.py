@@ -213,8 +213,16 @@ class CellSummary:
 def _parse_ts(value: Any) -> datetime | None:
     if value in (None, ""):
         return None
+    if isinstance(value, bool):
+        return None
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), UTC)
+        try:
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                return None
+            return datetime.fromtimestamp(numeric, UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
     text = str(value).strip()
     if not text:
         return None
