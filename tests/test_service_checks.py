@@ -358,6 +358,37 @@ def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> 
     assert body["alerts"][0]["level"] == "critical"
 
 
+def test_a_few_seconds_of_publisher_clock_skew_is_not_a_stopped_watchdog(tmp_path: Path, monkeypatch) -> None:
+    """A heartbeat published a few seconds ahead (the other host's clock) is still a running watchdog.
+
+    ``GET /audit/alerts.json`` reads that ``watchdog.json``. ``_stopped`` used to require ``now >= ran_at``, so any
+    future timestamp became a critical watchdog-stopped alert.
+    """
+    from auditor import audit_api
+
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    skewed = now + timedelta(seconds=5)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    monkeypatch.setattr(alerts, "datetime", _Clock)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    (tmp_path / "watchdog.json").write_text(json.dumps({
+        "ran_at": skewed.isoformat(),
+        "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}],
+    }))
+    body = TestClient(audit_api.app).get("/audit/alerts.json").json()
+    assert body["ran_at"] == skewed.isoformat()
+    assert body["alerts"] == []
+    # exactly the bound is fresh; one second further ahead is not a running watchdog
+    assert alerts.open_alerts(tmp_path, now=skewed - timedelta(seconds=alerts.SKEW_S))["alerts"] == []
+    past = alerts.open_alerts(tmp_path, now=skewed - timedelta(seconds=alerts.SKEW_S + 1))["alerts"]
+    assert [a["kind"] for a in past] == ["watchdog"]
+
+
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 
