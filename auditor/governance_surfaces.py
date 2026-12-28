@@ -502,6 +502,9 @@ def _reported_completion_usd(result: Any) -> float | None:
     return round(usd, 6)
 
 
+_CHANCELLOR_COST_BUCKETS: tuple[str, ...] = ("prescreen_usd", "counsel_usd")
+
+
 def _meter_injected_completion(
     callback: Callable[..., Any],
     *,
@@ -516,6 +519,10 @@ def _meter_injected_completion(
     A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
     the standing-agent cap is not reduced.
     """
+    if bucket not in _CHANCELLOR_COST_BUCKETS:
+        raise ValueError(
+            f"unknown chancellor cost bucket {bucket!r}; expected one of {', '.join(_CHANCELLOR_COST_BUCKETS)}"
+        )
 
     def wrapped(model: str, prompt: str) -> str:
         if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
@@ -529,7 +536,7 @@ def _meter_injected_completion(
         # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
         usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
         costs[bucket] = round(costs[bucket] + usd, 6)
-        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        costs["total_usd"] = round(costs["total_usd"] + usd, 6)
         return text
 
     return wrapped
