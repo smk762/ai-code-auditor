@@ -23,7 +23,7 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -388,6 +388,21 @@ def _load_via_lifecycle_cost(
     return _records_from_lifecycle_report(raw, index=index, since=since, until=until)
 
 
+def _own_resolves(records: list[LifecycleRecord], output_dir: Path) -> list[LifecycleRecord]:
+    """*records* with a resolve that belongs to another agent taken back. A pack one model failed and a later one
+    resolved reads as resolved in both sessions, so the first one's accuracy grew with every retry. Only the server's
+    own record of who resolved it takes one back: a pack it has no named agent for keeps what its session said."""
+    from auditor.comparison_report import load_credits
+
+    credits = load_credits(output_dir)
+    out: list[LifecycleRecord] = []
+    for rec in records:
+        by = {agent for _, agent in credits.get(rec.pack_id, []) if agent}
+        others = rec.resolved and by and rec.agent not in by
+        out.append(replace(rec, resolved=False, success=False) if others else rec)
+    return out
+
+
 def _is_untried(row: dict[str, Any]) -> bool:
     return bool(
         (row.get("refused") or row.get("limited") or row.get("box_refused"))
@@ -744,7 +759,8 @@ def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
 
     1. Non-tripped models before circuit-tripped models.
     2. Proven models first (:mod:`auditor.accuracy_bar`: sample and the bottom of the interval), then those the
-       floor doesn't rule out yet, then below-floor models, then tripped models last.
+       floor doesn't rule out yet (a sufficient sample before a small one, so one lucky pack doesn't outrank a
+       hundred), then below-floor models, then tripped models last.
     3. Within each tier: lowest ``usd_per_resolved``, then highest ``resolve_rate``, then highest
        ``resolve_ci_low``, then highest ``n_total``, then lexical ``(model, agent)``.
     """
@@ -765,6 +781,7 @@ def _rank_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     cost_key = float(upr) if upr is not None else math.inf
     return (
         tier,
+        tier == 1 and not row["sufficient_sample"],
         cost_key,
         -float(row["resolve_rate"]),
         -float(row["resolve_ci_low"]),
@@ -819,6 +836,7 @@ def compute_rankings(
     if records is None:
         records = _load_fallback_lifecycles(out_path, index=index, since=since, until=until)
         source = "pack_loop_fallback"
+    records = _own_resolves(records, out_path)
 
     want_task = str(task_type or "").strip().lower()
     want_sev = str(severity or "").strip().upper()

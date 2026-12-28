@@ -349,15 +349,16 @@ def estimate_eval_cost(
 
 def _usd_to_finish(row: Mapping[str, Any], escalation_usd: float | None) -> float | None:
     """What a pack given to *row*'s model costs until it is resolved, a failed try's escalation included: the cost of
-    one try, plus *escalation_usd* (what a resolve costs one tier up) for the share it fails. Its own cost per resolve
-    when no escalation price is known."""
+    one try, plus *escalation_usd* (what a resolve costs one tier up) for the share it fails. A correct verdict
+    (``wontfix``) ends the pack, so it isn't a failure. A try is priced over the API-billed packs alone: plan-billed
+    ones count in the rates but carry no cost. Its own cost per resolve when no escalation price is known."""
     upr = row["usd_per_resolved"]
     if upr is None:
         return None
     if escalation_usd is None:
         return float(upr)
-    rate = float(row["resolve_rate"])
-    return round(float(upr) * rate + (1.0 - rate) * escalation_usd, 4)
+    usd_per_try = float(row["total_lifecycle_usd"]) / (row["n_total"] - row.get("n_plan", 0))
+    return round(usd_per_try + (1.0 - float(row["success_rate"])) * escalation_usd, 4)
 
 
 def _escalation_prices(groups: Iterable[Mapping[str, Any]]) -> dict[str, float]:
@@ -466,6 +467,8 @@ def _build_proposals(
     # 2 & 3. Promote standby/trial challengers & rebalance expensive / high-cleanup incumbents.
     for (t_type, sev), group in sorted(group_by_cell.items()):
         escalation_usd = escalation_prices.get(t_type)
+        no_price_note = "" if escalation_usd is not None else (
+            f" Escalations are not priced in: {t_type} has no proven {ESCALATION_SEVERITY} model to price them by.")
         ranked = [{**r, "usd_to_finish": _usd_to_finish(r, escalation_usd)} for r in group.get("ranked_models") or []]
         cell_cfg = routing_cells.get((t_type, sev)) or {"regular_share": [], "standby": []}
         regular_set = {_canonical_model_id(m) for m in cell_cfg.get("regular_share") or []}
@@ -538,9 +541,9 @@ def _build_proposals(
                         f"(n={challenger['n_total']}, 95% CI [{challenger['resolve_ci_low']:.2f}, "
                         f"{challenger['resolve_ci_high']:.2f}]) with 0 harm events and 0 circuit trips "
                         f"at ${challenger['usd_per_resolved']:.4f}/resolved vs {inc_mod}'s "
-                        f"${incumbent['usd_per_resolved']:.4f}/resolved ({incumbent['resolve_rate']:.1%}). "
-                        f"With failed packs escalated: ${challenger['usd_to_finish']:.4f} against "
-                        f"${incumbent['usd_to_finish']:.4f} a pack."
+                        f"${incumbent['usd_per_resolved']:.4f}/resolved ({incumbent['resolve_rate']:.1%})."
+                        + (no_price_note or f" With failed packs escalated: ${challenger['usd_to_finish']:.4f} against "
+                                            f"${incumbent['usd_to_finish']:.4f} a pack.")
                     ),
                     evidence={
                         "challenger": {
@@ -565,6 +568,7 @@ def _build_proposals(
                             "cleanup_overhead_ratio": incumbent["cleanup_overhead_ratio"],
                         },
                         "savings_pct": savings_pct,
+                        "escalation_usd": escalation_usd,
                     },
                     proposed_yaml_snippet=snippet,
                 )
@@ -607,7 +611,7 @@ def _build_proposals(
             reasons: list[str] = []
             if expensive_vs_best:
                 reasons.append(
-                    f"{cost_ratio:.2f}x higher cost to finish a pack, escalations included (${inc['usd_to_finish']:.4f}) "
+                    f"{cost_ratio:.2f}x higher cost to finish a pack (${inc['usd_to_finish']:.4f}) "
                     f"than {_canonical_model_id(best['model'])} (${best['usd_to_finish']:.4f})"
                 )
             if high_cleanup:
@@ -630,7 +634,7 @@ def _build_proposals(
                     severity=sev,
                     target_file=TARGET_ROUTING_FILE,
                     summary=f"Rebalance regular_share for {inc_mod} on {t_type}/{sev}",
-                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + ".",
+                    rationale=f"At n={inc['n_total']}, {inc_mod} exhibits " + " and ".join(reasons) + "." + no_price_note,
                     evidence={
                         "incumbent": {
                             "model": inc_mod,
@@ -653,6 +657,7 @@ def _build_proposals(
                             "n_total": best["n_total"],
                         },
                         "cost_ratio": cost_ratio,
+                        "escalation_usd": escalation_usd,
                         "high_cleanup_overhead": high_cleanup,
                     },
                     proposed_yaml_snippet=snippet,

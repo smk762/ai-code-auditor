@@ -822,6 +822,7 @@ def _fallback_compute_rankings(
             tier = 3 if tripped else (0 if (proven and upr is not None) else (1 if (meets and upr is not None) else 2))
             return (
                 tier,
+                tier == 1 and not row["sufficient_sample"],
                 float(upr) if upr is not None else math.inf,
                 -float(row["resolve_rate"]),
                 -float(row["resolve_ci_low"]),
