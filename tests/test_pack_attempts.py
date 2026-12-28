@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_pack, validator
+from auditor import agent_pack, merge_trust, validator
 from auditor.agent_pack import (
     BRIEF_ATTEMPTS, MAX_ATTEMPTS, AgentCodingPack, load_pack, record_validation_attempt, update_pack_status,
     write_pack,
@@ -153,6 +153,7 @@ def test_a_failed_run_is_kept_with_what_failed_and_the_claim_stands(tmp_path: Pa
     [a] = pack["verification"]["attempts"]
     assert a["outcome"] == "failed" and a["tool"] == "pytest" and a["base_sha"] == body["base_sha"][:12]
     assert any("test_add" in f for f in a["failures"]), a
+    assert a["change"] == merge_trust.fingerprint(BREAKS)  # the change it ran on, as a PR's diff is matched
     assert "attempts" not in load_pack(out, "pack-other")["verification"]  # another repo's pack: untouched
     assert a["agent"] == "unknown"  # nobody said who
 

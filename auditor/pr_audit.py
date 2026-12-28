@@ -120,7 +120,10 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
             st.queued += (row,)
         elif kind == "result":
             st.queued = ()
-        if kind == "dealt" and st.dealt is None:
+        # a dealt line with no arm or eligibility is not a deal: keeping it would raise in settled and
+        # stop resume of every other PR (a bad log must not stop the API)
+        if (kind == "dealt" and st.dealt is None and isinstance(row.get("arm"), str)
+                and isinstance(row.get("eligible"), bool)):
             st.dealt, st.queued = row, st.queued[-1:]
         elif kind == "result" and row.get("state") == "done" and st.done is None:
             st.done = row

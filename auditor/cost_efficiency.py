@@ -702,7 +702,7 @@ def _randomised(tier: str, cheap: str, dear: str) -> Any:
 
 def _dealt(c: Any, w: Work) -> bool:
     """*w* is a session of comparison *c* on a pack *c* dealt to *w*'s own model, and no outside model had failed the
-    pack before (only a Claude arm gets those: ``comparison_report.arm_report`` keeps them apart too). Nor, in a fixed
+    pack before (Claude's arms get most of those: ``comparison_report.arm_report`` keeps them apart too). Nor, in a fixed
     sample, one its provider refused outright: that is no attempt there."""
     from auditor import comparisons
 

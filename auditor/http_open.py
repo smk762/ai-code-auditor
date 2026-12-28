@@ -3,8 +3,8 @@
 ``urlopen`` also opens ``file://`` (and ``ftp://``) URLs, so a base URL taken from config or the
 environment (the audit API base, a GitHub API base) that was set to ``file:///…`` would read a local
 file instead of calling a service. Every caller that sends a request built from such a value opens it
-here, and anything but ``http``/``https`` is refused before a byte is read. Redirects are already held
-to http(s)/ftp by urllib's own redirect handler.
+here, and anything but ``http``/``https`` is refused before a byte is read. A redirect is held to the
+same schemes: urllib's own handler would follow ``ftp:``, so this module's opener refuses it.
 
 A request may carry ``same_origin_headers`` (``auditor.http_credential.request`` sets it: the credential). Those
 are sent with the first request and again on a redirect to the same scheme, host and port, and to nothing else:
@@ -38,10 +38,17 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
 
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     """Follows a redirect as urllib does, and gives the new request the first one's ``same_origin_headers`` when
-    it goes to the same scheme, host and port. A URL whose host or port can't be read is no origin's."""
+    it goes to the same scheme, host and port. A URL whose host or port can't be read is no origin's.
+
+    A target whose scheme isn't http(s) is refused (ValueError). urllib's handler allows ``ftp:``, and a
+    relative target (no scheme) is left for urllib to join onto the original http(s) URL."""
 
     def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any,
                          newurl: str) -> urllib.request.Request | None:
+        scheme = urlsplit(newurl).scheme.lower()
+        if scheme not in SCHEMES and scheme != "":
+            raise ValueError(
+                f"refusing to open {scheme} URL {newurl!r}: only http(s) is allowed")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         kept = getattr(req, "same_origin_headers", None)
         origin = _origin(newurl)
@@ -60,13 +67,17 @@ def _is_stdlib_urlopen(fn: Any) -> bool:
 
 
 def urlopen(req: urllib.request.Request | str, *, timeout: float) -> Any:
-    """``urllib.request.urlopen(req, timeout=timeout)``, refusing a URL whose scheme isn't http(s) (ValueError)."""
+    """``urllib.request.urlopen(req, timeout=timeout)``, refusing a URL whose scheme isn't http(s) (ValueError).
+
+    The same refusal applies to a redirect. Every real call uses this module's opener, whose redirect
+    handler rejects a non-http(s) target; a replaced ``urllib.request.urlopen`` (tests) is called as-is.
+    """
     url = req.full_url if isinstance(req, urllib.request.Request) else req
     scheme = urlsplit(url).scheme.lower()
     if scheme not in SCHEMES:
         raise ValueError(f"refusing to open {scheme or 'scheme-less'} URL {url!r}: only http(s) is allowed")
     # the one dynamic urlopen in the auditor's own calls: the scheme was checked just above. urllib-scheme-allowlist
     # can't see that `url` is `req`'s own URL (req.full_url, or req itself), so it takes the check for another URL's.
-    use_opener = bool(getattr(req, "same_origin_headers", None)) and _is_stdlib_urlopen(urllib.request.urlopen)
-    call = _OPENER.open if use_opener else urllib.request.urlopen
+    # The stdlib urlopen follows redirects with a handler that allows ftp, so it is not used for a real call.
+    call = _OPENER.open if _is_stdlib_urlopen(urllib.request.urlopen) else urllib.request.urlopen
     return call(req, timeout=timeout)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected, urllib-scheme-allowlist

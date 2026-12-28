@@ -672,6 +672,75 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
                       view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
 
 
+@pytest.mark.parametrize(("line", "agent", "noted"), [
+    ("RESULT: pushed fixed the lint", "fix-loop:grok-4.7", True),
+    ("RESULT: reviewed 1 findings: 1 fixed, 0 LOW left", "fix-loop:grok-4.7", True),
+    ("RESULT: pushed fixed the lint", "claude-code:claude-opus-5.6", False),  # not the PR's author
+    ("RESULT: blocked_by_dev x", "fix-loop:grok-4.7", False),
+])
+def test_the_head_an_authors_session_pushed_is_noted_for_validation(
+        outside_keys, tmp_path, monkeypatch, line, agent, noted):
+    from auditor import followup_heads
+
+    monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda *_a, **_k: False)
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", agent, line
+        r.start_head, r.left_head = "h1", "h2"
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.due(out, "u/1", "h2", "fix-loop:grok-4.7")
+    assert got == ("h1" if noted else "")
+
+
+@pytest.mark.parametrize(("started", "left", "row"), [
+    ("h1", "h1", {}),  # a review that changed nothing, while a person pushed h2
+    ("h1", "s2", {"head": "s2", "since": "h1"}),  # it pushed s2, then a person pushed h2: h2 isn't its head
+    ("p1", "h2", {"head": "h2", "since": "p1"}),  # a person pushed p1 before its worktree was made
+    ("h1", "", {}),  # its clone couldn't be read afterwards: GitHub's head is not taken for it
+    ("", "", {}),  # nor before
+    ("", "h2", {}),
+])
+def test_a_push_beside_the_session_is_never_noted_as_the_sessions(outside_keys, tmp_path, started, left, row):
+    from auditor import followup_heads
+
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", "fix-loop:grok-4.7", "RESULT: reviewed 0 findings"
+        r.start_head, r.left_head = started, left
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.load(out).get("u/1") or {}
+    assert {k: got[k] for k in row} == row and bool(got) == bool(row)
+
+
+def test_a_boxed_clones_head_is_read_as_a_file_and_only_a_commit_id_counts(tmp_path):
+    ref = tmp_path / ".git" / "refs" / "heads" / "fix" / "x"
+    ref.parent.mkdir(parents=True)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.write_text("a" * 40 + "\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == "a" * 40
+    ref.write_text("ref: refs/heads/other\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.rename(real := tmp_path / "real")
+    real.write_text("b" * 40)
+    ref.symlink_to(real)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.unlink()
+    os.mkfifo(ref)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+
+
 def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
@@ -1299,6 +1368,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
                                                        "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
                                                        "AI_AUDIT_MERGE_TOKEN": "", "AI_AUDIT_JOB_TOKEN": "",
+                                                       "AI_AUDIT_FIX_LOOP_OLLAMA_TOKEN": "",
                                                        **dict.fromkeys(outside_key_vars(), "")}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
@@ -2235,6 +2305,57 @@ def test_a_paid_fix_loop_session_that_never_validated_still_uses_up_the_packs_ou
     (log / "ci-2026-12-04.jsonl").write_text(json.dumps({"pick": {"id": "d"}, "model": GROK, "cost_usd": 0.3}) + "\n")
     picks, _ = _select(out, _checkout(tmp_path))
     assert {p.id: p.outside_failed for p in picks} == {"a": 1, "b": 0, "c": 0, "d": 0}
+    assert {p.id: p.outside_agents for p in picks} == {"a": ("fix-loop:grok-4.7",), "b": (), "c": (), "d": ()}
+
+
+def _low_dealt(model: str) -> str:
+    return next(f"pack-{i}" for i in range(500)
+                if pack_loop.route(_p(f"pack-{i}", severity="LOW", title=PLAIN)).model == model)
+
+
+@pytest.mark.parametrize("severity, agents, ok", [
+    ("LOW", ("fix-loop:gemini-4-neon",), True),  # another outside model failed it: one more try
+    ("INFO", ("fix-loop:gemini-4-neon",), True),
+    ("LOW", ("fix-loop:grok-4.7",), False),  # never the model that failed it
+    ("LOW", ("fix-loop:gemini-4-neon", "fix-loop:gpt-5.6-luna"), False),  # two are all it gets
+    ("LOW", (), False),  # nobody knows whose the failed one was
+    ("MEDIUM", ("fix-loop:gemini-4-neon",), False),
+    ("HIGH", ("fix-loop:gemini-4-neon",), False)])
+def test_a_low_pack_one_outside_model_failed_may_go_to_one_other(outside, severity, agents, ok):
+    pick = _p("p", severity=severity, title=PLAIN, outside_failed=3, outside_agents=agents)
+    code, why = pack_loop.arm_hold_code(GROK, pick)
+    assert (code == "") is ok and (ok or code == "failed" and "already failed" in why)
+    assert pack_loop.arm_hold_code(pack_loop.HAIKU, pick) == ("", "")
+    if severity == "LOW":
+        r = pack_loop.route(_p(_low_dealt(GROK), severity="LOW", title=PLAIN, outside_failed=1, outside_agents=agents))
+        assert (r.model == GROK) is ok
+
+
+def test_a_security_pack_an_outside_model_failed_still_goes_to_opus(outside):
+    r = pack_loop.route(_p("p", severity="LOW", title="Token check skipped", outside_failed=1,
+                           outside_agents=("fix-loop:gemini-4-neon",)))
+    assert (r.model, r.tier) == (pack_loop.MODEL, "opus")
+
+
+def test_the_two_models_are_counted_over_validations_and_paid_sessions_alike(tmp_path, outside):
+    """One that failed validations (on the pack) and one that ended on its cap (in the run log) are two."""
+    from auditor.agent_pack import pack_file_path
+
+    out = tmp_path / "out"
+    _index(out, [_e(pid, title=PLAIN, severity="LOW") for pid in "ab"])
+    log = out / "pack_loop"
+    log.mkdir(parents=True)
+    (log / "2026-12-04.jsonl").write_text("".join(json.dumps(
+        {"pick": {"id": pid}, "model": GROK, "cost_usd": 0.98, "subtype": "error_turns"}) + "\n" for pid in "aab"))
+    tries = [{"outcome": "failed", "agent": "fix-loop:gemini-4-neon"}, {"outcome": "resolved", "agent": "fix-loop:x"},
+             {"outcome": "failed", "agent": "claude-code:claude-haiku-5.5"}]
+    # JSON is YAML
+    pack_file_path(out, "a").write_text(json.dumps({"id": "a", "repo": "r", "verification": {"attempts": tries}}))
+    picks = {p.id: p for p in _select(out, _checkout(tmp_path))[0]}
+    assert picks["a"].outside_agents == ("fix-loop:gemini-4-neon", "fix-loop:grok-4.7")
+    assert picks["b"].outside_agents == ("fix-loop:grok-4.7",)  # its two sessions would still be one model
+    assert "two outside models" in pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["a"])
+    assert pack_loop.outside_spent("openrouter/openai/gpt-5.6-luna", picks["b"]) == ""
 
 
 def test_a_fix_loop_session_that_failed_sends_the_pack_to_claude_with_its_tries_intact(outside):
