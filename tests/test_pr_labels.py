@@ -176,6 +176,22 @@ def test_a_change_that_failed_stays_failing_after_a_failure_on_another(tmp_path,
     assert label in pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
 
 
+@pytest.mark.parametrize(("outcome", "reason", "ran_on", "label"), [
+    ("failed", "E boom", "src/app.py", pr_labels.TEST_FAILING),
+    ("passed", "none of the patch's tests fails on dev", "src/app.py", pr_labels.TEST_MISSING),
+    ("skipped", "no recognised project type", "src/app.py", pr_labels.TEST_ENV_ERROR),
+    ("resolved", "", "src/app.py", pr_labels.EVIDENCE_STALE),
+    ("failed", "E boom", "src/old.py", pr_labels.EVIDENCE_STALE)])
+def test_a_resolved_pack_whose_newest_run_on_this_diff_proved_nothing_says_why(tmp_path, outcome, reason, ran_on,
+                                                                               label) -> None:
+    """Such a run leaves the pack resolved on the diff before a push. Read as stale, the label the evidence sweeper put
+    on for the agents to act on was gone minutes later."""
+    _pack(tmp_path, attempts=[{"outcome": outcome, "reason": reason, "tool": "pytest",
+                               "change": merge_trust.fingerprint(_diff(ran_on))}])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, label}
+
+
 @pytest.mark.parametrize(("pack", "label"), [
     (_ev(status="unverified", kind="none", last_outcome="unverified",
          last_reason="none of the patch's tests fails on dev"), pr_labels.TEST_MISSING),

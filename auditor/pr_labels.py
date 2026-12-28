@@ -257,9 +257,16 @@ def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Itera
         if not p.proven() and p.id not in shown:
             label, why = p.missing(change)
             got.setdefault(label, why)
-    if not got and (stale := [p.id for p in packs if p.id not in {*matched, *shown}]):
-        got[EVIDENCE_STALE] = (f"{', '.join(stale[:3])} resolved, but no validate_patch run on this PR's exact diff: "
-                               "merge dev in if needed and validate the diff the PR carries")
+    if not got and (stale := [p for p in packs if p.id not in {*matched, *shown}]):
+        for p in stale:
+            # Resolved on an earlier diff, and the newest run was on this one: a run that proves nothing leaves the pack
+            # resolved, so only its attempt says what is wrong (the evidence sweeper's test-failing and test-missing)
+            if change and p.last_change == change and p.last_outcome in ("failed", "passed", "skipped"):
+                label, why = p.missing(change)
+                got.setdefault(label, why)
+        if not got:
+            got[EVIDENCE_STALE] = (f"{', '.join(p.id for p in stale[:3])} resolved, but no validate_patch run on this "
+                                   "PR's exact diff: merge dev in if needed and validate the diff the PR carries")
     if got:
         got = {NEEDS_EVIDENCE: next(iter(got.values())), **got}
     return got
