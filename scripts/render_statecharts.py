@@ -128,7 +128,7 @@ def agent_mix(comps: list[Comparison] | None = None) -> str:
         providers,
     )
 
-    in_order("auditor/pack_loop.py", "route", ["if use_task_routing()", "in OPUS_SEVERITIES", "security_reason(",
+    in_order("auditor/pack_loop.py", "route", ["use_task_routing()", "in OPUS_SEVERITIES", "security_reason(",
                                                "get_pack_escalation(", "comparisons.walk(", "TIER_MODEL[tier]"])
     in_order("auditor/pre_escalation.py", "evaluate_pre_escalation", ["can_tier_up(", "execute_tier_up(",
                                                                       "consult_senior("])
