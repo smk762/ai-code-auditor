@@ -48,6 +48,20 @@ def test_cited_code_does_not_read_a_finding_path_outside_the_repo(bad: str) -> N
     assert "not readable" in out
 
 
+def test_ledger_measures_falls_back_when_opening_the_ledger_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    db = tmp_path / "spend.db"
+    db.touch()
+
+    def fail_connect(*args: object, **kwargs: object) -> None:
+        raise he.sqlite3.OperationalError("ledger disappeared")
+
+    monkeypatch.setattr(he.sqlite3, "connect", fail_connect)
+    assert he.ledger_measures(db) == (None, [], [])
+
+
 def test_run_spent_does_not_count_other_runs_sharing_an_id_prefix(tmp_path: Path) -> None:
     from auditor.spend_ledger import SpendLedger
 

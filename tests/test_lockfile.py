@@ -175,6 +175,22 @@ def test_the_installer_skips_the_project_only_when_asked(tmp_path: Path, flag: s
     assert [c.endswith(" -e .") for c in calls if "--no-deps" in c] == [True] * installs_project, calls
 
 
+@pytest.mark.parametrize("flags", [["--editable", "--deps-only"], ["--deps-only", "--editable"]])
+def test_the_installer_reads_flags_in_any_order(tmp_path: Path, flags: list[str]) -> None:
+    """Flag order must not change behaviour: ``--editable --deps-only`` once left ``--deps-only`` as an extra name."""
+    log = tmp_path / "log"
+    for tool in ("python", "uv"):
+        stub = tmp_path / tool
+        stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{log}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+    subprocess.run(["sh", str(ROOT / "scripts/install_locked.sh"), *flags, "image"], check=True, cwd=tmp_path,
+                   env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    calls = log.read_text(encoding="utf-8").splitlines()
+    exports = [c for c in calls if c.startswith("uv export --frozen ")]
+    assert len(exports) == 1 and " --extra image " in exports[0] and "--deps-only" not in exports[0], calls
+    assert not [c for c in calls if "--no-deps" in c], calls
+
+
 def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
     """A workflow added as ``.yaml`` is still a workflow: an unlocked install there must not pass unseen."""
     wf = tmp_path / ".github" / "workflows"

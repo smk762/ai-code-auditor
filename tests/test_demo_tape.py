@@ -145,9 +145,15 @@ def test_the_site_builds_every_pack_page_with_no_inline_script_or_style(tmp_path
         assert not re.search(r"<style\b|<[a-z][^>]*\sstyle=", html), f.name
 
 
-@pytest.mark.parametrize("sha", ["def5678", 42798])
+@pytest.mark.parametrize("sha", ["def5678", "9999999"])
 def test_a_fix_sha_with_no_recorded_commit_is_refused_not_dropped(sha):
-    """pack-ai-code-auditor-8caa0a6b76: a missing commit (or a sha YAML read as a number) never records 'no fix'."""
-    with pytest.raises(demo_tape.TapeError, match="p1"):
-        _tape(_run(p1=sha), [_pack("p1", status="wontfix", kind=None)],
+    """pack-ai-code-auditor-8caa0a6b76: a sha with no recorded commit never records 'no fix'."""
+    with pytest.raises(demo_tape.TapeError, match="isn't among the recorded commits"):
+        _tape(_run(p1=sha), [_pack("p1", status="wontfix", kind=None)], commits={"abc1234": _commit()})
+
+
+def test_a_fix_sha_yaml_read_as_a_number_is_refused_not_guessed():
+    """A sha YAML read as a number (0123456 is octal 42798) is refused even when that commit is on file."""
+    with pytest.raises(demo_tape.TapeError, match="isn't a string; quote it in run.yaml"):
+        _tape(_run(p1=42798), [_pack("p1", status="wontfix", kind=None)],
               commits={"abc1234": _commit(), "42798": _commit()})

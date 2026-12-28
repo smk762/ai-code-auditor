@@ -69,3 +69,33 @@ def test_validate_missing_pack_status_placeholder(tmp_path: Path, monkeypatch: p
     res_text = m.validate(tmp_path)
     assert "| - |" in res_text
     assert "| open |" not in res_text
+
+
+def test_run_leaves_process_environment_and_cwd_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-baef330a12: run() must not leave its env, cwd or sys.path set for the host process."""
+    import os
+    import sys
+    import types
+
+    m = _mod()
+    ws = tmp_path / "ws"
+    (ws / "reports").mkdir(parents=True)
+    for name in ("nightly_repo_report", "security_report", "architecture_violations", "extraction_candidates"):
+        (ws / "reports" / f"{name}.md").write_text("# t\n", encoding="utf-8")
+    fake_pipelines = types.SimpleNamespace(
+        nightly_repo_audit=types.SimpleNamespace(run=lambda: None),
+        ecosystem_audit=types.SimpleNamespace(run=lambda: None))
+    monkeypatch.setitem(sys.modules, "pipelines", fake_pipelines)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(m, "build_workspace", lambda ws: None)
+    monkeypatch.setattr(m, "publish", lambda *a: None)
+    monkeypatch.setattr(m, "brief", lambda *a: "")
+    monkeypatch.setattr(m, "validate", lambda ws: "")
+    monkeypatch.setattr(m, "OUT", tmp_path / "out")
+    monkeypatch.chdir(tmp_path)
+    env_before, cwd_before = dict(os.environ), os.getcwd()
+
+    m.run(ws)
+
+    assert dict(os.environ) == env_before
+    assert os.getcwd() == cwd_before

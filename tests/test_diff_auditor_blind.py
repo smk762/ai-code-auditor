@@ -40,6 +40,23 @@ def test_a_reviewed_unit_is_still_an_audit(tmp_path: Path) -> None:
     assert blind_reason(res, tmp_path) == ""
 
 
+def test_mixed_path_forms_still_detect_an_unreviewed_changed_unit(tmp_path: Path) -> None:
+    unit = CodeUnit(id="u", repo="r", file_path=str(tmp_path / "a.py"), symbol="f", kind="function",
+                    language="python", start_line=1, end_line=3, raw_text="def f(): pass",
+                    ast_features={})
+    res = _result([FileDiff(old_path="a.py", new_path="a.py", hunks=[_hunk("a.py")])],
+                  units=[unit], unreviewed=["a.py"])
+    assert "couldn't review 1" in blind_reason(res, tmp_path)
+
+
+def test_relative_unreviewed_path_is_counted_by_the_affects_check(tmp_path: Path) -> None:
+    unit = CodeUnit(id="u", repo="r", file_path=str(tmp_path / "a.py"), symbol="f", kind="function",
+                    language="python", start_line=1, end_line=3, raw_text="def f(): pass",
+                    ast_features={})
+    res = _result([], units=[unit], unreviewed=["a.py"])
+    assert "reviewed none of the 1 file(s)" in blind_reason(res, tmp_path)
+
+
 def test_static_failures_default_to_none() -> None:
     assert _result([]).static_failures == []
 

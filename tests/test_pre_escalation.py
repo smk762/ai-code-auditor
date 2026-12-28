@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -148,7 +148,9 @@ def test_is_frontier_agent_classifies_high_vs_lower_tiers() -> None:
         "gemini/gemini-4-neon",
     ):
         assert pre_escalation.is_frontier_agent(ident, cfg), ident
-        # Also works directly against repo config/routing.yaml
+
+    # Also works directly against repo config/routing.yaml
+    for ident in ("claude-code:claude-opus-5.6", "claude-opus-5-5", "gemini/gemini-4-carbon", "claude-fable-5-2"):
         assert pre_escalation.is_frontier_agent(ident), ident
 
     # Lower-tier models
@@ -176,6 +178,24 @@ def test_is_frontier_agent_classifies_high_vs_lower_tiers() -> None:
     assert pre_escalation.is_frontier_agent("claude-opus-5-6", missing)
     assert pre_escalation.is_frontier_agent("gemini/gemini-4-carbon", missing)
     assert not pre_escalation.is_frontier_agent("claude-haiku-5-5", missing)
+
+
+def test_a_model_on_trial_at_high_is_not_frontier() -> None:
+    """Holding a small HIGH share beside its MEDIUM one must not stop a pack it fails from going one tier up."""
+    raw = _routing_cfg()
+    grok = {"agent": "fix-loop:grok-4.7", "model": "xai/grok-4.7"}
+    cells = raw["tasks"]["bug_security"]
+    cells["HIGH"]["regular_share"] = [
+        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 90}, {**grok, "share_pct": 10}]
+    cells["MEDIUM"]["regular_share"] = [
+        {"agent": "claude-code:claude-opus-5.6", "model": "claude-opus-5-6", "share_pct": 90}, {**grok, "share_pct": 10}]
+    for cfg in (raw, task_routing.parse_routing_config(raw)):
+        assert not pre_escalation.is_frontier_agent("fix-loop:grok-4.7", cfg)
+    cells["HIGH"]["regular_share"][0]["share_pct"], cells["HIGH"]["regular_share"][1]["share_pct"] = 89, 11
+    cells["MEDIUM"]["regular_share"][0]["share_pct"] = 88
+    for cfg in (raw, task_routing.parse_routing_config(raw)):
+        assert pre_escalation.is_frontier_agent("fix-loop:grok-4.7", cfg)
+        assert pre_escalation.is_frontier_agent("claude-opus-5-6", cfg)
 
 
 def test_senior_prompt_fences_untrusted_data_and_caps_lengths() -> None:
@@ -1174,3 +1194,287 @@ def test_ci_pass_swaps_test_failing_to_evidence_stale_after_push(tmp_path: Path)
     }
     assert unblock.state_of(after_swap_view) != "red"
     assert pack_loop.pr_state(out, pr_url, after_swap_view) != "red"
+
+
+# ── 12. Senior counsel prompt contract & hardened JSON response parsing ──────
+
+
+def test_parse_senior_response_handles_bare_fenced_and_prose_wrapped_json() -> None:
+    # 1. Bare valid JSON
+    bare = json.dumps({
+        "verdict": "retry_in_family",
+        "diagnosis": "Fixture clock is naive UTC.",
+        "fix_hint": "Pass tzinfo=UTC in test_clock.py.",
+    })
+    assert pre_escalation.parse_senior_response(bare) == (
+        "retry_in_family",
+        "Fixture clock is naive UTC.",
+        "Pass tzinfo=UTC in test_clock.py.",
+    )
+
+    # 2. Markdown ```json ... ``` fenced JSON (including multiple fences where earlier fence is code)
+    fenced_multi = (
+        "Looking at the failing helper:\n"
+        "```python\n"
+        "cfg = {'k': 1}\n"
+        "```\n"
+        "Here is my verdict:\n"
+        "```json\n"
+        '{"verdict": "retry_in_family", "diagnosis": "Key mismatch.", "fix_hint": "Rename key to id."}\n'
+        "```\n"
+    )
+    assert pre_escalation.parse_senior_response(fenced_multi) == (
+        "retry_in_family",
+        "Key mismatch.",
+        "Rename key to id.",
+    )
+
+    # Plain ``` ... ``` fence without language tag
+    plain_fenced = '```\n{"verdict": "escalate_human", "diagnosis": "Needs API key.", "fix_hint": ""}\n```'
+    assert pre_escalation.parse_senior_response(plain_fenced) == (
+        "escalate_human",
+        "Needs API key.",
+        "",
+    )
+
+    # 3. Balanced JSON object embedded inside leading/trailing prose with unrelated {braces}
+    prose_wrapped = (
+        "After checking `{foo}` and `{\"unrelated\": 1}` in the diff, here is the assessment:\n\n"
+        '{"verdict": "retry_in_family", "diagnosis": "Missing mock return value for `{bar}`.", '
+        '"fix_hint": "Return empty list from stub."}\n\n'
+        "Let me know if `{baz}` also needs review."
+    )
+    assert pre_escalation.parse_senior_response(prose_wrapped) == (
+        "retry_in_family",
+        "Missing mock return value for `{bar}`.",
+        "Return empty list from stub.",
+    )
+
+
+def test_parse_senior_response_normalizes_verdict_and_fix_hint() -> None:
+    # Case/whitespace normalization on verdict + null fix_hint
+    raw_null_hint = json.dumps({
+        "verdict": "  RETRY_IN_FAMILY \n",
+        "diagnosis": "  Off-by-one in page limit.  ",
+        "fix_hint": None,
+    })
+    assert pre_escalation.parse_senior_response(raw_null_hint) == (
+        "retry_in_family",
+        "Off-by-one in page limit.",
+        "",
+    )
+
+    # Escalate_Human case normalization strips any fix_hint
+    raw_escalate = json.dumps({
+        "verdict": " Escalate_Human ",
+        "diagnosis": "Requires org secret rotation.",
+        "fix_hint": "Ignored on escalate_human",
+    })
+    assert pre_escalation.parse_senior_response(raw_escalate) == (
+        "escalate_human",
+        "Requires org secret rotation.",
+        "",
+    )
+
+    # List/non-string fix_hint normalized cleanly
+    raw_list_hint = {
+        "verdict": "retry_in_family",
+        "diagnosis": "Two assertions use stale schema.",
+        "fix_hint": ["Update fixture A", "Update fixture B"],
+    }
+    assert pre_escalation.parse_senior_response(raw_list_hint) == (
+        "retry_in_family",
+        "Two assertions use stale schema.",
+        "Update fixture A\nUpdate fixture B",
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_raw",
+    [
+        "",
+        "   ",
+        None,
+        "I think this should retry in family, no JSON here.",
+        '{"verdict": "retry_in_family", "diagnosis": "Truncated JSON',
+        '{"verdict": "maybe", "diagnosis": "Invalid verdict value", "fix_hint": ""}',
+        '{"verdict": "retry_in_family", "diagnosis": "   ", "fix_hint": "Fix it"}',
+        '{"verdict": "retry_in_family", "diagnosis": null, "fix_hint": "Fix it"}',
+        '["not", "an", "object"]',
+    ],
+)
+def test_parse_senior_response_invalid_or_truncated_returns_none_and_fails_safe(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, bad_raw: Any
+) -> None:
+    assert pre_escalation.parse_senior_response(bad_raw) is None
+
+    # End-to-end: malformed response fails safe to escalate_human without crashing and logs a short reason.
+    with caplog.at_level("WARNING", logger="auditor.pre_escalation"):
+        decision = pre_escalation.evaluate_pre_escalation(
+            tmp_path,
+            pr_url=_url(91),
+            head=HEAD_SHA,
+            state="red",
+            reason="still red after 3 fix attempts",
+            author="claude-code:claude-opus-5.6",
+            model="claude-opus-5-6",
+            pack_ids=[PACK_LOW],
+            routing_cfg=_routing_cfg(),
+            senior_llm_fn=lambda _m, _p: bad_raw,
+        )
+    assert decision.action == "escalate_human"
+    assert pre_escalation.get_consult(tmp_path, _url(91)) is None
+    assert any("could not be parsed:" in rec.message for rec in caplog.records)
+
+
+def test_build_senior_prompt_contract_and_token_headroom() -> None:
+    assert pre_escalation.SENIOR_MAX_TOKENS >= 600
+    prompt = pre_escalation.build_senior_prompt(
+        pr_url=_url(92),
+        state="red",
+        reason="still red after 3 fix attempts",
+        pack_ids=[PACK_LOW],
+    )
+    assert "```json" in prompt
+    assert '"verdict"' in prompt and '"diagnosis"' in prompt and '"fix_hint"' in prompt
+    assert "NO extra prose" in prompt
+
+
+# ── a raised pack: one try for each model, Carbon and then Fable last ──
+
+
+RAISED_AT = datetime(2026, 12, 26, 12, tzinfo=UTC)
+
+
+def _raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits: Any, **entry: Any) -> Any:
+    """A LOW pack Luna failed, raised to HIGH under the checked-in routing: (pack file writer, select())."""
+    from auditor import model_scope
+
+    out, co = tmp_path / "out", tmp_path / "demo"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    packs = out / "agent_packs"
+    packs.mkdir(parents=True)
+    (out / "pack_loop").mkdir()
+    (packs / "INDEX.json").write_text(json.dumps({"packs": [{
+        "id": PACK_LOW, "repo": "demo", "kind": "nightly", "status": "open", "severity": "LOW", "score": 0.5,
+        "title": "Off-by-one in pagination cursor", "finding_class": "null_deref",
+        "file_path": "/x/demo/pkg/paging.py", **entry}]}))
+    pre_escalation.record_pack_escalation(out, pre_escalation.PackEscalation(
+        pack_id=PACK_LOW, escalated_from_agent="fix-loop:gpt-5.6-luna",
+        escalated_from_model="openrouter/openai/gpt-5.6-luna", closed_pr_url=_url(1), reason="still red",
+        escalated_at=RAISED_AT.isoformat(), min_severity="HIGH"))
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "task_routing")
+    monkeypatch.setattr(model_scope, "public", lambda _repo: True)
+    monkeypatch.setattr(model_scope, "opted_in", lambda _repo: True)
+    set_limits({"spend.pack_loop_night_usd.gemini": 50, "spend.pack_loop_night_usd.xai": 50})
+    for key in ("GEMINI_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(key, "test")
+
+    def failed(*agents: str) -> None:
+        agent_pack.pack_file_path(out, PACK_LOW).write_text(json.dumps({"id": PACK_LOW, "verification": {"attempts": [
+            {"agent": a, "outcome": "failed", "at": (RAISED_AT + timedelta(hours=n + 1)).isoformat()}
+            for n, a in enumerate(agents)]}}))
+
+    def chosen() -> tuple[list[pack_loop.Pick], list[dict[str, str]]]:
+        return pack_loop.select(out, now=RAISED_AT + timedelta(days=2), checkout_map={"demo": co})
+
+    failed()
+    return out, failed, chosen
+
+
+def test_each_model_gets_one_try_at_a_raised_pack_then_the_loop_stops(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    order: list[str] = []
+    for _ in range(9):
+        picks, skipped = chosen()
+        if not picks:
+            break
+        order.append(pack_loop.session_agent(pack_loop.route(picks[0], output_dir=out).model))
+        failed(*order)
+    assert sorted(order[:3]) == ["claude-code:claude-opus-5.5", "claude-code:claude-opus-5.6",
+                                 "fix-loop:grok-4.7"]
+    assert order[3:] == ["fix-loop:gemini-4-carbon", "claude-code:claude-fable-5.2"]
+    assert "no model is left" in skipped[0]["why"]
+
+
+def test_a_session_that_never_validated_was_a_try(tmp_path, monkeypatch, set_limits):
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+
+    def row(model: str, hours: int, cost: float) -> str:
+        return json.dumps({"pick": {"id": PACK_LOW}, "model": model, "cost_usd": cost, "started": True,
+                           "started_at": (RAISED_AT + timedelta(hours=hours)).isoformat()})
+
+    (out / "pack_loop" / "2026-12-27.jsonl").write_text("\n".join([
+        row("claude-opus-5-6", 1, 0.5), row("gemini/gemini-4-neon", -1, 0.5), row("claude-opus-5-5", 2, 0.0)]))
+    [pick] = chosen()[0]
+    # before the pack was raised, or without a cost, is no try
+    assert pick.tried_since == ("claude-code:claude-opus-5.6",)
+    assert pack_loop.route(pick, output_dir=out).model != "claude-opus-5-6"
+
+
+def test_a_raised_security_pack_stays_with_opus_and_its_two_tries(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits, finding_class="sql_injection",
+                                  title="SQL injection in the pagination cursor")
+    opus = "claude-code:claude-opus-5.6"
+    failed(opus)
+    [pick] = chosen()[0]
+    assert pack_loop.route(pick, output_dir=out).model == pack_loop.MODEL
+
+    class Api:
+        base = ""
+
+        def handoff(self, *_: Any) -> dict[str, Any]:
+            return {"skipped": [{"why": "held here"}]}
+
+    # its second session gets past the one-try rule, to the hand-off
+    o = pack_loop.work_one(pick, api=Api(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "held here" in o.error
+    failed(opus, opus)
+    picks, skipped = chosen()
+    assert not picks and "2 failed validate_patch runs already" in skipped[0]["why"]
+
+
+def test_a_model_never_starts_a_second_try_at_a_raised_pack(tmp_path, monkeypatch, set_limits):
+    out, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    failed("claude-code:claude-opus-5.6", "claude-code:claude-opus-5.5", "fix-loop:grok-4.7",
+           "claude-code:claude-fable-5.2")
+    [pick] = chosen()[0]
+    monkeypatch.delenv("GEMINI_API_KEY")  # Carbon was left when it was picked, and can't start now
+
+    class Refuses:
+        base = ""
+
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"asked the API: {name}")
+
+    o = pack_loop.work_one(pick, api=Refuses(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "no model is left" in o.error and not o.started
+
+
+def test_a_try_in_another_harness_is_the_models_one_try(tmp_path, monkeypatch, set_limits):
+    _, failed, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    failed("antigravity:gemini-4-neon")
+    [pick] = chosen()[0]
+    assert pack_loop.had_its_try("gemini/gemini-4-neon", pick)
+    assert not pack_loop.had_its_try("gemini/gemini-4-carbon", pick)
+
+
+def test_a_broken_routing_config_does_not_fail_the_selection(tmp_path, monkeypatch, set_limits):
+    out, _, _ = _raised(tmp_path, monkeypatch, set_limits)
+    bad = tmp_path / "routing.yaml"
+    bad.write_text("version: 7\n")
+    picks, _ = pack_loop.select(out, now=RAISED_AT + timedelta(days=2), checkout_map={"demo": tmp_path / "demo"},
+                                routing_cfg=bad)
+    assert [p.id for p in picks] == [PACK_LOW]
+
+
+def test_a_raised_pack_nobody_can_take_never_falls_back_to_a_session(tmp_path, monkeypatch, set_limits):
+    out, _, chosen = _raised(tmp_path, monkeypatch, set_limits)
+    [pick] = chosen()[0]
+    # everyone is ruled out after the selection, though Opus had no try
+    r = pack_loop.route(pick, output_dir=out, hold=lambda _model, _pick: ("key", "down"))
+    assert r.deal.get("no_model_left")
+    monkeypatch.setattr(pack_loop, "route", lambda *_a, **_k: r)
+    o = pack_loop.work_one(pick, api=object(), output_dir=out, binary="claude", budget_usd=1.0, stale_days=3)
+    assert "no model is left" in o.error and not o.started

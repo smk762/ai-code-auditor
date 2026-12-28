@@ -287,10 +287,22 @@ def index_page(tape: dict) -> str:
 
 def diff_html(diff: str) -> str:
     out = []
+    in_hunk = False  # '--- ' / '+++ ' are headers only before a file section's first '@@': inside a hunk they are
+    #                  a removed line whose text starts with '-- ' (an SQL/Lua/Haskell comment, a markdown rule),
+    #                  an added one starting with '++ ', or a second file's headers (a 'diff --git' resets this)
     for line in diff.splitlines():
-        cls = ("meta" if line.startswith(("diff --git", "index ", "--- ", "+++ ", "new file", "deleted file"))
-               else "hunk" if line.startswith("@@") else "add" if line.startswith("+")
-               else "del" if line.startswith("-") else "ctx")
+        if line.startswith("diff --git"):
+            in_hunk, cls = False, "meta"
+        elif not in_hunk and line.startswith(("index ", "--- ", "+++ ", "new file", "deleted file")):
+            cls = "meta"
+        elif line.startswith("@@"):
+            in_hunk, cls = True, "hunk"
+        elif line.startswith("+"):
+            cls = "add"
+        elif line.startswith("-"):
+            cls = "del"
+        else:
+            cls = "ctx"
         out.append(f'<span class="d-{cls}">{e(line) or " "}</span>')
     return '<pre class="diff"><code>' + "".join(out) + "</code></pre>"  # each line is a block span
 

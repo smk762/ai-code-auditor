@@ -589,6 +589,18 @@ def test_a_sample_is_priced_from_the_run_logs_and_spends_nothing(tmp_path, set_c
         comparison_report.sample(tmp_path, "nope", 5)
 
 
+def test_an_estimate_of_its_own_sessions_is_never_over_the_session_cap(set_limits):
+    """The cap is "the most it can cost", so it binds both branches: sessions billed over a cap that was lowered
+    after they ran must not make ``usd`` say more than ``cap_usd``."""
+    set_limits({"spend.pack_loop_session_usd": 3})
+    own = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=5.0) for i in range(4)]
+    est = comparison_report.session_estimate(pack_loop.SONNET, own)
+    assert est["basis"] == "mean of its 4 API sessions"  # its own sessions: the branch this test is about
+    assert est["cap_usd"] == 3.0 and est["usd"] == 3.0
+    under = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=0.8) for i in range(4)]
+    assert comparison_report.session_estimate(pack_loop.SONNET, under)["usd"] == 0.8  # a mean under the cap is kept
+
+
 def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,
                                                                                  monkeypatch):
 

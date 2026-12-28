@@ -211,7 +211,17 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
                 grants[str(row["id"])] = row
         elif row.get("action") == "revoke":
             grants.pop(str(row.get("grant")), None)
-    return list(grants.values())
+    # whole_grant already dropped a grant that isn't in the window, has no repos or names an unknown tier, so what is
+    # left needs no second filter here.
+    out = list(grants.values())
+    # Insertion order is the first time an id was seen, not its `at`: a re-recorded id keeps its old slot, and a
+    # log written out of order was never checked. Oldest first is by the grant's own date.
+    def _at(g: dict[str, Any]) -> datetime:
+        # whole_grant already dropped a grant with no readable at; the fallback keeps a stripped assert from crashing
+        return _when(g.get("at")) or datetime.min.replace(tzinfo=UTC)
+
+    out.sort(key=_at)
+    return out
 
 
 def covering(agent: str, repo: str, tier: str, *, output_dir: str | Path | None = None,

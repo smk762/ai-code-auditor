@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from auditor import eval_bot, model_registry, rankings
+from auditor import eval_bot, governance_surfaces, model_registry, rankings
 from auditor.profile import REPO_ROOT
 
 
@@ -904,3 +904,133 @@ def test_rankings_real_lifecycle_cost_integration(tmp_path: Path) -> None:
     )
 
 
+
+
+# ── The accuracy bar (auditor/accuracy_bar.py) ───────────────────────────────
+
+
+def _cell(prefix: str, agent: str, severity: str, n: int, resolved: int, usd: float) -> list[dict[str, Any]]:
+    return [_session_row(f"{prefix}-{i}", agent=agent, model=agent.split(":", 1)[1], severity=severity, cost_usd=usd,
+                         resolved=i < resolved) for i in range(n)]
+
+
+def _routing(tmp_path: Path, cells: dict[str, list[str]]) -> Path:
+    config = tmp_path / "germline"
+    config.mkdir()
+    (config / "routing.yaml").write_text(json.dumps({"tasks": {"bug_security": {
+        sev: {"regular_share": [{"model": m} for m in models], "standby": [{"model": "parked"}]}
+        for sev, models in cells.items()}}}), encoding="utf-8")
+    return config
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_accuracy_is_proven_by_the_bottom_of_the_interval(tmp_path: Path, standalone: bool) -> None:
+    """15 of 32 reaches a 50% floor only with the top of its interval: it isn't proven, however cheap it is."""
+    rows = _cell("cheap", "fix-loop:cheap", "MEDIUM", 32, 15, 0.17) + _cell("good", "fix-loop:good", "MEDIUM", 160, 112, 0.66)
+    # the standalone reader takes a row's own severity and outcome
+    rows = [{**r, "severity": "MEDIUM", "outcome": r["status_after"]} for r in rows]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    compute = getattr(governance_surfaces, "_" + "fallback_compute_rankings") if standalone else rankings.compute_rankings
+    (group,) = compute(tmp_path)["groups"]
+    assert [(m["model"], m["accuracy_proven"]) for m in group["ranked_models"]] == [("good", True), ("cheap", False)]
+    assert group["recommended_primary"]["model"] == "good"
+    assert group["recommended_standby"]["model"] == "cheap"  # not ruled out: standby is where it is measured
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_one_lucky_pack_does_not_outrank_a_hundred_when_no_model_is_proven(tmp_path: Path, standalone: bool) -> None:
+    rows = _cell("known", "fix-loop:known", "HIGH", 100, 58, 1.0) + _cell("fluke", "fix-loop:fluke", "HIGH", 1, 1, 0.5)
+    rows = [{**r, "severity": "HIGH", "outcome": r["status_after"]} for r in rows]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    compute = getattr(governance_surfaces, "_" + "fallback_compute_rankings") if standalone else rankings.compute_rankings
+    (group,) = compute(tmp_path)["groups"]
+    assert [(m["model"], m["accuracy_proven"]) for m in group["ranked_models"]] == [("known", False), ("fluke", False)]
+    assert group["recommended_primary"] is None
+
+
+def test_the_floor_depends_on_the_tier(tmp_path: Path) -> None:
+    """65 of 100 has a 95% interval from about 55%: enough for MEDIUM and HIGH, not for LOW."""
+    rows = [r for sev in ("LOW", "MEDIUM", "HIGH") for r in _cell(sev, "fix-loop:m", sev, 100, 65, 0.1)]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    groups = rankings.compute_rankings(tmp_path)["groups"]
+    assert {g["severity"]: g["ranked_models"][0]["accuracy_proven"] for g in groups} == {
+        "LOW": False, "MEDIUM": True, "HIGH": True}
+
+
+def test_no_share_moves_to_a_cheaper_model_that_is_clearly_less_accurate(tmp_path: Path) -> None:
+    """Both proven, the challenger 10 times cheaper, but 20 points less accurate."""
+    config = _routing(tmp_path, {"MEDIUM": ["good", "cheap"]})
+    out = tmp_path / "out"
+    rows = _cell("cheap", "fix-loop:cheap", "MEDIUM", 200, 140, 0.05) + _cell("good", "fix-loop:good", "MEDIUM", 200, 180, 0.5)
+    _write_jsonl(out / "pack_loop" / "2026-12-25.jsonl", rows)
+    found = eval_bot.run_eval_bot(out, config_dir=config)["proposals"]
+    assert [p for p in found if p["kind"] in ("rebalance_regular_share", "promote_to_regular_share")] == []
+
+
+def test_the_cheapest_model_keeps_its_share_whatever_part_of_its_cost_is_ci(tmp_path: Path) -> None:
+    config = _routing(tmp_path, {"LOW": ["cheap", "dear"]})
+    out = tmp_path / "out"
+    _write_jsonl(out / "pack_loop" / "2026-12-25.jsonl",
+                 _cell("cheap", "fix-loop:cheap", "LOW", 40, 36, 0.01) + _cell("dear", "fix-loop:dear", "LOW", 40, 36, 0.5))
+    _write_jsonl(out / "pack_loop" / "ci-2026-12-25.jsonl", [_ci_row(f"cheap-{i}", cost_usd=0.02) for i in range(40)])
+    found = [p for p in eval_bot.run_eval_bot(out, config_dir=config)["proposals"] if p["kind"] == "rebalance_regular_share"]
+    assert [p["evidence"]["incumbent"]["model"] for p in found] == ["dear"]
+
+
+def test_a_failed_pack_is_priced_with_its_escalation(tmp_path: Path) -> None:
+    """Per resolve the challenger is cheaper ($0.056 v $0.062). Its extra failures, finished at HIGH for $1, make it
+    the dearer one a pack."""
+    config = _routing(tmp_path, {"LOW": ["steady"], "HIGH": ["senior"]})
+    out = tmp_path / "out"
+    low = _cell("chal", "fix-loop:chal", "LOW", 100, 90, 0.05) + _cell("steady", "fix-loop:steady", "LOW", 100, 94, 0.058)
+
+    def promoted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        _write_jsonl(out / "pack_loop" / "2026-12-25.jsonl", rows)
+        return [p for p in eval_bot.run_eval_bot(out, config_dir=config)["proposals"]
+                if p["kind"] == "promote_to_regular_share"]
+
+    (unpriced,) = promoted(low)  # no proven HIGH model, so no escalation price, and the proposal says so
+    assert unpriced["evidence"]["challenger"]["model"] == "chal" and unpriced["evidence"]["escalation_usd"] is None
+    assert "Escalations are not priced in" in unpriced["rationale"]
+    assert "With failed packs escalated" not in unpriced["rationale"]
+    assert promoted(low + _cell("senior", "fix-loop:senior", "HIGH", 40, 40, 1.0)) == []
+
+
+def test_a_correct_verdict_is_not_priced_as_a_failure(tmp_path: Path) -> None:
+    """The challenger closes 14 of 100 packs as wontfix and fails none, so nothing it was given goes on to HIGH."""
+    config = _routing(tmp_path, {"LOW": ["steady"], "HIGH": ["senior"]})
+    out = tmp_path / "out"
+    chal = [{**r, "status_after": "wontfix"} if r["status_after"] == "open" else r
+            for r in _cell("chal", "fix-loop:chal", "LOW", 100, 86, 0.05)]
+    _write_jsonl(out / "pack_loop" / "2026-12-25.jsonl",
+                 chal + _cell("steady", "fix-loop:steady", "LOW", 100, 90, 0.07)
+                 + _cell("senior", "fix-loop:senior", "HIGH", 40, 40, 1.0))
+    (found,) = [p for p in eval_bot.run_eval_bot(out, config_dir=config)["proposals"]
+                if p["kind"] == "promote_to_regular_share"]
+    assert found["evidence"]["challenger"]["usd_to_finish"] == pytest.approx(0.05)
+    assert found["evidence"]["incumbent"]["usd_to_finish"] == pytest.approx(0.17)
+
+
+def test_a_try_is_priced_over_the_packs_that_were_billed(tmp_path: Path) -> None:
+    """40 packs at $1 a try resolve 20, and 40 on a plan resolve 40: a try costs $1, and a quarter of the packs fail."""
+    config = _routing(tmp_path, {"LOW": ["mixed"], "HIGH": ["senior"]})
+    out = tmp_path / "out"
+    plan = [{**r, "billing": "plan"} for r in _cell("plan", "fix-loop:mixed", "LOW", 40, 40, 1.0)]
+    _write_jsonl(out / "pack_loop" / "2026-12-25.jsonl",
+                 plan + _cell("api", "fix-loop:mixed", "LOW", 40, 20, 1.0) + _cell("chal", "fix-loop:chal", "LOW", 40, 36, 0.01)
+                 + _cell("senior", "fix-loop:senior", "HIGH", 40, 40, 1.0))
+    (found,) = [p for p in eval_bot.run_eval_bot(out, config_dir=config)["proposals"]
+                if p["kind"] == "promote_to_regular_share"]
+    assert found["evidence"]["incumbent"]["usd_to_finish"] == pytest.approx(1.25)
+    assert found["evidence"]["escalation_usd"] == pytest.approx(1.0)
+
+
+def test_a_pack_another_model_resolved_is_no_resolve_of_the_one_that_failed_it(tmp_path: Path) -> None:
+    rows = _cell("p", "fix-loop:first", "LOW", 40, 40, 0.01)
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_jsonl(tmp_path / "validated_changes.jsonl", [
+        {"agent": agent, "at": "2026-12-26T01:00:00+00:00", "packs": [{"id": f"p-{i}"}]}
+        for i in range(30) for agent in (["fix-loop:second"] if i < 20 else ["fix-loop:first"])])  # 30-39: no record
+    (group,) = rankings.compute_rankings(tmp_path)["groups"]
+    (row,) = group["ranked_models"]
+    assert (row["n_total"], row["n_resolved"], row["n_success"], row["accuracy_proven"]) == (40, 20, 20, False)

@@ -47,7 +47,7 @@ IN_FAMILY_RETRYABLE_STATES: frozenset[str] = frozenset({"red", "conflict", "test
 
 MAX_DIFF_CHARS = 8_000
 MAX_DETAIL_CHARS = 4_000
-SENIOR_MAX_TOKENS = 1024
+SENIOR_MAX_TOKENS = 1536
 SENIOR_SPEND_LANE = "pr_scanner"
 
 ROUTING_CONFIG_ENV = "AI_AUDIT_ROUTING_CONFIG"
@@ -149,43 +149,40 @@ def _read_raw_routing_mapping(routing_cfg: Any = None) -> Mapping[str, Any] | No
     return loaded if isinstance(loaded, Mapping) else None
 
 
-def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
-    """Normalized frontier model tokens derived from ``HIGH`` ``regular_share`` + ``standby`` pools across tasks."""
-    tokens: set[str] = set()
-    cfg_tasks = getattr(routing_cfg, "tasks", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
-    if isinstance(cfg_tasks, Mapping):
-        for tiers in cfg_tasks.values():
-            if not isinstance(tiers, Mapping):
-                continue
-            cell = tiers.get("HIGH")
-            if cell is None:
-                continue
-            for pool_attr in ("regular_share", "standby"):
-                for arm in getattr(cell, pool_attr, ()) or ():
-                    for field_attr in ("model", "agent"):
-                        if t := normalize_model_token(str(getattr(arm, field_attr, "") or "")):
-                            tokens.add(t)
-        return frozenset(tokens)
+def _field(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
-    raw = _read_raw_routing_mapping(routing_cfg)
-    if isinstance(raw, Mapping) and isinstance(raw.get("tasks"), Mapping):
-        for tiers_raw in raw["tasks"].values():
-            if not isinstance(tiers_raw, Mapping):
-                continue
-            cell_raw = tiers_raw.get("HIGH")
-            if not isinstance(cell_raw, Mapping):
-                continue
-            for pool_key in ("regular_share", "standby"):
-                arms = cell_raw.get(pool_key)
-                if not isinstance(arms, list):
-                    continue
-                for arm in arms:
-                    if not isinstance(arm, Mapping):
-                        continue
-                    for field_key in ("model", "agent"):
-                        if t := normalize_model_token(str(arm.get(field_key) or "")):
-                            tokens.add(t)
-    return frozenset(tokens)
+
+def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...]) -> dict[str, float]:
+    """Each model token in *pools* of *tiers*, with the largest regular share it holds there (0 for a standby arm)."""
+    shares: dict[str, float] = {}
+    for by_tier in tasks.values():
+        for tier in tiers if isinstance(by_tier, Mapping) else ():
+            for pool in pools:
+                arms = _field(by_tier.get(tier), pool)
+                for arm in arms if isinstance(arms, (list, tuple)) else ():
+                    raw = _field(arm, "share_pct") if pool == "regular_share" else 0
+                    share = float(raw) if isinstance(raw, (int, float)) else 0.0
+                    for key in ("model", "agent"):
+                        if token := normalize_model_token(str(_field(arm, key) or "")):
+                            shares[token] = max(share, shares.get(token, 0.0))
+    return shares
+
+
+def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
+    """Normalized frontier model tokens: the models of the ``HIGH`` cells (``regular_share`` + ``standby``).
+
+    A model that holds as much of ``LOW`` or ``MEDIUM`` as of ``HIGH`` is on trial there, not frontier: a pack it
+    fails still goes one tier up, to the others."""
+    tasks = _field(routing_cfg, "tasks") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
+    if not isinstance(tasks, Mapping):
+        raw = _read_raw_routing_mapping(routing_cfg)
+        tasks = raw.get("tasks") if isinstance(raw, Mapping) else None
+    if not isinstance(tasks, Mapping):
+        return frozenset()
+    high = _pool_shares(tasks, ("HIGH",), ("regular_share", "standby"))
+    lower = _pool_shares(tasks, ("LOW", "MEDIUM"), ("regular_share",))
+    return frozenset(t for t, share in high.items() if t not in lower or share > lower[t])
 
 
 def is_frontier_agent(agent_or_model: str, routing_cfg: Any = None) -> bool:
@@ -556,45 +553,141 @@ def build_senior_prompt(
         "concrete technical hint (`retry_in_family`), OR whether the issue requires human judgment/access "
         "(`escalate_human`, e.g., missing secrets/credentials, external infra outage, ambiguous product decision, "
         "harness/policy change, or fundamental architectural mismatch).\n\n"
-        "Respond with ONLY a single JSON object (no surrounding prose):\n"
-        '{"verdict": "retry_in_family" | "escalate_human", '
-        '"diagnosis": "<concise root cause in 1-3 sentences>", '
-        '"fix_hint": "<concrete in-family fix steps if retry_in_family, else empty string>"}\n\n'
+        "Output format contract:\n"
+        "- Respond with ONLY a single ```json fenced code block containing one JSON object, with NO extra prose "
+        "before or after it.\n"
+        "- Required keys: `verdict`, `diagnosis`, `fix_hint`.\n"
+        '- `verdict` MUST be exactly `"retry_in_family"` or `"escalate_human"`.\n'
+        "- `diagnosis` MUST be a concise non-empty string (1-3 sentences describing the root cause).\n"
+        '- `fix_hint` MUST be concrete in-family fix steps when `verdict` is `"retry_in_family"`, '
+        'or `""` when `"escalate_human"`.\n\n'
+        "```json\n"
+        "{\n"
+        '  "verdict": "retry_in_family",\n'
+        '  "diagnosis": "<concise root cause in 1-3 sentences>",\n'
+        '  "fix_hint": "<concrete in-family fix steps, or empty string>"\n'
+        "}\n"
+        "```\n\n"
         f"{untrusted.NOTE}\n\n"
         f"{fenced}\n"
     )
 
 
+def _extract_json_mapping(text: str) -> Mapping[str, Any] | None:
+    """Extract a JSON object from bare JSON, fenced blocks, or surrounding prose via ``raw_decode``.
+
+    Prefers an object containing the ``"verdict"`` key when multiple JSON objects appear.
+    """
+    cleaned = _THINK_RE.sub("", text).strip()
+    if not cleaned:
+        return None
+
+    # 1. Pure JSON object.
+    try:
+        direct = json.loads(cleaned)
+    except ValueError:
+        direct = None
+    if isinstance(direct, Mapping):
+        return direct
+
+    # 2. Markdown fenced code blocks (prefer a block whose JSON object contains "verdict").
+    fallback_mapping: Mapping[str, Any] | None = None
+    for match in _FENCE_RE.finditer(cleaned):
+        candidate = match.group(1).strip()
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, Mapping):
+            if "verdict" in parsed:
+                return parsed
+            if fallback_mapping is None:
+                fallback_mapping = parsed
+
+    # 3. Balanced JSON object embedded inside surrounding prose via JSONDecoder.raw_decode.
+    decoder = json.JSONDecoder()
+    pos = 0
+    while (idx := cleaned.find("{", pos)) != -1:
+        try:
+            parsed, _end = decoder.raw_decode(cleaned, idx)
+        except ValueError:
+            pos = idx + 1
+            continue
+        if isinstance(parsed, Mapping):
+            if "verdict" in parsed:
+                return parsed
+            if fallback_mapping is None:
+                fallback_mapping = parsed
+        pos = idx + 1
+
+    return fallback_mapping
+
+
+def _normalize_fix_hint(raw_hint: Any) -> str:
+    """Normalize ``fix_hint`` from string, null, list, or scalar into a bounded string."""
+    if raw_hint is None:
+        return ""
+    if isinstance(raw_hint, str):
+        return raw_hint.strip()[:1500]
+    if isinstance(raw_hint, Sequence) and not isinstance(raw_hint, (bytes, bytearray)):
+        parts = [str(item).strip() for item in raw_hint if item is not None and str(item).strip()]
+        return "\n".join(parts)[:1500]
+    return str(raw_hint).strip()[:1500]
+
+
+def _parse_failure_reason(raw: Any) -> str:
+    """Describe why *raw* failed :func:`parse_senior_response` without leaking response text."""
+    if raw is None:
+        return "empty (None)"
+    if isinstance(raw, Mapping):
+        obj: Mapping[str, Any] | None = raw
+        meta = f"mapping keys={sorted(str(k) for k in raw)[:8]}"
+    elif isinstance(raw, str):
+        meta = f"str len={len(raw)}"
+        if not raw.strip():
+            return f"empty string ({meta})"
+        obj = _extract_json_mapping(raw)
+        if obj is None:
+            return f"no balanced JSON object found ({meta})"
+    else:
+        return f"unsupported type {type(raw).__name__}"
+    if obj is None:
+        return f"no balanced JSON object found ({meta})"
+    raw_verdict = obj.get("verdict")
+    verdict_str = raw_verdict.strip().lower() if isinstance(raw_verdict, str) else ""
+    if verdict_str not in ("retry_in_family", "escalate_human"):
+        return f"missing or invalid verdict ({meta})"
+    raw_diag = obj.get("diagnosis")
+    if not isinstance(raw_diag, str) or not raw_diag.strip():
+        return f"missing or non-string diagnosis ({meta})"
+    return f"malformed response ({meta})"
+
+
 def parse_senior_response(raw: Any) -> tuple[SeniorVerdict, str, str] | None:
     """Parse ``(verdict, diagnosis, fix_hint)`` from a dict or JSON string; ``None`` when malformed."""
-    obj: Any = None
+    obj: Mapping[str, Any] | None = None
     if isinstance(raw, Mapping):
         obj = raw
     elif isinstance(raw, str):
-        text = _THINK_RE.sub("", raw).strip()
-        if m := _FENCE_RE.search(text):
-            text = m.group(1).strip()
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            start, end = text.find("{"), text.rfind("}")
-            if start >= 0 and end > start:
-                try:
-                    obj = json.loads(text[start : end + 1])
-                except ValueError:
-                    return None
-            else:
-                return None
+        obj = _extract_json_mapping(raw)
     if not isinstance(obj, Mapping):
         return None
-    raw_verdict = str(obj.get("verdict") or "").strip().lower()
-    if raw_verdict not in ("retry_in_family", "escalate_human"):
+    raw_verdict = obj.get("verdict")
+    if not isinstance(raw_verdict, str):
         return None
-    verdict: SeniorVerdict = "retry_in_family" if raw_verdict == "retry_in_family" else "escalate_human"
-    diagnosis = str(obj.get("diagnosis") or "").strip()[:1000]
+    verdict_norm = raw_verdict.strip().lower()
+    if verdict_norm not in ("retry_in_family", "escalate_human"):
+        return None
+    verdict: SeniorVerdict = "retry_in_family" if verdict_norm == "retry_in_family" else "escalate_human"
+    raw_diag = obj.get("diagnosis")
+    if not isinstance(raw_diag, str):
+        return None
+    diagnosis = raw_diag.strip()[:1000]
     if not diagnosis:
         return None
-    fix_hint = str(obj.get("fix_hint") or "").strip()[:1500] if verdict == "retry_in_family" else ""
+    fix_hint = _normalize_fix_hint(obj.get("fix_hint")) if verdict == "retry_in_family" else ""
     return verdict, diagnosis, fix_hint
 
 
@@ -697,7 +790,11 @@ def consult_senior(
 
     parsed = parse_senior_response(raw_reply)
     if parsed is None:
-        logger.warning("pre-escalation: senior response for %s could not be parsed", pr_url)
+        logger.warning(
+            "pre-escalation: senior response for %s could not be parsed: %s",
+            pr_url,
+            _parse_failure_reason(raw_reply),
+        )
         return None
     verdict, diagnosis, fix_hint = parsed
     if state not in IN_FAMILY_RETRYABLE_STATES:

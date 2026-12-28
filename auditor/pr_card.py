@@ -25,7 +25,8 @@ The ``Draft:`` line is the author's alone. Code reads it to decide whether a dra
 that would read differently (:func:`new_body`). The reason a draft waits is the one thing no record holds.
 
 On for the repos ``AI_AUDIT_PR_CARD_REPOS`` names (``*``: every suite repo; ``off``: none). It runs when an agent
-registers a PR, each night for every open PR into ``dev``, and from ``ai-audit pr-card``. Suite-only
+registers a PR, within minutes of a change to what the rows are read from (:mod:`auditor.pr_state`), each night for
+every open PR into ``dev``, and from ``ai-audit pr-card``. Suite-only
 (``profile.refuse``): in a profile no PR body is edited.
 """
 from __future__ import annotations
@@ -254,7 +255,12 @@ def _waiting(have: set[str], mine: Sequence[str]) -> tuple[str, ...]:
 
 def _sensitive(have: set[str], mine: Sequence[str]) -> tuple[str, ...]:
     out = sorted(have & pr_labels.TOUCHES)
-    out += [w for w in mine if w.lower() not in out and w.lower() != "sensitive"]
+    seen = {w.lower() for w in out}
+    for w in mine:
+        low = w.lower()
+        if low != "sensitive" and low not in seen:
+            seen.add(low)
+            out.append(w)
     return tuple(out or (["sensitive"] if mine else []))
 
 

@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants, trust_status)
+from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+                     profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -980,6 +980,37 @@ def test_live_tag_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Pat
         line("tg-soon", NOW - timedelta(days=4)),
     ]) + "\n")
     assert [g["id"] for g in tag_grants.live(other, now=NOW)] == ["tg-soon", "tg-late"]
+
+
+def test_live_merge_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3056d3568c: a grant line that reuses an id, or a log not written in time order, still
+    comes back oldest first, as the docstring says (the tag grants already did)."""
+    reason = "merge on green for epic 546"
+
+    def line(gid: str, at: datetime, tier: str | None = "HIGH") -> str:
+        return json.dumps({"action": "grant", "id": gid, "at": at.isoformat(timespec="seconds"), "agent": "*",
+                            "repos": ["demo"], "tier_ceiling": tier, "reason": reason, "by": "owner",
+                            "recorded_by": "cli", "expires": (NOW + timedelta(days=10)).isoformat(timespec="seconds")})
+
+    # Re-recording an id without a revoke must sort by the new line's at, not keep the id's first slot.
+    (tmp_path / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-early", NOW - timedelta(days=5)),
+        line("mg-mid", NOW - timedelta(days=2)),
+        line("mg-early", NOW - timedelta(hours=1), "LOW"),
+    ]) + "\n")
+    live = merge_grants.live(tmp_path, now=NOW)
+    assert [g["id"] for g in live] == ["mg-mid", "mg-early"]
+    assert live[1]["at"] == (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+    assert live[1]["tier_ceiling"] == "LOW"
+
+    # A later line with an earlier date must not stay behind the line written first.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-late", NOW - timedelta(days=1)),
+        line("mg-soon", NOW - timedelta(days=4)),
+    ]) + "\n")
+    assert [g["id"] for g in merge_grants.live(other, now=NOW)] == ["mg-soon", "mg-late"]
 
 
 def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:

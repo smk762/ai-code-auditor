@@ -54,7 +54,7 @@ JUDGES: tuple[str, ...] = (
     # whether a harness change did what it claimed
     "auditor/harness_changes.py", "auditor/harness_metrics.py",
     # which model gets the work, and what eval-bot proposes from that
-    "auditor/rankings.py", "auditor/lifecycle_cost.py", "auditor/eval_bot.py",
+    "auditor/rankings.py", "auditor/accuracy_bar.py", "auditor/lifecycle_cost.py", "auditor/eval_bot.py",
     # whether a prompt replaces the one in use, and the script that runs both and holds the judge's prompt
     "auditor/prompt_gate.py", "auditor/prompt_retention.py", "scripts/model_eval.py",
     # the trust gates, the seeded evals they read, whether a guard is proven, and the classes findings are counted by
@@ -63,6 +63,7 @@ JUDGES: tuple[str, ...] = (
     "auditor/binomial.py",  # the intervals the gates and rankings are read with
     # the rule proofs behind the `arch.contracts` and `rules.fixtures` gates, which suspend merging when one fails
     "ecosystem/arch_contracts.py", "auditor/suite_rules.py",
+    "config/architecture_rules.yaml",  # the rules `arch.contracts` proves: one taken out can't fail
 )
 
 # In a suite repo that is its CLAUDE.md, AGENTS.md and rules files.

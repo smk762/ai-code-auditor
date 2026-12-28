@@ -527,6 +527,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
                     "includes the body it would write)")
 
+    ps = sub.add_parser("pr-state", help="Refresh the labels and status card of each open PR whose state changed since "
+                        "the last pass (auditor/pr_state.py); a timer runs it every five minutes")
+    ps.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR and keep no state")
+    ps.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
     vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
@@ -788,10 +793,10 @@ def _build_parser() -> argparse.ArgumentParser:
                           "on GitHub")
     prsz.add_argument("--limit", type=int, default=None, help="PRs sized in this run (default: the nightly's)")
 
-    tst = sub.add_parser("model-taste", help="Work packs already fixed again on an outside model, chat only (no "
+    tst = sub.add_parser("model-taste", help="Work packs already fixed again on an outside or local model, chat only (no "
                          "claim, validation or PR), on public opted-in repos; results beside the real fix")
     tst.add_argument("--model", action="append", default=[], help="<provider>/<model>, repeatable "
-                     "(e.g. openrouter/z-ai/glm-5.3:free)")
+                     "(e.g. openrouter/z-ai/glm-5.3:free, ollama/qwen3.6:35b-a3b)")
     tst.add_argument("--packs", type=int, default=5, help="Cases per model (default 5)")
     tst.add_argument("--max-added", type=int, default=None, help="Largest fix, in added lines (default 80)")
     tst.add_argument("--dry-run", action="store_true", help="List the cases and each model's rate; send nothing")
@@ -1668,7 +1673,8 @@ def _assignment(value: str) -> tuple[str, str]:
 def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
     works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
-    from auditor.providers import is_free_variant, provider_of
+    from auditor import local_models
+    from auditor.providers import LOCAL, is_free_variant, provider_of
 
     given = getattr(args, "assign", None) or []
     if not given:
@@ -1685,7 +1691,10 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
             raise SystemExit(f"pack-loop: {model} is a :free variant whose host may keep prompts "
                              "(only model-taste runs :free variants, on public repos)")
         provider = provider_of(model)
-        if provider != "anthropic" and not budgets.get(provider):
+        if provider == LOCAL:
+            if why := local_models.unavailable():
+                raise SystemExit(f"pack-loop: {model}: {why}")
+        elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
                              "(spend.pack_loop_night_usd in config/limits.yaml)")
     return assign
@@ -1732,12 +1741,15 @@ def _run_pack_loop(args, out: str) -> None:
         raise SystemExit(f"pack-loop: {args.model} is a :free variant whose host may keep prompts "
                          "(only model-taste runs :free variants, on public repos)")
     from auditor import limits as _limits
+    from auditor import local_models, providers
 
+    if args.model and providers.provider_of(args.model) == providers.LOCAL and (why := local_models.unavailable()):
+        raise SystemExit(f"pack-loop: {args.model}: {why}")
     assign = _assigned(args, _limits.pack_loop_night_usd())
     if not args.nightly and args.limit is None:
         args.limit = len(assign) or 3
     args.budget_usd = args.budget_usd or 0.0
-    needs_usd = not args.nightly and (not assign or any(pack_loop.provider_of(m) == pack_loop.ANTHROPIC
+    needs_usd = not args.nightly and providers.provider_of(args.model or "") != providers.LOCAL and (not assign or any(pack_loop.provider_of(m) == pack_loop.ANTHROPIC
                                                         for m in assign.values()))
     if not args.dry_run and args.budget_usd <= 0 and needs_usd:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
@@ -2309,6 +2321,15 @@ def _run_pr_card(args: argparse.Namespace) -> None:
         elif r.get("changed"):
             print(f"  {verb}  {r['url']}")
     print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
+
+
+def _run_pr_state(args: argparse.Namespace) -> None:
+    from auditor import pr_state
+
+    rep = pr_state.run(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", dry_run=args.dry_run)
+    print(json.dumps(rep, indent=2) if args.json else pr_state.render(rep))
+    if rep.get("skipped") or rep["errors"] and not rep["looked_at"]:  # GitHub couldn't be read at all
+        raise SystemExit(1)
 
 
 def _run_validate_circuit(args: argparse.Namespace) -> None:
@@ -4640,6 +4661,8 @@ def main() -> None:
         _run_pr_labels(args)
     elif args.command == "pr-card":
         _run_pr_card(args)
+    elif args.command == "pr-state":
+        _run_pr_state(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":
