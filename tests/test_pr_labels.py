@@ -139,6 +139,18 @@ def _ev(**kw) -> pr_labels.PackEvidence:
     return pr_labels.PackEvidence(PACK, **kw)
 
 
+@pytest.mark.parametrize(("ran_on", "label"), [
+    (_diff(), pr_labels.TEST_FAILING), (_diff("src/old.py"), pr_labels.EVIDENCE_STALE), ("", pr_labels.TEST_FAILING)])
+def test_a_failure_on_an_earlier_change_is_stale_not_failing(tmp_path, ran_on, label) -> None:
+    """The CI pass swaps test-failing for evidence-stale after a push. Put back from the failure before that push, it
+    starts another paid session on a PR that only needs validating."""
+    attempt = {"outcome": "failed", "reason": "E boom", "tool": "pytest",
+               **({"change": merge_trust.fingerprint(ran_on)} if ran_on else {})}
+    _pack(tmp_path, status="open", kind="none", attempts=[attempt])
+    want = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(_diff())).want
+    assert set(want) == {pr_labels.NEEDS_EVIDENCE, label}
+
+
 @pytest.mark.parametrize(("pack", "label"), [
     (_ev(status="unverified", kind="none", last_outcome="unverified",
          last_reason="none of the patch's tests fails on dev"), pr_labels.TEST_MISSING),

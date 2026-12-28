@@ -8,6 +8,7 @@ One pass (``ai-audit pr-state``, every five minutes: ``ai-audit-pr-state.timer``
 one search and works out each one's :func:`_key`, a digest of what its labels and card are read from:
 
 - GitHub's side: the head, the draft flag, the labels, the title and body, the commits' messages;
+- who registered it, and whether it is an agent's PR at all;
 - ours: the status and last attempt of each pack it names, and the recorded runs that name one of them
   (``validated_changes.jsonl``, and the readiness record).
 
@@ -16,7 +17,9 @@ merge bot, a push by a person, the evidence sweeper) needs to tell nobody. A PR 
 nothing: what a refresh wrote is itself a change, which the next pass checks. One that couldn't be read or written is
 tried again, :data:`TRIES` times, until its state changes again.
 
-A PR a session is working (``*-in-progress``) is left until the session ends. A pass refreshes at most
+A PR a session is working (``*-in-progress``, or a live lease: a PR that was a draft already gets no such label) is
+left until the session ends. Both are read again just before a PR is written, since the search may be minutes old by
+then. A pass refreshes at most
 :data:`MAX_REFRESHES` PRs. The nightly sweeps still do every PR: they catch a change of the rules, which no key shows.
 
 ``pr_state.json`` in the output dir, ``{url: {key, seen, tries}}``. No model, no cost. Suite-only (``profile.refuse``).
@@ -26,21 +29,29 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
 from auditor import merge_trust, pr_card, pr_labeller, pr_labels, readiness_shown
 from auditor.fsutil import atomic_write_text
-from auditor.pr_lease import locked
+from auditor.pr_lease import leases, locked
 
 logger = logging.getLogger(__name__)
 
 NAME = "pr_state.json"
-MAX_REFRESHES = 40  # a few GitHub reads each, of the 5,000 an hour the host's token has for everything
+# 240 an hour. One takes 8 to 15 REST calls (a whole read is four), of the 5,000 an hour the host's token has for
+# everything it does.
+MAX_REFRESHES = 20
 TRIES = 12  # an hour of passes
+# A pack id as a run record holds it, a whole JSON string: any pack's (``pack-ready-<repo>-<check>``, ``pack-class-...``),
+# not only a finding's, which is all ``trailers.PACK_ID_RE`` knows.
+_RECORDED_ID = re.compile(r'"(pack-[a-z0-9][a-z0-9-]*)"')
 
 
 def _load(file: Path) -> dict[str, dict[str, Any]]:
@@ -51,30 +62,32 @@ def _load(file: Path) -> dict[str, dict[str, Any]]:
     return {str(k): v for k, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {}
 
 
+def _save(out: Path, keep: Mapping[str, Any]) -> None:
+    atomic_write_text(out / NAME, json.dumps(keep, indent=1, sort_keys=True))
+
+
 def _runs(out: Path) -> dict[str, list[str]]:
     """The lines of the run records that name each pack."""
-    from auditor.trailers import PACK_ID_RE
-
     got: dict[str, list[str]] = defaultdict(list)
     for name in (merge_trust.RECORD_NAME, readiness_shown.RECORD_NAME):
         try:
             # strict-decode: a damaged record proves nothing to the labels either, so it reads as no runs
-            lines = (out / name).read_text(encoding="utf-8").splitlines()
+            lines = safe_join(out, name).read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
             continue
         for line in lines:
-            for pid in set(PACK_ID_RE.findall(line)):
+            for pid in set(_RECORDED_ID.findall(line)):
                 got[pid].append(line)
     return got
 
 
-def _key(pr: Mapping[str, Any], out: Path, runs: Mapping[str, list[str]]) -> str:
+def _key(pr: Mapping[str, Any], out: Path, runs: Mapping[str, list[str]], *, agent_pr: bool, registered: str) -> str:
     """A digest of what *pr*'s labels and card are worked out from (module docstring)."""
     from auditor.awaiting_evidence import pack_ids
 
     packs = [(pid, repr(pr_labels.PackEvidence.load(out, pid)), runs.get(pid) or []) for pid in pack_ids(dict(pr))]
     seen = [pr.get("head"), bool(pr.get("draft")), sorted(map(str, pr.get("labels") or [])), pr.get("title"),
-            pr.get("body"), pr.get("messages"), packs]
+            pr.get("body"), pr.get("messages"), packs, agent_pr, registered]
     return hashlib.sha256(json.dumps(seen, sort_keys=True).encode("utf-8", "surrogatepass")).hexdigest()
 
 
@@ -82,8 +95,20 @@ def _refresh(pr: Mapping[str, Any], out: Path, hub: Any, *, agent_pr: bool, dry_
     """Labels, then the card, whose rows read them. ``{added, removed, ready, card, problem}``."""
     repo, number = str(pr["repo"]), int(pr["number"])
     row: dict[str, Any] = {"added": [], "removed": [], "ready": False, "card": False, "problem": ""}
+    if pr["url"] in leases(out):
+        return {**row, "problem": "a session is working it"}
     if agent_pr and pr_labels.enabled():
-        got = pr_labeller.label_pr(repo, number, out, hub=hub, current=pr.get("labels") or [], dry_run=dry_run)
+        try:
+            now = merge_trust.fetch_pr(repo, number)
+        except merge_trust.PrUnavailable as exc:
+            return {**row, "problem": str(exc) or "the PR couldn't be read"}
+        labels = [str(n) for n in now.get("labels") or []]  # the search's may be minutes old: a session or a hold since
+        if str(now.get("state") or "open") != "open":
+            return {**row, "problem": "the PR is not open"}
+        if pr_labels.IN_PROGRESS & {n.lower() for n in labels}:
+            return {**row, "problem": "a session is working it"}
+        got = pr_labeller.label_pr(repo, number, out, hub=hub, current=labels, fetch=lambda _repo, _number: now,
+                                   dry_run=dry_run)
         row.update(added=got["added"], removed=got["removed"], ready=got["ready"])
         if not got["readable"]:
             row["problem"] = got["problem"] or "the PR couldn't be read"
@@ -113,12 +138,19 @@ def run(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", repos
         hub = GitHubHub()
     out = Path(output_dir)
     with locked(out / NAME):
-        return _run(out, hub, owner, repos, dry_run,
-                    tracked={f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}"
-                             for r in opened_prs.records(out)} | pr_labeller._loop_prs(out))
+        registered: dict[str, str] = {}
+        for r in opened_prs.records(out):  # the first registration is the one kept
+            registered.setdefault(f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}", str(r.get("agent")))
+        return _run(out, hub, owner, repos, dry_run, registered=registered)
 
 
-def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *, tracked: set[str]) -> dict[str, Any]:
+def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *,
+         registered: Mapping[str, str]) -> dict[str, Any]:
+    try:
+        leased = leases(out)
+    except (OSError, ValueError) as exc:  # can't tell which PRs a session is working: none is touched
+        return {"skipped": f"the PR leases can't be read: {exc}"[:300], "prs": []}
+    tracked = set(registered) | pr_labeller._loop_prs(out)
     rows: list[dict[str, Any]] = []
     known, runs = _load(out / NAME), _runs(out)
     found = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
@@ -139,9 +171,9 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *, tra
         agent_pr = pr_labeller._agent_pr(p, tracked)
         if not agent_pr and p["repo"] not in pr_card.enabled_repos():
             continue
-        if pr_labels.IN_PROGRESS & {str(n).lower() for n in p.get("labels") or []}:
+        if url in leased or pr_labels.IN_PROGRESS & {str(n).lower() for n in p.get("labels") or []}:
             continue
-        key = _key(p, out, runs)
+        key = _key(p, out, runs, agent_pr=agent_pr, registered=registered.get(url, ""))
         tries = int(old.get("tries") or 0) if old.get("seen") == key else 0
         if old.get("key") == key or tries >= TRIES:
             continue
@@ -164,8 +196,9 @@ def _run(out: Path, hub: Any, owner: str, repos: set[str], dry_run: bool, *, tra
             keep[url]["tries"] += 1
         elif not (row["added"] or row["removed"] or row["ready"] or row["card"]):
             keep[url] = {"key": key, "seen": key, "tries": 0}
+        _save(out, keep)  # each time: a pass the unit's time limit stops still counts what it did
     if not dry_run:
-        atomic_write_text(out / NAME, json.dumps(keep, indent=1, sort_keys=True))
+        _save(out, keep)
     return {"at": datetime.now(UTC).isoformat(timespec="seconds"), "dry_run": dry_run, "looked_at": looked_at,
             "prs": rows, "waiting": max(0, len(due) - MAX_REFRESHES),
             "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready") or r.get("card")),

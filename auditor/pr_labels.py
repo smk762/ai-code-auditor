@@ -185,6 +185,7 @@ class PackEvidence:
     last_outcome: str = ""
     last_reason: str = ""
     last_tool: str = ""
+    last_change: str = ""  # the fingerprint of the change the last attempt ran on; "" on one from before it was kept
     finding_class: str = ""
     title: str = ""
 
@@ -206,7 +207,7 @@ class PackEvidence:
         fc = gov.get("finding_class")
         return cls(pack_id, status=str(pk.get("status") or ""), kind=str(ev.get("kind") or ""),
                    last_outcome=str(last.get("outcome") or ""), last_reason=str(last.get("reason") or ""),
-                   last_tool=str(last.get("tool") or ""),
+                   last_tool=str(last.get("tool") or ""), last_change=str(last.get("change") or ""),
                    finding_class=str(fc.get("id") or "") if isinstance(fc, dict) else str(fc or ""),
                    title=str(nar.get("title") or ""))
 
@@ -215,8 +216,10 @@ class PackEvidence:
         is proven, ``test_only`` included (a finding about a test is fixed by changing that test)."""
         return self.status == "resolved"
 
-    def missing(self) -> tuple[str, str]:
-        """``(evidence label, why)`` for a pack that isn't proven."""
+    def missing(self, change: str = "") -> tuple[str, str]:
+        """``(evidence label, why)`` for a pack that isn't proven. *change* is the PR's own fingerprint
+        (``merge_trust.fingerprint``): a failure on another change says nothing about this one, and calling it failing
+        would start a fix session on a PR that was fixed since."""
         last = f"{self.last_outcome}: {self.last_reason}"[:200]
         if not self.found:
             return EVIDENCE_STALE, f"{self.id}: no such pack on the server"
@@ -226,6 +229,8 @@ class PackEvidence:
             return TEST_TIMEOUT, f"{self.id}: {last}"
         if self.last_outcome == "not_applied":
             return EVIDENCE_STALE, f"{self.id}: the patch didn't apply to dev: {self.last_reason[:150]}"
+        if self.last_outcome == "failed" and change and self.last_change and self.last_change != change:
+            return EVIDENCE_STALE, f"{self.id}: failed on another change than this PR's: {self.last_reason[:150]}"
         if self.last_outcome == "failed":
             return TEST_FAILING, f"{self.id}: {last}"
         if self.last_outcome == "skipped" or self.last_tool == "skipped" or (
@@ -234,15 +239,17 @@ class PackEvidence:
         return TEST_MISSING, f"{self.id}: {self.status or 'not resolved'}: {self.last_reason[:150] or 'no evidence'}"
 
 
-def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Iterable[str] = ()) -> dict[str, str]:
+def evidence(packs: Sequence[PackEvidence], matched: Iterable[str], shown: Iterable[str] = (), *,
+             change: str = "") -> dict[str, str]:
     """``{evidence label: why}`` for a pack PR, ``{}`` when every pack it names is proven on its exact diff.
     *matched* are the packs a validate_patch run resolved on that diff (``merge_trust.derive``), *shown* the readiness
-    packs whose check passed on it (``readiness_shown.shown``): those resolve only once ``dev`` passes."""
+    packs whose check passed on it (``readiness_shown.shown``): those resolve only once ``dev`` passes. *change* is that
+    diff's fingerprint."""
     got: dict[str, str] = {}
     shown = set(shown)
     for p in packs:
         if not p.proven() and p.id not in shown:
-            label, why = p.missing()
+            label, why = p.missing(change)
             got.setdefault(label, why)
     if not got and (stale := [p.id for p in packs if p.id not in {*matched, *shown}]):
         got[EVIDENCE_STALE] = (f"{', '.join(stale[:3])} resolved, but no validate_patch run on this PR's exact diff: "

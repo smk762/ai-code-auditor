@@ -1,13 +1,14 @@
 """An open PR's labels and card follow its state without anyone asking (auditor/pr_state.py, #2552)."""
 from __future__ import annotations
 
+import json
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from auditor import merge_trust, pr_card, pr_labels, pr_state, profile
+from auditor import merge_trust, opened_prs, pr_card, pr_labels, pr_lease, pr_state, profile
 from tests.test_pr_labels import HEAD, PACK, REPO, Hub, _diff, _pack, _validated
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,8 +114,10 @@ def test_a_settled_pr_is_not_read_again_until_its_state_changes(tmp_path: Path, 
     assert forge.prs[2]["labels"] == [] and pr_card.github_schema.PR_SCHEMA_MARKER in forge.prs[2]["body"]
 
 
-@pytest.mark.parametrize("change", ["head", "draft", "labels", "title", "body", "messages", "pack", "run", "readiness"])
-def test_each_part_of_the_state_is_seen(tmp_path: Path, forge: Forge, change: str) -> None:
+@pytest.mark.parametrize("change", ["head", "draft", "labels", "title", "body", "messages", "pack", "run", "readiness",
+                                    "registered"])
+def test_each_part_of_the_state_is_seen(tmp_path: Path, forge: Forge, change: str,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
     pr = forge.add(1)
     _settle(tmp_path, forge)
     if change == "pack":
@@ -123,6 +126,8 @@ def test_each_part_of_the_state_is_seen(tmp_path: Path, forge: Forge, change: st
         _validated(tmp_path, _diff("src/other.py"))
     elif change == "readiness":
         (tmp_path / "readiness_shown.jsonl").write_text(f'{{"repo": "{REPO}", "packs": ["{PACK}"]}}\n')
+    elif change == "registered":
+        monkeypatch.setattr(opened_prs, "records", lambda _out: [{"repo": REPO, "pr": 1, "agent": "claude-code:x"}])
     else:
         pr[change] = {"head": "cd" * 20, "draft": True, "labels": [], "title": "other", "body": pr["body"] + "more\n",
                       "messages": [*pr["messages"], "more\n"]}[change]
@@ -136,6 +141,74 @@ def test_a_pr_a_session_is_working_is_left_alone(tmp_path: Path, forge: Forge) -
     pr["labels"] = []  # the session ended
     _pass(tmp_path, forge)
     assert set(pr["labels"]) == STALE
+
+
+@pytest.mark.parametrize("pack", [f"pack-ready-{REPO}-ci-green", "pack-class-silent-failure"])
+def test_a_run_naming_a_pack_that_is_no_finding_is_seen(tmp_path: Path, forge: Forge, pack: str) -> None:
+    _pack(tmp_path, status="in_progress", pack_id=pack)
+    forge.add(1, messages=[f"Fix it\n\nPack: {pack}\n"])
+    _settle(tmp_path, forge)
+    (tmp_path / "readiness_shown.jsonl").write_text(f'{{"repo": "{REPO}", "packs": {{"{pack}": "x"}}}}\n')
+    _pass(tmp_path, forge)
+    assert set(forge.read) == {1}
+
+
+def test_a_draft_a_session_holds_the_lease_on_is_left_alone(tmp_path: Path, forge: Forge) -> None:
+    """``pr_progress`` labels no PR that was a draft already, so only the lease says a session is on it."""
+    pr = forge.add(1, draft=True, body="Draft: evidence\n\nFixes it.\n")
+    agent = "claude-code:claude-opus-5.5"
+    lease = pr_lease.claim(tmp_path, pr["url"], agent)
+    for _ in range(pr_state.TRIES + 1):  # a long session uses up no try
+        assert _pass(tmp_path, forge)["prs"] == [] and forge.writes() == []
+    pr_lease.release(tmp_path, pr["url"], agent, lease["token"])
+    _pass(tmp_path, forge)
+    assert set(pr["labels"]) == STALE
+
+
+def test_a_lease_taken_after_the_search_is_respected(tmp_path: Path, forge: Forge,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = forge.add(1)
+    seen = iter([{}, {pr["url"]: {}}])
+    monkeypatch.setattr(pr_state, "leases", lambda _out: next(seen))
+    assert _pass(tmp_path, forge)["prs"][0]["problem"] and forge.writes() == []
+
+
+def test_unreadable_leases_stop_the_pass(tmp_path: Path, forge: Forge) -> None:
+    forge.add(1)
+    (tmp_path / "pack_loop").mkdir()
+    (tmp_path / "pack_loop" / pr_lease.LEASE_NAME).write_text("{")
+    assert "leases" in _pass(tmp_path, forge)["skipped"] and forge.writes() == []
+
+
+@pytest.mark.parametrize("since", ["review-in-progress", pr_labels.NEEDS_HUMAN])
+def test_a_label_put_on_after_the_search_is_respected(tmp_path: Path, forge: Forge, since: str,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proven ``Draft: evidence`` PR would be marked ready, under the session or past the hold."""
+    pr = forge.add(1, draft=True, body="Draft: evidence\n\nFixes it.\n")
+    _validated(tmp_path, pr["diff"])
+    searched = forge.open_prs("acme", "")
+    pr["labels"] = [since]
+    monkeypatch.setattr(forge, "open_prs", lambda *_a, **_kw: searched)
+    rep = _pass(tmp_path, forge)
+    assert not rep["prs"][0]["ready"] and pr["labels"] == [since]
+    if since in pr_labels.IN_PROGRESS:
+        assert forge.writes() == []
+
+
+def test_a_pass_stopped_half_way_keeps_what_it_did(tmp_path: Path, forge: Forge,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    forge.add(1)
+    forge.add(2)
+
+    def fetch(repo: str, number: int) -> dict[str, Any]:
+        if number == 2:
+            raise KeyboardInterrupt
+        raise merge_trust.PrUnavailable("GitHub: 502")
+
+    monkeypatch.setattr(merge_trust, "fetch_pr", fetch)
+    with pytest.raises(KeyboardInterrupt):
+        _pass(tmp_path, forge)
+    assert json.loads((tmp_path / pr_state.NAME).read_text())[f"{URL}1"]["tries"] == 1
 
 
 def test_a_failed_refresh_is_tried_again_but_not_without_end(tmp_path: Path, forge: Forge) -> None:

@@ -149,7 +149,9 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
     if packs:  # a PR no pack produced carries no validate_patch evidence: its gate is the pre-merge review
         from auditor import readiness_shown
 
-        v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, str(pr.get("diff") or ""))))
+        diff = str(pr.get("diff") or "")
+        v.want.update(evidence(packs, d.packs, readiness_shown.shown(output_dir, repo, diff),
+                               change=merge_trust.fingerprint(diff)))  # derive read this diff, so it parses
         v.evidence_known = True
     return v
 
