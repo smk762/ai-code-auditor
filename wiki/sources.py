@@ -133,6 +133,11 @@ def file_structure(path: Path, text: str) -> dict[str, Any]:
     return out
 
 
+def exports_text(exports: list[str] | None) -> str:
+    """``exports`` as the header documents it: ``null`` when the file declares none, else the names."""
+    return "null" if not exports else ", ".join(exports)
+
+
 def structure_block(repo) -> str:
     """Markdown block of structure facts for every source file (authoritative for the model)."""
     root = resolve_scan_root(repo)
@@ -153,7 +158,7 @@ def structure_block(repo) -> str:
             facts.append("- imports: " + "; ".join(s["imports"]))
         if s.get("lazy_imports"):
             facts.append("- lazy imports: " + ", ".join(s["lazy_imports"]))
-        facts.append(f"- exports: {s['exports']}")
+        facts.append("- exports: " + exports_text(s["exports"]))
         if s["top_level"]:
             facts.append("- top-level defs: " + ", ".join(s["top_level"]))
     if facts:

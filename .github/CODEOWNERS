@@ -46,6 +46,7 @@ harm_labels.jsonl @smk762
 /auditor/harness_changes.py @smk762
 /auditor/harness_metrics.py @smk762
 /auditor/rankings.py @smk762
+/auditor/accuracy_bar.py @smk762
 /auditor/lifecycle_cost.py @smk762
 /auditor/eval_bot.py @smk762
 /auditor/prompt_gate.py @smk762
@@ -61,3 +62,4 @@ harm_labels.jsonl @smk762
 /config/finding_classes.yaml @smk762
 /ecosystem/arch_contracts.py @smk762
 /auditor/suite_rules.py @smk762
+/config/architecture_rules.yaml @smk762

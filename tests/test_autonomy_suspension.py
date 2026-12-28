@@ -74,6 +74,7 @@ def test_a_suspended_agent_writes_nothing_but_reads_and_a_person_still_work(api:
     suspension.suspend(reason=REASON, repo=repo, agent="cursor", output_dir=tmp_path)
     r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 423 and "suspended" in r.json()["detail"]
+    assert r.headers.get("x-person-only") == "1"  # a person's token isn't suspended: the web app asks for one
     r = api.post("/audit/validate_patch", headers={"X-API-Token": tok}, json={"repo": repo, "patch": "", "pack_id": "pack-a"})
     assert r.status_code == 423
     assert api.get("/audit/packs/pack-a").status_code == 200
@@ -280,3 +281,18 @@ def test_an_unusable_conductor_model_does_not_abort_the_session(monkeypatch, tmp
     got = cs.run_rest_session(force=True, dry_run=True, enable_pr_review=False, enable_draft_prs=False,
                               send_webhook=False, ingest_rag=False, output_dir=tmp_path)
     assert isinstance(got, dict) and got.get("status", {}).get("run_id")
+
+
+def test_a_gate_report_stamped_ahead_of_the_clock_is_refused(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-e2f1821991: a report stamped up to MAX_GATES_AGE in the future passed the
+    freshness check, so it stayed accepted for about twice the age limit. A future stamp beyond a small
+    clock-skew tolerance is refused; a stamp a few seconds ahead (ordinary skew) is still accepted."""
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+    row = suspension.suspend(reason=REASON, now=now - timedelta(hours=2), output_dir=tmp_path)
+    ahead = _green()
+    ahead["at"] = (now + timedelta(minutes=30)).isoformat()
+    with pytest.raises(suspension.ResumeRefused, match="not fresh"):
+        suspension.resume(row["id"], reason=REASON, gates_report=ahead, output_dir=tmp_path, now=now)
+    skewed = _green()
+    skewed["at"] = (now + timedelta(seconds=5)).isoformat()
+    suspension.resume(row["id"], reason=REASON, gates_report=skewed, output_dir=tmp_path, now=now)

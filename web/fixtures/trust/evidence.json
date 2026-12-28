@@ -222,7 +222,7 @@
     "repo": "forge",
     "title": "Socket left open after a failed handshake",
     "needs": "a live service",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a live service, which the check has no way to provide.",
     "resolved_at": "2026-01-09T12:00:00+00:00"
    },
    {
@@ -230,7 +230,7 @@
     "repo": "lantern",
     "title": "Timeout missing on the upload call",
     "needs": "a GPU",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a GPU, which the check has no way to provide.",
     "resolved_at": "2026-01-08T12:00:00+00:00"
    },
    {
@@ -238,7 +238,7 @@
     "repo": "lantern",
     "title": "Counter read without its lock",
     "needs": "a database",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a database, which the check has no way to provide.",
     "resolved_at": "2026-01-07T12:00:00+00:00"
    },
    {
@@ -246,7 +246,7 @@
     "repo": "forge",
     "title": "Cache never drops an old entry",
     "needs": "a live service",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a live service, which the check has no way to provide.",
     "resolved_at": "2026-01-06T12:00:00+00:00"
    },
    {
@@ -254,7 +254,7 @@
     "repo": "lantern",
     "title": "Socket left open after a failed handshake",
     "needs": "a GPU",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a GPU, which the check has no way to provide.",
     "resolved_at": "2026-01-05T12:00:00+00:00"
    },
    {
@@ -262,7 +262,7 @@
     "repo": "lantern",
     "title": "Timeout missing on the upload call",
     "needs": "a database",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a database, which the check has no way to provide.",
     "resolved_at": "2026-01-04T12:00:00+00:00"
    },
    {
@@ -270,7 +270,7 @@
     "repo": "forge",
     "title": "Counter read without its lock",
     "needs": "a live service",
-    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "waiver": "The failure needs a live service, which the check has no way to provide.",
     "resolved_at": "2026-01-03T12:00:00+00:00"
    }
   ]

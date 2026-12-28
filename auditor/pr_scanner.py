@@ -56,7 +56,7 @@ from typing import Any
 import yaml
 from argus_cortex.fs import safe_name
 
-from auditor import agents_config, dev_blocked, limits, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
+from auditor import agents_config, dev_blocked, limits, local_models, model_scope, pack_loop, pr_fixes, pr_labels, pr_lease, pr_progress, providers, standing_agents, suspension, unblock, waiting_pr, yamlio
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -282,6 +282,8 @@ def _outside_refusal(repo: str, model: str) -> str:
     if providers.is_free_variant(model):
         return f"{model} is a :free variant whose host may keep prompts (model-taste only, never PR sessions)"
     provider = providers.provider_of(model)
+    if provider == providers.LOCAL:
+        return local_models.unavailable()
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
     try:
@@ -404,7 +406,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             rep.left[url] = REGISTERED_WHY if url not in followed else want[1]
         elif followed.get(url, {}).get("needs_human"):
             rep.left[url] = "handed to a person: the loop sends it no more sessions"
-        elif pack_loop.is_outside(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
+        elif providers.runs_in_fix_loop(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
             rep.left[url] = why
         elif url not in followed and (why := adopt(
                 out, item, want[0], lines=pr_fixes.timelines(out), now=now, write=not dry_run)):
@@ -467,9 +469,12 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
             of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            left_usd = min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
+            return left_usd if left_usd >= pack_loop.CLAUDE_MIN_FIX_USD else 0.0
 
         with _hold(out, batch[0], fits) as here:
+            if batch is not label_only and here < pack_loop.CLAUDE_MIN_FIX_USD:
+                continue
 
             def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
                 return here
