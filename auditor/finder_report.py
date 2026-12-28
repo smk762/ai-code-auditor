@@ -299,7 +299,11 @@ def _exact(k: int, n: int, conf: float) -> tuple[float, float]:
 
 def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], conf: float) -> Estimate:
     """The share of *items* that count, each group weighted by *weights* (which must name only groups *items* has).
-    With one group this is the exact binomial interval."""
+
+    With one group this is the exact binomial interval. With several, each bound is the weighted sum of that
+    group's exact endpoint, not a root-sum-square of the deviations from the share. The standardised share lies
+    in the combined interval whenever every group's true share lies in its own, so the level of those intervals
+    is kept without assuming the groups' errors are symmetric or cancel."""
     n, k = Counter(g for g, _ in items), Counter(g for g, hit in items if hit)
     missing = [g for g in weights if g not in n]
     if missing:
@@ -311,8 +315,10 @@ def standardised(items: Sequence[Item], weights: dict[tuple[Any, ...], float], c
     for g, w in weights.items():
         share, (a, b) = k[g] / n[g], _exact(k[g], n[g], conf)
         w /= total
-        p, lo, hi = p + w * share, lo + (w * (share - a)) ** 2, hi + (w * (b - share)) ** 2
-    return p, max(0.0, p - math.sqrt(lo)), min(1.0, p + math.sqrt(hi))
+        p += w * share
+        lo += w * a
+        hi += w * b
+    return p, max(0.0, lo), min(1.0, hi)
 
 
 def ratio_bounds(a: Estimate, b: Estimate) -> tuple[float, float] | None:

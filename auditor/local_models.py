@@ -24,6 +24,7 @@ import fcntl
 import json
 import os
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,17 +144,23 @@ def _to_ollama(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The conversation in Ollama's shape: a call's arguments are an object, and an answer names its tool, not its id."""
     out: list[dict[str, Any]] = []
     names: dict[str, str] = {}
+    unkeyed: deque[str] = deque()
     for m in messages:
         if m.get("role") == "tool":
-            out.append({"role": "tool", "tool_name": names.get(str(m.get("tool_call_id") or ""), ""),
-                        "content": m.get("content") or ""})
+            call_id = str(m.get("tool_call_id") or "")
+            tool_name = names.get(call_id, "") if call_id else (unkeyed.popleft() if unkeyed else "")
+            out.append({"role": "tool", "tool_name": tool_name, "content": m.get("content") or ""})
             continue
+        unkeyed.clear()
         kept: dict[str, Any] = {"role": m.get("role"), "content": m.get("content") or ""}
         calls = []
         for c in m.get("tool_calls") or []:
             fn = c.get("function") or {}
             name = str(fn.get("name") or "")
-            names[str(c.get("id") or "")] = name
+            if call_id := str(c.get("id") or ""):
+                names[call_id] = name
+            else:
+                unkeyed.append(name)
             calls.append({"function": {"name": name, "arguments": _object(fn.get("arguments"))}})
         if calls:
             kept["tool_calls"] = calls
