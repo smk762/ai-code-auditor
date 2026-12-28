@@ -1948,15 +1948,15 @@ def provider_refused(res: dict[str, Any]) -> bool:
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
     without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
-    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
-    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys and the local model's token (a
+    Claude session never calls Gemini, Grok or Ollama), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
     On a subscription the default is already 1 hour, so this changes nothing there."""
     env = dict(os.environ if base is None else base)
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
-    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
+    for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), local_models.TOKEN_VAR, EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
     for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
         env.pop(var)
@@ -2035,7 +2035,7 @@ def session_settings(agent: str) -> tuple[str, Path]:
     token = agent_tokens.session_token(agent)
     path = agent_tokens.session_store_path().parent / f"{re.sub(r'[^A-Za-z0-9._-]', '_', agent)}.settings.json"
     env = {agent_tokens.ENV_VAR: token, **dict.fromkeys(SHARED_SECRET_VARS, ""),
-           **dict.fromkeys(sorted(outside_key_vars()), "")}
+           **dict.fromkeys(sorted(outside_key_vars()), ""), local_models.TOKEN_VAR: ""}
     atomic_write_text(path, json.dumps({"env": env}, indent=1) + "\n", mode=0o600)
     return token, path
 

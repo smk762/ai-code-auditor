@@ -655,7 +655,10 @@ class Chat:
 
     def _local_turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
         """The answer of a model on our own hardware: no key, no money, so no ledger check; the context is the cap.
-        Once the server has counted a prompt, that count and what was added since is the next one's size."""
+        Once the server has counted a prompt, that count and what was added since is the next one's size. A turn that
+        timed out isn't sent again: it would take as long, and three would outlast the PR's lease."""
+        import requests
+
         if self.server is None:
             raise local_models.Unavailable("no local model session is open")
         server = self.server
@@ -663,9 +666,14 @@ class Chat:
         prompt = self.last_prompt_tokens + added if self.last_prompt_tokens else self._prompt_tokens(tools)
         messages = secret_screen.screen_request(self.messages, where=self.note)
         self.turns += 1
-        return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
-                                                max_tokens=MAX_OUTPUT_TOKENS, post=self.post),
-                            retries=3, base_delay_s=10.0, retry_if=_transient, what=f"{self.model} turn {self.turns}")
+        try:
+            return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
+                                                    max_tokens=MAX_OUTPUT_TOKENS, post=self.post),
+                                retries=3, base_delay_s=10.0, what=f"{self.model} turn {self.turns}",
+                                retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.Timeout))
+        except requests.ConnectionError:
+            self.refused = not self.trace  # the server is off: nothing was tried, so a PR keeps its attempt
+            raise
 
     def _book(self, usage: dict[str, Any], tail: str = "") -> tuple[int, int, int, int, float]:
         """Charge one reply's *usage* to the ledger and the session: its prompt tokens, those billed in full, those read
@@ -889,7 +897,12 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
         try:
             chat.server = stack.enter_context(local_models.session(chat.model, note=chat.note))
         except (local_models.Unavailable, gpu_lease.GpuLeaseUnavailable, OSError) as exc:
-            return End("error", f"{type(exc).__name__}: {exc}"[:300])
+            chat.refused = True  # nothing was tried, so a PR keeps its attempt
+            why = str(exc)
+            if isinstance(exc, gpu_lease.GpuLeaseUnavailable):  # its words can hold a node's address
+                logger.warning("fix loop: no GPU lease for %s: %s", chat.note, exc)
+                why = "no usable GPU lease for this session (the broker's reason is in the host's log)"
+            return End("error", f"{type(exc).__name__}: {why}"[:300])
         return _converse(chat, tools, handlers)
 
 

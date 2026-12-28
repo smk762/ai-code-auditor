@@ -72,12 +72,23 @@ def _context() -> int:
     return size
 
 
+def _token(origin: str) -> str:
+    token = os.getenv(TOKEN_VAR, "").strip()
+    try:
+        http_credential.with_bearer(origin, token)
+    except http_credential.CredentialRefused:  # its words name the host
+        raise Unavailable(f"{TOKEN_VAR} is not sent over plain http: use an https address, or list its host in "
+                          "ARGUS_PLAIN_HTTP_KEY_HOSTS") from None
+    return token
+
+
 def unavailable() -> str:
     """Why no local model can run a session, by the settings alone (nothing is asked of the server), or ""."""
     try:
-        if not (url := os.getenv(URL_VAR, "").strip()):
+        # Ollama is no suite peer, and a suite-wide fallback would switch this on where nobody set it
+        if not (url := os.getenv(URL_VAR, "").strip()):  # nosemgrep: peer-url-fallback opt-in by its own variable only
             return f"{URL_VAR} is not set, so no local model can run"
-        _address(url)
+        _token(_address(url))
         _context()
     except Unavailable as exc:
         return str(exc)
@@ -185,4 +196,5 @@ def session(model: str, *, note: str = "") -> Iterator[Server]:
             raise Unavailable("another session is using the local model") from None
         with gpu_lease.ollama_lease(model.split("/", 1)[-1], kind=gpu_lease.KIND_FIX,
                                     caller=f"fix-loop {note}".strip(), endpoint=origin) as grant:
-            yield Server(_address(grant.endpoint), _context(), os.getenv(TOKEN_VAR, "").strip())
+            node = _address(grant.endpoint)
+            yield Server(node, _context(), _token(node))

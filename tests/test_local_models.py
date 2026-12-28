@@ -206,14 +206,89 @@ def test_the_gpu_lease_covers_the_session_and_its_node_is_checked_too(monkeypatc
         assert end.detail == "[True]" and not held
 
 
-def test_a_refused_gpu_lease_ends_the_session(monkeypatch):
+def test_a_refused_gpu_lease_ends_the_session_without_naming_the_node(monkeypatch):
     @contextlib.contextmanager
     def lease(*_a, **_k):
-        raise gpu_lease.GpuLeaseUnavailable("no room")
+        raise gpu_lease.GpuLeaseUnavailable("unusable node URL 'http://10.0.0.9:11434/x'")
         yield
 
     monkeypatch.setattr(gpu_lease, "ollama_lease", lease)
-    assert _run(_chat(Ollama())).detail == "GpuLeaseUnavailable: no room"
+    end = _run(_chat(Ollama()))
+    assert end.outcome == "error" and "GPU lease" in end.detail and "10.0.0.9" not in end.detail
+
+
+def test_a_token_that_would_cross_plain_http_runs_nothing_and_does_not_name_the_host(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    monkeypatch.setenv(local_models.TOKEN_VAR, "tok-1")
+    why, server = local_models.unavailable(), Ollama({"done": {}})
+    end = _run(_chat(server))
+    assert local_models.TOKEN_VAR in why and why in end.detail and not server.sent
+    assert "10.0.0.5" not in end.detail and "tok-1" not in end.detail
+
+
+def test_a_claude_session_never_gets_the_local_models_token(monkeypatch, tmp_path):
+    env = pack_loop.session_env({local_models.TOKEN_VAR: "tok-1", "PATH": "/bin"})
+    assert local_models.TOKEN_VAR not in env and env["PATH"] == "/bin"
+    monkeypatch.setattr(pack_loop.agent_tokens, "session_token", lambda _a: "t")
+    monkeypatch.setattr(pack_loop.agent_tokens, "session_store_path", lambda: tmp_path / "store.yaml")
+    _, path = pack_loop.session_settings("claude-code:claude-opus-5.6")
+    assert json.loads(path.read_text())["env"][local_models.TOKEN_VAR] == ""
+
+
+def _retries(monkeypatch) -> None:
+    """The real retry rule, without its waits."""
+    from auditor import retry
+
+    monkeypatch.setattr(retry.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(fix_loop, "with_retries", retry.with_retries)
+
+
+def test_a_turn_that_timed_out_is_not_sent_again(monkeypatch):
+    """Three of them at the end of a session would outlast its PR's lease (pr_lease.LEASE_S)."""
+    from auditor import pr_lease
+
+    _retries(monkeypatch)
+    server = Ollama(requests.Timeout(), {"done": {}})
+    assert _run(_chat(server)).outcome == "error" and len(server.sent) == 1
+    assert fix_loop.MAX_SESSION_S + local_models.TIMEOUT_S < pr_lease.LEASE_S
+    server = Ollama(requests.ConnectionError(), {"done": {}})
+    assert _run(_chat(server)).outcome == "done" and len(server.sent) == 2
+
+
+def test_only_a_session_that_tried_nothing_gives_its_attempt_back(monkeypatch):
+    _retries(monkeypatch)
+
+    def untried(chat: fix_loop.Chat) -> bool:
+        assert _run(chat).outcome == "error"
+        return pack_loop.CiResult(url=PR, pack_id="p1", repo="r", state="red", refused=chat.refused,
+                                  cost_usd=chat.spent).untried
+
+    with local_models.session(MODEL):
+        assert untried(_chat(Ollama()))  # another session has the model
+    off = [requests.ConnectionError()] * 3
+    assert untried(_chat(Ollama(*off)))
+    assert not untried(_chat(Ollama({"look": {"at": "m.py"}}, *off)))  # it had begun
+    assert not untried(_chat(Ollama(requests.Timeout())))
+
+
+def test_a_local_server_that_is_down_is_not_reported_as_anthropic(tmp_path):
+    from auditor import watchdog
+
+    (tmp_path / "pack_loop").mkdir()
+    log = tmp_path / "pack_loop" / "ci-2026-12-20.jsonl"
+    now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+    def add(hour: int, **kw: Any) -> list[watchdog.Check]:
+        with log.open("a") as fh:
+            fh.write(json.dumps({"started_at": f"2026-12-20T{hour:02}:00:00+00:00", "repo": "r", "model": MODEL,
+                                 "cost_usd": 0.0, "url": PR, **kw}) + "\n")
+        return [c for c in watchdog.check_refusals(output_dir=tmp_path, now=now) if c.status == "fail"]
+
+    down = {"outage": "no_answer", "error": "session ended on error: ConnectionError"}
+    assert add(1, refused=True, **down) == []
+    [got] = add(2, ended_night="provider_failing", **down)
+    assert got.name == "refusals:local" and "Anthropic" not in got.detail and "Ollama" in got.next_step
+    assert add(3, tokens={"in": 900, "out": 40}) == []  # it answered, for nothing
 
 
 def test_a_pack_named_for_a_local_model_goes_from_the_brief_to_its_pr(tmp_path, checkout, monkeypatch):
