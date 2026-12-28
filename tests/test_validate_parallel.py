@@ -2,7 +2,9 @@
 CI splits it too (validator.parallel_args), and a failure that comes from the split alone decides nothing."""
 from __future__ import annotations
 
+import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -300,6 +302,60 @@ def test_a_base_suite_too_slow_for_one_process_still_sets_its_failures_aside(tmp
     assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
     res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], {**base, "test_b.py": x.format(0)}, base)
     assert not res.passed and f"new failures from this patch: {B}::test_x\n" in res.raw_output
+
+
+def test_a_base_suite_that_keeps_running_out_of_time_is_not_started_again(tmp_path: Path, monkeypatch) -> None:
+    """The verdict is the same without it. More time, a day's wait, or one timeout only: it is started."""
+    from auditor import validate_base_cache
+
+    monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: "env")
+    kept = validate_base_cache.BaseRuns(tmp_path / "kept", "demo", "a" * 40)
+    real = validator._run_project_tests
+    whole: list[str] = []
+
+    def slow(root, python, timeout_s, only=None, *, serial=False):
+        if serial:
+            whole.append(Path(root).name)
+            return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
+                                           raw_output="")
+        return real(root, python, timeout_s, only)
+    monkeypatch.setattr(validator, "_run_project_tests", slow)
+    x = "def test_x(): assert {}\n"
+    base = {"test_a.py": x.format(0), "test_b.py": x.format(1)}
+
+    def good() -> tuple[int, bool]:
+        whole.clear()
+        res, _ = _judge(tmp_path / "good", monkeypatch, ["-n", "2"], base, base, kept=kept)
+        assert res.passed and res.base_failures == {".": {"failed": [f"{A}::test_x"]}}, res.raw_output
+        return whole.count("base"), "lately ran out of time on this commit twice" in f"{res}"
+    assert [good() for _ in range(4)] == [(1, False), (1, False), (0, True), (0, True)] and kept.skipped == 2
+    res, _ = _judge(tmp_path / "bad", monkeypatch, ["-n", "2"], {**base, "test_b.py": x.format(0)}, base, kept=kept)
+    assert not res.passed and f"new failures from this patch: {B}::test_x\n" in res.raw_output
+    note = next((tmp_path / "kept").glob("*.timeouts.json"))
+    data = json.loads(note.read_text(encoding="utf-8"))
+    for change in ({"limit_s": 1}, {"at": int(time.time()) - validate_base_cache.TIMEOUT_AGE_S - 1}):
+        note.write_text(json.dumps({**data, "runs": [{**r, **change} for r in data["runs"]]}), encoding="utf-8")
+        assert good() == (1, False)
+
+
+def test_a_base_suite_that_finished_is_not_noted_as_timed_out(tmp_path: Path, monkeypatch) -> None:
+    """A test of its own says "timed out", and its output can't be read whole."""
+    from auditor import validate_base_cache
+
+    monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: "env")
+    kept = validate_base_cache.BaseRuns(tmp_path / "kept", "demo", "a" * 40)
+    real = validator._run_project_tests
+
+    def cut_off(root, python, timeout_s, only=None, *, serial=False):
+        if serial:
+            tail = "E  TimeoutError: request timed out"
+            return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[tail], raw_output=tail)
+        return real(root, python, timeout_s, only)
+    monkeypatch.setattr(validator, "_run_project_tests", cut_off)
+    base = {"test_a.py": "def test_x(): assert 0\n"}
+    for _ in range(3):
+        assert _judge(tmp_path / "r", monkeypatch, ["-n", "2"], base, base, kept=kept)[0].passed
+    assert kept.skipped == 0 and not list((tmp_path / "kept").glob("*.timeouts.json"))
 
 
 @pytest.mark.parametrize("unloadable", ["import a_module_the_env_lacks\n", "raise RuntimeError\n"])

@@ -672,6 +672,16 @@ def _schema_issue(
     return _issue(n, body=body, labels=labels, title=title or f"Issue {n}", **more)
 
 
+@pytest.mark.parametrize("title", ["Epicurious conference", "Epicenter migration", "Epiphany release", "Epicycle cleanup"])
+def test_title_prefix_that_is_not_an_epic_is_not_classified_as_one(title: str) -> None:
+    assert not ia.is_epic_issue(_issue(1, title=title))
+
+
+@pytest.mark.parametrize("title", ["Epic: Fleet automation", "[Epic] Fleet automation"])
+def test_delimited_epic_title_is_classified_as_an_epic(title: str) -> None:
+    assert ia.is_epic_issue(_issue(1, title=title))
+
+
 def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences() -> None:
     epic = _schema_issue(
         2259,
@@ -870,6 +880,13 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30, is_epic=True) is False
     assert ia.is_stale_activity(issues[3], now=NOW, stale_days=30) is False
 
+    # Mapping prs input must still filter by _mentions so unrelated merged PRs don't skew activity.
+    pr_map = {
+        "50": _pr(50, "Fixes #5", "2026-12-10T00:00:00Z"),
+        "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
+    }
+    assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []
     saved = json.loads((out / "pack_loop" / ia.STATE).read_text(encoding="utf-8"))
@@ -950,3 +967,111 @@ def test_deprecated_alias_and_explicit_run_overrides_for_lookup_and_labels(out: 
     assert len(rep.rows) == 1
     assert rep.rows[0]["suggested_labels"] == ["closable", "type:bug"]
     assert hub.wrote == []
+
+
+def test_budget_deferred_issues_do_not_advance_last_run_at_skip_merge_gate_and_keep_retry(
+    out: Path, root: Path,
+) -> None:
+    hub = Hub([_issue(1)], [])
+    state_file = out / "pack_loop" / ia.STATE
+
+    # First run with zero room (pure budget miss): later is non-empty, rows is empty, last_run_at stays "".
+    zero_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, 0.0)
+    miss = _run(out, hub, root, _never, cfg=zero_cfg, now=NOW)
+    assert miss.rows == [] and miss.later == [1]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == "" and saved["deferred"] == [1]
+
+    # Retry interval still holds so a budget miss cannot hot-loop.
+    soon = _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(hours=1))
+    assert "less than" in soon.stopped
+
+    # After retry interval, issue #1 finishes and stamps last_run_at.
+    day1 = NOW + timedelta(days=1)
+    done1 = _run(out, hub, root, Model(), cfg=CFG, now=day1)
+    assert [r["number"] for r in done1.rows] == [1] and done1.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds") and saved["deferred"] == []
+
+    # Two new due issues arrive; a requested pass with tight run_usd reads #2 and defers #3, #4 (with < 10 merged PRs).
+    hub.issues[2] = _issue(2)
+    hub.issues[3] = _issue(3)
+    hub.issues[4] = _issue(4)
+    one = ia.price(CFG.model, ia.build(_issue(2), [], [], ia.Dev(root)).prompt)
+    tight_cfg = ia.Settings(CFG.model, True, 10, CFG.recheck, one * 1.5)
+    model = Model()
+    model.usd = one
+    day2 = NOW + timedelta(days=2)
+    pr_scanner.request(out, ia.NAME, "smk")
+    partial = _run(out, hub, root, model, cfg=tight_cfg, now=day2)
+    assert [r["number"] for r in partial.rows] == [2] and partial.later == [3, 4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [3, 4]
+
+    # Within WHO.retry it still throttles; past WHO.retry it skips min_merged_prs (0 < 10) because deferred is non-empty.
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day2 + timedelta(hours=2)).stopped
+
+    # Mid-queue BudgetExceeded break also keeps last_run_at unadvanced and retains remaining deferred IDs.
+    day3 = NOW + timedelta(days=3)
+
+    def exceed_on_4(prompt: str) -> tuple[dict[str, Any], float]:
+        if "## Issue #4," in prompt:
+            raise ia.spend_ledger.BudgetExceeded("lane cap reached")
+        return model(prompt)
+
+    broke_rep = _run(out, hub, root, exceed_on_4, cfg=CFG, now=day3)
+    assert [r["number"] for r in broke_rep.rows] == [3] and broke_rep.later == [4]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day1.isoformat(timespec="seconds")
+    assert saved["deferred"] == [4]
+
+    # Next pass after WHO.retry finishes #4, clears deferred, advances last_run_at, and re-enables min_merged_prs.
+    day4 = NOW + timedelta(days=4)
+    finish = _run(out, hub, root, model, cfg=CFG, now=day4)
+    assert [r["number"] for r in finish.rows] == [4] and finish.later == []
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day4.isoformat(timespec="seconds") and saved["deferred"] == []
+    assert "0 PR(s) merged" in _run(out, hub, root, _never, cfg=CFG, now=NOW + timedelta(days=5)).stopped
+
+
+def test_publish_failure_break_does_not_stamp_cycle_finished_and_retries_past_merge_gate(
+    out: Path, root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = Hub([_issue(n) for n in range(1, 7)], [_pr(50, " ".join(f"#{n}" for n in range(2, 7)), "2026-12-10T00:00:00Z")])
+    hub.repo_labels = ["closable"]
+    state_file = out / "pack_loop" / ia.STATE
+
+    # Establish an initial last_run_at with 0 merged PRs since NOW.
+    _run(out, hub, root, Model(), cfg=CFG, now=NOW)
+    for n in range(1, 7):
+        hub.issues[n]["body"] += " Updated."
+
+    real = hub.call
+
+    def read_only(method: str, path: str, body: Any = None) -> Any:
+        if method != "GET":
+            raise OSError("503")
+        return real(method, path, body)
+
+    monkeypatch.setattr(hub, "call", read_only)
+    day1 = NOW + timedelta(days=1)
+    pr_scanner.request(out, ia.NAME, "smk")
+    model = Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)})  # #1 is open (produces row), #2..#4 fail post & break
+    failed = _run(out, hub, root, model, cfg=CFG, now=day1)
+    assert "nothing could be posted" in failed.failed and len(failed.rows) == 4
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == NOW.isoformat(timespec="seconds")
+    assert saved["deferred"] == [2, 3, 4]
+
+    # Retry interval still holds; once past WHO.retry and GitHub writes succeed, it skips min_merged_prs and finishes #2..#6.
+    monkeypatch.setattr(hub, "call", real)
+    assert "less than" in _run(out, hub, root, _never, cfg=CFG, now=day1 + timedelta(hours=1)).stopped
+    day2 = NOW + timedelta(days=2)
+    recovered = _run(out, hub, root, Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)}), cfg=CFG, now=day2)
+    assert recovered.failed == "" and {r["number"] for r in recovered.rows} == {2, 3, 4, 5, 6}
+    for n in range(2, 7):
+        assert hub.labels(n) == {"closable"}
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["last_run_at"] == day2.isoformat(timespec="seconds") and saved["deferred"] == []
+

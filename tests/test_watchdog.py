@@ -729,6 +729,21 @@ def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_pa
     assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
 
 
+@pytest.mark.parametrize("last", [
+    {"outage": "spending_cap", "ended_night": "spending_cap"},  # a pack's session
+    {"url": "u/1"}])  # a PR's: its line names no outage
+def test_a_reached_spending_cap_is_named_in_the_alert_with_the_way_out(tmp_path: Path, last: dict) -> None:
+    from auditor.model_outage import SPENDING_CAP_WHY
+
+    (tmp_path / "pack_loop").mkdir()
+    row = {"started_at": "2026-12-27T03:00:00+00:00", "model": "gemini/gemini-4-neon", "cost_usd": 0.0, "refused": True,
+           "error": f"session ended on error: HTTPError: 429 Client Error: Too Many Requests ({SPENDING_CAP_WHY})", **last}
+    (tmp_path / "pack_loop" / "ci-2026-12-27.jsonl").write_text((json.dumps(row) + "\n") * 2)
+    got = _fails(watchdog.check_refusals(output_dir=tmp_path, now=datetime(2026, 12, 27, 12, tzinfo=timezone.utc)))
+    check = got["refusals:gemini"]
+    assert "spending cap is reached" in check.detail and "Raise the monthly spending cap" in check.next_step
+
+
 def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_path: Path) -> None:
     """2026-12-20: Google answered 402 all day with no alert. A refused PR session gives its attempt back, so the PR
     no longer reaches a person either."""

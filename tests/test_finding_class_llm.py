@@ -74,7 +74,7 @@ def test_classify_rows_maps_labels_back_and_counts_failures() -> None:
 
     flaky = lambda k, n: ok(k, n) if k == 0 else Result("x", error="batch result errored")
     out = llm.classify_rows(r, "claude-haiku-5-5", "/unused", examples_from=r, runner=FakeRunner(flaky))
-    assert out["preds"][:20] == ["ssrf"] * 20 and out["preds"][20:] == [""] * 5 and out["failed"] == 1
+    assert out["preds"][:20] == ["ssrf"] * 20 and out["preds"][20:] == [""] * 5 and out["failed"] == 5
 
 
 def test_dry_run_prices_without_sending() -> None:

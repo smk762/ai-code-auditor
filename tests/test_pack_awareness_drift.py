@@ -10,6 +10,7 @@ import importlib.util
 import io
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,13 @@ def test_real_stale_copies_are_flagged() -> None:
     missing = [name for name in OBSERVED if not (FIX / name).is_dir()]
     assert not missing, missing
     assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
+
+
+def test_cull_requires_human_approval_for_bug_or_security_waivers() -> None:
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "For bug or security packs" in cull
+    assert "a person must approve the waiver before it can resolve" in cull
+    assert "record that approval with the waiver" in cull
 
 
 def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
@@ -353,6 +361,23 @@ def test_the_migration_never_writes_through_a_symlink_out_of_the_clone(tmp_path:
     assert not (work / "AGENTS.md").exists()
 
 
+def test_a_non_utf8_awareness_file_is_left_to_a_person_instead_of_crashing(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-8c12b74ba1: the clone's AGENTS.md holds one invalid byte, so write_text raised
+    UnicodeDecodeError and took the whole migration run down mid-PR. Skip the repo and say why."""
+    m = _migrate()
+    work = tmp_path / "clone"
+    work.mkdir()
+    (work / ".cursor" / "rules").mkdir(parents=True)
+    (work / "AGENTS.md").write_bytes(b"# Mine\n\n" + pa.MARKER_START.encode() + b"\nold flow\n\xff\n" +
+                                    pa.MARKER_END.encode() + b"\n")
+    (work / pa.RULE_RELPATH).write_text(pa.MARKER_START + "\nold rule\n" + pa.MARKER_END + "\n", encoding="utf-8")
+    before = (work / "AGENTS.md").read_bytes()
+    written, why = m.write_stub(work, "argus-x")
+    assert written == [] and "could not be read" in why, why
+    assert (work / "AGENTS.md").read_bytes() == before  # nothing overwrote text nobody could read
+    assert (work / pa.RULE_RELPATH).read_text(encoding="utf-8").endswith(pa.MARKER_END + "\n")
+
+
 def test_an_unknown_repo_is_said_so_and_fails_before_any_work(monkeypatch, capsys) -> None:
     """pack-ai-code-auditor-feb2bf4d4b: a misspelled or retired --repo matched nothing, so the loop
     never ran and main returned 0, which a caller reads as "the migration succeeded"."""
@@ -411,7 +436,23 @@ def test_the_github_token_goes_to_the_api_only_and_never_through_a_redirect(monk
     assert seen[-1][1] is None
 
 
-@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd",
+def test_github_token_is_not_copied_by_the_redirect_handler(monkeypatch) -> None:
+    """A cross-host 302 must not forward the API token to the raw-content host."""
+    check = _script()
+    req = urllib.request.Request(check.repo_url("o/r"))
+    req.add_unredirected_header("Authorization", "Bearer t0k")
+
+    redirected = check._GuardRedirects().redirect_request(
+        req, object(), 302, "Found", {}, check.copy_url("o/r", "dev", "AGENTS.md")
+    )
+
+    assert redirected is not None
+    assert redirected.host == "raw.githubusercontent.com"
+    assert redirected.unredirected_hdrs.get("Authorization") is None
+    assert redirected.headers.get("Authorization") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://api.github.com/repos/o/r", "file://api.github.com/etc/passwd", 
                                  "http://raw.githubusercontent.com/o/r/dev/AGENTS.md"])
 def test_get_opens_only_https(check, monkeypatch, url) -> None:
     """pack-ai-code-auditor-ba6a332deb: urllib's default opener also speaks file:, ftp: and data:; only https goes."""
@@ -474,3 +515,10 @@ def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     req = urllib.request.Request(check.repo_url("o/r"))
     with pytest.raises(check.ReadFailure, match="scheme"):
         check._GuardRedirects().redirect_request(req, None, 302, "Found", {}, "ftp://api.github.com/x")
+
+
+def test_survey_waivers_require_human_review() -> None:
+    rule = (FIX / "argus-survey" / pa.RULE_RELPATH).read_text(encoding="utf-8")
+    assert '"evidence_waiver":"<why>"' in rule
+    assert "human reviewer signs off on the reason" in rule
+    assert "leave the pack `unverified` and ask for that review" in rule

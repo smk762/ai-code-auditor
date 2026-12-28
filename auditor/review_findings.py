@@ -70,7 +70,7 @@ def pr_number(pr_url: str) -> int:
 def _encodable(value: Any) -> str:
     """*value* as text that can be encoded. A lone surrogate (half of an escaped pair in the reviewer's JSON) becomes
     ``?``: it can't be encoded, so printing the row would raise."""
-    return str(value or "").encode("utf-8", "replace").decode("utf-8")
+    return ("" if value is None else str(value)).encode("utf-8", "replace").decode("utf-8")
 
 
 def _text(value: Any, limit: int) -> str:

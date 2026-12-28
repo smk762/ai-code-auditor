@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { timeAxis } from "./charts";
+import { runSeries, timeAxis, type RunPoint } from "./charts";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const T = Date.parse("2026-01-28T02:00:00Z");
+
+const point = (at: number, name: string, failed = false): RunPoint => ({ at, pipeline: "nightly", failed, value: 1, name });
+type Line = { data: { x: number; y: number; name: string }[] };
 
 describe("the runs charts' time axis", () => {
   it("stays within a day of a single run, instead of reaching years either way", () => {
@@ -34,5 +37,20 @@ describe("the runs charts' time axis", () => {
 
   it("has nothing to tick for no runs", () => {
     expect(timeAxis([]).ticks).toEqual([]);
+  });
+});
+
+describe("the runs charts' points", () => {
+  it("leaves out a run whose start time can't be read, and keeps the rest in order", () => {
+    const series = runSeries({
+      // the last run's start time can't be read: Number.isNaN(at), as Date.parse of a bad started_at gives
+      points: [point(T + 2 * DAY, "c"), point(Number.NaN, "bad"), point(T, "a"), point(T + DAY, "b"), point(Number.NaN, "bad-failed", true)],
+      pipelines: ["nightly"],
+      format: String,
+    });
+    const lines = (series.make() as unknown as { data: { datasets: Line[] } }).data.datasets.map((d) => d.data);
+    expect(lines.length).toBe(1); // the unreadable run's cross is left out too, so no failed dataset at all
+    expect(lines[0]?.map((d) => d.name)).toEqual(["a", "b", "c"]);
+    expect(lines[0]?.map((d) => d.x)).toEqual([T, T + DAY, T + 2 * DAY]);
   });
 });

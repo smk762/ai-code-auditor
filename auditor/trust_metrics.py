@@ -1630,10 +1630,14 @@ SCOPE_WINDOW_PRS = 20  # the trust-gated autonomy window (#61)
 
 def scope_key(repo: str, finding_class: str, agent: str = "") -> str:
     """``repo/class/agent``: trust is measured per agent (#61), so one agent's record never
-    promotes or demotes another's."""
+    promotes or demotes another's.
+
+    An empty *finding_class* (``finding_class.UNCLASSIFIED``, "" — no class) keeps its segment empty
+    (``repo//agent``): "" is not a class name, so an unclassified pack never shares a scope with a class
+    that is literally called ``unclassified``."""
     from auditor.trailers import UNKNOWN_AGENT
 
-    return f"{repo}/{finding_class or 'unclassified'}/{agent or UNKNOWN_AGENT}"
+    return f"{repo}/{finding_class}/{agent or UNKNOWN_AGENT}"
 
 
 def claimed_agents(pr: dict[str, Any]) -> list[str]:

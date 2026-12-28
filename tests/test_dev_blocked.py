@@ -97,6 +97,20 @@ def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api([old], []), NOW)[0] == "person"
 
 
+def test_the_newest_run_is_the_latest_in_time_not_the_last_in_text() -> None:
+    """GitHub timestamps in mixed forms: '.5Z' sorts before 'Z' as text, yet .5s is later, and an offset is an instant.
+    The later failing run stands for the check, so the head is red; text order would keep the earlier pass."""
+    passed = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    failed = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00.5Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([failed, passed], [])) == ["bake"]
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed, failed], [])) == ["bake"]
+
+    # 11:00+02:00 is 09:00Z, before the failure at 10:00Z, though its text sorts after it
+    passed_early = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T11:00:00+02:00"}
+    failed_later = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed_early, failed_later], [])) == ["bake"]
+
+
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")

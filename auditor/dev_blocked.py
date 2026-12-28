@@ -82,10 +82,19 @@ def when(value: Any) -> datetime | None:
     return got if got.tzinfo else got.replace(tzinfo=UTC)
 
 
+_NO_TIME = datetime.min.replace(tzinfo=UTC)  # a run with no readable start sorts first
+
+
+def _started(r: dict[str, Any]) -> datetime:
+    """When a run started, as an instant: text order misreads mixed fractions and offsets (".5Z" < "Z")."""
+    return when(r.get("started_at")) or _NO_TIME
+
+
 def _newest(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Each check's last-started run: a re-run stands for the one it replaced."""
+    """Each check's last-started run: a re-run stands for the one it replaced. Runs with no name share the "" key;
+    GitHub always names a check run or status, so that only ever holds a malformed record."""
     got: dict[str, dict[str, Any]] = {}
-    for r in sorted(runs, key=lambda r: str(r.get("started_at") or "")):
+    for r in sorted(runs, key=_started):
         got[str(r.get("name") or "")] = r
     return got
 
@@ -109,7 +118,7 @@ def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
     """
     since: datetime | None = None
     seen = False
-    for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
+    for r in sorted((r for r in runs if r.get("name") == name), key=_started):
         if r.get("conclusion") == "success":
             since, seen = None, False
         elif check_runs.is_red(r) and not seen:
@@ -190,8 +199,13 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
-    """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
-    failed would otherwise be handed over at the next pass, however soon dev is fixed."""
+    """Ask :func:`verdict` when releasing a parked PR.
+
+    The failure timestamp is the fallback clock for the handoff.  If the
+    label event is available, keep the original protection against handing a
+    newly parked PR to a person; an unavailable event history must not leave
+    an overdue PR parked forever.
+    """
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since, history = _labelled_at_info(slug, number, pr_labels.BLOCKED_BY_DEV, api)
@@ -224,8 +238,8 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     for name in red:
         run, failed_at = devs.get(name) or {}, failed[name]
         began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
-        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
-                and began > failed_at):
+        if not (str(run.get("status") or "").upper() == "COMPLETED" and check_runs.outcome(run) == "SUCCESS"
+                and began and failed_at and began > failed_at):
             unmet.append(name)
     if not unmet:
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
@@ -286,13 +300,35 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, api or gh_api, now)
+            forge = api or gh_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
+            # The event API is occasionally unavailable; use the local parking timestamp as a fallback.
+            parked_at = when(item.get("parked_at"))
+            if what == "person" and parked_at and now - parked_at < WAIT:
+                what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
+            # Recheck before removing a blocked-by-dev label: the forge can change while the verdict is assembled.
+            # A waiting-for-pr release has a different cause and must not be reclassified here.
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
+                still_external = red_on_dev(url, head, api=forge)
+                if still_external:
+                    behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
+                    if not behind or behind[0].get("behind_by") != 0:
+                        what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            if what == "clear" and red_checks(m.group(1), head, forge):
+                what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            if what != "wait":
-                (unlabel or partial(_unlabel, label=label))(url)
+            # Only a terminal verdict releases the parking label.  Keep it for ``wait`` or any unfamiliar status;
+            # a parked PR must never become eligible for a paid session while dev is unresolved.  The earlier guard
+            # rechecked blocked-by-dev merge and clear verdicts; this final check also protects a person handoff if
+            # the forge changed while it was being read.
+            if what in {"merge", "clear", "person"}:
+                if label == pr_labels.BLOCKED_BY_DEV and red_on_dev(url, head, api=forge):
+                    what, why = "wait", "dev is still broken while releasing the parked PR"
+                else:
+                    (unlabel or partial(_unlabel, label=label))(url)
             done[url] = f"{what}: {why}"
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
             logger.warning("%s: %s stays parked: %s", label, url, exc, exc_info=True)

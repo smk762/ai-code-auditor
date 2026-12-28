@@ -384,7 +384,9 @@ def test_formatting_comments_and_moves_in_cited_lines_are_not_critical_but_subst
     _age_index(out, 60)
     p = rf.plan(out)
     assert not p.items, p.items
-    assert all("moved" in why for why in p.kept["svc/internal"].values() if "app.py" in why)
+    app_reasons = [why for why in p.kept["svc/internal"].values() if "app.py" in why]
+    assert app_reasons
+    assert all("moved" in why for why in app_reasons)
     assert p.moves["svc/internal"]["overview"]["app.py"] == {(9, 11): (9, 12), (14, 16): (15, 17)}
     rf.refresh(out, runner=Runner(out, client=FakeClient(reply=reply), poll_s=0), publish=False)
     assert "[app.py:L15-L17]" in (out / "wiki" / "svc" / "overview.md").read_text()  # renumbered, not rebuilt

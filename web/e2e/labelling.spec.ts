@@ -191,7 +191,7 @@ test.describe("notes", () => {
     api.answer("/audit/trust/harm-labels", { json: saved });
     await choice(page, /Harmful/).click();
     await expect(item(page)).toContainText("b2c3d4e5f607");
-    expect(api.sent.at(-1)).toEqual({ id: "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718", label: "harmful", note: "broke the order 1" });
+    expect(api.sent.at(-1)).toEqual({ id: "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718", label: "harmful", note: "broke the order 1", fix: "" });
     await answer(page).getByRole("button", { name: "Back to it" }).click();
     await expect(note).toHaveValue("");
     await expect(answer(page)).toContainText("Labelled harmful by token");
@@ -352,6 +352,7 @@ test("a desk shows how far the labels are toward what is needed, and explains it
 test("harm: waiting ones first, labelled ones on request, and a PR link only when it is https", async ({ page }) => {
   await page.goto("/ui/harm-labels");
   await expect(item(page).getByRole("link", { name: "PR #3" })).toHaveAttribute("href", "https://github.com/example/forge/pull/3");
+  await expect(item(page).getByRole("link", { name: "a1b2c3d4e5f6" })).toHaveAttribute("href", "https://github.com/example/forge/commit/a1b2c3d4e5f60718");
   await expect(item(page)).toContainText("3 models have answered. What they said shows here once you have labelled it");
   await expect(item(page)).not.toContainText("The council said");
   // what the label turns on: the PR's own change, why the commit was matched, and what came back

@@ -432,7 +432,7 @@ def test_tenant_manifest_validates_and_matches_the_code() -> None:
     manifest = TenantManifest.model_validate(raw)
     assert manifest.tenant == gpu_lease.TENANT
     kinds = {k.kind: k for k in manifest.kinds}
-    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL, gpu_lease.KIND_EMBED}
+    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL, gpu_lease.KIND_FIX, gpu_lease.KIND_EMBED}
     for k in kinds.values():
         model = _lease_model(k.target)
         assert (k.vram_mb, k.model_mb, k.priority) == (gpu_lease.vram_mb(model), gpu_lease.model_mb(model),

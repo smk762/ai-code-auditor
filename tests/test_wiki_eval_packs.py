@@ -437,7 +437,8 @@ def test_a_cited_file_the_extractor_cannot_parse_does_not_abort_the_check(we, re
 
     def extract(name, f):
         if f.name == "bad.py":
-            raise ValueError("extractor cannot handle this file")
+            import tokenize
+            raise tokenize.TokenError("extractor cannot handle this file", (1, 0))
         return real(name, f)
 
     monkeypatch.setattr(we, "extract_code_units", extract)

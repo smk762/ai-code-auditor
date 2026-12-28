@@ -305,6 +305,7 @@ def test_a_pack_citing_a_working_checkout_or_a_non_pytest_test(tmp_path):
     pack(2, "/home/u/mirrors/r/pkg/calc.py", ["tests/test_a.py::t2"])
     pack(3, "/home/u/mirrors/r/pkg/calc.py", ["web/a.test.ts > t3"])
     kept, out = fe.candidates(tmp_path, "r")
+    assert [t.pack_id for t in kept] == ["pack-r-1", "pack-r-2"]
     assert [t.path for t in kept] == ["pkg/calc.py", "pkg/calc.py"]
     assert out["a hidden test isn't a pytest test"] == 1
 

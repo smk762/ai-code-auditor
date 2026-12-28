@@ -86,8 +86,11 @@ def load_taxonomy(path: str | Path = CONFIG) -> Taxonomy:
         for m in members or []:
             if str(m) not in ids and str(m) not in FAMILY_EXTRA_LABELS:
                 raise ValueError(f"families.{fam} names unknown label {m!r}")
-            if str(m) in families:
-                raise ValueError(f"label {m!r} is in two families")
+            seen = families.get(str(m))
+            if seen == str(fam):
+                raise ValueError(f"label {m!r} is listed twice in family {fam!r}")
+            if seen is not None:
+                raise ValueError(f"label {m!r} is in two families: {seen!r} and {fam!r}")
             families[str(m)] = str(fam)
     return Taxonomy(classes=classes, static_rules=static, families=families)
 

@@ -152,6 +152,16 @@ def test_nothing_that_decides_reads_the_review_record(tmp_path: Path) -> None:
                              view=lambda url: looked.append(url) or {}) == [] and not looked
 
 
+def test_a_falsy_field_is_kept_as_its_text_not_dropped(tmp_path: Path) -> None:
+    """A reviewer's JSON can hold 0, 0.0 or False where a row keeps text: only None means "nothing was given", so
+    those values are written as "0", "0.0" and "False" instead of being dropped to an empty string."""
+    got = rf.shaped([{**BUG, "what": 0}, {**BUG, "file": "pkg/n.py", "what": False},
+                     {**BUG, "file": "pkg/o.py", "what": None}])
+    assert [f["what"] for f in got] == ["0", "False", ""]
+    row = _record(tmp_path, A, [{**BUG, "what": 0.0}])
+    assert row["findings"][0]["what"] == "0.0"
+
+
 def test_a_status_spelled_in_another_case_is_read_as_the_same_status(tmp_path: Path) -> None:
     # the severity was always upper-cased before the lookup; the status must be normalised the same way, or one
     # "Open" discards the whole review
