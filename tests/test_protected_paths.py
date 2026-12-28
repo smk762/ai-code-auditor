@@ -30,6 +30,12 @@ def test_a_judge_is_never_merged_by_the_server_and_is_labelled(path: str, tmp_pa
                                        title="tidy up", min_lines=400)
 
 
+@pytest.mark.parametrize("path", ["auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
+                                  "auditor/pr_state.py"])
+def test_what_writes_a_prs_labels_and_card_is_labelled(path: str) -> None:
+    assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up")
+
+
 def test_an_ordinary_file_still_merges_at_that_rank(tmp_path: Path) -> None:
     assert _rank("auditor/work.py", tmp_path) == "merge"
     assert not pr_labeller.sensitive(["auditor/work.py"], "tidy up")

@@ -629,7 +629,7 @@ _SEARCH = """query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 50, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      id number url isDraft body headRefOid baseRefName
+      id number url isDraft title body headRefOid baseRefName
       repository { name nameWithOwner }
       labels(first: 30) { nodes { name } }
       commits(last: 100) { pageInfo { hasPreviousPage } nodes { commit { message } } }
@@ -736,7 +736,7 @@ class GitHubHub:
                         continue
                     found.append({
                         "url": url, "number": n["number"], "node_id": n.get("id") or "",
-                        "draft": bool(n.get("isDraft")), "body": n.get("body") or "",
+                        "draft": bool(n.get("isDraft")), "title": n.get("title") or "", "body": n.get("body") or "",
                         "head": n.get("headRefOid") or "", "base_branch": n.get("baseRefName") or "dev",
                         "repo": repo_name,
                         "slug": (n.get("repository") or {}).get("nameWithOwner") or "",

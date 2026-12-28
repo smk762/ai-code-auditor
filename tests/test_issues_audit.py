@@ -672,6 +672,16 @@ def _schema_issue(
     return _issue(n, body=body, labels=labels, title=title or f"Issue {n}", **more)
 
 
+@pytest.mark.parametrize("title", ["Epicurious conference", "Epicenter migration", "Epiphany release", "Epicycle cleanup"])
+def test_title_prefix_that_is_not_an_epic_is_not_classified_as_one(title: str) -> None:
+    assert not ia.is_epic_issue(_issue(1, title=title))
+
+
+@pytest.mark.parametrize("title", ["Epic: Fleet automation", "[Epic] Fleet automation"])
+def test_delimited_epic_title_is_classified_as_an_epic(title: str) -> None:
+    assert ia.is_epic_issue(_issue(1, title=title))
+
+
 def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences() -> None:
     epic = _schema_issue(
         2259,
@@ -869,6 +879,13 @@ def test_stale_and_deprecated_triage_categories_and_stale_days_setting(
     assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30) is True
     assert ia.is_stale_activity(issues[2], now=NOW, stale_days=30, is_epic=True) is False
     assert ia.is_stale_activity(issues[3], now=NOW, stale_days=30) is False
+
+    # Mapping prs input must still filter by _mentions so unrelated merged PRs don't skew activity.
+    pr_map = {
+        "50": _pr(50, "Fixes #5", "2026-12-10T00:00:00Z"),
+        "99": _pr(99, "Fixes #999", "2026-12-19T00:00:00Z"),
+    }
+    assert ia.last_activity_at(issues[4], prs=pr_map) == datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
 
     # comment: false writes zero GitHub mutations; suggestions stay advisory in issues_audit.json.
     assert hub.wrote == []

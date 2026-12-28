@@ -479,11 +479,11 @@ def agent_for(model: str, harness: str = "") -> str:
 
 def harness_for(model: str) -> str:
     """The harness the pack loop runs a session on *model* in: the fix loop (:mod:`auditor.fix_loop`) for a model
-    hosted outside Anthropic and this host (``providers.is_outside``: the host decides, so ``vertex_ai/claude-…``
-    is the fix loop's), Claude Code otherwise. The pack loop launches by this, and names the session's agent by it."""
-    from auditor.providers import OUTSIDE_TOOL, is_outside
+    hosted outside Anthropic or on our own hardware (``providers.runs_in_fix_loop``: the host decides, so
+    ``vertex_ai/claude-…`` is the fix loop's), Claude Code otherwise. The pack loop launches by this, and names the session's agent by it."""
+    from auditor.providers import OUTSIDE_TOOL, runs_in_fix_loop
 
-    return OUTSIDE_TOOL if is_outside(model) else CLAUDE_CODE_TOOL
+    return OUTSIDE_TOOL if runs_in_fix_loop(model) else CLAUDE_CODE_TOOL
 
 
 def session_agent(model: str) -> str:

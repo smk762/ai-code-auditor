@@ -46,8 +46,11 @@ _ACCOUNT_SHUT = re.compile(
     r"|\bbilling (?:is |has been |has )?(?:not (?:been )?enabled|disabled)\b"
     r"|\bbilling account\b[^.\n]{0,80}\b(?:closed|disabled|suspended)\b"
     r"|\breached your specified (?:workspace )?API usage limits\b")
-# A cap the account's owner set at the provider (Google's project spend cap, answered with a 429 as a rate limit is).
-_SPENDING_CAP = re.compile(r"(?i)\bexceeded (?:its|your|the) (?:monthly )?(?:spending|spend) cap\b")
+# A cap the account's owner set at the provider (Google's project spend cap, answered with a 429 as a rate limit is,
+# or Anthropic's workspace API usage limits, answered with a 400).
+_SPENDING_CAP = re.compile(
+    r"(?i)\bexceeded (?:its|your|the) (?:monthly )?(?:spending|spend) cap\b"
+    r"|\breached your specified (?:workspace )?API usage limits\b")
 # Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
 _DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
