@@ -1313,3 +1313,63 @@ def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     updated = json.loads(prs_file.read_text(encoding="utf-8"))
     assert updated[released_url]["dev_red"] == []
     assert updated[waiting_url]["dev_red"] == ["ruff"]
+
+
+def test_http_rankings_does_not_double_count_cleanup_spend(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    loop_dir = tmp_path / "pack_loop"
+    loop_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "pack_id": "pack-dup",
+            "agent": "fix-loop:claude-sonnet-5-5",
+            "model": "claude-sonnet-5-5",
+            "task_type": "bug_security",
+            "severity": "HIGH",
+            "outcome": "failed",
+            "cost_usd": 0.20,
+            "pr_url": "https://github.com/acme/demo/pull/7",
+            "started_at": "2026-12-20T00:00:00+00:00",
+        },
+        {
+            "pack_id": "pack-dup",
+            "agent": "fix-loop:claude-sonnet-5-5",
+            "model": "claude-sonnet-5-5",
+            "task_type": "bug_security",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.30,
+            "pr_url": "https://github.com/acme/demo/pull/7",
+            "started_at": "2026-12-21T00:00:00+00:00",
+        },
+    ]
+    (loop_dir / "2026-12-21.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    ci_row = {
+        "pack_id": "pack-dup",
+        "pr_url": "https://github.com/acme/demo/pull/7",
+        "session_kind": "ci",
+        "cost_usd": 0.15,
+    }
+    (loop_dir / "ci-2026-12-21.jsonl").write_text(json.dumps(ci_row) + "\n", encoding="utf-8")
+
+    r = open_client.get("/audit/rankings")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["summary"]["total_cleanup_usd"] == pytest.approx(0.15, abs=1e-4)
+
+
+def test_check_standing_agent_runnable_fails_closed_when_llm_budget_required(tmp_path: Path) -> None:
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="could not be resolved"):
+        governance_surfaces.check_standing_agent_runnable(
+            "nonexistent-agent-id",
+            tmp_path,
+            require_llm_budget=True,
+        )
+    assert governance_surfaces.check_standing_agent_runnable(
+        "nonexistent-agent-id",
+        tmp_path,
+        require_llm_budget=False,
+    ) == (None, None)

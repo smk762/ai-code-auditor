@@ -265,6 +265,10 @@ def check_standing_agent_runnable(
     """
     agent, st = _standing_agent_state(agent_id, output_dir, now=now, config_path=config_path)
     if agent is None or st is None:
+        if require_llm_budget:
+            raise StandingAgentRefusedError(
+                f"standing agent {agent_id!r} could not be resolved; paid LLM calls are forbidden"
+            )
         return None, None
     if st.status in ("stopped", "ended", "expired"):
         raise StandingAgentRefusedError(
@@ -657,9 +661,9 @@ def _read_fallback_lifecycle_rows(out_dir: Path) -> list[_FallbackLifecycleRow]:
         success = resolved or bool(row.get("success")) or outcome_raw in _STOOD_VERDICT
         initial_usd = _float_field(row, "cost_usd", "initial_usd", "usd", "total_usd", "spend_usd")
         pr_url = str(row.get("pr_url") or row.get("pr") or "").strip()
-        cleanup_usd = _float_field(row, "cleanup_usd") + (
-            cleanup_by_pr.get(pr_url, 0.0) if pr_url else cleanup_by_pack.get(pack_id, 0.0)
-        )
+        pr_cleanup = cleanup_by_pr.pop(pr_url, 0.0) if pr_url else 0.0
+        pack_cleanup = cleanup_by_pack.pop(pack_id, 0.0) if pack_id else 0.0
+        cleanup_usd = _float_field(row, "cleanup_usd") + pr_cleanup + pack_cleanup
         started_at = str(row.get("started_at") or row.get("timestamp") or row.get("created_at") or "")
         records.append(
             _FallbackLifecycleRow(
