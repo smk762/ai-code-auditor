@@ -189,9 +189,19 @@ def test_a_trial_that_is_off_resumes_nothing_and_a_bad_log_never_stops_the_api(
     jobs = _restarted(monkeypatch)
     monkeypatch.setenv("AI_AUDIT_PR_AUDIT", "0")
     assert pr_audit.resume(tmp_path) == [] and not jobs
-    monkeypatch.setattr(pr_audit, "resume", _never)
+    # a corrupt log, read by the real resume when the API starts: bad lines are skipped, queued PRs are resumed
+    jobs = _restarted(monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    pr_audit.path(tmp_path).write_bytes(
+        b'{"agent":"a","arm":"audited","kind":"queued","pack_backed":false,"pr":1,"repo":"lantern"}\n'
+        b'{"kind":"dealt","pr":1,"repo":"lantern"}\n'
+        b'{"agent":"a","arm":"control","kind":"queued","pack_backed":false,"pr":2,"repo":"lantern"}\n'
+        b'{not json\n'
+        b'\xff\n')
     with TestClient(audit_api.app) as client:
         assert client.get("/audit/house-rules").status_code == 200
+    assert [j[2] for j in jobs] == [("lantern", 1), ("lantern", 2)]
+    assert pr_audit.resume(tmp_path) == []  # already queued by startup
 
 
 # ── what is reviewed ─────────────────────────────────────────────────────────

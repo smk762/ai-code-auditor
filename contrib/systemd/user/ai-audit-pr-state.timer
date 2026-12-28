@@ -1,0 +1,9 @@
+[Unit]
+Description=Every 5 minutes: refresh the labels and card of PRs whose state changed
+
+[Timer]
+OnCalendar=*:2/5
+RandomizedDelaySec=20
+
+[Install]
+WantedBy=timers.target

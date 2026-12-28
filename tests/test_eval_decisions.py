@@ -31,6 +31,18 @@ def _status(out: Path) -> dict[str, str]:
     return {p["proposal_id"]: p.get("status", "") for p in eval_bot.load_proposals(out)["proposals"]}
 
 
+def test_load_proposals_recounts_rows_after_filtering(tmp_path: Path) -> None:
+    (tmp_path / eval_bot.PROPOSALS_FILENAME).write_text(json.dumps({
+        "proposal_count": 3,
+        "proposals": [PROMOTE, "not a proposal", None],
+    }), encoding="utf-8")
+
+    loaded = eval_bot.load_proposals(tmp_path)
+
+    assert loaded["proposals"] == [PROMOTE]
+    assert loaded["proposal_count"] == 1
+
+
 class NoForge:
     """No PRs: only the proposals feed matters here."""
 

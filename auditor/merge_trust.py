@@ -320,6 +320,12 @@ def binary_fingerprint(diff: str) -> str:
     return fingerprint(diff, binary_marker=True)
 
 
+def attempt_fingerprint(diff: str) -> str:
+    """What a pack's attempt keeps of the change it ran on, and a PR's diff is compared with to label it. A binary file
+    is one marker, since git's diff and GitHub's write it differently. For labels only, never for merge trust."""
+    return fingerprint(diff, binary_marker=True)
+
+
 # As GitHub's PR diff and the mirror's (trust_metrics.merged_diff) are made: no config or driver of the tree's counts.
 _GIT_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.algorithm=default",
              "-c", "core.quotePath=true", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M",

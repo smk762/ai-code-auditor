@@ -18,6 +18,7 @@ from auditor.task_routing import (
     ROUTING_TIERS,
     TASK_TYPES,
     CircuitBreakerStore,
+    CircuitState,
     CircuitThresholds,
     NoEligibleModelError,
     RoutingConfigError,
@@ -257,6 +258,11 @@ def test_parse_routing_config_validation_errors() -> None:
     bad_share["tasks"]["bug_security"]["LOW"]["regular_share"][0]["share_pct"] = 90
     with pytest.raises(RoutingConfigError, match="exceeding 100%"):
         parse_routing_config(bad_share)
+
+    oversized_number = _base_config()
+    oversized_number["defaults"]["circuit_breaker"]["min_resolve_rate"] = 10**400
+    with pytest.raises(RoutingConfigError, match="defaults.circuit_breaker.min_resolve_rate: number must be finite"):
+        parse_routing_config(oversized_number)
 
     bad_trial_tier = _base_config()
     bad_trial_tier["trials"][0]["tier"] = "CRITICAL"
@@ -749,6 +755,24 @@ def test_escalation_min_severity_is_a_floor_and_does_not_downgrade_requested_tie
     if expected != "LOW":
         assert route.pool != "trial"
         assert route.model != "claude-haiku-5-5"
+
+
+def test_circuit_state_is_hashable_with_mutable_diagnostic_fields() -> None:
+    state = CircuitState(
+        task_type="bug_security",
+        tier="LOW",
+        agent="fix-loop:test",
+        status="closed",
+        tripped=False,
+        metrics={"consecutive_failures": 0},
+        reset_history=({"actor": "human"},),
+    )
+
+    initial_hash = hash(state)
+    state.metrics["n_completed"] = 1
+
+    assert hash(state) == initial_hash
+    assert {state} == {state}
 
 
 CARBON, FABLE = "gemini/gemini-4-carbon", "claude-fable-5-2"

@@ -1064,7 +1064,8 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     night in the pack loop, in the last day of the loop's two logs: the packs' and the PR sessions'. A refused PR session
     costs its PR no attempt, so the PR waits without ever reaching a person, and this is what says so. The next session it
     answers clears it. A provider that showed up in that window and is not refusing is an explicit ``ok``
-    (``refusals:<id>``): a missing check is not the same as all clear.
+    (``refusals:<id>``): a missing check is not the same as all clear. A local model's server is apart from every
+    provider (``refusals:local``): its sessions cost nothing, so an answered one is known by its tokens.
 
     The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
     refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
@@ -1072,7 +1073,7 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     from auditor.model_outage import SPENDING_CAP, SPENDING_CAP_WHY
     from auditor.pack_loop import MODEL, REPORT_DIR
     from auditor.provider_credit import account_of
-    from auditor.providers import BY_ID
+    from auditor.providers import BY_ID, LOCAL, provider_of
     from auditor.textio import read_text_lenient
 
     at = now or datetime.now(timezone.utc)
@@ -1098,17 +1099,20 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
             boxed.setdefault(repo, []).append(row)
         elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
             boxed.pop(repo, None)
-        run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
+        model = str(row.get("model") or MODEL)
+        local = provider_of(model) == LOCAL
+        run = runs.setdefault(LOCAL if local else account_of(model), [])
+        tokens = row["tokens"] if isinstance(row.get("tokens"), dict) else {}
         if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
-        elif row.get("cost_usd"):  # it answered: that clears the provider, and of a model that failed only itself
+        elif row.get("cost_usd") or local and any(tokens.values()):  # it answered: that clears the provider, and of a model that failed only itself
             run[:] = [r for r in run if r.get("ended_night") == _MODEL_ENDED and r.get("model") != row.get("model")]
     out = []
     for pid, run in sorted(runs.items()):
+        label = "The local model server" if pid == LOCAL else BY_ID[pid].label
         # one is enough when it ended the provider's night (pack_loop): no second one will come.
         # explicit ok, not a skipped name: absence must not be read as "no alert"
         if len(run) < REFUSED_RUN and not any(_ended_night(r) for r in run):
-            label = BY_ID[pid].label
             detail = (f"{label} is not refusing sessions" if not run else
                       f"{label} refused {len(run)} session(s) in the last day, under the alert line of {REFUSED_RUN}")
             out.append(Check(f"refusals:{pid}", "ok", detail))
@@ -1120,13 +1124,15 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
         failed = any(map(_ended_night, run)) and not run[-1].get("refused")
         one = {str(r.get("model")) for r in run} if all(r.get("ended_night") == _MODEL_ENDED for r in run) else set()
         out.append(Check(f"refusals:{pid}", "fail",
-                         f"{BY_ID[pid].label}{f' ({chr(44).join(sorted(one))} only)' if one else ''} "
+                         f"{label}{f' ({chr(44).join(sorted(one))} only)' if one else ''} "
                          f"{'failed' if failed else 'refused'} its last {len(run)} session(s)"
                          f"{f' (HTTP {code.group(1)})' if code else ''}"
                          f"{': its monthly spending cap is reached' if capped else ''}, since {run[0]['started_at']}"
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          ("Raise the monthly spending cap in the provider's console, or wait for the new month: it is "
                           "apart from the credit balance. The sessions start again by themselves") if capped else
+                         ("Check that Ollama runs at AI_AUDIT_FIX_LOOP_OLLAMA_URL and that no other work holds the GPU. "
+                          "The sessions start again by themselves") if pid == LOCAL else
                          "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "
                          "429 a rate limit. The sessions start again by themselves", alert_key="refused"))
     stuck = sorted((r for run in boxed.values() for r in run), key=lambda r: str(r["started_at"]))

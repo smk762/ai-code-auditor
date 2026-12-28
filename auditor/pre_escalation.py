@@ -859,11 +859,20 @@ def evaluate_pre_escalation(
                 reason=reason,
                 close_pr_fn=close_pr_fn,
             )
-            if escalations:
+            # None means the PR was not closed (close failed, or nothing to re-queue).
+            # A list — even an empty one — means close_pr_fn already abandoned the PR.
+            # Do not fall through to Option B: a retry comment would target that closed PR.
+            if escalations is not None:
+                recorded = tuple(escalations)
+                detail = (
+                    f"closed PR and escalated {len(recorded)} pack(s) to HIGH tier"
+                    if recorded
+                    else "closed PR for tier-up; no escalation records were written"
+                )
                 return PreEscalationDecision(
                     action="tier_up",
-                    reason=f"closed PR and escalated {len(escalations)} pack(s) to HIGH tier",
-                    escalations=tuple(escalations),
+                    reason=detail,
+                    escalations=recorded,
                 )
 
     # Option B cap: at most 1 senior consult per pr_url.
