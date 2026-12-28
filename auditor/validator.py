@@ -1250,7 +1250,10 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
             applies = req.marker is None or req.marker.evaluate(
                 {"python_version": minor, "python_full_version": f"{minor}.0", "extra": ""})
         except ValueError:  # a marker packaging can't evaluate: leave the name to pip
-            applies = False
+            # Not a false marker: pip may still install it. Record it as not exactly pinned so torch is
+            # dropped from the CPU set whenever any torch package the project names is left to pip.
+            pins.setdefault(name, set()).add("")
+            continue
         if not applies:
             continue
         specs = list(req.specifier)
