@@ -43,6 +43,26 @@ def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
 
 
+def test_memory_audit_session_may_spend(tmp_path: Path) -> None:
+    """A zero cap stops memory-audit on its first paid call, before it can finish its key result.
+
+    The job is a weekly Claude session: it reads notes, issues and PRs and proposes edits as
+    AskUserQuestion prompts. That call records spend. 0 forbids any paid call and stops the job.
+    """
+    now = datetime(2026, 12, 27, 2, tzinfo=UTC)  # started that midnight; still inside the term
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    agent = standing_agents.get("memory-audit", path)
+    assert "AskUserQuestion" in agent.look_at, "memory-audit's operations changed; revisit the cap"
+    # One weekly session, at the house pack-loop session cap. A zero cap stops on any of this.
+    session_usd = 3.0
+    assert agent.spend_cap_usd > session_usd
+    recorded = standing_agents.record(
+        "memory-audit", tmp_path, outcome="quiet", cost_usd=session_usd, now=now, path=path,
+    )
+    assert recorded.status == "ok", recorded.why
+    assert "no calls to a paid model" not in standing_agents.prompt(agent, recorded, now=now)
+
+
 # cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
 _ZONE = re.compile(r"\b(?:UTC|GMT|[A-Za-z_]+/[A-Za-z0-9_+-]+)\b")
 
