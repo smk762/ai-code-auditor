@@ -633,7 +633,7 @@ def _entry_to_state(task_type: str, tier: str, agent: str, entry: Mapping[str, A
     norm_tier = tier.upper()
     if not isinstance(entry, Mapping):
         return CircuitState(task_type=task_type, tier=norm_tier, agent=agent, status="closed", tripped=False)
-    tripped = bool(entry.get("tripped")) or entry.get("status") == "tripped"
+    tripped = (isinstance(entry.get("tripped"), bool) and entry["tripped"]) or entry.get("status") == "tripped"
     status: CircuitStatus = "tripped" if tripped else "closed"
     metrics_raw = entry.get("metrics")
     metrics = dict(metrics_raw) if isinstance(metrics_raw, Mapping) else {}
