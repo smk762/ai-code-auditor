@@ -149,43 +149,40 @@ def _read_raw_routing_mapping(routing_cfg: Any = None) -> Mapping[str, Any] | No
     return loaded if isinstance(loaded, Mapping) else None
 
 
-def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
-    """Normalized frontier model tokens derived from ``HIGH`` ``regular_share`` + ``standby`` pools across tasks."""
-    tokens: set[str] = set()
-    cfg_tasks = getattr(routing_cfg, "tasks", None) if routing_cfg is not None and not isinstance(routing_cfg, Mapping) else None
-    if isinstance(cfg_tasks, Mapping):
-        for tiers in cfg_tasks.values():
-            if not isinstance(tiers, Mapping):
-                continue
-            cell = tiers.get("HIGH")
-            if cell is None:
-                continue
-            for pool_attr in ("regular_share", "standby"):
-                for arm in getattr(cell, pool_attr, ()) or ():
-                    for field_attr in ("model", "agent"):
-                        if t := normalize_model_token(str(getattr(arm, field_attr, "") or "")):
-                            tokens.add(t)
-        return frozenset(tokens)
+def _field(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, Mapping) else getattr(obj, key, None)
 
-    raw = _read_raw_routing_mapping(routing_cfg)
-    if isinstance(raw, Mapping) and isinstance(raw.get("tasks"), Mapping):
-        for tiers_raw in raw["tasks"].values():
-            if not isinstance(tiers_raw, Mapping):
-                continue
-            cell_raw = tiers_raw.get("HIGH")
-            if not isinstance(cell_raw, Mapping):
-                continue
-            for pool_key in ("regular_share", "standby"):
-                arms = cell_raw.get(pool_key)
-                if not isinstance(arms, list):
-                    continue
-                for arm in arms:
-                    if not isinstance(arm, Mapping):
-                        continue
-                    for field_key in ("model", "agent"):
-                        if t := normalize_model_token(str(arm.get(field_key) or "")):
-                            tokens.add(t)
-    return frozenset(tokens)
+
+def _pool_shares(tasks: Mapping[str, Any], tiers: tuple[str, ...], pools: tuple[str, ...]) -> dict[str, float]:
+    """Each model token in *pools* of *tiers*, with the largest regular share it holds there (0 for a standby arm)."""
+    shares: dict[str, float] = {}
+    for by_tier in tasks.values():
+        for tier in tiers if isinstance(by_tier, Mapping) else ():
+            for pool in pools:
+                arms = _field(by_tier.get(tier), pool)
+                for arm in arms if isinstance(arms, (list, tuple)) else ():
+                    raw = _field(arm, "share_pct") if pool == "regular_share" else 0
+                    share = float(raw) if isinstance(raw, (int, float)) else 0.0
+                    for key in ("model", "agent"):
+                        if token := normalize_model_token(str(_field(arm, key) or "")):
+                            shares[token] = max(share, shares.get(token, 0.0))
+    return shares
+
+
+def frontier_models(routing_cfg: Any = None) -> frozenset[str]:
+    """Normalized frontier model tokens: the models of the ``HIGH`` cells (``regular_share`` + ``standby``).
+
+    A model that holds as much of ``LOW`` or ``MEDIUM`` as of ``HIGH`` is on trial there, not frontier: a pack it
+    fails still goes one tier up, to the others."""
+    tasks = _field(routing_cfg, "tasks") if routing_cfg is not None and not isinstance(routing_cfg, (str, Path)) else None
+    if not isinstance(tasks, Mapping):
+        raw = _read_raw_routing_mapping(routing_cfg)
+        tasks = raw.get("tasks") if isinstance(raw, Mapping) else None
+    if not isinstance(tasks, Mapping):
+        return frozenset()
+    high = _pool_shares(tasks, ("HIGH",), ("regular_share", "standby"))
+    lower = _pool_shares(tasks, ("LOW", "MEDIUM"), ("regular_share",))
+    return frozenset(t for t, share in high.items() if t not in lower or share > lower[t])
 
 
 def is_frontier_agent(agent_or_model: str, routing_cfg: Any = None) -> bool:
