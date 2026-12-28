@@ -107,6 +107,7 @@ def test_taxonomy_maps_every_suite_guard_rule() -> None:
     tax = fc.taxonomy()
     assert set(tax.static_rules["suite"]) == {"missing-timeout", "predictable-tmp", "request-path-to-fs",
                                               "request-url-outbound", "token-compare", "agpl-import",
+                                              "credential-plain-http",  # argus-ci#164
                                               "admin-fail-open", "data-path-join",
                                               "inter-path-join",  # #791 (argus-ci#135)
                                               "urllib-scheme-allowlist",  # #771; these three ship in argus-ci v1.2.0
@@ -116,6 +117,7 @@ def test_taxonomy_maps_every_suite_guard_rule() -> None:
 
 @pytest.mark.parametrize("rule,path,cls", [
     ("token-compare", "app/auth.py", "secret_exposure"),
+    ("credential-plain-http", "app/client.py", "secret_exposure"),  # argus-ci#164
     ("inter-path-join", "app/store.py", "path_traversal"),  # #791: argus-ci#135's rule, live on its dev
 ])
 def test_suite_packs_get_their_class_without_a_model(tmp_path: Path, rule: str, path: str, cls: str) -> None:

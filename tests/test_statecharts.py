@@ -3,12 +3,14 @@ groups from ``auditor/agent_pack.py``, the agent mix from the checked-in routing
 still be in the code in the order drawn."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from datetime import date
+from typing import Any
 
 import pytest
 
-from auditor import comparisons
+from auditor import agents_config, pack_loop, task_routing, yamlio
 from scripts import render_statecharts as gen
 
 
@@ -96,39 +98,71 @@ def test_render_refuses_a_resolved_note_when_resolved_is_not_a_status(monkeypatc
         gen.render()
 
 
-def _checked_in() -> list[comparisons.Comparison]:
-    return comparisons.load(gen.ROOT / comparisons.CONFIG_PATH)
+def _pick(n: int, severity: str) -> pack_loop.Pick:
+    return pack_loop.Pick(id=f"pack-demo-{n}", repo="demo", severity=severity, score=0.5, status="open",
+                          checkout="/x/demo", title="Off-by-one in a cursor", kind="nightly",
+                          finding_class="null_deref", file_path="/x/demo/pkg/paging.py")
+
+
+@pytest.mark.parametrize("tier", ["HIGH", "MEDIUM", "LOW"])
+def test_the_shares_drawn_are_those_the_pack_loop_deals(tier: str) -> None:
+    """The oracle: made-up packs through the pack loop's own router, on the same checked-in file."""
+    cfg, routed = gen.routing(), task_routing.load_routing_config(_loop_shape())
+    security = pack_loop.security_cfg()
+    repos = [(True, True, lambda arm: False),
+             (False, True, lambda arm: task_routing.is_public_only_model(arm.model)),
+             (True, False, lambda arm: not arm.model.startswith("claude-"))]
+    n = 3000
+    for public, outside, held in repos:
+        got = Counter(pack_loop.route_with_task_policy(
+            _pick(i, tier), routing_cfg=routed, cfg=security, public_repo=public, allow_outside_models=outside).model
+            for i in range(n))
+        want = gen.tier_shares(cfg, "bug_security", tier, held)
+        assert set(got) == set(want), (public, outside)
+        for model, share in want.items():
+            assert 100 * got[model] / n == pytest.approx(share, abs=4), (model, public, outside)
+
+
+def _loop_shape() -> dict[str, Any]:
+    """The checked-in file without its trials (their packs are outside the shares), in the router's own spelling."""
+    raw = yamlio.safe_load((gen.ROOT / "config" / "routing.yaml").read_text(encoding="utf-8"))
+    del raw["trials"]
+    for tiers in raw["tasks"].values():
+        for cell in tiers.values():
+            cell["standby"] = [{"agent": a["agent"], "model": a["model"], "weight": a["share_pct"]}
+                               for a in cell["standby"]]
+    return raw
+
+
+def _with_cell(cfg: agents_config.RoutingConfig, task_type: str, **change: Any) -> agents_config.RoutingConfig:
+    cell = replace(cfg.tasks[task_type]["HIGH"], **change)
+    return replace(cfg, tasks={**cfg.tasks, task_type: {**cfg.tasks[task_type], "HIGH": cell}})
 
 
 def test_a_changed_share_changes_the_agent_mix() -> None:
-    comps = _checked_in()
-    i = next(i for i, c in enumerate(comps) if c.tier == "HIGH" and c.deal_rule == "shares")
-    arm = comps[i].arms[0]
-    halved = replace(comps[i], arms=(replace(arm, share_pct=(arm.share_pct or 0) / 2), *comps[i].arms[1:]))
-    assert gen.agent_mix([*comps[:i], halved, *comps[i + 1:]]) != gen.agent_mix(comps)
+    cfg = gen.routing()
+    assert gen.agent_mix(_with_cell(cfg, "bug_security", standby_pct=50.0)) != gen.agent_mix(cfg)
+    # another task type that differs gets a row of its own
+    assert "| HIGH, `architecture` |" not in gen.agent_mix(cfg)
+    assert "| HIGH, `architecture` |" in gen.agent_mix(_with_cell(cfg, "architecture", standby_pct=50.0))
 
 
 def test_the_agent_mix_deals_each_tier_in_full_and_keeps_held_models_out() -> None:
-    comps = _checked_in()
+    cfg = gen.routing()
     for tier in ("HIGH", "MEDIUM", "LOW"):
-        assert sum(a.share_pct for a in gen.tier_shares(tier, comps).arms) == pytest.approx(100, abs=0.01)
-        claude = gen.tier_shares(tier, comps, lambda arm: not arm.model.startswith("claude-"))
-        assert all(a.model.startswith("claude-") for a in claude.arms)
-        assert sum(a.share_pct for a in claude.arms) == pytest.approx(100, abs=0.01)
+        assert sum(gen.tier_shares(cfg, "bug_security", tier).values()) == pytest.approx(100)
+        claude = gen.tier_shares(cfg, "bug_security", tier, lambda arm: not arm.model.startswith("claude-"))
+        assert all(m.startswith("claude-") for m in claude)
+        assert sum(claude.values()) == pytest.approx(100)
+    with pytest.raises(SystemExit, match="no regular model"):
+        gen.tier_shares(cfg, "bug_security", "HIGH", lambda arm: True)
 
 
-def test_the_agent_mix_never_changes_because_a_day_went_by(monkeypatch) -> None:
-    """A dated start or stop is drawn as already passed, so CI can't go red on a date with no change to a file."""
-    comps = _checked_in()
-    want = gen.agent_mix(comps)
-
-    class Later(comparisons.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2099, 1, 1, tzinfo=tz)
-
-    monkeypatch.setattr(comparisons, "datetime", Later)
-    assert gen.agent_mix(comps) == want
-    last = gen.settled(comps)
-    assert all(d <= last for c in comps for d in (c.start, *(a.stop for a in c.arms)) if d)
-    assert gen.settled([]) == date.min
+def test_the_agent_mix_never_changes_because_a_day_went_by() -> None:
+    """A dated stop is drawn as already passed, however far off, so CI can't go red on a date with no change to a
+    file."""
+    cfg = gen.routing()
+    first, *rest = cfg.tasks["bug_security"]["HIGH"].regular_share
+    far, past = (gen.agent_mix(_with_cell(cfg, "bug_security", regular_share=(replace(first, stop=day), *rest)))
+                 for day in (date(2099, 1, 1), date(2020, 1, 1)))
+    assert far == past != gen.agent_mix(cfg)
