@@ -192,12 +192,17 @@ def labelled_at(slug: str, number: int, label: str, api: Api) -> datetime | None
 
 
 def _ask(slug: str, number: int, head: str, api: Api, now: datetime) -> tuple[str, str]:
-    """:func:`verdict`, but no person before the PR has been parked for :data:`WAIT`: one parked days after its check
-    failed would otherwise be handed over at the next pass, however soon dev is fixed."""
+    """Ask :func:`verdict` when releasing a parked PR.
+
+    The failure timestamp is the fallback clock for the handoff.  If the
+    label event is available, keep the original protection against handing a
+    newly parked PR to a person; an unavailable event history must not leave
+    an overdue PR parked forever.
+    """
     what, why = verdict(slug, head, api, now)
     if what == "person":
         since = labelled_at(slug, number, pr_labels.BLOCKED_BY_DEV, api)
-        if since and now - since < WAIT:
+        if since is not None and now - since < WAIT:
             return "wait", f"{why}, but parked only since {since.isoformat(timespec='minutes')}"
     return what, why
 
@@ -222,8 +227,8 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     for name in red:
         run, failed_at = devs.get(name) or {}, failed[name]
         began = when(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
-        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
-                and began > failed_at):
+        if not (str(run.get("status") or "").upper() == "COMPLETED" and check_runs.outcome(run) == "SUCCESS"
+                and began and failed_at and began > failed_at):
             unmet.append(name)
     if not unmet:
         # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
@@ -285,7 +290,8 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = ask(m.group(1), int(m.group(2)), head, forge_api, now)
+            forge = forge_api
+            what, why = ask(m.group(1), int(m.group(2)), head, forge, now)
             # The event API is occasionally unavailable (and callers such as the pack loop already have a
             # trustworthy local timestamp for when they first observed the parking label).  Do not hand a PR to a
             # person before that local parking interval has elapsed merely because the forge could not report the
@@ -293,44 +299,29 @@ def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: dateti
             parked_at = when(item.get("parked_at"))
             if what == "person" and parked_at and now - parked_at < WAIT:
                 what, why = "wait", f"{why}, but parked only since {parked_at.isoformat(timespec='minutes')}"
-            # A release must never remove this label while the same red check is still broken on dev. Re-read
-            # the invariant here as well as in the normal verdict path: callers may supply a custom asker, and a
-            # concurrent dev change must not turn a stale answer into a paid CI session.
-            if label == pr_labels.BLOCKED_BY_DEV and what == "merge":
-                still_broken = red_on_dev(url, head, api=forge_api)
-                if still_broken:
-                    what = "wait"
-                    why = f"{', '.join(still_broken)} hasn't passed on dev since it failed here"
+            # Recheck before removing a blocked-by-dev label: the forge can change while the verdict is assembled.
+            # A waiting-for-pr release has a different cause and must not be reclassified here.
+            if label == pr_labels.BLOCKED_BY_DEV and what in ("merge", "clear"):
+                still_external = red_on_dev(url, head, api=forge)
+                if still_external:
+                    behind = forge(f"repos/{m.group(1)}/compare/dev...{head}", "{behind_by}")
+                    if not behind or behind[0].get("behind_by") != 0:
+                        what, why = "wait", f"{', '.join(still_external)} still fails on dev"
+            # A clear verdict is only safe when the branch has no red checks left.  Keep this separate from the
+            # dev comparison above: the latter answers whether a red check is external, while this protects callers
+            # supplying a custom asker from releasing a still-red PR.
+            if what == "clear" and red_checks(m.group(1), head, forge):
+                what, why = "wait", "its checks are still red"
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's
                 hand_over(url, why)
-            # Recheck the cause before releasing a merge verdict.  The PR may have been read while dev was changing;
-            # releasing on that stale answer would immediately make the pack loop pay for a session on a still-broken
-            # check.  ``clear`` is deliberately not rechecked: it means the branch already contains dev and its red
-            # check is the PR's own problem.
-            # A waiting-for-pr merge is a different, already-established route: its blocker has
-            # merged into dev, and the conflict bot must be allowed to merge dev into the PR.
-            # Rechecking red_on_dev here would mistake the PR's (expected) red check for a
-            # still-broken dev check and strand waiting PRs.  For blocked-by-dev, however, keep
-            # the label if dev is still broken.  The branch may already contain dev, in which
-            # case the red check is its own and ``clear`` remains valid.
-            if (label == pr_labels.BLOCKED_BY_DEV and what in {"merge", "clear"}
-                    and red_on_dev(url, head, api=api or gh_api)):
-                m = _PR.match(url)
-                slug = m.group(1) if m else ""
-                behind = ((api or gh_api)(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
-                          if slug else [])
-                if not behind or behind[0].get("behind_by") != 0:
-                    what, why = "wait", "dev is still broken while releasing the parked PR"
-            # Only a terminal verdict releases the parking label.  In particular, keep it for ``wait`` even if a
-            # custom ask implementation returns an unfamiliar status: a parked PR must never become eligible for a
-            # paid session while dev is still unresolved.
+            # Only a terminal verdict releases the parking label.  Keep it for ``wait`` or any unfamiliar status;
+            # a parked PR must never become eligible for a paid session while dev is unresolved.  The earlier guard
+            # rechecked blocked-by-dev merge and clear verdicts; this final check also protects a person handoff if
+            # the forge changed while it was being read.
             if what in {"merge", "clear", "person"}:
-                # Do not release a dev parking label based on a verdict that became stale
-                # while the forge was being read.  In particular, a red dev check must keep
-                # the PR parked even when the ordinary verdict classified it as clear.
-                if label == pr_labels.BLOCKED_BY_DEV and red_on_dev(url, head, api=api or gh_api):
+                if label == pr_labels.BLOCKED_BY_DEV and red_on_dev(url, head, api=forge):
                     what, why = "wait", "dev is still broken while releasing the parked PR"
                 else:
                     (unlabel or partial(_unlabel, label=label))(url)

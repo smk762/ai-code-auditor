@@ -254,6 +254,7 @@ def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver
         raise ValueError(f"evidence must be one of {', '.join(EVIDENCE_KINDS)}")
     lines += [f"Evidence: {k}" for k in kinds]
     lines += [f"Class: {c}" for c in dict.fromkeys(f["class"] for f in facts if f["class"])]
+    waiver = " ".join(waiver.split())  # a blank one is no waiver: the pack's recorded reason stands instead
     reason = waiver or next((f["waiver"] for f in facts if f["waiver"]), "")
     if reason:
         lines.append(f"Waiver: {' '.join(reason.split())}")
