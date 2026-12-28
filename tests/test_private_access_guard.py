@@ -198,20 +198,23 @@ class _AccessVisitor(ast.NodeVisitor):
 
     def __init__(self, packages: set[str]) -> None:
         self.packages = packages
-        self.scopes: list[dict[str, str]] = [{}]
+        self.scopes: list[tuple[str, dict[str, str]]] = [("module", {})]
         self.found: list[tuple[str, str]] = []
 
     def _ours(self, mod: str | None) -> bool:
         return (mod or "").split(".")[0] in self.packages
 
     def _resolve(self, name: str) -> str | None:
-        for scope in reversed(self.scopes):
+        for i in range(len(self.scopes) - 1, -1, -1):
+            kind, scope = self.scopes[i]
+            if kind == "class" and i != len(self.scopes) - 1:
+                continue
             if name in scope:
                 return scope[name] or None
         return None
 
     def _bind(self, name: str, target: str = "") -> None:
-        self.scopes[-1][name] = target
+        self.scopes[-1][1][name] = target
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level == 0 and self._ours(node.module):
@@ -256,7 +259,7 @@ class _AccessVisitor(ast.NodeVisitor):
         if node.returns is not None:
             self.visit(node.returns)
         self._bind(node.name, "")
-        self.scopes.append({name: "" for name in _arg_names(node.args)})
+        self.scopes.append(("func", {name: "" for name in _arg_names(node.args)}))
         try:
             for stmt in node.body:
                 self.visit(stmt)
@@ -269,7 +272,7 @@ class _AccessVisitor(ast.NodeVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None:
         for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
             self.visit(default)
-        self.scopes.append({name: "" for name in _arg_names(node.args)})
+        self.scopes.append(("func", {name: "" for name in _arg_names(node.args)}))
         try:
             self.visit(node.body)
         finally:
@@ -283,7 +286,7 @@ class _AccessVisitor(ast.NodeVisitor):
         for kw in node.keywords:
             self.visit(kw)
         self._bind(node.name, "")
-        self.scopes.append({})
+        self.scopes.append(("class", {}))
         try:
             for stmt in node.body:
                 self.visit(stmt)
@@ -293,7 +296,7 @@ class _AccessVisitor(ast.NodeVisitor):
     def _visit_comp(self, generators: list[ast.comprehension], *exprs: ast.AST) -> None:
         if generators:
             self.visit(generators[0].iter)
-        self.scopes.append({})
+        self.scopes.append(("func", {}))
         try:
             for idx, gen in enumerate(generators):
                 if idx > 0:
@@ -548,6 +551,17 @@ def test_scoped_aliases_and_shadowing_are_resolved_per_scope() -> None:
     assert accesses(source, {"auditor"}) == [
         ("read", "auditor.alpha._one"),
         ("read", "auditor.beta._two"),
+    ]
+
+    class_source = (
+        "import auditor.alpha as m\n"
+        "class Holder:\n"
+        "    m = object()\n"
+        "    def method(self):\n"
+        "        return m._hidden\n"
+    )
+    assert accesses(class_source, {"auditor"}) == [
+        ("read", "auditor.alpha._hidden"),
     ]
 
 
