@@ -127,7 +127,7 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
     """A request's ``x-api-key`` must equal *access_key* (the fixers get it as their API key). An empty one is
     refused here: it would forward anyone's request with the real *key*."""
     if not access_key:
-        raise ValueError("fixer proxy: an empty access key would spend the real key for any caller")
+        raise ValueError("fixer proxy: an empty access key (FIXER_PROXY_KEY) would spend the real key for any caller")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: object) -> None:
             logger.debug(fmt, *args)

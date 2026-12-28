@@ -213,6 +213,22 @@ def test_quality_is_its_own_axis_over_correct_runs_and_leaves_correctness_alone(
     assert few["comparisons"][0]["verdict"] == "insufficient"
 
 
+def test_an_unknown_off_target_count_is_not_compared_and_never_crashes_the_side():
+    """A quality block with no off_target count (or None, the structure-unknown case) counts as unknown:
+    the side still reports, its share is over the runs that know, and it is None when none do."""
+    r = rows(st.MIN_TASKS, a1=lambda i, rep: True, a0=lambda i, rep: True)
+    for x in r:
+        x["quality"] = _q(10, off_target=None if x["arm"] == "A0" else 2)
+    sides = {s["side"]: s for s in st.analyze(r)["quality"]["sides"]}
+    assert sides["f:m/A1"]["off_target_share"] == 1.0
+    assert sides["f:m/A0"]["off_target_share"] is None
+    for x in r:
+        x["quality"] = _q(10)
+        x["quality"].pop("off_target")
+    sides = {s["side"]: s for s in st.analyze(r)["quality"]["sides"]}
+    assert sides["f:m/A1"]["off_target_share"] is None
+
+
 def test_a_pack_a_session_failed_on_first_is_the_hard_group_and_the_rest_are_not(tmp_path):
     runs = [{"pick": {"id": "pack-r-0"}, "is_error": True, "status_after": "open"},
             {"pick": {"id": "pack-r-1"}, "is_error": "False", "status_after": "unverified"},

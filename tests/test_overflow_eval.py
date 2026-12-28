@@ -52,8 +52,14 @@ def test_the_returned_unit_is_scrubbed_and_gated_like_the_prompt(tmp_path: Path,
     picked, skipped, pool = oe.public_prompts(1, seed=1, risky_share=0.0, scope=scope)
     assert pool == 1 and list(picked) == ["u1"], skipped
     written = json.dumps(picked)
+    prompt = picked["u1"]["prompt"]
     for leak in ("hidden-repo", "secret-host", "/home/builder"):
         assert leak not in written, f"{leak!r} reached the output"
+        assert leak not in prompt, f"{leak!r} reached the prompt"
+    opted_out = PublicScope(visibility=lambda r: "public", denylist=["secret-host"],
+                            repos=["svc"], opted_in=lambda r: False)
+    gated, gated_skipped, _ = oe.public_prompts(1, seed=1, risky_share=0.0, scope=opted_out)
+    assert gated == {} and gated_skipped == {"repo not opted in": 1}
     u = picked["u1"]["unit"]
     assert u["file_path"] == "app.py" and u["raw_text_hash"] == "h" and u["start_line"] == 1
     assert "talks to an external service on an internal host" in u["raw_text"]

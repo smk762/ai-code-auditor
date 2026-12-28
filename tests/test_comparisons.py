@@ -198,6 +198,17 @@ def test_a_bad_comparison_is_refused_on_load(set_comparisons, bad, says):
         comparisons.load()
 
 
+@pytest.mark.parametrize("arms, says", [
+    ((comparisons.Arm("fix-loop:grok-4.7", "xai/grok-4.7", 10.0),
+      comparisons.Arm("claude-code:claude-sonnet-5.5", "claude-sonnet-5-5")), "every arm or on none"),
+    ((comparisons.Arm("fix-loop:grok-4.7", "xai/grok-4.7", 60.0),
+      comparisons.Arm("fix-loop:gemini-4-neon", "gemini/gemini-4-neon", 60.0)), "more than every pack"),
+])
+def test_a_comparison_built_directly_with_bad_shares_is_refused_not_read_from_arm_one(arms, says):
+    with pytest.raises(comparisons.ComparisonsError, match=says):
+        comparisons.Comparison("mixed", "LOW", "salt", arms)
+
+
 def test_a_name_used_twice_is_refused(set_comparisons):
     set_comparisons(TRIAL_ONLY + TRIAL_ONLY.split("\n", 1)[1])
     with pytest.raises(comparisons.ComparisonsError, match="used twice"):
@@ -576,6 +587,18 @@ def test_a_sample_is_priced_from_the_run_logs_and_spends_nothing(tmp_path, set_c
     assert not list((tmp_path / "pack_loop").glob("skips-*"))  # nothing ran
     with pytest.raises(KeyError):
         comparison_report.sample(tmp_path, "nope", 5)
+
+
+def test_an_estimate_of_its_own_sessions_is_never_over_the_session_cap(set_limits):
+    """The cap is "the most it can cost", so it binds both branches: sessions billed over a cap that was lowered
+    after they ran must not make ``usd`` say more than ``cap_usd``."""
+    set_limits({"spend.pack_loop_session_usd": 3})
+    own = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=5.0) for i in range(4)]
+    est = comparison_report.session_estimate(pack_loop.SONNET, own)
+    assert est["basis"] == "mean of its 4 API sessions"  # its own sessions: the branch this test is about
+    assert est["cap_usd"] == 3.0 and est["usd"] == 3.0
+    under = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=0.8) for i in range(4)]
+    assert comparison_report.session_estimate(pack_loop.SONNET, under)["usd"] == 0.8  # a mean under the cap is kept
 
 
 def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,

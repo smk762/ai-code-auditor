@@ -311,11 +311,13 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: 
     want = egress_digest(hosts, subnet, src)
     # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept.
     # And only one on the box network: a run whose `network connect` failed leaves it up on the bridge alone.
-    got = _docker(["inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{index .Config.Labels \"" + LABEL
-                   + ".egress\"}}{{range $name, $_ := .NetworkSettings.Networks}} {{$name}}{{end}}", cfg.proxy],
+    # One field per line: a missing egress label is an empty line, not an empty field a whitespace split would
+    # collapse, which would shift the network names up and hide the box network under them.
+    got = _docker(["inspect", "-f", "{{.State.Running}}\n{{.State.Restarting}}\n{{index .Config.Labels \"" + LABEL
+                   + ".egress\"}}\n{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}\n{{end}}", cfg.proxy],
                   run=run, check=False)
-    seen = got.stdout.split()
-    serving = got.returncode == 0 and seen[:2] == ["true", "false"] and cfg.network in seen[3:]
+    seen = got.stdout.splitlines()
+    serving = got.returncode == 0 and seen[:2] == ["true", "false"] and len(seen) > 2 and cfg.network in seen[3:]
     if serving and seen[2] == want:
         return
     # A proxy that isn't serving is replaced even so: a session running now has no way out until it is.

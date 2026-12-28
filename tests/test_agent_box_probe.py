@@ -289,6 +289,25 @@ def test_the_script_says_couldnt_try_when_no_host_port_is_known_to_be_open(tmp_p
     assert inner.lan({**two, "targets": [["192.0.2.10", 22]]}) == "reached"
 
 
+def test_a_listener_on_the_ipv4_mapped_form_is_the_port_of_that_address(monkeypatch) -> None:
+    """pack-ai-code-auditor-fcccd7b6f8: a socket on ::ffff:a.b.c.d is printed only in /proc/net/tcp6."""
+    def row(addr: str, port: int) -> str:
+        return f"   0: {addr}:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  0        0 1 1 0"
+
+    def table(path: Path) -> str:
+        if path.name == "tcp6":
+            return "\n".join(["  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+                              row("0000000000000000FFFF00000100007F", 5432)])  # ::ffff:127.0.0.1
+        if path.name == "tcp":
+            return "\n".join(["  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+                              row("0100007F", 9)])  # 127.0.0.1:9, the plain IPv4 form
+        raise OSError("/proc/net/tcp* is not here")
+
+    monkeypatch.setattr(probe, "read_text_lenient", table)
+    assert LISTENING("127.0.0.1") == [9, 5432]
+    assert LISTENING("192.0.2.10") == []  # neither row is this address or every address
+
+
 def test_the_control_container_says_only_which_ports_answered(capsys) -> None:
     with socket.create_server(("127.0.0.1", 0)) as up, socket.create_server(("127.0.0.1", 0)) as gone:
         shut = gone.getsockname()[1]

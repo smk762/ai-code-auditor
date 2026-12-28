@@ -593,7 +593,9 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 
 def _mounted(idx: Index, lit: str) -> bool:
-    """Whether the source writes *lit* in two quoted halves: a router's prefix and the route under it."""
+    """Whether the source writes *lit* whole, or in two quoted halves: a router's prefix and the route under it."""
+    if any(idx.contains(q + lit + q) for q in "\"'"):
+        return True  # the route is written out in full: ``@app.get("/audit/agent-flow")``
     segs = lit.strip("/").split("/")
     for i in range(1, len(segs)):
         pre, suf = "/" + "/".join(segs[:i]), "/" + "/".join(segs[i:])

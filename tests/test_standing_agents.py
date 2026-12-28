@@ -3,6 +3,7 @@ check, the routes and the CLI."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -133,6 +134,17 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
         _record(cfg, tmp_path, "quiet", now)
     again = _cfg(tmp_path, {**JOB, "started": "2026-01-06"})
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
+
+
+def test_a_job_with_no_stop_after_failures_never_crashes_the_state(tmp_path: Path) -> None:
+    """`stop_after_failures` counts failed runs in a row: 0 is not 'never stop', and no job may hold one."""
+    cfg = _cfg(tmp_path)
+    agent = standing_agents.get("job", cfg)
+    with pytest.raises(ValueError, match="stop_after_failures must be a whole number from 1"):
+        dataclasses.replace(agent, stop_after_failures=0)
+    hand_built = dataclasses.replace(agent)
+    object.__setattr__(hand_built, "stop_after_failures", 0)  # a value the loader and the constructor both refuse
+    assert standing_agents.state(hand_built, tmp_path, now=datetime(2026, 1, 2, 5, tzinfo=UTC)).status == "ok"
 
 
 def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:

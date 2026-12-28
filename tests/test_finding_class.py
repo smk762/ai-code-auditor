@@ -131,3 +131,15 @@ def test_no_gold_set_means_insufficient(tmp_path: Path, monkeypatch) -> None:
     assert trust_eval.classes_eval(tmp_path) is None
     g = {x.id: x for x in trust_eval.build_gates(None, None, None)}
     assert g["classes.precision"].status == "insufficient" and "no gold set" in g["classes.precision"].note
+
+
+@pytest.mark.parametrize("title,cls", [
+    ("zero-byte input raises ValueError in the parser", "unhandled_error"),
+    ("Zero-byte upload crashes the importer", "unhandled_error"),
+    ("zero-byte input is silently dropped", "silent_failure"),
+    ("A zero-byte file is ignored instead of reported", "silent_failure"),
+])
+def test_zero_byte_is_classed_by_what_happens(title: str, cls: str) -> None:
+    # A bare 'zero-byte' is an edge input, not a swallowed error: only an explicit swallow verb
+    # makes it silent_failure, so a crash falls to unhandled_error (config/finding_classes.yaml).
+    assert fc.classify(title).cls == cls

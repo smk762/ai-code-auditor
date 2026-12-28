@@ -163,7 +163,7 @@ def test_non_utf8_state_file_falls_back_to_empty(tmp_path: Path):
 
     state = tmp_path / "state.json"
     state.write_bytes(b'{"repos": {"\xff\xfe": 1}}')
-    assert load_state(state) == {"repos": {}, "updated_at": ""}
+    assert load_state(state) == {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}
 
 
 def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, monkeypatch):
@@ -174,7 +174,7 @@ def test_the_poller_never_saves_over_a_state_it_could_not_read(tmp_path: Path, m
 
     state = tmp_path / "state.json"
     state.write_text('{"repos": {"argus-cortex": {"sha": "abc"}}')  # truncated JSON
-    assert load_state(state) == {"repos": {}, "updated_at": ""}       # pages still render
+    assert load_state(state) == {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}       # pages still render
     with pytest.raises(StateUnreadable):
         load_state(state, strict=True)
     monkeypatch.setenv("AI_AUDIT_MERGE_POLL_ENABLED", "0")

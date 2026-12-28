@@ -330,11 +330,24 @@ def _semgrep_problem(error: object) -> tuple[str, str]:
 SEMGREP_EXCLUDE_FILE = Path(__file__).resolve().parent.parent / "config" / "semgrep_exclude.yaml"
 
 
+def _exclude_entry_name(entry: object, key: str, *, warn: bool = True) -> str:
+    """The name *entry* of ``config/semgrep_exclude.yaml`` gives for *key*: a mapping carries it under *key*
+    (``{"id": ..., "reason": ...}``), a plain string is the name itself. An entry that names neither is dropped,
+    with a warning: dropping it in silence would leave the rule or path it meant to exclude in the scan, so the
+    config mistake would go unseen (more findings, but undetected)."""
+    value = entry.get(key) if isinstance(entry, dict) else entry
+    name = value.strip() if isinstance(value, str) else ""
+    if not name and warn:
+        logger.warning("config/semgrep_exclude.yaml: ignoring an entry that names no %s: %r", key, entry)
+    return name
+
+
 def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
     """The semgrep rule ids and path globs the scans leave out: ``(rules, paths)`` from
-    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut. ``AI_AUDIT_SEMGREP_EXCLUDE_RULES``
-    (comma-separated ids, or ``none`` to run every rule) replaces the file's rules, as ``AI_AUDIT_BANDIT_TESTS``
-    replaces bandit's. A missing or unreadable file excludes nothing: more findings, never fewer."""
+    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut (an entry may also be the bare
+    id or glob). ``AI_AUDIT_SEMGREP_EXCLUDE_RULES`` (comma-separated ids, or ``none`` to run every rule) replaces
+    the file's rules, as ``AI_AUDIT_BANDIT_TESTS`` replaces bandit's. A missing or unreadable file excludes
+    nothing: more findings, never fewer."""
     import yaml
 
     source = path or SEMGREP_EXCLUDE_FILE
@@ -344,8 +357,8 @@ def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
         logger.warning("can't read %s, so semgrep runs every rule of its config: %s", source, exc)
         data = {}
     data = _dict(data)
-    rules = [str(_dict(r).get("id") or "").strip() for r in data.get("rules") or []]
-    paths = [str(_dict(p).get("glob") or "").strip() for p in data.get("paths") or []]
+    rules = [_exclude_entry_name(r, "id") for r in data.get("rules") or []]
+    paths = [_exclude_entry_name(p, "glob") for p in data.get("paths") or []]
     override = os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",")
     if override:
         rules = [] if override.lower() == "none" else override.split(",")
@@ -368,7 +381,7 @@ def semgrep_rule_paths(path: Path | None = None) -> dict[str, tuple[str, ...]]:
         return {}  # semgrep_excludes logs the unreadable file
     scopes: dict[str, tuple[str, ...]] = {}
     for entry in data.get("rule_paths") or []:
-        rule, globs = str(_dict(entry).get("id") or "").strip(), _dict(entry).get("globs")
+        rule, globs = _exclude_entry_name(entry, "id", warn=False), _dict(entry).get("globs")
         kept = tuple(g.strip() for g in globs if isinstance(g, str) and g.strip()) if isinstance(globs, list) else ()
         if rule and kept:
             scopes[rule] = kept
@@ -402,7 +415,7 @@ def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
         data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         data = {}
-    why = {str(_dict(r).get("id") or "").strip(): str(_dict(r).get("reason") or "").strip()
+    why = {_exclude_entry_name(r, "id", warn=False): str(_dict(r).get("reason") or "").strip()
            for r in data.get("rules") or []}
     return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
 

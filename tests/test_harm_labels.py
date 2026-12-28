@@ -79,13 +79,20 @@ def test_a_label_file_that_cant_be_read_fails_the_gates_closed(tmp_path: Path) -
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/trust/harm-candidates.json " in doc
-    assert "POST /audit/trust/harm-labels" in doc
+    assert "POST /audit/trust/harm-labels " in doc
 
 
 def test_the_labels_are_merge_policy() -> None:
     from auditor import autonomy
 
-    assert autonomy.policy_reason(["auditor/harm_labels.py"]) and autonomy.policy_reason(["reports/harm_labels.jsonl"])
+    # the exact reason a change to the labels' module and its store is stopped by the merge policy, not just "some string"
+    assert autonomy.policy_reason(["auditor/harm_labels.py"]) == "auditor/harm_labels.py matches auditor/harm_labels.py"
+    assert (autonomy.policy_reason(["reports/harm_labels.jsonl"])
+            == "reports/harm_labels.jsonl matches */harm_labels.jsonl")
+    # and a path no glob covers is left alone, so a function that always said something would fail this test
+    assert autonomy.policy_reason(["docs/notes.md"]) == ""
+    assert autonomy.policy_reason(["docs/notes.md", "auditor/harm_labels.py"]) == (
+        "auditor/harm_labels.py matches auditor/harm_labels.py")
 
 
 def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
@@ -100,7 +107,7 @@ def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClie
 
     import cli
 
-    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", all=False,
+    args = argparse.Namespace(command="harm-label", action="add", id=CAND, label="incomplete", note="", fix="", all=False,
                               diff=False, json=False)
     assert cli._person_only_action(args) == "harm-label add"  # main() refuses it in an agent session
     monkeypatch.setenv("AI_AUDIT_AGENT_TOKEN", "aat_x")

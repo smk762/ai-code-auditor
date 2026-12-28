@@ -7,6 +7,7 @@ import pytest
 import conductor.llm as cl
 from auditor import limits, provider_credit
 from auditor.providers import (
+    LOCAL,
     is_outside,
     is_outside_maker,
     model_name_of,
@@ -131,7 +132,9 @@ def test_no_configured_agent_id_changes_when_the_harness_names_the_tool() -> Non
     configured |= {(aid, m) for aid, m in TRUST_IDS_2026_12_13.items() if m}
     assert {m for _a, m in configured} >= {"xai/grok-4.7", "gemini/gemini-4-neon", "claude-sonnet-5-5"}
     for aid, model in configured:
-        assert session_agent(model) == agent_for(model) == aid, model
+        assert session_agent(model) == aid, model
+        if provider_of(model) != LOCAL:  # none ran before the harness was named, so no old row's id is inferred
+            assert agent_for(model) == aid, model
     for aid in TRUST_IDS_2026_12_13:
         assert parse_agent(aid) == aid
 

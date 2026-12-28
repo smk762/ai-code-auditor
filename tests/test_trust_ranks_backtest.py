@@ -39,8 +39,15 @@ def test_binom_cdf_does_not_overflow_for_large_n() -> None:
 
 
 def _obs(rate: float, per_week: float = 100.0) -> object:
-    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
-                       reverted=0, rate=rate, lags=[0.0])
+    n_exposed = 1000
+    failures = round(rate * n_exposed)
+    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=n_exposed, failures=failures,
+                       reverted=0, rate=failures / n_exposed, lags=[0.0])
+
+
+def test_observation_rate_matches_its_failure_count() -> None:
+    observation = _obs(0.0029)
+    assert observation.rate == observation.failures / observation.n_exposed
 
 
 def test_a_non_revert_failure_uses_the_conditional_probability(monkeypatch) -> None:

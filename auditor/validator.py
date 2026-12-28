@@ -645,6 +645,10 @@ def _install_lines(root: Path) -> list[str]:
             for text in _workflow_texts(root)]
 
 
+# pip's short options that take a value (-c, -e, -b, -t, -d, -i, -f, -C): in a group, the rest of the token is that value
+_PIP_SHORT_VALUE_CHARS = frozenset("cebtdifC")
+
+
 def _pip_requirement_args(toks: list[str]) -> list[str]:
     """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
     out: list[str] = []
@@ -653,8 +657,15 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
             out += toks[i + 1:i + 2]
         elif t.startswith("--requirement="):
             out.append(t.split("=", 1)[1])
-        elif t.startswith("-r") and not t.startswith("--"):
-            out.append(t[2:].lstrip("="))
+        elif t.startswith("-") and not t.startswith("--"):
+            # optparse groups short flags (``-qr f``, ``-Ur f``, ``-qrf``): ``r`` may sit anywhere in the group,
+            # and the first option that takes a value ends it (``-cr`` names constraint file "r")
+            for j in range(1, len(t)):
+                if t[j] in _PIP_SHORT_VALUE_CHARS:
+                    break
+                if t[j] == "r":
+                    out += [t[j + 1:].lstrip("=")] if j + 1 < len(t) else toks[i + 1:i + 2]
+                    break
     return [f for f in out if f]
 
 
@@ -2345,7 +2356,8 @@ def _against_base(
     - a failure on both trees is set aside only if the base tree fails it in one process too: its test file, and then
       the whole suite, for a test that leans on another file always fails in its own. Else a test the split broke
       there would excuse a patch that really breaks it. That whole run is kept, so a base commit pays for it once.
-      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch;
+      Where it doesn't finish in its time, the test file decides, or a slow suite's old failures would fail every patch,
+      and once it has done so twice it isn't started again for a day (:meth:`BaseRuns.will_time_out`);
     - a failure only the patch has is run again with its whole test file, for the test it may lean on;
     - one that still fails, and fails that way without the patch too, is either spoiled by its own file, and passes
       run by itself, or leans on another file. Only for the second is the patched suite run whole in one process, and
@@ -2384,10 +2396,12 @@ def _against_base(
     split = bool(base_split) or not only and bool(parallel_args(root, python))
     until = time.monotonic() + 2 * timeout_s
 
-    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+    def time_left() -> int:
         # a suite in one process has at most the two runs, each with its whole limit
-        limit = max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
-        return _run_project_tests(where, python, limit, **how)
+        return max(1, min(timeout_s, int(until - time.monotonic()))) if split else timeout_s
+
+    def run(where: Path, **how: Any) -> tuple[str, ValidationResult]:
+        return _run_project_tests(where, python, time_left(), **how)
 
     def keep(key: str, ran: ValidationResult) -> dict[str, list[str]]:
         """What a whole base run failed and errored, kept under *key* when the run is complete."""
@@ -2464,16 +2478,23 @@ def _against_base(
         whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
                              split=_IN_ONE_PROCESS) if kept else ""
         whole = kept.get(whole_key) if kept and whole_key else None
-        if whole is None:
+        limit, began = time_left(), time.monotonic()
+        skip = whole is None and kept is not None and kept.will_time_out(whole_key, limit)
+        if whole is None and not skip:
             outcome, base_whole = run(base_root, serial=True)
             duration += base_whole.duration_ms
             if outcome not in settled:
                 return res
             whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
+            # a run that finished has output, and a test's own "timed out" in it is no timeout of the run
+            if kept is not None and timed_out(base_whole) and not base_whole.raw_output and not tripwire.tripped():
+                kept.timed_out(whole_key, limit, took_s=time.monotonic() - began)
         if whole is not None:
             already &= {*whole["failed"], *whole["errored"]}
         else:
-            notes.append(f"{label}: the base suite didn't finish in one process, so {len(patched & already)} "
+            why = ("wasn't run in one process, as it lately ran out of time on this commit twice" if skip
+                   else "didn't finish in one process")
+            notes.append(f"{label}: the base suite {why}, so {len(patched & already)} "
                          "failure(s) on both trees were confirmed by their own test files alone")
     new = sorted(patched - already)
     flaky: list[str] = []

@@ -14,7 +14,9 @@ SCRIPT = (ROOT / "scripts" / "install_overnight_timers.sh").read_text(encoding="
 # Timers the default install leaves out, each installed by its own flag: they spend money a host must opt in to.
 OPT_IN = {"ai-audit-pack-loop-day.timer": ("--day-pack-loop", "DAY_LOOP"),
           **{f"ai-audit-{b}.timer": ("--cleanup-crew", "CREW")
-             for b in ("conflict-resolution-bot", "red-ci-bot", "review-bot", "merge-bot", "issues-audit-bot")}}
+             for b in ("conflict-resolution-bot", "red-ci-bot", "review-bot", "merge-bot", "issues-audit-bot")},
+          **{f"ai-audit-{b}.timer": ("--governance-crew", "GOV_CREW")
+             for b in ("eval-bot", "chancellor", "dependency-sweeper")}}
 
 
 def _shipped_timers() -> list[str]:
@@ -53,7 +55,11 @@ def _opt_in_branch_end(script: str, start: int) -> int | None:
         if i and line.startswith('if [[ "$'):
             return pos
         head = line.lstrip()
+        leading = len(line) - len(head)
         if re.match(r"if(?:\s|$)", head):
+            inline_fi = re.search(r";\s*(fi)(?=\s|#|;|$)", head)
+            if inline_fi:
+                return pos + leading + inline_fi.start(1)
             depth += 1
         elif re.match(r"fi(?:\s|#|;|$)", head):
             depth -= 1
@@ -80,6 +86,12 @@ def test_an_opt_in_timer_is_installed_only_by_its_flag() -> None:
         for needle in (f'contrib/systemd/user/{timer}"', f'contrib/systemd/user/{service}"',
                        f"rewrite_home {service}", f"enable --now {timer}"):
             assert needle in branch, needle
+
+
+def test_opt_in_branch_end_handles_single_line_if() -> None:
+    script = 'if [[ "$DAY_LOOP" == 1 ]]; then rewrite_home timer.service; fi\n'
+    end = _opt_in_branch_end(script, 0)
+    assert end == script.index("fi")
 
 
 def test_opt_in_branch_slice_stops_at_its_fi() -> None:

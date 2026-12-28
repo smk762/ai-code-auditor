@@ -32,6 +32,8 @@ GREP_TIMEOUT_S = 20
 _TS_SCAN_LINES = 300
 
 _SOURCE_GLOBS = ("*.py", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs")
+# Languages whose block comments open with '/*' and continue with a leading '*': only there is '*' a comment.
+_C_BLOCK_COMMENT_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 _EXCLUDES = (":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/dist/**", ":(exclude,glob)**/build/**",
              ":(exclude,glob)**/.venv/**", ":(exclude,glob)**/vendor/**", ":(exclude,glob)**/*.min.js")
 _IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
@@ -195,7 +197,10 @@ def find_references(root: str | Path, symbol: str) -> dict[str, Any]:
     files: dict[str, list[str]] = {}
     for path, num, src in hits:
         stripped = src.strip()
-        if stripped.startswith(("#", "//", "*", "/*")) or defn.search(src):
+        # '*' and '/*' open a C-style comment and continue one; in Python '*' starts an unpacking or a wrapped
+        # expression, so there it is a real use (# alone marks a comment).
+        comments = ("#", "//", "*", "/*") if Path(path).suffix in _C_BLOCK_COMMENT_SUFFIXES else ("#",)
+        if stripped.startswith(comments) or defn.search(src):
             continue
         if is_test_path(path):
             if path not in tests:

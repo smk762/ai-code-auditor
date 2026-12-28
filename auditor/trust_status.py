@@ -143,8 +143,13 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
                 else f"the override pinning it: {pinned.get('reason')}" if pinned else "its rank")
         auto = suspended is not None and str(suspended.get("by", "")).startswith("auto:")
         gates = list((suspended or {}).get("gates") or [])
-        lift = (f"{held}. It lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'} "
-                "on a fresh run, or a person lifts it" if auto else f"a person lifts {held}")
+        if not auto:
+            lift = f"a person lifts {held}"
+        elif gates:  # an auto suspension that names no gate must not render as "the night  pass"
+            lift = (f"{held}. It lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'} "
+                    "on a fresh run, or a person lifts it")
+        else:
+            lift = f"{held}. It lifts by itself once its gates pass on a fresh run, or a person lifts it"
         return {"rank": "pr", "needs": [{"code": "lifted", "text": lift}],
                 "progress": {"run": run, "n": n, "fraction": min(1.0, run / n) if n else 1.0}}
     needs: list[dict[str, Any]]

@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_trust, profile,
-                     server_merge, server_tag, tag_grants, trust_status)
+from auditor import (agent_tokens, audit_api, autonomy, merge_app, merge_enforcement, merge_grants, merge_trust,
+                     profile, server_merge, server_tag, tag_grants, trust_status)
 
 SHARED = "shared-" + "s" * 30
 MERGE_SECRET = "merge-identity-" + "m" * 30
@@ -982,6 +982,37 @@ def test_live_tag_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Pat
     assert [g["id"] for g in tag_grants.live(other, now=NOW)] == ["tg-soon", "tg-late"]
 
 
+def test_live_merge_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-3056d3568c: a grant line that reuses an id, or a log not written in time order, still
+    comes back oldest first, as the docstring says (the tag grants already did)."""
+    reason = "merge on green for epic 546"
+
+    def line(gid: str, at: datetime, tier: str | None = "HIGH") -> str:
+        return json.dumps({"action": "grant", "id": gid, "at": at.isoformat(timespec="seconds"), "agent": "*",
+                            "repos": ["demo"], "tier_ceiling": tier, "reason": reason, "by": "owner",
+                            "recorded_by": "cli", "expires": (NOW + timedelta(days=10)).isoformat(timespec="seconds")})
+
+    # Re-recording an id without a revoke must sort by the new line's at, not keep the id's first slot.
+    (tmp_path / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-early", NOW - timedelta(days=5)),
+        line("mg-mid", NOW - timedelta(days=2)),
+        line("mg-early", NOW - timedelta(hours=1), "LOW"),
+    ]) + "\n")
+    live = merge_grants.live(tmp_path, now=NOW)
+    assert [g["id"] for g in live] == ["mg-mid", "mg-early"]
+    assert live[1]["at"] == (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+    assert live[1]["tier_ceiling"] == "LOW"
+
+    # A later line with an earlier date must not stay behind the line written first.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / merge_grants.LOG_NAME).write_text("\n".join([
+        line("mg-late", NOW - timedelta(days=1)),
+        line("mg-soon", NOW - timedelta(days=4)),
+    ]) + "\n")
+    assert [g["id"] for g in merge_grants.live(other, now=NOW)] == ["mg-soon", "mg-late"]
+
+
 def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:
     c, out = world["client"], world["out"]
     body = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
@@ -1060,17 +1091,39 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
     cfg = autonomy.load_config()
     assert cfg.tag_rc_age_nights >= 1 and all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in cfg.tag_next_version.values())
     assert cfg.tag_trust_max_age_hours == autonomy.DEFAULT_TRUST_MAX_AGE_HOURS == 1.0
-    # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta)
-    for bad in ("tag: {rc_age_nights: 0}", "tag: {next_version: {demo: v1.2.3}}", "tag: {next_version: {demo: 1.2}}",
-                "tag: {next_version: [1]}", "tag: {other: 1}", "tag: 3", "tag: {trust_max_age_hours: 0}",
-                "tag: {trust_max_age_hours: -1}", "tag: {trust_max_age_hours: 25}",
-                "tag: {trust_max_age_hours: 1.0e12}", "tag: {trust_max_age_hours: .nan}",
-                "tag: {trust_max_age_hours: .inf}",
-                "tag: {trust_max_age_hours: true}", "tag: {trust_max_age_hours: soon}"):
+    # trust_max_age_hours: nothing, or so long the check means nothing (or overflows a timedelta).
+    # Each case names the tag validator's own wording: tmp_path is derived from the test name, so it always contains
+    # "tag" (…/test_the_tag_config_is_validated0/a.yaml) and a bare match="tag" passes on any ValueError that quotes
+    # the path - a parse error, an empty file - with the tag section never looked at.
+    hours = "tag.trust_max_age_hours: must be a number above 0"
+    for bad, why in (("tag: {rc_age_nights: 0}", "tag.rc_age_nights: must be a positive integer"),
+                     ("tag: {next_version: {demo: v1.2.3}}", "tag.next_version.demo: 'v1.2.3' must be a version X.Y.Z"),
+                     ("tag: {next_version: {demo: 1.2}}", "tag.next_version.demo: 1.2 must be a version X.Y.Z"),
+                     ("tag: {next_version: [1]}", "tag.next_version: must be a mapping of repo name to X.Y.Z"),
+                     ("tag: {other: 1}", "tag.other: unknown key"),
+                     ("tag: 3", "tag: must be a mapping"),
+                     ("tag: {trust_max_age_hours: 0}", hours),
+                     ("tag: {trust_max_age_hours: -1}", hours),
+                     ("tag: {trust_max_age_hours: 25}", hours),
+                     ("tag: {trust_max_age_hours: 1.0e12}", hours),
+                     ("tag: {trust_max_age_hours: .nan}", hours),
+                     ("tag: {trust_max_age_hours: .inf}", hours),
+                     ("tag: {trust_max_age_hours: true}", hours),
+                     ("tag: {trust_max_age_hours: soon}", hours)):
         p = tmp_path / "a.yaml"
         p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\n" + bad + "\n")
-        with pytest.raises(ValueError, match="tag"):
+        with pytest.raises(ValueError, match=re.escape(why)) as exc:
             autonomy.load_config(p)
+        assert why in str(exc.value)
+    # Why the wording above and not match="tag": tmp_path is derived from the test name, so it holds "tag" itself.
+    # A config yaml.load can't parse raises a ValueError quoting that path - no tag validation ever ran - which a bare
+    # match="tag" would accept, and this is the ValueError the assertions above must not confuse with a tag one.
+    broken = tmp_path / "a.yaml"
+    assert "tag" in str(broken)
+    broken.write_text("tag: [unclosed\n")
+    with pytest.raises(ValueError) as path_only:
+        autonomy.load_config(broken)
+    assert str(broken) in str(path_only.value) and "must be a positive integer" not in str(path_only.value)
     p.write_text(re.sub(r"\ntag:\n(  .*\n?)*", "\n", base) + "\ntag: {trust_max_age_hours: 4}\n")
     assert autonomy.load_config(p).tag_trust_max_age_hours == 4.0
 

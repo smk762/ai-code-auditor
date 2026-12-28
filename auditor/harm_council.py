@@ -169,7 +169,7 @@ def prompt(candidate: dict[str, Any], context: dict[str, Any]) -> str:
         for p in rows:
             line = f"- {p['id']}: {p.get('title') or '(no title)'}"
             if back and p.get("came_back"):
-                line += f" [came back ({p['came_back']})" + (f" as {p['later']}" if p.get("later") else "")
+                line += f" [came back ({p['came_back']}" + (f" as {p['later']}" if p.get("later") else "") + ")"
                 line += ", which the later commit works]" if p.get("later_in_commit") else "]"
             lines.append(line)
         return untrusted.block("\n".join(lines) or "(none known)")
@@ -193,7 +193,7 @@ def parse(text: str) -> dict[str, Any] | None:
             got, _ = json.JSONDecoder().raw_decode(text[m.start():])
         except ValueError:
             continue
-        if isinstance(got, dict) and got.get("label") in harm_labels.LABELS:
+        if isinstance(got, dict) and got.get("label") in harm_labels.COUNCIL_LABELS:
             raw = got.get("confidence")
             conf = None
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
@@ -237,7 +237,7 @@ def load(output_dir: str | Path | None = None) -> dict[str, dict[str, dict[str, 
             e = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(e, dict) and e.get("id") and e.get("model") and e.get("label") in harm_labels.LABELS
+        if (isinstance(e, dict) and e.get("id") and e.get("model") and e.get("label") in harm_labels.COUNCIL_LABELS
                 and e.get("prompt") == PROMPT_VERSION):
             out.setdefault(str(e["id"]), {})[str(e["model"])] = e
     return out
@@ -291,7 +291,7 @@ def shown(candidate: dict[str, Any], answers: dict[str, dict[str, dict[str, Any]
     got = suggestion(seated(mine))
     was = first.get(str(candidate.get("id") or ""))
     return {"answered": len(mine), "hidden": False, "label": got["label"], "unanimous": got["unanimous"],
-            "agrees": (got["label"] == was) if got["label"] and was else None,
+            "agrees": (got["label"] == was) if got["label"] and was in harm_labels.COUNCIL_LABELS else None,
             "answers": [{"model": m, "label": a["label"], "confidence": a.get("confidence"),
                          "reason": str(a.get("reason") or "")} for m, a in sorted(mine.items())]}
 
@@ -316,7 +316,7 @@ def score(output_dir: str | Path | None = None) -> dict[str, Any]:
     council: dict[str, int] = _tally()
     members: dict[str, dict[str, int]] = {}
     for cid, mine in sorted(answers.items()):
-        if cid not in first:
+        if first.get(cid) not in harm_labels.COUNCIL_LABELS:  # unlabelled, or a label it couldn't give
             continue
         if full := seated(mine):
             _count(council, suggestion(full)["label"], first[cid])

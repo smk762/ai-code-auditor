@@ -77,6 +77,20 @@ def test_total_is_how_many_the_filter_leaves() -> None:
             )
 
 
+def test_no_observation_predates_the_change_it_measures() -> None:
+    """A nightly observation dated before its change measures no effect: the since-change window it counts over is
+    empty, so its verdict and observed_effect are not evidence for the state machine."""
+    for name in _pages():
+        body = _body(name)
+        for c in body["changes"]:
+            latest = c.get("latest")
+            if not latest:
+                continue
+            assert latest["at"] >= c["at"], (
+                f"{name}: {c['id']} is observed at {latest['at']}, before its change at {c['at']}"
+            )
+
+
 def test_a_page_filtered_by_state_lists_only_that_state() -> None:
     for name, path in _pages().items():
         state = _query(path).get("state")

@@ -162,6 +162,39 @@ def test_a_prose_rule_restating_an_enforced_row_is_matched_to_it() -> None:
     assert got["candidates"][0]["checks"][0] == "tests/test_sync.py::test_unique_commit_is_kept"
 
 
+def test_restates_branch_handles_unjudged_row_with_none_checks() -> None:
+    """pack-ai-code-auditor-dbeb727e41: restates() branch must guard row.checks against None."""
+    idx = pr.Index(
+        files=frozenset(TESTS),
+        test_files={"test_sync": ["tests/test_sync.py"]},
+        test_defs={"tests/test_sync.py": {"test_unique_commit_is_kept", "test_backup_branch_on_rewrite"}},
+        test_names={"test_unique_commit_is_kept": ["tests/test_sync.py"]},
+        js_test_names=[],
+        code_defs={},
+        workflows=[],
+        ci_commands=[],
+        lint_text="",
+        scripts=[],
+        unread=[],
+    )
+    # An unjudged row whose checks is None — this is the bug trigger.
+    unjudged = pr.Rule(
+        doc="CLAUDE.md", line=2, kind="prose", section="Must never happen",
+        text="A mirror's unique local commit is never reset by a sync.",
+        enforcement="", context="", checks=None, missing=[], candidates=[],
+    )
+
+    # A prose rule that restates the unjudged row (same text => restates matches).
+    rule = pr.Rule(
+        doc="CLAUDE.md", line=3, kind="prose", section="Must never happen",
+        text="A mirror's unique local commit is never reset by a sync.",
+        enforcement="", context="", checks=[], missing=[], candidates=[],
+    )
+    # This must not raise even though unjudged.checks is None.
+    result = pr.judge(rule, idx, rows=[unjudged])
+    assert result.status == pr.MATCHED
+
+
 def test_a_check_in_another_scanned_repo_the_rule_names_is_found_there() -> None:
     doc = ("| Must never happen | Enforced by |\n|---|---|\n"
            "| A consumer reads the chain | in argus-realms: `tests/test_deterministic_imports.py` |\n")
@@ -244,6 +277,16 @@ def test_an_unreadable_mirror_is_unknown_with_a_reason(tmp_path: Path) -> None:
     r = pr.run(tmp_path / "out", mirrors_path=cfg)
     assert r["repos"]["demo"]["status"] == pr.UNKNOWN and "origin/dev" in r["repos"]["demo"]["reason"]
     assert r["summary"]["unknown"] == ["demo", "gone"] and r["summary"]["by_status"][pr.NO_CHECK] == 0
+
+
+def test_every_unknown_result_has_dev_sha_like_the_assess_level_one(tmp_path: Path) -> None:
+    # consumers read results[name]["dev_sha"]: a tree-level UNKNOWN (no origin/dev, no mirror) must carry it too
+    repo, cfg = _mirror(tmp_path, {"CLAUDE.md": "Never push to main.\n"})
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    r = pr.run(tmp_path / "out", mirrors_path=cfg)["repos"]
+    assert r["demo"]["status"] == pr.UNKNOWN and "origin/dev" in r["demo"]["reason"]
+    assert "dev_sha" in r["demo"] and r["demo"]["dev_sha"] is None
+    assert "dev_sha" in r["gone"] and r["gone"]["dev_sha"] is None
 
 
 def test_run_reads_origin_dev_and_never_writes_the_mirror(tmp_path: Path) -> None:
@@ -729,3 +772,18 @@ def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() 
     assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
     assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
     assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
+
+
+def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> None:
+    # pack-ai-code-auditor-ea2a1caf59: hits was built over idx.files, a frozenset, so hits[0] — and with it the
+    # check a rule was credited with — followed set iteration order when several files ended in the same path.
+    files: dict[str, str] = {"CLAUDE.md": ""}
+    rows = []
+    for i in range(8):
+        rows.append(f"| A schema {i} drifts | `ci{i}.yaml` |")
+        for d in ("alpha", "beta", "gamma"):
+            files[f"engine/{d}/ci{i}.yaml"] = "name: CI\njobs:\n  b:\n    steps:\n      - run: echo ok\n"
+    files["CLAUDE.md"] = "| Must never happen | Enforced by |\n|---|---|\n" + "\n".join(rows) + "\n"
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    for i in range(8):
+        assert [c["where"] for c in r[f"A schema {i} drifts"]["checks"]] == [f"engine/alpha/ci{i}.yaml"], r

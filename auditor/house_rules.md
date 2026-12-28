@@ -175,8 +175,9 @@ Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypa
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
 
 A PR that touches `.github/workflows/`, a sensitive area (auth, secrets, migrations, data deletion, payments, a
-security fix) or the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
-switch, the merge route, these rules), conflict resolutions included, waits for a person whatever `decide` says:
+security fix), the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
+switch, the merge route, these rules) or the code that judges agents' work (harness metrics, rankings, the prompt gate,
+guard proofs: `auditor/protected_paths.py`), conflict resolutions included, waits for a person whatever `decide` says:
 say so in its body.
 
 **Red.** Read the failure: `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL

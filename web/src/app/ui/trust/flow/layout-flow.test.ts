@@ -54,6 +54,19 @@ describe("the flow's picture", () => {
   });
 
   it("draws nothing without links", () => expect(layout([]).ribbons).toEqual([]));
+
+  it("leaves out a link whose tier has no bar, instead of throwing the picture away", () => {
+    // The page's way in (FlowPage.tsx): the API's flows → byModel → fold → layout. `tier` is one of TIERS in the
+    // answer's schema, but a stored record written by another severity map can hold a value outside it, and such a
+    // link has no `fromTier` entry: it must be left out, not reach `y1.toFixed(1)` on undefined.
+    const flows = [{ tier: "CRITICAL", agent: "fix-loop:opus", packs: 900 }, { tier: "HIGH", agent: "fix-loop:opus", packs: 3 }] as unknown as Link[];
+    const { links } = fold(byModel(flows));
+    const g = layout(links);
+    expect(g.ribbons.map((r) => [r.tier, r.hot.agent, r.packs])).toEqual([["HIGH", "opus", 3]]);
+    expect(g.bars.filter((b) => b.column === "tier").map((b) => b.id)).toEqual(["HIGH"]);
+    expect(g.ribbons.every((r) => !/NaN|undefined/.test(r.d))).toBe(true);
+    expect(layout([l("CRITICAL" as Link["tier"], "a", 5)]).ribbons).toEqual([]);
+  });
 });
 
 it("does not merge a real model named other into the folded box", () => {

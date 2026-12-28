@@ -34,6 +34,10 @@ def _flat(text: str) -> str:
     return " ".join(str(text).split())
 
 
+def _has_merge_command_outside_rule(text: str, rule: str) -> bool:
+    return "gh pr merge" in _flat(text).lower().replace(rule.lower(), "")
+
+
 def _clear_packs_text() -> str:
     """The clear-packs loop (auditor/clear_packs.py) in every variant: the MCP prompt, its route and the work page's
     form serve this one text (test_clear_packs::test_the_route_the_prompt_and_the_page_serve_one_text)."""
@@ -41,6 +45,13 @@ def _clear_packs_text() -> str:
 
     return "\n".join(clear_packs.instructions("http://api", repo=r, severity=s, count=c)["prompt"]
                      for r in ("", "demo") for s in clear_packs.SEVERITY_CHOICES for c in ("", "3"))
+
+
+def test_merge_command_exemption_is_case_insensitive() -> None:
+    from auditor import trailers
+
+    rule = _flat(trailers.NO_OTHER_MERGE)
+    assert not _has_merge_command_outside_rule(rule.lower(), rule)
 
 
 def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path) -> None:
@@ -59,6 +70,11 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
                                                   "narrative": {"title": "t"}})
     cycle = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-y", "kind": "module_cycle",
                                                   "repo": {"name": "demo"}, "narrative": {"title": "t"}})
+    # A route with no docstring (python -OO, or a refactor that drops it) would read as the text "None" below and
+    # the check would pass on nothing: fail here instead.
+    for route in (audit_api.get_autonomy_decide, audit_api.post_autonomy_merge):
+        if not route.__doc__:
+            raise AssertionError(f"{route.__name__} has no docstring: the merge-text check would read it as None")
     surfaces = {
         **{f: (root / f).read_text(encoding="utf-8")
            for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},
@@ -77,8 +93,17 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
         "decide and merge routes": f"{audit_api.get_autonomy_decide.__doc__} {audit_api.post_autonomy_merge.__doc__}",
         "trust policy": client.get("/audit/trust/policy.json").text,
     }
-    told = [name for name, text in surfaces.items() if "gh pr merge" in _flat(text).replace(rule, "").lower()]
+    told = [name for name, text in surfaces.items() if _has_merge_command_outside_rule(text, rule)]
     assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
+
+
+def test_a_route_without_a_docstring_fails_the_merge_text_check(client, tmp_path: Path, monkeypatch) -> None:
+    """The check must not pass vacuously when a merge route's docstring is gone: the surface would read as "None"."""
+    from auditor import audit_api
+
+    monkeypatch.setattr(audit_api.get_autonomy_decide, "__doc__", None)
+    with pytest.raises(AssertionError, match="no docstring"):
+        test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path)
 
 
 # Git options that take the next token as their argument, before the subcommand. ``-C <dir>`` and ``-c k=v`` are
@@ -190,6 +215,25 @@ def _tag_making(text: str) -> list[str]:
     return hits
 
 
+# The MCP tools whose docstrings the prohibition scan reads. A missing one must fail, not drop out of the scan.
+_GUARDED_MCP_TOOLS = ("tag_repo", "tag_decide", "merge_pr", "merge_decide")
+
+
+def _guarded_mcp_tools(mod) -> dict[str, str]:
+    """Docstrings of the guarded MCP tools in *mod*; a name that is renamed or removed fails here."""
+    missing = [name for name in _GUARDED_MCP_TOOLS if not hasattr(mod, name)]
+    assert not missing, f"these guarded MCP tools are gone, so the prohibition scan would skip them: {missing}"
+    return {name: (getattr(mod, name).__doc__ or "") for name in _GUARDED_MCP_TOOLS}
+
+
+def test_a_missing_guarded_mcp_tool_fails_the_scan(monkeypatch) -> None:
+    """A renamed or removed guarded MCP tool fails the prohibition scan; it must not narrow the scan silently."""
+    from auditor import mcp_server
+    monkeypatch.delattr(mcp_server, "tag_decide")
+    with pytest.raises(AssertionError, match="tag_decide"):
+        _guarded_mcp_tools(mcp_server)
+
+
 def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> None:
     """#608: nightly-* and v* tags come only from the tag route under a person's grant. A way to make a tag by hand is
     named once, in the house rules' prohibition (trailers.NO_OTHER_TAG); every text an agent reads that tells it how
@@ -204,8 +248,7 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
     entry = [{"id": "p1", "repo": "demo", "kind": "nightly", "status": "open"}]
     brief = agent_pack.AgentCodingPack.from_dict({"work_item_id": "pack-x", "kind": "nightly", "repo": {"name": "demo"},
                                                   "narrative": {"title": "t"}})
-    tools = {name: (fn.__doc__ or "") for name, fn in vars(mcp_server).items()
-             if name in ("tag_repo", "tag_decide", "merge_pr", "merge_decide")}
+    tools = _guarded_mcp_tools(mcp_server)
     surfaces = {
         **{f: (root / f).read_text(encoding="utf-8")
            for f in ("auditor/house_rules.md", "AGENTS.md", "CLAUDE.md", "docs/mcp.md", "docs/deployment.md")},

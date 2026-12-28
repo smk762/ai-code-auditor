@@ -764,3 +764,12 @@ def test_a_deeply_nested_json_body_is_unparsable_not_fatal() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_an_installation_id_alone_is_not_configured_so_settings_are_none(monkeypatch) -> None:
+    # settings_from_env's docstring: None when neither the ID nor the key file is set. An installation ID
+    # alone is not an App configuration, so it must not come back as a populated AppSettings.
+    for name in merge_app.APP_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(merge_app.APP_INSTALLATION_ENV, "12345")
+    assert merge_app.settings_from_env() is None

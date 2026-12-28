@@ -90,7 +90,8 @@ classes:
       A token or key attached to an outbound request: it is sent only over https, to the same machine or to a host
       the operator listed (argus_cortex.net.plaintext_credential_host decides), and never onto a redirect to another
       origin. In ai-code-auditor that is auditor.http_credential.request opened with auditor.http_open. A secret
-      compared with == (argus-ci's token-compare) is the suite rule's part. A secret that is logged, stored,
+      compared with == (argus-ci's token-compare), and a credential header written by hand on a request whose URL may
+      be plain http (its credential-plain-http), are the suite rules' part. A secret that is logged, stored,
       defaulted, or put in a URL, a body or a command line is out of scope.
     title:
       - '\b(token|api key|secret|credentials?|password)s?\b.*\b(plaintext|plain[- ]http|over http|logs?|verbatim|forwarded|sent to|stored as|base64|redirect)\b'
@@ -251,7 +252,7 @@ classes:
       - '\bsilently (drops?|dropped|produces|ignored|discarded|fails?)\b'
       - '\b(failures?|errors?) (are|is) silently\b'
       - '\bemitted in-band\b'
-      - '\bzero-byte\b'
+      - '\bzero-byte\b.*\b(silently|dropped|ignored|swallowed)\b'
       - '\bwithout checking that\b.*\bsucceed'
       - '\bdrops\b.*\b(chunks|messages|events|records)\b'
 
@@ -338,6 +339,7 @@ static_rules:
     request-url-outbound: ssrf
     urllib-scheme-allowlist: ssrf
     token-compare: secret_exposure
+    credential-plain-http: secret_exposure  # argus-ci#164
     admin-fail-open: fail_open
     agpl-import: licence_violation
     blocking-in-async: blocking_io_async

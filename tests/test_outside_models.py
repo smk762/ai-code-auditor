@@ -71,18 +71,43 @@ def test_scope_fails_closed_without_a_denylist(monkeypatch: pytest.MonkeyPatch, 
 
 
 class FakePost:
-    def __init__(self, text: str = "answer", status: int = 200):
+    def __init__(self, text: str = "answer", status: int = 200, finish_reason: str | None = None):
         self.calls: list[dict] = []
-        self.text, self.status = text, status
+        self.text, self.status, self.finish_reason = text, status, finish_reason
 
     def __call__(self, url, json=None, headers=None, timeout=None):
         self.calls.append({"url": url, "body": json, "headers": headers})
         resp = requests.Response()
         resp.status_code = self.status
+        choice = {"message": {"content": self.text}}
+        if self.finish_reason is not None:
+            choice["finish_reason"] = self.finish_reason
         resp._content = (__import__("json").dumps({
-            "choices": [{"message": {"content": self.text}}],
+            "choices": [choice],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}).encode())
         return resp
+
+
+def test_truncated_reply_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply cut off at max_tokens (finish_reason "length") is returned but never cached: the next call asks again."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    post = FakePost(text='{"partial": ', finish_reason="length")
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U", max_tokens=100) == '{"partial": '
+    assert c.complete("S", "U", max_tokens=100) == '{"partial": '
+    assert len(post.calls) == 2 and c.cached == 0
+    again = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    again.complete("S", "U", max_tokens=100)
+    assert len(post.calls) == 3                      # nothing truncated reached the cache file
+    assert not (tmp_path / "outside-gemini-gemini-2.5-flash.json").exists()
+
+
+def test_complete_reply_is_still_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    post = FakePost(text="whole answer", finish_reason="stop")
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U") == "whole answer" and c.complete("S", "U") == "whole answer"
+    assert len(post.calls) == 1 and c.cached == 1
 
 
 def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path, set_limits) -> None:

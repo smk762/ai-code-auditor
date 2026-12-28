@@ -243,6 +243,18 @@ def test_c_and_cpp_files_are_read() -> None:
                                                                                    "CBMC")]
 
 
+def test_a_rust_raw_string_closes_only_with_its_own_hash_count() -> None:
+    # r#"a " // b"# is one string: the inner quote must not end it early, so the // is not a comment and
+    # the code after it stays code.
+    src = 'let a = r#"a " // b"#; let c = 1;\n'
+    code, bare = vt.views(src, "rust")
+    assert "let c = 1;" in code and 'r#"a " // b"#' in code
+    assert "let c = 1;" in bare
+    # a raw string with no hashes still ends at its first quote
+    code, bare = vt.views('let a = r"x"; let d = 2;\n', "rust")
+    assert "let d = 2;" in bare
+
+
 # ── the mirror: origin/dev through git, never the working tree, never a write ─
 
 def _git(cwd: Path, *a: str) -> str:
@@ -718,3 +730,12 @@ def test_an_event_switch_beside_a_state_that_is_only_read_is_not_a_target() -> N
     src = ("function describe(event) {\n  switch (this.state) {\n    case 1:\n      switch (event.type) {\n"
            "        case \"a\": return \"one\";\n      }\n  }\n  return \"\";\n}\n")
     assert _score("src/describe.js", src, "describe") < vt.MIN_SCORE
+
+
+@pytest.mark.parametrize("top", [0, -1])
+def test_a_top_of_zero_or_less_picks_no_target(top: int) -> None:
+    """pack-ai-code-auditor-83c4df9c68: `verification-targets --top 0` still listed one target, because the limit was
+    checked only after a candidate was added. The tree has candidates that score, or the empty list would show nothing."""
+    r = vt.assess(DictTree(_files("python")), top=top)
+    assert r["candidates"] > 0
+    assert r["targets"] == []

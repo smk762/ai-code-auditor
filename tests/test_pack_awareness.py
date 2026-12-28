@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -317,8 +318,20 @@ def test_pack_flow_ends_in_a_pr() -> None:
                                        ["p1"], base_url="http://api")["prompt"],
         "clear-packs loop (MCP prompt clear_packs, /audit/work/clear-packs)": clear_packs.instructions("http://api")["prompt"],
     }
-    missing = [name for name, text in surfaces.items() if trailers.PR_STEP not in " ".join(text.split())]
-    assert not missing, f"these surfaces don't end the pack loop with the PR step: {missing}"
+    # Position, not just presence: the PR step comes after the validate step, and nothing after it asks first.
+    ask_first = re.compile(r"\bask (the|a) (user|person|owner|human)\b|\bask first\b|\bask before\b"
+                           r"|\bwait for (approval|confirmation)\b", re.IGNORECASE)
+    problems = []
+    for name, text in surfaces.items():
+        flat = " ".join(text.split())
+        at = flat.find(trailers.PR_STEP)
+        if at < 0:
+            problems.append(f"{name}: no PR step")
+        elif "validate_patch" not in flat[:at]:
+            problems.append(f"{name}: the PR step comes before validate_patch")
+        elif ask_first.search(flat[at:]):
+            problems.append(f"{name}: asks before opening the PR")
+    assert not problems, f"these surfaces don't end the pack loop with the PR step: {problems}"
 
 
 def test_name_overrides_one_path_and_refuses_several(tmp_path: Path) -> None:
