@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
+  one validation per PR.
+
 ### Removed
 
 - **BREAKING: the agent PR label `awaiting-evidence` is renamed `needs-evidence`:** the old name is gone from what the
@@ -43,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Suite rule `credential-plain-http` has a finding class:** a hit is filed as `secret_exposure` without a model call,
+  once argus-ci ships the rule (argus-ci#164).
 - **The nightly audit ingests the repos' Bombadil runs:** until now only a person running `ai-audit bombadil` did, so a
   failed scheduled run became no finding. It runs before the pack loop starts, at most 5 minutes a repo and 15 in all,
   with no model call. Findings stay on the page when a newer audit run is recorded, a run made

@@ -115,7 +115,7 @@ describe("the page's security policy", () => {
   it("does not anchor on <header> and refuses a charset meta that is not first in head", () => {
     const open = "<" + "script";
     const placed = withCsp(`<header class="top"></header><head id="doc">${open}>a()</${"script"}></head>`);
-    expect(placed.indexOf("Content-Security-Policy")).toBeGreaterThan(placed.indexOf("<head"));
+    expect(placed.indexOf("Content-Security-Policy")).toBeGreaterThan(placed.indexOf('<head id="doc">'));
     expect(policyBeforeTag(placed, scriptOpen())).toBe(true);
     expect(placed.startsWith("<header")).toBe(true);
 

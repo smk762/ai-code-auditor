@@ -70,7 +70,7 @@ _RUNTIME_KEYS = frozenset({
     "recheck_days",
 })
 _DEFAULT_GRACE_HOURS = 6.0
-_ROUTING_TOP_KEYS = frozenset({"version", "defaults", "tasks", "trials", "pinned"})
+_ROUTING_TOP_KEYS = frozenset({"version", "defaults", "tasks", "trials", "pinned", "last_resort"})
 _DEFAULTS_KEYS = frozenset({"standby_pct", "circuit_breaker"})
 _BREAKER_KEYS = frozenset({"max_consecutive_failures", "min_sample_for_rate", "min_resolve_rate", "trip_on_harm"})
 _TIER_POLICY_KEYS = frozenset({"salt", "standby_pct", "regular_share", "standby"})
@@ -196,6 +196,7 @@ class RoutingConfig:
     tasks: dict[str, dict[str, TierRoutingPolicy]]
     trials: tuple[TrialConfig, ...]
     pinned: dict[str, PinnedModel]
+    last_resort: tuple[RoutingArm, ...] = ()  # HIGH packs only, and last in line for one a lower model failed
 
     def policy_for(self, task_type: str, tier: str) -> TierRoutingPolicy:
         """Return the routing policy for (*task_type*, *tier*)."""
@@ -682,10 +683,15 @@ def load_routing_config(path: str | Path | None = None) -> RoutingConfig:
     version = raw.get("version")
     if isinstance(version, bool) or version != 1:
         raise AgentsConfigError(f"{cfg.name}: version must be 1, not {version!r}")
+    last_raw = raw.get("last_resort") or []
+    if not isinstance(last_raw, list):
+        raise AgentsConfigError("last_resort: must be a list of arms")
+    last_resort = tuple(_parse_arm(a, f"last_resort[{i}]", require_share=False) for i, a in enumerate(last_raw))
     return RoutingConfig(
         version=1,
         defaults=_parse_defaults(raw.get("defaults")),
         tasks=_parse_tasks(raw.get("tasks")),
         trials=_parse_trials(raw.get("trials")),
         pinned=_parse_pinned(raw.get("pinned")),
+        last_resort=last_resort,
     )

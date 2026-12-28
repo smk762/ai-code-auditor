@@ -18,6 +18,7 @@ from auditor.task_routing import (
     ROUTING_TIERS,
     TASK_TYPES,
     CircuitBreakerStore,
+    CircuitState,
     CircuitThresholds,
     NoEligibleModelError,
     RoutingConfigError,
@@ -257,6 +258,11 @@ def test_parse_routing_config_validation_errors() -> None:
     bad_share["tasks"]["bug_security"]["LOW"]["regular_share"][0]["share_pct"] = 90
     with pytest.raises(RoutingConfigError, match="exceeding 100%"):
         parse_routing_config(bad_share)
+
+    oversized_number = _base_config()
+    oversized_number["defaults"]["circuit_breaker"]["min_resolve_rate"] = 10**400
+    with pytest.raises(RoutingConfigError, match="defaults.circuit_breaker.min_resolve_rate: number must be finite"):
+        parse_routing_config(oversized_number)
 
     bad_trial_tier = _base_config()
     bad_trial_tier["trials"][0]["tier"] = "CRITICAL"
@@ -688,3 +694,100 @@ def test_explicit_high_tier_with_critical_raw_severity_escalates_to_critical_cel
     # Invalid explicit tier still fails validation even when raw_severity="CRITICAL".
     with pytest.raises(RoutingConfigError, match="unknown tier"):
         route_task(cfg, item_id="pack-crit-escalate-1", task_type="bug_security", tier="BOGUS", raw_severity="CRITICAL")
+
+
+def test_circuit_state_is_hashable_with_mutable_diagnostic_fields() -> None:
+    state = CircuitState(
+        task_type="bug_security",
+        tier="LOW",
+        agent="fix-loop:test",
+        status="closed",
+        tripped=False,
+        metrics={"consecutive_failures": 0},
+        reset_history=({"actor": "human"},),
+    )
+
+    initial_hash = hash(state)
+    state.metrics["n_completed"] = 1
+
+    assert hash(state) == initial_hash
+    assert {state} == {state}
+CARBON, FABLE = "gemini/gemini-4-carbon", "claude-fable-5-2"
+LAST_RESORT = [{"agent": "fix-loop:gemini-4-carbon", "model": CARBON},
+               {"agent": "claude-code:claude-fable-5.2", "model": FABLE}]
+
+
+def _failed_by_luna(out: Path, pack: str) -> None:
+    from auditor import pre_escalation
+
+    pre_escalation.record_pack_escalation(out, pre_escalation.PackEscalation(
+        pack_id=pack, escalated_from_agent="fix-loop:gpt-5.6-luna", escalated_from_model="openrouter/openai/gpt-5.6-luna",
+        closed_pr_url="https://github.com/a/b/pull/1", reason="still red", min_severity="HIGH"))
+
+
+def test_a_last_resort_model_works_high_and_is_last_in_line_for_what_a_lower_model_failed(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+
+    def models(tier: str, *, failed: bool, down: frozenset[str] = frozenset()) -> set[str]:
+        got = set()
+        for n in range(60):
+            pack = f"pack-{tier}-{failed}-{n}"
+            if failed:
+                _failed_by_luna(tmp_path, pack)
+            got.add(route_task(cfg, item_id=pack, task_type="bug_security", tier=tier, raw_severity=tier,
+                               provider_usable=lambda m: m not in down, circuit_store=tmp_path).model)
+        return got
+
+    opus, neon = "claude-opus-5-6", "gemini/gemini-4-neon"
+    assert CARBON in models("HIGH", failed=False)  # its share of HIGH stands
+    # a failed pack arrives raised to HIGH: the others first, then Carbon, then Fable
+    assert models("HIGH", failed=True) == {opus, neon}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon})) == {CARBON}
+    assert models("HIGH", failed=True, down=frozenset({opus, neon, CARBON})) == {FABLE}
+    # a LOW pack nobody failed never climbs to either, whatever is down
+    everyone_low = {a["model"] for pool in ("regular_share", "standby")
+                    for a in _base_config()["tasks"]["bug_security"]["LOW"][pool]}
+    assert models("LOW", failed=False, down=frozenset(everyone_low | {opus})).isdisjoint({CARBON, FABLE})
+
+
+def test_a_failed_pack_goes_to_a_standby_model_before_the_last_resort(tmp_path: Path) -> None:
+    cfg = parse_routing_config({**_base_config(), "last_resort": LAST_RESORT})
+    for n in range(60):  # most of them outside the 10% standby slice
+        _failed_by_luna(tmp_path, f"pack-{n}")
+        got = route_task(cfg, item_id=f"pack-{n}", task_type="bug_security", tier="HIGH", raw_severity="HIGH",
+                         provider_usable=lambda m: m != "claude-opus-5-6", circuit_store=tmp_path)
+        assert (got.model, got.pool) == ("gemini/gemini-4-neon", "standby")
+
+
+@pytest.mark.parametrize("tier", ["LOW", "MEDIUM"])
+@pytest.mark.parametrize("pool", ["regular_share", "standby"])
+def test_a_last_resort_model_may_not_be_dealt_low_or_medium(tier: str, pool: str) -> None:
+    raw = {**_base_config(), "last_resort": LAST_RESORT}
+    raw["tasks"]["bug_security"][tier][pool][0]["model"] = CARBON
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        parse_routing_config(raw)
+
+
+def test_the_checked_in_config_keeps_carbon_and_fable_to_high(tmp_path: Path) -> None:
+    from auditor import agents_config, pack_loop
+
+    path = Path(__file__).resolve().parents[1] / "config" / "routing.yaml"
+    assert [a.model for a in agents_config.load_routing_config(path).last_resort] == [CARBON, FABLE]
+    # the router reads the same file, and refuses one that deals either of them a LOW or MEDIUM pack
+    raw = path.read_text(encoding="utf-8")
+    pick = pack_loop.Pick(id="pack-x", repo="demo", severity="LOW", score=0.3, status="open", checkout="/x",
+                          title="Off by one in the page count", kind="diff_audit")
+    assert pack_loop.route(pick, routing_cfg=path).model not in {CARBON, FABLE}
+    (tmp_path / "samples").symlink_to(path.parent / "samples")
+    bad = tmp_path / "routing.yaml"
+    bad.write_text(raw.replace("gemini/gemini-4-hydrogen", CARBON), encoding="utf-8")
+    with pytest.raises(RoutingConfigError, match="last_resort models work HIGH packs only"):
+        pack_loop.route(pick, routing_cfg=bad)
+
+
+def test_a_failed_pack_never_drops_to_a_lower_tier_without_a_last_resort(tmp_path: Path) -> None:
+    _failed_by_luna(tmp_path, "pack-1")
+    with pytest.raises(NoEligibleModelError):
+        route_task(parse_routing_config(_base_config()), item_id="pack-1", task_type="bug_security", tier="HIGH",
+                   raw_severity="HIGH", circuit_store=tmp_path,
+                   provider_usable=lambda m: m not in {"claude-opus-5-6", "gemini/gemini-4-neon", CARBON})
