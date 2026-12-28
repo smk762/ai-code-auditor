@@ -98,10 +98,25 @@ _HARNESS_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?(ai-audit\s+harness-change\s+add[^\n]*)",
     re.IGNORECASE,
 )
+# Shell metacharacters. Post-merge matches are rejected when this hits, before they are stored.
+# Newline is a command boundary, so the line-tail lookahead omits it: a trailing newline is not injection.
+_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
+_SAFE_POST_MERGE_ARG = r"[A-Za-z0-9_./:=@%+,~-]+"
+_SAFE_POST_MERGE_ARG_RE = re.compile(rf"^{_SAFE_POST_MERGE_ARG}$")
+_POST_MERGE_AI_AUDIT_CMDS = frozenset({
+    "merge-poll", "merge-refresh", "packs", "eval", "autonomy",
+})
+_POST_MERGE_SYSTEMCTL_VERBS = frozenset({
+    "enable", "restart", "start", "daemon-reload",
+})
+_POST_MERGE_INSTALL_RE = re.compile(r"scripts/install_[A-Za-z0-9_.-]+\.sh", re.IGNORECASE)
 _POST_MERGE_CMD_RE = re.compile(
     r"(?:^|\n)[ \t]*(?:\$\s*)?((?:ai-audit\s+(?:merge-poll|merge-refresh|packs|eval|autonomy)|"
     r"(?:sudo\s+)?systemctl\s+(?:enable|restart|start|daemon-reload)|"
-    r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)[^\n]*)",
+    r"bash\s+scripts/install_[A-Za-z0-9_.-]+\.sh)"
+    rf"(?:[ \t]+{_SAFE_POST_MERGE_ARG})*)"
+    # Same metacharacters as _SHELL_META_RE, minus newline (already the line boundary).
+    r"(?![^\n]*[;&|`$<>\r])",
     re.IGNORECASE,
 )
 _REVERT_RE = re.compile(r"\brevert\b", re.IGNORECASE)
@@ -889,13 +904,19 @@ def _normalize_shell_cmd(raw: str) -> str:
 
 
 def extract_harness_commands(text: str) -> list[str]:
-    """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose."""
+    """Extract post-merge ``ai-audit harness-change add`` and related commands from PR prose.
+
+    Post-merge matches containing shell metacharacters, or trailing arguments outside a safe
+    set, are dropped before they can be stored or run.
+    """
     cleaned = _CODE_FENCE_STRIP_RE.sub("", str(text or "").replace("\r\n", "\n"))
     joined = re.sub(r"\\[ \t]*\n[ \t]*", " ", cleaned)
     found: list[str] = []
     for pattern in (_HARNESS_CMD_RE, _POST_MERGE_CMD_RE):
         for match in pattern.findall(joined):
             cmd = _normalize_shell_cmd(match)
+            if pattern is _POST_MERGE_CMD_RE:
+                cmd = _safe_post_merge_command(cmd)
             if cmd and cmd not in found:
                 found.append(cmd)
     return found
@@ -932,7 +953,41 @@ _ALLOWED_HARNESS_FLAGS = frozenset({
     "--component", "--change", "--metric", "--direction", "--why",
     "--rationale", "--repo", "--pr", "--window-days", "--baseline",
 })
-_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
+
+
+def _post_merge_argv_ok(parts: Sequence[str]) -> bool:
+    """True when *parts* is an allowlisted post-merge command with safe arguments."""
+    if not parts or any(_SAFE_POST_MERGE_ARG_RE.fullmatch(part) is None for part in parts):
+        return False
+    idx = 1 if parts[0].lower() == "sudo" else 0
+    if idx >= len(parts):
+        return False
+    head = parts[idx].lower()
+    rest = parts[idx + 1:]
+    if head == "ai-audit":
+        return bool(rest) and rest[0].lower() in _POST_MERGE_AI_AUDIT_CMDS
+    if head == "systemctl":
+        return bool(rest) and rest[0].lower() in _POST_MERGE_SYSTEMCTL_VERBS
+    if head == "bash":
+        return bool(rest) and _POST_MERGE_INSTALL_RE.fullmatch(rest[0]) is not None
+    return False
+
+
+def _safe_post_merge_command(raw_cmd: str) -> str:
+    """Return a shell-safe post-merge command, or ``""`` if it must not be stored or run.
+
+    Rejects shell metacharacters (:data:`_SHELL_META_RE`) and any argument outside the safe
+    set, then re-emits an argv-quoted string so a later shell cannot reinterpret the tokens.
+    """
+    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+        return ""
+    try:
+        parts = shlex.split(raw_cmd)
+    except ValueError:
+        return ""
+    if not _post_merge_argv_ok(parts):
+        return ""
+    return " ".join(shlex.quote(part) for part in parts)
 
 
 def _safe_harness_action(raw_cmd: str) -> str:
