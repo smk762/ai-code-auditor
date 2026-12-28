@@ -952,4 +952,5 @@ def load_proposals(output_dir: str | Path) -> dict[str, Any]:
     rows = data.get("proposals")
     data["proposals"] = with_decisions(
         output_dir, (p for p in rows if isinstance(p, Mapping)) if isinstance(rows, list) else ())
+    data["proposal_count"] = len(data["proposals"])
     return data
