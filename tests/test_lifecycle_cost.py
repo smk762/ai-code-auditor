@@ -773,3 +773,43 @@ def test_plan_billed_pr_with_api_external_review_does_not_pollute_priced_unit_ec
     assert cell.usd_per_resolved is None
     assert cell.usd_per_success is None
 
+
+def test_preflight_rows_with_cost_or_turns_are_not_skipped(tmp_path: Path) -> None:
+    loop_dir = tmp_path / "pack_loop"
+    _write_jsonl(
+        loop_dir / "2026-12-25.jsonl",
+        [
+            # True $0 / 0-turn preflight skip must still be excluded.
+            _loop_row(
+                "pack-preflight-free",
+                preflight="already fixed on dev",
+                cost_usd=0.0,
+                turns=0,
+                status_after="open",
+            ),
+            # Preflight row that recorded real spend must still be counted.
+            _loop_row(
+                "pack-preflight-cost",
+                preflight="preflight model step failed",
+                cost_usd=0.12,
+                turns=0,
+                status_after="open",
+            ),
+            # Preflight row that ran turns without recorded USD must still be counted.
+            _loop_row(
+                "pack-preflight-turns",
+                preflight="preflight ran turns",
+                cost_usd=0.0,
+                turns=2,
+                status_after="open",
+            ),
+        ],
+    )
+
+    rep = lc.build_lifecycle_report(tmp_path)
+
+    assert rep["records"]["total"] == 2
+    assert rep["records"]["initial_usd"] == pytest.approx(0.12)
+    assert rep["records"]["total_usd"] == pytest.approx(0.12)
+
+
