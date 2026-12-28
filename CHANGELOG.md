@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.
+  Counts for nothing, so filing a review's nits as an issue doesn't demote an agent.
+
 ### Changed
 
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
