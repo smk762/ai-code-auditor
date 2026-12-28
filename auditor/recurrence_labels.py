@@ -440,10 +440,12 @@ def load_matched_key(output_dir: str | Path) -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     q = load_queue(output_dir, "matched") or {}
-    if not any("matched" in it for it in q.get("items") or []):
+    # a legacy item may carry "matched" but no pair_id, or not be a record at all: it is skipped, not fatal
+    items = [it for it in q.get("items") or [] if isinstance(it, dict) and "pair_id" in it]
+    if not any("matched" in it for it in items):
         return {}
     return {k: q.get(k) for k in ("observed", "regressed", "rate")} | {
-        "matched": {it["pair_id"]: bool(it.get("matched")) for it in q["items"]}}
+        "matched": {it["pair_id"]: bool(it.get("matched")) for it in items}}
 
 
 def fresh_round_refusal(output_dir: str | Path, seed: int, labels: Path | None = None) -> str:

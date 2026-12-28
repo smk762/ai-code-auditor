@@ -316,6 +316,27 @@ def test_cited_files_resolve_to_one_repo_file_or_nothing() -> None:
         ["app/controls.py"]
 
 
+def test_note_names_ignores_a_backticked_file_name_or_host() -> None:
+    """A backticked file name or host names no code: the dotted-suffix filter the un-backticked branch applies
+    applies to ticks too, so the extension is not collected as a code name."""
+    assert pack_gc.note_names("the sample in `samples.rst` is intentional") == set()
+    assert pack_gc.note_names("the lookup of `api.example.com` is not user data") == set()
+    assert pack_gc.note_names("see `example.org` for the host") == set()
+    assert pack_gc.note_names("Already handled: `x200` guards `controls.rst`") == {"x200"}
+    assert pack_gc.note_names("`Provenance._frame_and_art` reads it") == {"Provenance", "_frame_and_art"}
+
+
+def test_a_backticked_host_in_a_reason_does_not_reopen_its_pack() -> None:
+    """The leaked suffix ("net" out of `example.net`) matched a line of the cited file and reopened the pack on a
+    change that says nothing about the reason."""
+    old = ["def sanitise(v):", "    net = clean(v)", "    return net", ""]
+    cited = ["def sanitise(v):", "    net = scrub(v)", "    return net", ""]
+    later = {"x": FakeMirror({"app/calc.py": CODE, "app/controls.py": cited}, {"app/controls.py": at(5)},
+                             old={"app/controls.py": old})}
+    note = "False positive: `example.net` is a host, not a call; controls.py sanitises it"
+    assert ids(plan([decided("w", note)], [], later, now=NOW)) == {}
+
+
 CONTROLS = [f"x{i} = {i}" for i in range(1, 341)]  # app/controls.py at the decision: line 330 is "x330 = 330"
 
 

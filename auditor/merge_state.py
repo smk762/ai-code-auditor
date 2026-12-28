@@ -57,12 +57,17 @@ class StateUnreadable(ValueError):
     """The state file exists but can't be read or isn't a state: not the same as no state yet."""
 
 
+def _empty_state() -> dict[str, Any]:
+    """A fresh empty state: every path of :func:`load_state` returns this same shape."""
+    return {"repos": {}, "pending": {}, "audited": {}, "updated_at": ""}
+
+
 def load_state(path: Path, *, strict: bool = False) -> dict[str, Any]:
     """The poll state. A missing file is an empty state. An unreadable or malformed one is read as
     empty too, with a warning, for the pages that only show it; writers pass *strict* and get
     :class:`StateUnreadable`, so they never save an empty state over the one they couldn't read."""
     if not path.exists():
-        return {"repos": {}, "updated_at": ""}
+        return _empty_state()
     problem = ""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -81,10 +86,11 @@ def load_state(path: Path, *, strict: bool = False) -> dict[str, Any]:
         if strict:
             raise StateUnreadable(f"{path}: {problem}")
         logger.warning("merge poll state %s unreadable, shown as empty: %s", path, problem)
-        return {"repos": {}, "updated_at": ""}
+        return _empty_state()
     for key in ("repos", "pending", "audited"):
         if data.get(key) is None:
             data[key] = {}
+    data.setdefault("updated_at", "")
     return data
 
 

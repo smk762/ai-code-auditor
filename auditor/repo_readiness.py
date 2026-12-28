@@ -486,6 +486,7 @@ def _live_branches(script: str) -> str:
 def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
     ci = CI([], [], [], [])
     seen: set[tuple[int, str, str]] = set()
+    own_workflow_limit = 32
 
     def strings(v: Any) -> Iterable[str]:
         if isinstance(v, str):
@@ -503,7 +504,7 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             return {}
         return {k: _with_inputs(v, {}, inputs) if isinstance(v, str) else v for k, v in with_.items()}
 
-    def follow(ref: str, src: Tree, level: int, with_: dict[str, Any]) -> None:
+    def follow(ref: str, src: Tree, level: int, with_: dict[str, Any], own_depth: int) -> None:
         ci.uses.append(ref)
         if level >= depth:
             return
@@ -514,11 +515,15 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             return
         if got is not None:
             # The repo's own reusable workflow is read in place of its caller, as it was before callers' inputs
-            # were read (#932), so it costs no level: an action it uses is still read.
+            # were read (#932), so it costs no level: an action it uses is still read. It still needs a separate
+            # bound because its inputs can change on every hop and defeat ``seen``.
             own = ref.startswith("./") and re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", got[1])
-            walk(got[0], got[1], level if own else level + 1, with_)
+            if own and own_depth >= own_workflow_limit:
+                ci.unread.append(f"uses {ref}: own workflow call depth exceeds {own_workflow_limit}")
+                return
+            walk(got[0], got[1], level if own else level + 1, with_, own_depth + 1 if own else own_depth)
 
-    def walk(src: Tree, path: str, level: int, with_: dict[str, Any] | None = None) -> None:
+    def walk(src: Tree, path: str, level: int, with_: dict[str, Any] | None = None, own_depth: int = 0) -> None:
         # The same workflow called with other inputs runs other steps.
         key = (id(src), path, repr(sorted((str(k), repr(v)) for k, v in (with_ or {}).items())) if with_ is not None else "")
         if key in seen:
@@ -542,7 +547,7 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
             if isinstance(job.get("uses"), str):
                 w = given(job.get("with"), inputs)
                 ci.commands.extend(strings(w))
-                follow(job["uses"], src, level, w)
+                follow(job["uses"], src, level, w, own_depth)
             env = {**top_env, **(job.get("env") if isinstance(job.get("env"), dict) else {})}
             if isinstance(job.get("steps"), list):
                 steps += [(st, env) for st in job["steps"]]
@@ -556,7 +561,7 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
                 step_env = {**env, **(st.get("env") if isinstance(st.get("env"), dict) else {})}
                 ci.commands.append(_live_branches(_with_inputs(st["run"], step_env, inputs)))
             if isinstance(st.get("uses"), str):
-                follow(st["uses"], src, level, given(st.get("with"), inputs))
+                follow(st["uses"], src, level, given(st.get("with"), inputs), own_depth)
 
     called: list[str] = []
     for f in sorted(tree.files):
@@ -1573,7 +1578,9 @@ def ci_merge_signal(repo: str, output_dir: str | Path | None = None, *,
         at = at if at.tzinfo else at.replace(tzinfo=UTC)
     except ValueError:
         return MergeSignal(False, "the readiness report has no readable generated_at")
-    age_h = ((now or datetime.now(UTC)) - at).total_seconds() / 3600
+    now = now or datetime.now(UTC)
+    now = now if now.tzinfo else now.replace(tzinfo=UTC)
+    age_h = (now - at).total_seconds() / 3600
     if age_h < -MERGE_SIGNAL_FUTURE_SKEW_H:
         return MergeSignal(False, f"the readiness report is {-age_h:.1f}h ahead of now "
                                    f"(over {MERGE_SIGNAL_FUTURE_SKEW_H:g}h of clock skew)")

@@ -162,6 +162,39 @@ def test_a_prose_rule_restating_an_enforced_row_is_matched_to_it() -> None:
     assert got["candidates"][0]["checks"][0] == "tests/test_sync.py::test_unique_commit_is_kept"
 
 
+def test_restates_branch_handles_unjudged_row_with_none_checks() -> None:
+    """pack-ai-code-auditor-dbeb727e41: restates() branch must guard row.checks against None."""
+    idx = pr.Index(
+        files=frozenset(TESTS),
+        test_files={"test_sync": ["tests/test_sync.py"]},
+        test_defs={"tests/test_sync.py": {"test_unique_commit_is_kept", "test_backup_branch_on_rewrite"}},
+        test_names={"test_unique_commit_is_kept": ["tests/test_sync.py"]},
+        js_test_names=[],
+        code_defs={},
+        workflows=[],
+        ci_commands=[],
+        lint_text="",
+        scripts=[],
+        unread=[],
+    )
+    # An unjudged row whose checks is None — this is the bug trigger.
+    unjudged = pr.Rule(
+        doc="CLAUDE.md", line=2, kind="prose", section="Must never happen",
+        text="A mirror's unique local commit is never reset by a sync.",
+        enforcement="", context="", checks=None, missing=[], candidates=[],
+    )
+
+    # A prose rule that restates the unjudged row (same text => restates matches).
+    rule = pr.Rule(
+        doc="CLAUDE.md", line=3, kind="prose", section="Must never happen",
+        text="A mirror's unique local commit is never reset by a sync.",
+        enforcement="", context="", checks=[], missing=[], candidates=[],
+    )
+    # This must not raise even though unjudged.checks is None.
+    result = pr.judge(rule, idx, rows=[unjudged])
+    assert result.status == pr.MATCHED
+
+
 def test_a_check_in_another_scanned_repo_the_rule_names_is_found_there() -> None:
     doc = ("| Must never happen | Enforced by |\n|---|---|\n"
            "| A consumer reads the chain | in argus-realms: `tests/test_deterministic_imports.py` |\n")
@@ -244,6 +277,16 @@ def test_an_unreadable_mirror_is_unknown_with_a_reason(tmp_path: Path) -> None:
     r = pr.run(tmp_path / "out", mirrors_path=cfg)
     assert r["repos"]["demo"]["status"] == pr.UNKNOWN and "origin/dev" in r["repos"]["demo"]["reason"]
     assert r["summary"]["unknown"] == ["demo", "gone"] and r["summary"]["by_status"][pr.NO_CHECK] == 0
+
+
+def test_every_unknown_result_has_dev_sha_like_the_assess_level_one(tmp_path: Path) -> None:
+    # consumers read results[name]["dev_sha"]: a tree-level UNKNOWN (no origin/dev, no mirror) must carry it too
+    repo, cfg = _mirror(tmp_path, {"CLAUDE.md": "Never push to main.\n"})
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    r = pr.run(tmp_path / "out", mirrors_path=cfg)["repos"]
+    assert r["demo"]["status"] == pr.UNKNOWN and "origin/dev" in r["demo"]["reason"]
+    assert "dev_sha" in r["demo"] and r["demo"]["dev_sha"] is None
+    assert "dev_sha" in r["gone"] and r["gone"]["dev_sha"] is None
 
 
 def test_run_reads_origin_dev_and_never_writes_the_mirror(tmp_path: Path) -> None:
@@ -444,10 +487,65 @@ _PROSE_RULES_READ_RE = re.compile(
     r"auditor\.prose_rules|\.prose_rules\b|import prose_rules|prose_rules\.json")
 
 
+def _scanned_trees(api: Path) -> list[Path]:
+    """The trees a prose-rules guard over *api* reads: *api*'s package and the two trees beside the repo root.
+
+    *api* is ``<repo>/auditor/audit_api.py``, so ``<repo>/conductor`` and ``<repo>/pipelines`` are the two
+    trees the guard names. The repo root itself is not one: it holds this file, which spells the pattern out.
+    """
+    root, repo = api.parent, api.parent.parent
+    return [root, repo / "conductor", repo / "pipelines"]
+
+
+def _guard_sources(api: Path) -> list[tuple[Path, Path]]:
+    """``(tree, file)`` for each ``*.py`` in every tree :func:`_scanned_trees` names, asserting each was scanned.
+
+    A scanned tree that is absent, or that holds no ``*.py``, fails: skipping it would shrink the guard
+    silently, and a rename or a moved path would disable it for that tree without any signal.
+    """
+    trees = _scanned_trees(api)
+    for tree in trees:
+        assert tree.is_dir(), f"{tree} is missing: the prose-rules guard no longer scans it"
+    sources = [(tree, f) for tree in trees for f in tree.rglob("*.py")]
+    for tree in trees:
+        assert any(t == tree for t, _ in sources), f"{tree} holds no .py file: the prose-rules guard passes vacuously"
+    return sources
+
+
+def test_a_moved_or_emptied_scanned_tree_fails_the_prose_rules_guard(tmp_path: Path) -> None:
+    """The guard's scan counts what it read per tree, so a path change fails it instead of passing vacuously."""
+    def tree(repo: Path, dirs: tuple[str, ...], files: tuple[str, ...]) -> Path:
+        for d in dirs:
+            (repo / d).mkdir(parents=True, exist_ok=True)
+        for rel in files:
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x = 1\n", encoding="utf-8")
+        return repo / "auditor" / "audit_api.py"
+
+    whole = ("auditor/audit_api.py", "auditor/prose_rules.py", "conductor/draft_pr.py", "pipelines/pack.py")
+    api = tree(tmp_path / "a", ("auditor", "conductor", "pipelines"), whole)
+    assert _scanned_trees(api) == [tmp_path / "a" / "auditor", tmp_path / "a" / "conductor", tmp_path / "a" / "pipelines"]
+    assert sorted(f for _, f in _guard_sources(api)) == sorted(tmp_path / "a" / r for r in whole)
+    assert [t.name for t, _ in _guard_sources(api)] == ["auditor", "auditor", "conductor", "pipelines"]
+
+    # ``conductor`` left with no .py file: its rglob yields nothing, which now fails instead of being skipped.
+    api = tree(tmp_path / "b", ("auditor", "conductor", "pipelines"),
+               ("auditor/audit_api.py", "auditor/prose_rules.py", "pipelines/pack.py"))
+    with pytest.raises(AssertionError, match="conductor.*holds no .py file"):
+        _guard_sources(api)
+
+    # ``pipelines`` moved to ``flows``, so the scanned path is gone.
+    api = tree(tmp_path / "c", ("auditor", "conductor"), ("auditor/audit_api.py", "auditor/prose_rules.py",
+                                                           "conductor/draft_pr.py", "flows/pack.py"))
+    with pytest.raises(AssertionError, match="pipelines.*is missing"):
+        _guard_sources(api)
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(pr.__file__).resolve().parent
     allowed = {root / "prose_rules.py", root / "audit_api.py"}
-    for f in [*root.rglob("*.py"), *(root.parent / "conductor").rglob("*.py"), *(root.parent / "pipelines").rglob("*.py")]:
+    for f in [f for _, f in _guard_sources(root / "audit_api.py")]:
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
@@ -674,3 +772,18 @@ def test_a_line_suffix_a_bare_test_file_name_and_a_ci_script_resolve_as_cited() 
     assert [c["ref"] for c in r["A clock skews"]["checks"]] == ["tests/test_time.py::test_clock_is_utc"]
     assert [c["where"] for c in r["A lint is skipped"]["checks"]] == ["scripts/lint.sh"]
     assert [c["where"] for c in r["A format drifts"]["checks"]] == ["scripts/fmt.sh (run in CI)"]
+
+
+def test_a_bare_path_matching_several_files_picks_the_same_one_every_time() -> None:
+    # pack-ai-code-auditor-ea2a1caf59: hits was built over idx.files, a frozenset, so hits[0] — and with it the
+    # check a rule was credited with — followed set iteration order when several files ended in the same path.
+    files: dict[str, str] = {"CLAUDE.md": ""}
+    rows = []
+    for i in range(8):
+        rows.append(f"| A schema {i} drifts | `ci{i}.yaml` |")
+        for d in ("alpha", "beta", "gamma"):
+            files[f"engine/{d}/ci{i}.yaml"] = "name: CI\njobs:\n  b:\n    steps:\n      - run: echo ok\n"
+    files["CLAUDE.md"] = "| Must never happen | Enforced by |\n|---|---|\n" + "\n".join(rows) + "\n"
+    r = {x["text"]: x for x in pr.assess("demo", DictTree(files), Ctx("demo", Mirrors({}, {}, {}), None))["rules"]}
+    for i in range(8):
+        assert [c["where"] for c in r[f"A schema {i} drifts"]["checks"]] == [f"engine/alpha/ci{i}.yaml"], r

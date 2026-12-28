@@ -211,7 +211,12 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
     if (compact || !title) return;
     document.title = `${title} · ai-code-auditor`;
     // a link to a heading of the brief: the brief wasn't there when the browser looked for it
-    if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+    if (location.hash) {
+      const rawHash = location.hash.slice(1);
+      let target = rawHash;
+      try { target = decodeURIComponent(rawHash); } catch { /* keep the raw hash */ }
+      document.getElementById(target)?.scrollIntoView();
+    }
   }, [compact, title]);
   if (!pack && gone && error.startsWith("404")) return gone;
   if (!pack) return <Waiting error={error} />;

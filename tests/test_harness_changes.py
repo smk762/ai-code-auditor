@@ -414,6 +414,39 @@ def test_share_margin_accepts_a_positive_float_sample_and_rejects_unusable_ones(
         assert hc.share_margin(gate, {"value": 0.2, "n": bad}, good) is None
 
 
+def test_two_adds_at_once_never_share_a_change_id(tmp_path: Path, monkeypatch) -> None:
+    """A second writer taking its snapshot while the first is still deciding would choose the same ``hc-...``
+    id for the same input and instant, and observations would then name the wrong change. Choosing the id and
+    appending its line is one step under the log's exclusive lock."""
+    import threading
+
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    paused, real = threading.Event(), hc.load
+    first = [True]
+
+    def slow_load(output_dir=None):
+        rows = real(output_dir)
+        if first[0]:  # the first reader holds its snapshot while the other writer runs
+            first[0] = False
+            paused.set()
+            threading.Event().wait(0.1)
+        return rows
+
+    monkeypatch.setattr(hc, "load", slow_load)
+    ids: list[str] = []
+
+    a = threading.Thread(target=lambda: ids.append(_add(tmp_path)["id"]))
+    a.start()
+    assert paused.wait(5), "the first add never read the log"
+    b = threading.Thread(target=lambda: ids.append(_add(tmp_path)["id"]))
+    b.start()
+    for t in (a, b):
+        t.join(10)
+    assert len(set(ids)) == 2, ids
+    lines = (tmp_path / hc.HISTORY_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and len({json.loads(ln)["id"] for ln in lines}) == 2  # no id is reused
+
+
 def test_running_share_margin_uses_containing_sample_rate_without_double_counting() -> None:
     import math
 

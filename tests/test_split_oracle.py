@@ -119,9 +119,12 @@ def test_the_replay_gives_the_verdict_real_pytest_runs_give(tmp_path: Path) -> N
 
 def test_the_grid_holds_both_verdicts_on_every_axis() -> None:
     by_axis: dict[tuple[str, str], set[str]] = defaultdict(set)
+    count = 0
     for case in oracle.grid():
+        count += 1
         for axis in ("leans", "state", "options", "event"):
             by_axis[axis, getattr(case, axis)].add(oracle.truth(case)[0])
+    assert count > 0, "oracle.grid() is empty"
     assert all({"good", "bad"} <= seen for seen in by_axis.values()), by_axis
 
 
@@ -156,6 +159,29 @@ def test_a_run_nobody_reads_changes_no_other_run(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(oracle.Pytest, "__call__", one_more)
     assert _wrong(cases, tmp_path) == before
     assert extra
+
+
+def test_zero_count_selects_requested_comparison_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    class Pool:
+        def __init__(self, jobs: int):
+            self.jobs = jobs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, function, tasks):
+            assert tasks[0][0].startswith(expected_kind + ":0:")
+            return [[{"truth": "good", "wrong": ""}] for _ in tasks]
+
+    for option, expected_kind in (("--real", "real"), ("--check-truth", "truth")):
+        monkeypatch.setattr("multiprocessing.Pool", Pool)
+        monkeypatch.setattr("sys.argv", ["split_oracle.py", "--out", str(tmp_path / "out"), option, "0"])
+        oracle.main()
+        assert "no difference from real pytest" in capsys.readouterr().out
 
 
 if __name__ == "__main__":

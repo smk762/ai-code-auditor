@@ -74,7 +74,7 @@ const ARMS: Column<Arm>[] = [
   { key: "forced", label: "Forced, not counted", num: true, info: "Packs a person ran by hand on this arm's model with pack-loop --model: the hash didn't pick them, so they stay out of the comparison.", value: (a) => a.forced_not_counted.packs },
   { key: "refused", label: "Refused, not counted", num: true, info: "Packs of a fixed sample whose session this arm's provider refused before any work: its key, its credit or its usage limit. They stay left for the arm.", value: (a) => a.refused_not_counted?.packs ?? 0 },
   { key: "handed_over", label: "Handed over, not counted", num: true, info: "This arm's packs another model worked while the arm's was down for the night (credit, key, or its provider failing). They count for no arm.", value: (a) => a.handed_over?.packs ?? 0 },
-  { key: "after_outside_failed", label: "After an outside model failed, not in the rate", num: true, info: "Packs an outside model had already failed when this arm got them. Only a Claude arm gets those, and they are harder, so they are in no other figure here.",
+  { key: "after_outside_failed", label: "After an outside model failed, not in the rate", num: true, info: "Packs an outside model had already failed when this arm got them. Claude's arms get most of those (an outside one only a LOW pack's second try), and they are harder, so they are in no other figure here.",
     value: (a) => a.after_outside_failed?.packs ?? 0,
     render: (a) => (a.after_outside_failed?.packs ? `${int(a.after_outside_failed.packs)} (${int(a.after_outside_failed.resolved)} resolved)` : "0") },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
@@ -176,6 +176,13 @@ function CostPerResolved({ arms }: { arms: readonly Arm[] }) {
 
 function Comparison({ of: c }: { of: Report }) {
   const measured = c.arms.filter((a) => a.attempted);
+  // Pair rates carry the denominator used to compute the comparison. It can differ from
+  // the arm's outcome count when packs are excluded from the outcome breakdown (for
+  // example, a priced or fixed sample). Keep the chart's "of N" tied to that rate.
+  const rateSample = (agent: string, fallback: number) => {
+    const pair = c.pairs.find((p) => p.a === agent || p.b === agent);
+    return pair ? (pair.a === agent ? pair.n_a : pair.n_b) : fallback;
+  };
   return (
     <Card title={<>{c.name} <Tag>{c.tier}</Tag>{!c.started && <>{" "}<Tag>starts {c.start}</Tag></>}</>} term="comparison"
       hint={<>{c.rule}{c.start && `, from ${c.start}`}. {int(c.eligible_in_tier)} eligible {c.tier} packs in all. <Source>{c.source}</Source></>}>
@@ -185,12 +192,12 @@ function Comparison({ of: c }: { of: Report }) {
         <div className="split even">
           <div>
             <h3>Resolve rate per arm<InfoTip term="resolve_rate" /></h3>
-            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(a.attempted)}`).join(", ")}. Every figure is in the table behind “View data”.`}
-              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: a.attempted })) })} />
+            <Chart label={`Resolve rate per arm with its interval: ${c.arms.map((a) => `${a.agent} ${pct(a.resolve_rate)} of ${int(rateSample(a.agent, a.attempted))}`).join(", ")}. Every figure is in the table behind “View data”.`}
+              spec={dotInterval({ max: 1, format: pct, rows: c.arms.map((a) => ({ label: a.agent, rate: a.resolve_rate ?? null, lower: a.resolve_interval?.[0] ?? null, upper: a.resolve_interval?.[1] ?? null, n: rateSample(a.agent, a.attempted) })) })} />
           </div>
           <div>
             <h3>How the attempted packs ended</h3>
-            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key])} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
+            <Chart label={`Attempted packs by outcome: ${c.arms.map((a) => `${a.agent} ${OUTCOMES.map((o) => `${int(a.outcomes[o.key] ?? 0)} ${o.label.toLowerCase()}`).join(", ")}`).join("; ")}`}
               spec={stackedBars({ horizontal: true, format: int, labels: c.arms.map((a) => a.agent), series: OUTCOMES.map((o) => ({ label: o.label, colour: o.colour, values: c.arms.map((a) => a.outcomes[o.key] ?? 0) })) })} />
           </div>
         </div>

@@ -11,9 +11,18 @@
 # The uv pin matches the Dockerfile's. After changing dependencies in pyproject.toml, run `uv lock`.
 set -eu
 deps_only=""
-if [ "${1:-}" = "--deps-only" ]; then deps_only=1; shift; fi
 editable=""
-if [ "${1:-}" = "--editable" ]; then editable="-e"; shift; fi
+# Leading flags in any order; the first word that isn't one starts the extras. An unknown --flag is an error, not an
+# extra name.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --deps-only) deps_only=1 ;;
+    --editable) editable="-e" ;;
+    --*) echo "install_locked.sh: unknown flag $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+  shift
+done
 extras=""
 for e in "$@"; do extras="$extras --extra $e"; done
 req="$(mktemp)"

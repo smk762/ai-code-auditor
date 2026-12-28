@@ -94,6 +94,12 @@ def test_no_commit_holding_the_tests_is_not_admitted(setup):
     assert fe.admit(task, repo, tmp / "w", tmp / "v").verdict == "no commit holds its tests"
 
 
+def test_empty_tests_returns_empty_fix_sha(setup):
+    repo, task, tmp = setup
+    task.tests = []
+    assert fe.find_fix(task, repo) == ""
+
+
 def test_the_reference_is_correct_and_a_noop_is_not(setup):
     assert _candidate(setup, {"calc.py": FIXED})["correct"]
     assert not _candidate_again(setup, {})["correct"]
@@ -114,6 +120,13 @@ def test_a_fixer_cannot_turn_the_hidden_tests_off(setup):
     skip = "def pytest_collection_modifyitems(items):\n    items.clear()\n"
     r = _candidate(setup, {"conftest.py": skip, "tests/test_calc.py": "def test_add():\n    pass\n"})
     assert r["refused"] == ["conftest.py"] and not r["fixed"]
+
+
+def test_quality_describes_only_the_applied_changes(setup):
+    # a refused steering file never reaches the judged tree, so it must not count in the quality block either
+    r = _candidate(setup, {"conftest.py": "x = 1\n", "calc.py": FIXED})
+    assert r["refused"] == ["conftest.py"]
+    assert r["quality"]["files"] == 1 and r["quality"]["off_target"] == 0
 
 
 def test_a_suite_that_did_not_run_is_never_correct(setup):
@@ -292,6 +305,7 @@ def test_a_pack_citing_a_working_checkout_or_a_non_pytest_test(tmp_path):
     pack(2, "/home/u/mirrors/r/pkg/calc.py", ["tests/test_a.py::t2"])
     pack(3, "/home/u/mirrors/r/pkg/calc.py", ["web/a.test.ts > t3"])
     kept, out = fe.candidates(tmp_path, "r")
+    assert [t.pack_id for t in kept] == ["pack-r-1", "pack-r-2"]
     assert [t.path for t in kept] == ["pkg/calc.py", "pkg/calc.py"]
     assert out["a hidden test isn't a pytest test"] == 1
 
@@ -600,3 +614,29 @@ def test_admit_refuses_pack_id_outside_work_dir(setup, tmp_path):
     with pytest.raises(PathRefused):
         fe.admit(bad, repo, work, tmp_path / "venvs", refs=("dev",))
     assert (victim / "keep.txt").exists()
+
+
+def test_judge_venvs_a_container_leaves_behind_are_removed_through_docker(setup, monkeypatch, capsys):
+    """pack-ai-code-auditor-7bc4859102: rmtree(ignore_errors=True) skipped root-owned files, so the judge's venvs
+    were left behind with no signal. The leftovers go through a throwaway container, and a warning says if any remain."""
+    import shutil
+
+    fr, task, cand, args = _judge_env(setup)
+    venvs = cand.parent.parent / "judge-venvs"
+    real_rmtree = shutil.rmtree
+
+    def rmtree_skips_root_owned(path, *a, **k):  # the host user can't unlink what the container wrote as root
+        if Path(path) != venvs:
+            return real_rmtree(path, *a, **k)
+    monkeypatch.setattr(fr.shutil, "rmtree", rmtree_skips_root_owned)
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fr.judge_in_container(task, cand, args)
+    cleanup = [c for c in seen if c[:2] == ["docker", "run"] and "sh" in c and "judge-venvs" in " ".join(c)]
+    assert cleanup, seen
+    assert "--user" in cleanup[0] and "0:0" in cleanup[0]
+    assert "left behind" in capsys.readouterr().err

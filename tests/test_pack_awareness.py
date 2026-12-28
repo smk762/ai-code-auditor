@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -224,8 +225,30 @@ def test_the_block_only_reads_the_agents_own_token_line_from_the_suite_env_file(
     assert "don't open .env or settings files to find it" in text
     assert "never work under another model's token" in text
     assert "never print it or source the whole file" in text
-    for reach in ("cat /etc/argus", ". /etc/argus", "source /etc/argus", "set -a"):
-        assert reach not in text, reach
+    _assert_suite_path_access_is_authorized(text)
+
+
+@pytest.mark.parametrize("access", [
+    "sudo cat /etc/argus/suite.env",
+    "cat < /etc/argus/suite.env",
+    "echo $(cat /etc/argus/suite.env)",
+    "printf '%s\\n' /etc/argus/suite.env | xargs cat",
+    "env $(cat /etc/argus/suite.env)",
+])
+def test_suite_path_guard_rejects_non_sed_shell_access(access):
+    """Every shell form that touches the host suite file must be rejected by the guard."""
+    text = pa.render_flow("argus-x", pa.DEFAULT_API_BASE)
+    with pytest.raises(AssertionError):
+        _assert_suite_path_access_is_authorized(text + f"\n{access}")
+
+
+def _assert_suite_path_access_is_authorized(text):
+    """Every line naming the host suite file is a known lookup or approved command."""
+    path = "/etc/argus/suite.env"
+    lines = {line for line in text.splitlines() if path in line}
+    expected = {line for line in pa.render_flow("argus-x", pa.DEFAULT_API_BASE).splitlines() if path in line}
+    assert lines <= expected, f"Found unauthorized shell access to {path}: {sorted(lines - expected)}"
+
 
 
 def test_the_block_never_points_agents_at_a_credentials_file():
@@ -317,8 +340,20 @@ def test_pack_flow_ends_in_a_pr() -> None:
                                        ["p1"], base_url="http://api")["prompt"],
         "clear-packs loop (MCP prompt clear_packs, /audit/work/clear-packs)": clear_packs.instructions("http://api")["prompt"],
     }
-    missing = [name for name, text in surfaces.items() if trailers.PR_STEP not in " ".join(text.split())]
-    assert not missing, f"these surfaces don't end the pack loop with the PR step: {missing}"
+    # Position, not just presence: the PR step comes after the validate step, and nothing after it asks first.
+    ask_first = re.compile(r"\bask (the|a) (user|person|owner|human)\b|\bask first\b|\bask before\b"
+                           r"|\bwait for (approval|confirmation)\b", re.IGNORECASE)
+    problems = []
+    for name, text in surfaces.items():
+        flat = " ".join(text.split())
+        at = flat.find(trailers.PR_STEP)
+        if at < 0:
+            problems.append(f"{name}: no PR step")
+        elif "validate_patch" not in flat[:at]:
+            problems.append(f"{name}: the PR step comes before validate_patch")
+        elif ask_first.search(flat[at:]):
+            problems.append(f"{name}: asks before opening the PR")
+    assert not problems, f"these surfaces don't end the pack loop with the PR step: {problems}"
 
 
 def test_name_overrides_one_path_and_refuses_several(tmp_path: Path) -> None:
@@ -397,6 +432,15 @@ def test_ignore_rules_follow_gitignore_anchoring_and_negation(tmp_path, lines, r
     (tmp_path / ".git").mkdir()
     (tmp_path / ".gitignore").write_text(lines)
     assert pa._ignored(tmp_path, rel) is want
+
+
+def test_an_ignored_settings_file_is_installed_even_without_a_git_directory(tmp_path):
+    """The documented contract: a repo with no ``.git`` directory skips the guard hook only for a settings
+    file that is *not* ignored; an ignored one still gets it (no local exclude is needed then)."""
+    (tmp_path / ".gitignore").write_text(".claude/settings.local.json\n")
+    result = pa.install_into_repo("argus-x", tmp_path, hook_only=True)
+    assert not any("no .git directory" in a for a in result.actions)
+    assert (tmp_path / ".claude/settings.local.json").exists()
 
 
 def test_a_rule_in_the_claude_gitignore_is_relative_to_claude(tmp_path):

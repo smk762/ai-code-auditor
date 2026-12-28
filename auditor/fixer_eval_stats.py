@@ -220,11 +220,12 @@ def quality_summary(qs: list[dict[str, Any]], *, label: str, min_tasks: int = MI
         return {**res, "verdict": "insufficient"}
     changed = [q["code_added"] + q["code_removed"] for q in qs]
     ratio = _known(qs, "vs_reference")
+    off_target = _known(qs, "off_target")
     return {**res, "verdict": "reported",
             "median_code_lines": statistics.median(changed),
             "median_test_lines": statistics.median(q["test_added"] + q["test_removed"] for q in qs),
             "median_vs_reference": statistics.median(ratio) if ratio else None,
-            "off_target_share": round(sum(q["off_target"] > 0 for q in qs) / len(qs), 3),
+            "off_target_share": round(sum(v > 0 for v in off_target) / len(off_target), 3) if off_target else None,
             "new_workarounds": sum(_known(qs, "new_workarounds")),
             "new_cycles": sum(_known(qs, "new_cycles")),
             "new_private_imports": sum(_known(qs, "new_private_imports")),

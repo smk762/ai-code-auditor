@@ -74,13 +74,14 @@ describe("the pack loop's nights", () => {
     expect(nightsInOrder([])).toEqual([]);
   });
   it("keep the newest nights when history spans more than 400 days", () => {
+    // 2025-01-01 to 2026-02-10 is 406 days: the window holds the newest 400, so the oldest night is left out
     const days = nightsInOrder([night("2026-02-10"), night("2025-01-01")]);
-    expect(days).toHaveLength(406);
-    expect(days[0]?.date).toBe("2025-01-01");
-    expect(days[0]?.night).toBeDefined();
+    expect(days).toHaveLength(400);
+    expect(days[0]?.date).toBe("2025-01-07");
+    expect(days[0]?.night).toBeUndefined();
     expect(days.at(-1)?.date).toBe("2026-02-10");
     expect(days.at(-1)?.night).toBeDefined();
-    expect(days.filter((d) => d.night)).toHaveLength(2);
+    expect(days.filter((d) => d.night)).toHaveLength(1); // only the newest night is inside the window
   });
   it("give every stacked model a colour of its own", () => {
     const own = (m: string) => (m.startsWith("gemini-") ? "--series-5" : m.startsWith("opus") ? "--series-1" : "--neutral");

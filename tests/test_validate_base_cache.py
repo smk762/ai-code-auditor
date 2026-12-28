@@ -288,8 +288,9 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     broken = FIX.replace("+    return a + b\n", "+    return a * b\n") + NEW_TEST
     three = post(second_tok, other, broken)
     assert not three["passed"] and "test_add" in " ".join(three["failure_summary"]), three
-    assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken),
-                                    merge_trust.context_fingerprint(broken))) == 0
+    bpr = pr_diff(Path(mono["out"]).parent / "mono", broken)
+    assert merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(bpr),
+                                merge_trust.context_fingerprint(bpr)) == []
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:
@@ -345,3 +346,17 @@ def test_validator_version_joins_module_files_with_safe_join() -> None:
     assert "safe_join" in src
     assert len(validate_base_cache.validator_version()) == 16
 
+
+def test_a_note_of_timed_out_runs_is_no_kept_run_and_only_two_with_as_much_time_count(tmp_path: Path) -> None:
+    runs = validate_base_cache.BaseRuns(tmp_path, "demo", "a" * 40)
+    runs.timed_out("", 100, took_s=100)
+    assert not list(tmp_path.iterdir()) and not runs.will_time_out("", 1)
+    runs.timed_out("k", 100, took_s=100)
+    runs.timed_out("k", 100, took_s=60)  # beside the first, under the same load
+    assert not runs.will_time_out("k", 100)
+    runs.timed_out("k", 90, took_s=-1)  # begun after they ended
+    assert runs.will_time_out("k", 90) and not runs.will_time_out("k", 100) and not runs.will_time_out("other", 1)
+    assert runs.get("k") is None and runs.skipped == 1 and runs.stored == 0
+    for damaged in ("{", "[]", '{"key": "k", "runs": [1]}', '{"key": "other", "runs": []}'):
+        (tmp_path / "k.timeouts.json").write_text(damaged, encoding="utf-8")
+        assert not runs.will_time_out("k", 1)

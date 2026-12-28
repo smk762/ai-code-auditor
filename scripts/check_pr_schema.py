@@ -21,10 +21,21 @@ from auditor import github_schema
 
 def _read_github_event(path: Path) -> tuple[str, bool, list[str]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return "", False, []
     pr = raw.get("pull_request") or {}
+    # Treat malformed/non-PR payloads as an empty PR rather than crashing the
+    # advisory check while dereferencing an unexpected JSON value.  GitHub's
+    # normal payload is a mapping; this also makes replaying a minimal fixture
+    # useful for local validation.
+    if not isinstance(pr, dict):
+        return "", False, []
     body = str(pr.get("body") or "")
     is_draft = bool(pr.get("draft"))
-    labels = [str(lb.get("name")) for lb in (pr.get("labels") or []) if isinstance(lb, dict) and lb.get("name")]
+    raw_labels = pr.get("labels") or []
+    if not isinstance(raw_labels, (list, tuple)):
+        raw_labels = []
+    labels = [str(lb.get("name")) for lb in raw_labels if isinstance(lb, dict) and lb.get("name")]
     return body, is_draft, labels
 
 

@@ -8,7 +8,8 @@ placement and what to evict; nothing here polls GPUs or other services.
 
 Only :class:`auditor.llm_client.LLMClient` takes leases, and only when its provider is
 local Ollama: a cloud provider never leases. The finding embedder
-(:mod:`auditor.finding_embeddings`) holds one ``KIND_EMBED`` lease per backfill or query. The nightly repo pass holds one lease per
+(:mod:`auditor.finding_embeddings`) holds one ``KIND_EMBED`` lease per backfill or query, and a fix-loop session on a
+local model (:mod:`auditor.local_models`) one ``KIND_FIX`` lease. The nightly repo pass holds one lease per
 repo (``KIND_REPO``, taken at the repo's first model call, so an all-cached repo never
 waits); any other Ollama call outside such a scope takes its own (``KIND_CALL``).
 
@@ -67,6 +68,7 @@ TENANT = "ai-code-auditor"
 PRIORITY = "batch"  # the nightly run lands in iris's nightly-audit schedule window
 KIND_REPO = "repo-audit"  # one lease per repo in the nightly pass
 KIND_CALL = "review"  # one model call outside a repo scope (diff audits, equivalence, wiki ask)
+KIND_FIX = "pack-fix"  # one fix-loop session on a local model (auditor/local_models.py)
 KIND_EMBED = "embed"  # one finding-embeddings session (auditor/finding_embeddings.py, #335)
 
 

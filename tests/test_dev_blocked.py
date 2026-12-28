@@ -57,11 +57,23 @@ FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
      [_run("bake", "success", "07:57")], 27, "wait"),  # it passed between: a new failure
     ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
     ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
-    # another check that never ends doesn't hold back the one dev has fixed
-    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "merge"),
+    # a check still running may fail, so it holds the merge even when dev has fixed the red one
+    ([*FAILED, _run("deploy", "", "06:46", "waiting")], [_run("bake", "success", "07:57")], 27, "wait"),
 ])
 def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
+
+
+def test_a_check_still_running_holds_merge_and_clear() -> None:
+    """Dev has passed every red check, but another check on the PR is still in progress and may fail.
+    Merging, or clearing because the branch already holds all of dev, would let the PR go before that check finishes."""
+    pr = [*FAILED, _run("deploy", "", "08:00", "in_progress")]
+    dev = [_run("bake", "success", "07:57")]
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 27), NOW)
+    assert (what, why) == ("wait", "deploy still running")
+    # the branch already holds all of dev: that used to clear, which is the PR's own red, while deploy can still fail
+    what, why = dev_blocked.verdict(SLUG, "h1", _api(pr, dev, 0), NOW)
+    assert (what, why) == ("wait", "deploy still running")
 
 
 def test_a_red_commit_status_counts_and_the_pre_merge_review_never_does() -> None:
@@ -95,6 +107,20 @@ def test_a_red_run_missing_completed_at_still_dates_the_first_failure() -> None:
 
     old = {**_run("bake", "failure", "06:46"), "completed_at": None, "started_at": "2026-12-19T06:46:00Z"}
     assert dev_blocked.verdict(SLUG, "h1", _api([old], []), NOW)[0] == "person"
+
+
+def test_the_newest_run_is_the_latest_in_time_not_the_last_in_text() -> None:
+    """GitHub timestamps in mixed forms: '.5Z' sorts before 'Z' as text, yet .5s is later, and an offset is an instant.
+    The later failing run stands for the check, so the head is red; text order would keep the earlier pass."""
+    passed = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    failed = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00.5Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([failed, passed], [])) == ["bake"]
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed, failed], [])) == ["bake"]
+
+    # 11:00+02:00 is 09:00Z, before the failure at 10:00Z, though its text sorts after it
+    passed_early = {**_run("bake", "success", "06:00"), "started_at": "2026-12-25T11:00:00+02:00"}
+    failed_later = {**_run("bake", "failure", "06:00"), "started_at": "2026-12-25T10:00:00Z"}
+    assert dev_blocked.red_checks(SLUG, "h1", _api([passed_early, failed_later], [])) == ["bake"]
 
 
 @pytest.fixture

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from auditor import yamlio
 from auditor.agent_pack import AgentCodingPack, list_packs, load_pack
 from auditor.bombadil import (
     MAX_REACH_BYTES,
@@ -38,6 +39,18 @@ def test_spec_for_replay_normalizes_workdir_and_spec_paths() -> None:
     assert Workflow(filename="b.yml", workdir="bombadil/", spec="bombadil/spec.ts").spec_for_replay == "spec.ts"
     assert Workflow(filename="b.yml", workdir="./bombadil", spec="./bombadil/spec.ts").spec_for_replay == "spec.ts"
     assert Workflow(filename="b.yml", workdir="./", spec="./bombadil/spec.ts").spec_for_replay == "bombadil/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web/app", spec="web/e2e/spec.ts").spec_for_replay == "../e2e/spec.ts"
+    assert Workflow(filename="b.yml", workdir="web", spec="web").spec_for_replay == "."
+
+
+def test_a_spec_outside_the_working_directory_is_replayed_from_it() -> None:
+    workflow = json.dumps({"on": {"schedule": [{"cron": "1 1 * * *"}]}, "jobs": {"walk": {
+        "defaults": {"run": {"working-directory": "web"}},
+        "steps": [{"uses": "antithesishq/bombadil-action@v1", "with": {"specification": "../bombadil/spec.ts"}}],
+    }}})
+    wf = parse_workflow(workflow, "bombadil-nightly.yml")
+    assert wf is not None and wf.workdir == "web"
+    assert replay_command(wf).endswith(" ../bombadil/spec.ts")
 
 
 NIGHTLY = """\
@@ -793,6 +806,16 @@ def test_a_nightly_that_runs_bombadil_through_the_repos_script_is_found(tmp_path
         "--reproduce bombadil-output/out http://127.0.0.1:4173/ spec.ts")
 
 
+def test_the_nightly_uploads_its_trace_on_a_passing_night_too() -> None:
+    """The comment above the workflow calls the trace its artifact: a green walk keeps it, not only a red one."""
+    steps = yamlio.safe_load(SCRIPT_NIGHTLY)["jobs"]["bombadil"]["steps"]
+    upload = next(s for s in steps if "upload-artifact" in str(s.get("uses") or "")
+                  and s.get("with", {}).get("name") == "bombadil-output")
+    gate = str(upload.get("if") or "")
+    assert "failure()" not in gate and "${{ always() }}" in gate
+    assert upload["with"]["path"] == "demo/bombadil/out" and upload["with"]["retention-days"] == 14
+
+
 def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None:
     text = (FIXTURES / "reusable-nightly.yml").read_text()  # argus-assay's
     wf = parse_workflow(text, "bombadil-nightly.yml", _script_mirror(tmp_path).path)
@@ -806,6 +829,14 @@ def test_a_reusable_nightly_reads_the_same_with_a_mirror(tmp_path: Path) -> None
 @pytest.mark.parametrize(("run", "workdir", "found"), [
     ("bash demo/bombadil/run.sh", "", True),
     ("LIMIT=1m ./bombadil/run.sh  # the walk", "demo", True),
+    ("cd demo/bombadil && ./run.sh", "", True),
+    ("npm ci && ./run.sh", "demo/bombadil", True),
+    ("make || ./run.sh", "demo/bombadil", True),
+    ("echo start; ./run.sh | tee walk.log", "demo/bombadil", True),
+    ("bash -euo pipefail -c 'cd demo && ./bombadil/run.sh'", "", True),
+    ("npm ci \\\n  && ./run.sh", "demo/bombadil", True),
+    ("echo 'npm ci && ./run.sh'", "demo/bombadil", False),
+    ("echo hi > ./run.sh", "demo/bombadil", False),
     ("run.sh", "demo/bombadil", False),  # looked up on PATH, not here
     ("../../demo/bombadil/run.sh", "demo/bombadil", False),
     ("./run.sh", "../argus-mask/demo/bombadil", False),

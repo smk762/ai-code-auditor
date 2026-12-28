@@ -176,6 +176,3 @@ def test_scanner_excerpts_never_read_outside_the_repo(tmp_path) -> None:
     (repo / "ok.py").write_text("ok = 1\n")
     text = scanner_excerpts(repo, [_Hit("../outside/s.py", 1), _Hit("ok.py", 1)])
     assert "SECRET" not in text and "ok = 1" in text
-    from pathlib import Path
-    import conductor.missions as missions
-    assert "safe_join" in Path(missions.__file__).read_text()

@@ -156,7 +156,11 @@ test_files.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
 
 def find_fix(task: Task, mirror: Path, refs: tuple[str, ...] = ("origin/dev",)) -> str:
     """The first commit after the base on *refs* (in order) holding every hidden test, or ``""``."""
+    if not task.tests:
+        return ""
     files = test_files(task)
+    if not files:
+        return ""
     log = [sha for ref in refs for sha in _git(
         mirror, "rev-list", "--reverse", "--topo-order", f"{task.base_sha}..{ref}", "--", *files).decode().split()]
     for sha in log:
@@ -381,7 +385,14 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
         put(mirror, task.fix_sha, f, tree)
     hidden = _hidden(tree, task, venv_cache, timeout_s)
     ref = fixer_quality.read_reference(mirror, task.fix_sha, task.path, _git)
-    quality = fixer_quality.measure(before, after, cited=task.path, reference=ref, **({"scan": scan} if scan else {}))
+    # the quality block describes the tree the judge ran: the base plus only the changes applied to it
+    judged = dict(before)
+    for c in applied:
+        if c in after:
+            judged[c] = after[c]
+        else:
+            judged.pop(c, None)
+    quality = fixer_quality.measure(before, judged, cited=task.path, reference=ref, **({"scan": scan} if scan else {}))
     return {"pack_id": task.pack_id, "fixed": set(hidden.values()) == {"passed"}, "hidden": hidden,
             "broke": broke, "suite_ran": bool(base_out), "changed": changed, "refused": refused,
             "wrote_test": any(is_test_file(c) for c in changed),

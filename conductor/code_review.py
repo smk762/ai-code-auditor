@@ -116,12 +116,16 @@ def review_draft_pr(
     # The verdict comes from the reviewer's structured JSON, never from a substring of
     # its prose ("no need to escalate", "privilege escalation", ...).
     declared = _declared_verdict(result.raw or result.summary)
-    if declared == "escalate" or result.status == "ESCALATE":
+    if result.status == "ESCALATE":
+        # The worker's own status word: it asks for a person, and its verdict isn't a review either way.
         status = "escalate"
     elif result.status not in ("COMPLETED", "PARTIAL"):
-        # The review never ran (FAILED, timeout, unparseable): say so. A "clean" verdict in its text
-        # doesn't change that.
+        # The review never ran (FAILED, timeout, unparseable): say so. No verdict in its leftover text
+        # changes that, "clean" as little as "escalate": a review that didn't complete declared nothing
+        # about the PR.
         status = "review_failed"
+    elif declared == "escalate":
+        status = "escalate"
     elif not findings:
         # Merge-ready only from a review that completed and declared the PR clean: a PARTIAL review, a
         # needs_fix verdict with nothing to fix, or no structured verdict at all (prose, JSON without the

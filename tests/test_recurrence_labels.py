@@ -167,13 +167,26 @@ class _P:
 def _fake_build(packs: list[_P]):
     """A trust report from links alone: one verified, mature PR per resolved pack, in one (agent, tier) unit."""
     def build(_out, *, now=None, packs_hook=None):
+        from datetime import UTC, datetime, timedelta
         ps = packs_hook(list(packs)) if packs_hook else list(packs)
         resolved = [p for p in ps if p.status == "resolved"]
         back = {p.id for p in resolved if any(q.recurrence_of == p.id for q in ps)}
-        prs = [{"url": f"u/{p.id}", "merged_at": f"2026-11-{1 + i // 4:02d}T00:00:00+00:00", "attribution": "verified",
-                "observed": True, "packs": [p.id], "pack_tiers": {p.id: "LOW"}, "reverts": [], "fixes": [], "unproven": [],
-                "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": "2026-11-20T00:00:00+00:00"}]
-                if p.id in back else []} for i, p in enumerate(resolved)]
+        base = datetime(2026, 1, 1, tzinfo=UTC)
+        prs = []
+        for i, p in enumerate(resolved):
+            merged = base + timedelta(hours=i)
+            came_back_at = merged + timedelta(minutes=30)
+            prs.append({
+                "url": f"u/{p.id}",
+                "merged_at": merged.isoformat(),
+                "attribution": "verified",
+                "observed": True,
+                "packs": [p.id],
+                "pack_tiers": {p.id: "LOW"},
+                "reverts": [], "fixes": [], "unproven": [],
+                "came_back": [{"pack": p.id, "kind": "regressed", "source": "link", "at": came_back_at.isoformat()}]
+                if p.id in back else []
+            })
         return {"by_unit": {"claude-code:test/LOW": {"agent": "claude-code:test", "tier": "LOW", "prs": prs}},
                 "recurrence": {"regressed": len(back), "rate": round(len(back) / len(resolved), 4)}}
     return build
@@ -316,6 +329,19 @@ def test_the_matched_queue_file_carries_no_answer_key(tmp_path: Path, monkeypatc
     rl.save_label("old1>new1", "same_issue", output_dir=tmp_path, round_="matched")
     r = rl.matched_report(tmp_path)  # scored from the key file kept beside it
     assert r["matched_labelled"] == 1 and r["rate"] == 0.06 and r["same_issue"]["corrected_rate"] == 0.06
+
+
+def test_a_legacy_matched_item_without_a_pair_id_is_skipped_not_fatal(tmp_path: Path) -> None:
+    """A queue written before the key had its own file carried the answer inline: an item that has no pair_id
+    (or is not a record at all) is skipped, and the rest of the key still loads."""
+    (tmp_path / rl.MATCHED_NAME).write_text(json.dumps({
+        "generated_at": "2026-12-04T00:00:00+00:00", "observed": 100, "regressed": 6, "rate": 0.06,
+        "items": [{"matched": True}, "half written", {"pair_id": "old1>new1", "matched": True},
+                  {"pair_id": "old2>new2", "matched": False}]}), encoding="utf-8")
+    assert rl.load_matched_key(tmp_path) == {"observed": 100, "regressed": 6, "rate": 0.06,
+                                             "matched": {"old1>new1": True, "old2>new2": False}}
+    # the caller of the key load survives the same queue (the seed is only in the key file)
+    assert rl.fresh_round_refusal(tmp_path, 7, tmp_path / "labels_matched.json") == ""
 
 
 def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside(tmp_path: Path, monkeypatch) -> None:

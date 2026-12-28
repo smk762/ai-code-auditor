@@ -182,7 +182,9 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     except OSError:
         return []
     out = []
-    for line in text.splitlines():
+    # Split on "\n" only: str.splitlines() also breaks on U+2028, U+2029, \x1c-\x1e and \x85, which valid JSON
+    # strings may hold unescaped, and would cut such a row in two so that neither half parses.
+    for line in text.split("\n"):
         try:
             row = json.loads(line)
         except ValueError:

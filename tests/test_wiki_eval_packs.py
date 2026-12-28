@@ -350,7 +350,7 @@ def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_p
 def test_numbered_does_not_split_on_form_feed_or_unicode_line_separators(we) -> None:
     src = "a = '\x0c'\nb = '\u2028'\nc = 3\n"
     out = we.numbered(src)
-    assert out.splitlines()[0] == "    1| a = '\x0c'" or "    3| c = 3" in out
+    assert out.split("\n")[0] == "    1| a = '\x0c'"
     assert "    3| c = 3" in out
     assert "    4|" not in out
 
@@ -377,6 +377,41 @@ def test_a_note_prompt_quotes_the_file_as_untrusted_data(we, repo, tmp_path: Pat
     assert we.NOTE_PROMPT == NOTE_PROMPT  # the eval measures the prompt the wiki runs
 
 
+def test_a_schema_answer_cut_off_at_max_tokens_is_an_error_not_text(we, set_limits) -> None:
+    """Finding: Truncated structured output is returned as if it were complete."""
+    set_limits({"spend": {"lanes": {"wiki_usd": 10}}})
+
+    def stream_client(stop: str, text: str) -> SimpleNamespace:
+        class _Stream:
+            def __init__(self, **kw) -> None: ...
+
+            def __enter__(self) -> _Stream:
+                return self
+
+            def __exit__(self, *a: object) -> bool:
+                return False
+
+            def get_final_message(self) -> SimpleNamespace:
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text=text)], stop_reason=stop,
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5,
+                                          cache_read_input_tokens=0, cache_creation_input_tokens=0))
+
+        return SimpleNamespace(messages=SimpleNamespace(stream=_Stream))
+
+    # a note answer that hit the token ceiling: valid JSON prefix, but the object is cut off mid-way
+    cut = '{"summary": "what the module does", "role": "r", "key_sym'
+    r = we.call(stream_client("max_tokens", cut), "claude-haiku-5-5", "low",
+                content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert "text" not in r, "a schema answer stopped at max_tokens reached the caller as text to parse"
+    assert "max_tokens" in r["error"]
+
+    ok = '{"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []}'
+    full = we.call(stream_client("end_turn", ok), "claude-haiku-5-5", "low",
+                   content="hi", max_tokens=100, schema=we.NOTE_SCHEMA)
+    assert json.loads(full["text"])["summary"] == "s" and "error" not in full
+
+
 def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monkeypatch) -> None:
     # Finding: Line count is off by one for files ending in a newline
     root = Path(repo.path)
@@ -393,3 +428,20 @@ def test_stage_notes_line_count_trailing_newline(we, repo, tmp_path: Path, monke
     assert data["lines"] == 2
 
 
+
+
+def test_a_cited_file_the_extractor_cannot_parse_does_not_abort_the_check(we, repo, monkeypatch) -> None:
+    root = Path(repo.path)
+    (root / "bad.py").write_text("def g():\n    return 2\n")
+    real = we.extract_code_units
+
+    def extract(name, f):
+        if f.name == "bad.py":
+            import tokenize
+            raise tokenize.TokenError("extractor cannot handle this file", (1, 0))
+        return real(name, f)
+
+    monkeypatch.setattr(we, "extract_code_units", extract)
+    c = we.check_citations("`f` [bad.py:L1] and `f` [app.py:L1]", repo)
+    assert (c["total"], c["valid"]) == (2, 1)
+    assert c["invalid_examples"] == ["[bad.py:L1]"]

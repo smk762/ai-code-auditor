@@ -533,8 +533,9 @@ def _rule_matches(pattern: str, parts: list[str], *, is_dir: bool) -> bool:
 def _ignored(root: Path, rel: str) -> bool | None:
     """Whether the ignore files ignore *rel*, by gitignore's rules (textually; nothing here runs git):
     patterns anchor to their file's directory, the last matching line wins, ``!`` re-includes, and
-    nothing re-includes a file whose directory is ignored. None when the repo has no ``.git`` directory
-    to hold a local exclude (a worktree or submodule's ``.git`` is a file)."""
+    nothing re-includes a file whose directory is ignored. None when *rel* is not ignored and the repo
+    has no ``.git`` directory to hold a local exclude (a worktree or submodule's ``.git`` is a file);
+    an ignored *rel* is True even then."""
     rules: list[tuple[list[str], str]] = []  # (base parts, pattern), in git's precedence: lowest first
     for base, f in (([], root / ".git" / "info" / "exclude"), ([], root / ".gitignore"),
                     ([".claude"], root / ".claude" / ".gitignore")):

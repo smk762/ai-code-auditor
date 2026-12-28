@@ -63,7 +63,7 @@ def extra_webhook_targets(raw: str | None = None) -> tuple[list[WebhookTarget], 
         return [], []
     try:
         data = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         return [], [f"{STATUS_WEBHOOKS_ENV} is not JSON: {exc}"]
     if not isinstance(data, list):
         return [], [f"{STATUS_WEBHOOKS_ENV} must be a JSON list of targets"]

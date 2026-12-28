@@ -108,10 +108,49 @@ def test_the_suite_file_is_looked_up_in_cortex_order(tmp_path: Path):
     assert suite_file({}, home) == home / ".config/argus/suite.env"  # the first that exists, and only that one
 
 
-def test_tests_never_read_the_hosts_suite_file():
+def test_tests_never_read_the_hosts_suite_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The loader itself, run here, reads no host suite file while the tests run.
+
+    A stand-in for /etc/argus/suite.env stands where the lookup would read it; were ARGUS_ENV_FILE unset or the
+    conftest line applied too late to matter, the loader would read it and SUITEH_HOST would reach the process.
+    """
     import os
 
+    from auditor import env_loader
+
     assert os.environ.get("ARGUS_ENV_FILE") == "off"  # tests/conftest.py
+
+    # A stand-in for the host's suite file, where the lookup would read it (real provider keys live in that file).
+    # Were ARGUS_ENV_FILE unset, or the conftest line applied too late to matter, the loader would read this one and
+    # SUITEH_HOST would reach the test process: run the loader here and watch what it opens, not the setting alone.
+    planted = tmp_path / "xdg" / "argus" / "suite.env"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("SUITEH_HOST=hunter2\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("SUITEH_LOCAL=from-dotenv\n", encoding="utf-8")  # to see the loader did run
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    for name in ("SUITEH_HOST", "SUITEH_LOCAL"):
+        monkeypatch.delenv(name, raising=False)
+    # the file the lookup names when ARGUS_ENV_FILE is unset, and the one "off" must keep out of the environment
+    assert env_loader.suite_file({"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, home=Path.home()) == planted
+
+    opened: list[Path] = []
+    real_read_env = env_loader.read_env
+
+    def spy(path: Path) -> dict[str, str]:
+        opened.append(path)
+        return real_read_env(path)
+
+    monkeypatch.setattr(env_loader, "read_env", spy)
+    env_loader.load_env_file()
+    try:
+        assert os.environ["SUITEH_LOCAL"] == "from-dotenv"  # the loader ran, and its .env read is in force
+        assert env_loader.suite_file() is None  # ARGUS_ENV_FILE=off leaves no candidate to read
+        assert "SUITEH_HOST" not in os.environ  # nor a value from it, this or any other host suite file
+        assert planted not in opened and env_loader.ETC_SUITE_FILE not in opened
+    finally:
+        for name in ("SUITEH_HOST", "SUITEH_LOCAL"):
+            os.environ.pop(name, None)
 
 
 def test_a_later_duplicate_key_overrides_the_earlier_one(tmp_path: Path) -> None:

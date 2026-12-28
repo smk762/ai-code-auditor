@@ -177,6 +177,22 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
 
 
+def test_a_settle_file_of_the_wrong_shape_is_not_a_round(client, monkeypatch, tmp_path: Path) -> None:
+    """Valid JSON that isn't an object (a list here) is a corrupt round, not a crash: load_settle says None."""
+    out, ed = _world(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    ids = [it["id"] for it in cg.build_queue(out, n=2)["items"]]
+    for pid in ids:
+        cg.save_label(pid, "ssrf")
+    for m in llm.MODELS:
+        llm.save_gold_preds(out, [{"id": p} for p in ids], m, ["injection", "ssrf"])
+    got = cg.build_settle(out)["ids"]
+    (ed / cg.SETTLE_NAME).write_text(json.dumps(["not", "a", "round"]), encoding="utf-8")
+    assert cg.load_settle(ed) is None
+    assert client.get("/audit/class-gold.json?settle=1").json()["items"] == []  # an unreadable round shows nothing
+    assert cg.build_settle(out)["ids"] == got  # built again from the scored set instead of raising
+
+
 def test_an_empty_blind_set_is_not_complete(tmp_path: Path, monkeypatch) -> None:
     """``{"items": []}`` is a queue, but not a finished set: promote must not rewrite gold, settle must not score it."""
     import cli
@@ -275,15 +291,17 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
 
     real_load = cg.load_labels
     entered = threading.Event()
-    gate = threading.Barrier(2)
+    release_save = threading.Event()
+    promote_started = threading.Event()
+    promote_loaded = threading.Event()
 
     def slow_load(directory=None):
         got = real_load(directory)
-        entered.set()
-        try:
-            gate.wait(timeout=0.3)
-        except threading.BrokenBarrierError:
-            pass
+        if threading.current_thread().name == "save-label":
+            entered.set()
+            release_save.wait(timeout=2)
+        else:
+            promote_loaded.set()
         return got
 
     monkeypatch.setattr(cg, "load_labels", slow_load)
@@ -295,11 +313,21 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
         except (KeyError, ValueError, OSError) as exc:
             errors.append(exc)
 
-    t_save = threading.Thread(target=run, args=(lambda: cg.save_label(a, "injection", directory=ed),))
+    t_save = threading.Thread(name="save-label", target=run,
+                               args=(lambda: cg.save_label(a, "injection", directory=ed),))
     t_save.start()
     assert entered.wait(timeout=2)
-    t_promote = threading.Thread(target=run, args=(lambda: cg.promote(ed),))
+    def run_promote() -> None:
+        promote_started.set()
+        run(lambda: cg.promote(ed))
+
+    t_promote = threading.Thread(name="promote", target=run_promote)
     t_promote.start()
+    assert promote_started.wait(timeout=2)
+    # save_label is still inside its critical section: promote must not even load the labels snapshot.
+    assert not promote_loaded.wait(timeout=0.15)
+    assert t_save.is_alive()
+    release_save.set()
     t_save.join(timeout=8)
     t_promote.join(timeout=8)
     assert errors == [] and not t_save.is_alive() and not t_promote.is_alive()
@@ -510,6 +538,19 @@ def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest
     _kind, tmp, final, dev, ino = events[idx]
     assert any(e[0] == "fsync-file" and e[1] == dev and e[2] == ino for e in events[:idx])
     assert final == gold and tmp.parent == gold.parent and tmp != gold and not tmp.exists()
+
+
+def test_non_object_label_lines_do_not_drop_the_rest(tmp_path: Path) -> None:
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    good = {"id": "valid", "label": "ssrf"}
+    (ed / "finding_classes_test2.jsonl").write_text(
+        "[]\n\"abc\"\n42\nnull\n" + json.dumps({"id": ["unhashable"]}) + "\n"
+        + json.dumps({"id": {"unhashable": True}}) + "\n"
+        + json.dumps(good) + "\n",
+        encoding="utf-8",
+    )
+    assert cg.load_labels(ed) == {"valid": good}
 
 
 def test_one_bad_label_line_does_not_drop_the_rest(tmp_path: Path) -> None:

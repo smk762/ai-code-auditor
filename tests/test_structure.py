@@ -177,6 +177,28 @@ def test_one_repo_keeps_the_others_results_and_a_typo_is_refused(tmp_path: Path)
         structure.run(tmp_path / "out", mirrors_path=cfg, repos=["typo"])
 
 
+def test_an_empty_repo_list_asks_for_no_repo_not_for_every_one(tmp_path: Path, monkeypatch) -> None:
+    """#921's shape in this pass: ``repos=[]`` is "no filter" only if truthiness decides. It must scan nothing
+    and leave the last report alone, instead of rescanning every mirror over it."""
+    _, cfg = _mirror(tmp_path, BASE)
+    before = structure.run(tmp_path / "out", mirrors_path=cfg)
+    scanned: list[str] = []
+
+    def _spy(path):
+        scanned.append(str(path))
+        raise AssertionError(f"repos=[] scanned {path}")
+
+    monkeypatch.setattr(structure, "scan_mirror", _spy)
+    assert structure.run(tmp_path / "out", mirrors_path=cfg, repos=[]) == before
+    assert scanned == []
+    assert structure.load_report(tmp_path / "out") == before
+
+    # and with no last report there is still nothing to scan and nothing to write
+    fresh = structure.run(tmp_path / "fresh", mirrors_path=cfg, repos=[])
+    assert fresh["repos"] == {} and fresh["summary"] == structure.summarize({})
+    assert not (tmp_path / "fresh" / structure.REPORT_NAME).exists()
+
+
 def _edges(spec: dict[str, int]) -> dict[tuple[str, str], dict]:
     return {(e[0], e[1]): {"names": {str(i) for i in range(n)}, "lazy": False} for e, n in spec.items()}
 
@@ -207,6 +229,13 @@ LOOP = {"app/__init__.py": "", "app/one/__init__.py": "from app.one.detect impor
         "app/one/detect.py": "from app.two.metrics import m\n\n\ndef go():\n    return m\n",
         "app/one/leaf.py": "x = 1\n", "app/two/__init__.py": "",
         "app/two/metrics.py": "def m():\n    from app.one.leaf import x\n    return x\n"}
+
+
+def test_a_root_init_is_an_implicit_edge_for_a_top_level_module() -> None:
+    src = {"__init__.py": "from x import value\n", "x.py": "from y import value\n", "y.py": "value = 1\n"}
+    [c] = structure.scan_sources(src)["cycles"]
+    assert c["members"] == ["__init__.py", "x.py"]
+    assert any(e["from"] == "x.py" and e["to"] == "__init__.py" and e["implicit"] for e in c["edges"])
 
 
 def test_a_cycle_through_a_package_init_is_found() -> None:
@@ -357,10 +386,22 @@ def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_pa
     from auditor import structure
 
     monkeypatch.setattr(structure, "MAX_FILE_BYTES", 8)
+    read_bytes = structure._read_regular
     p = tmp_path / "grows.py"
     p.write_bytes(b"x" * 9)
     real = os.fstat
     monkeypatch.setattr(structure.os, "fstat", lambda fd: SimpleNamespace(st_mode=real(fd).st_mode, st_size=4))
-    assert structure._read_regular(p) is None
+    assert read_bytes(p) is None
     p.write_bytes(b"x" * 8)
-    assert structure._read_regular(p) == b"x" * 8
+    assert read_bytes(p) == b"x" * 8
+
+
+def test_a_symlink_at_the_path_is_no_file_rather_than_an_exception(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-65b6b35f93: ``O_NOFOLLOW`` makes the open raise ELOOP on a symlink, before the
+    ``fstat`` check: the documented contract is None for anything that isn't a regular file, so the OSError must
+    not escape the function. (Callers wrap it today, but the None contract is what they rely on.)"""
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'outside'\n")
+    link = tmp_path / "link.py"
+    link.symlink_to(secret)
+    assert structure._read_regular(link) is None

@@ -8,7 +8,7 @@ own copy to change, and a text that fails to parse goes to the parser every time
 """
 from __future__ import annotations
 
-import pickle
+import copy
 from collections import OrderedDict
 from typing import Any
 
@@ -20,7 +20,7 @@ MAX_TEXTS = 256
 MAX_CHARS = 200_000
 
 _parse = yaml.safe_load
-_seen: OrderedDict[tuple[type, str | bytes], bytes] = OrderedDict()
+_seen: OrderedDict[tuple[type, str | bytes], Any] = OrderedDict()
 
 
 def _text_of(stream: Any) -> str | bytes | None:
@@ -46,10 +46,10 @@ def safe_load(stream: Any) -> Any:
     key = (type(text), text)
     if key in _seen:
         _seen.move_to_end(key)
-        return pickle.loads(_seen[key])
+        return copy.deepcopy(_seen[key])
     value = _parse(stream)
     try:
-        _seen[key] = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        _seen[key] = copy.deepcopy(value)
     except RecursionError:  # nested too deep to keep: parsed again next time
         return value
     if len(_seen) > MAX_TEXTS:

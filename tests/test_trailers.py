@@ -219,6 +219,19 @@ def test_cursor_rule_without_marker_no_longer_skips_the_rest(tmp_path: Path) -> 
     assert any("skipped" in a for a in res.actions)
 
 
+def test_a_blank_waiver_leaves_the_packs_recorded_reason_standing(client, tmp_path: Path) -> None:
+    """A caller sending only spaces (the route's `waiver` query, the CLI's `--waiver`) must not lose the reason
+    the pack itself records, nor write a bare `Waiver:` line with nothing after it."""
+    pack(tmp_path, "pack-l-1", cls="ssrf", ev={"kind": "repro", "repro": {"repro": ["t::a"]}})
+    pack(tmp_path, "pack-l-2", cls="path_traversal", ev={"kind": "waiver", "waiver": "GPU only\npath"})
+    assert tr.render(tmp_path, ["pack-l-2"], waiver="   ") == \
+        "Pack: pack-l-2\nEvidence: waiver\nClass: path_traversal\nWaiver: GPU only path"
+    assert tr.render(tmp_path, ["pack-l-2"], waiver="\t\n ").splitlines()[-1] == "Waiver: GPU only path"
+    assert "Waiver:" not in tr.render(tmp_path, ["pack-l-1"], waiver="   \n ")   # nothing recorded, no empty line
+    got = client.get("/audit/pr-summary", params={"packs": "pack-l-2", "waiver": "   "}).json()["trailers"]
+    assert "Waiver: GPU only path" in got and not got.endswith("Waiver:")
+
+
 def test_api_pr_summary(client, tmp_path: Path) -> None:
     pack(tmp_path, "pack-l-1", cls="ssrf", ev={"kind": "tests"})
     r = client.get("/audit/pr-summary", params={"packs": "pack-l-1", "evidence": "repro"})

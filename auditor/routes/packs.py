@@ -66,5 +66,10 @@ def get_similar_packs(
     if res.get("matches"):
         from auditor import area_recurrence
 
-        area_recurrence.annotate(res, area_recurrence.gate(out_dir))
+        try:  # the gate reads the labels and the pair queue off disk
+            gate_res = area_recurrence.gate(out_dir)
+        except Exception as exc:  # evidence only: an unreadable gate marks the note off, never a 500 page
+            logger.warning("area recurrence for %s: %s", pack_id, exc, exc_info=True)
+            gate_res = {}
+        area_recurrence.annotate(res, gate_res)
     return JSONResponse(res)

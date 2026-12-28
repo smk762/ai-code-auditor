@@ -713,8 +713,8 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--seed", type=int, default=1865, help="of the sample")
     a = ap.parse_args()
-    kind = "real" if a.real else "truth" if a.check_truth else "grid"
-    what = f"{kind}:{a.real or a.check_truth or 0}:{a.seed}:{a.only or ''}"
+    kind = "real" if a.real is not None else "truth" if a.check_truth is not None else "grid"
+    what = f"{kind}:{a.real if a.real is not None else a.check_truth if a.check_truth is not None else 0}:{a.seed}:{a.only or ''}"
     with multiprocessing.Pool(a.jobs) as pool:
         parts = pool.map(_part, [(what, i, a.jobs, a.split, not a.unlisted, a.draws) for i in range(a.jobs)])
     rows = [r for p in parts for r in p]

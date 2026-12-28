@@ -41,6 +41,7 @@ import json
 import sys
 import tomllib
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -159,73 +160,262 @@ def _private(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
 
-def _dotted(node: ast.AST, names: dict[str, str]) -> str | None:
+def _dotted(node: ast.AST, resolve: Callable[[str], str | None]) -> str | None:
     """``a.b.c`` as the first-party path it names, or None."""
     chain: list[str] = []
     while isinstance(node, ast.Attribute):
         chain.insert(0, node.attr)
         node = node.value
-    if isinstance(node, ast.Name) and node.id in names:
-        return ".".join([names[node.id], *chain])
+    if isinstance(node, ast.Name) and (base := resolve(node.id)) is not None:
+        return ".".join([base, *chain])
     return None
 
 
-def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
-    """Every private access in ``source`` as ``(kind, symbol)``; kind is ``import``, ``read`` or ``patch``."""
-    tree = ast.parse(source)
-    ours = lambda mod: (mod or "").split(".")[0] in packages
-    names: dict[str, str] = {}
-    found: list[tuple[str, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 0 and ours(node.module):
-            if sym := _private_prefix(node.module, packages):
-                found.append(("import", sym))
+def _target_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, (ast.Tuple, ast.List)):
+        out: list[str] = []
+        for elt in node.elts:
+            out.extend(_target_names(elt))
+        return out
+    if isinstance(node, ast.Starred):
+        return _target_names(node.value)
+    return []
+
+
+def _arg_names(args: ast.arguments) -> list[str]:
+    names = [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+    if args.vararg:
+        names.append(args.vararg.arg)
+    if args.kwarg:
+        names.append(args.kwarg.arg)
+    return names
+
+
+class _AccessVisitor(ast.NodeVisitor):
+    """Source-order scoped AST walker so aliases and local rebindings stay in their own scope."""
+
+    def __init__(self, packages: set[str]) -> None:
+        self.packages = packages
+        self.scopes: list[tuple[str, dict[str, str]]] = [("module", {})]
+        self.found: list[tuple[str, str]] = []
+
+    def _ours(self, mod: str | None) -> bool:
+        return (mod or "").split(".")[0] in self.packages
+
+    def _resolve(self, name: str) -> str | None:
+        for i in range(len(self.scopes) - 1, -1, -1):
+            kind, scope = self.scopes[i]
+            if kind == "class" and i != len(self.scopes) - 1:
+                continue
+            if name in scope:
+                return scope[name] or None
+        return None
+
+    def _bind(self, name: str, target: str = "") -> None:
+        self.scopes[-1][1][name] = target
+
+    def _bind_walrus(self, name: str) -> None:
+        """A walrus target skips comprehension scopes: Python binds it in the enclosing function or module scope
+        (PEP 572), so ``[x for x in xs if (m := mod())]`` then ``m._y`` outside still resolves."""
+        for i in range(len(self.scopes) - 1, -1, -1):
+            if self.scopes[i][0] != "comp":
+                self.scopes[i][1][name] = ""
+                return
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0 and self._ours(node.module):
+            if sym := _private_prefix(node.module or "", self.packages):
+                self.found.append(("import", sym))
             for a in node.names:
+                if a.name == "*":
+                    continue
                 if _private(a.name):
-                    found.append(("import", f"{node.module}.{a.name}"))
+                    self.found.append(("import", f"{node.module}.{a.name}"))
                 else:
-                    names[a.asname or a.name] = f"{node.module}.{a.name}"
-        elif isinstance(node, ast.Import):
+                    self._bind(a.asname or a.name, f"{node.module}.{a.name}")
+        else:
             for a in node.names:
-                if ours(a.name):
-                    if sym := _private_prefix(a.name, packages):
-                        found.append(("import", sym))
-                    if a.asname:
-                        names[a.asname] = a.name
-                    else:
-                        names[a.name.split(".")[0]] = a.name.split(".")[0]
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+                if a.name != "*":
+                    self._bind(a.asname or a.name, "")
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for a in node.names:
+            if self._ours(a.name):
+                if sym := _private_prefix(a.name, self.packages):
+                    self.found.append(("import", sym))
+                if a.asname:
+                    self._bind(a.asname, a.name)
+                else:
+                    self._bind(a.name.split(".")[0], a.name.split(".")[0])
+            else:
+                self._bind(a.asname or a.name.split(".")[0], "")
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
+            self.visit(default)
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+        if node.args.vararg and node.args.vararg.annotation is not None:
+            self.visit(node.args.vararg.annotation)
+        if node.args.kwarg and node.args.kwarg.annotation is not None:
+            self.visit(node.args.kwarg.annotation)
+        if node.returns is not None:
+            self.visit(node.returns)
+        self._bind(node.name, "")
+        self.scopes.append(("func", {name: "" for name in _arg_names(node.args)}))
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self.scopes.pop()
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
+            self.visit(default)
+        self.scopes.append(("func", {name: "" for name in _arg_names(node.args)}))
+        try:
+            self.visit(node.body)
+        finally:
+            self.scopes.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+        self._bind(node.name, "")
+        self.scopes.append(("class", {}))
+        try:
+            for stmt in node.body:
+                self.visit(stmt)
+        finally:
+            self.scopes.pop()
+
+    def _visit_comp(self, generators: list[ast.comprehension], *exprs: ast.AST) -> None:
+        if generators:
+            self.visit(generators[0].iter)
+        self.scopes.append(("comp", {}))
+        try:
+            for idx, gen in enumerate(generators):
+                if idx > 0:
+                    self.visit(gen.iter)
+                for name in _target_names(gen.target):
+                    self._bind(name, "")
+                for cond in gen.ifs:
+                    self.visit(cond)
+            for expr in exprs:
+                self.visit(expr)
+        finally:
+            self.scopes.pop()
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comp(node.generators, node.elt)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comp(node.generators, node.elt)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comp(node.generators, node.elt)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comp(node.generators, node.key, node.value)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self.visit(target)
+            for name in _target_names(target):
+                self._bind(name, "")
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit(node.annotation)
+        if node.value is not None:
+            self.visit(node.value)
+        self.visit(node.target)
+        for name in _target_names(node.target):
+            self._bind(name, "")
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        self._bind_walrus(node.target.id)
+
+    def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        for name in _target_names(node.target):
+            self._bind(name, "")
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    visit_For = _visit_for
+    visit_AsyncFor = _visit_for
+
+    def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is not None:
+                for name in _target_names(item.optional_vars):
+                    self._bind(name, "")
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_With = _visit_with
+    visit_AsyncWith = _visit_with
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type is not None:
+            self.visit(node.type)
+        if node.name:
+            self._bind(node.name, "")
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_Call(self, node: ast.Call) -> None:
         fn = node.func
         fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
         kw = {k.arg: k.value for k in node.keywords if k.arg}
         target_node = node.args[0] if node.args else kw.get("target", kw.get("in_dict"))
         attr_node = node.args[1] if len(node.args) >= 2 else kw.get("attribute", kw.get("name"))
-        if target_node is None:
-            continue
-        if fname in _PATCH_CALLS and _is_str(target_node):
-            # A private target and private keywords are separate findings: patch.multiple("pkg._mod", _attr=...)
-            # must record both, not only the target prefix.
-            if sym := _private_prefix(target_node.value, packages):
-                found.append(("patch", sym))
-            if fname == "multiple" and ours(target_node.value):
-                found += [("patch", f"{target_node.value}.{k}") for k in kw if _private(k)]
-            continue
-        if (target := _dotted(target_node, names)) is None:
-            continue
-        if fname == "multiple":
-            found += [("patch", f"{target}.{k}") for k in kw if _private(k)]
-        elif attr_node is not None and _is_str(attr_node) and _private(attr_node.value):
-            if fname in _PATCH_CALLS:
-                found.append(("patch", f"{target}.{attr_node.value}"))
-            elif fname in {"getattr", "hasattr"}:
-                found.append(("read", f"{target}.{attr_node.value}"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and _private(node.attr):
-            if (target := _dotted(node.value, names)) is not None:
-                found.append(("read", f"{target}.{node.attr}"))
-    return found
+        if target_node is not None:
+            if fname in _PATCH_CALLS and _is_str(target_node):
+                # A private target and private keywords are separate findings: patch.multiple("pkg._mod", _attr=...)
+                # must record both, not only the target prefix.
+                if sym := _private_prefix(target_node.value, self.packages):
+                    self.found.append(("patch", sym))
+                if fname == "multiple" and self._ours(target_node.value):
+                    self.found += [("patch", f"{target_node.value}.{k}") for k in kw if _private(k)]
+            elif (target := _dotted(target_node, self._resolve)) is not None:
+                if fname == "multiple":
+                    self.found += [("patch", f"{target}.{k}") for k in kw if _private(k)]
+                elif attr_node is not None and _is_str(attr_node) and _private(attr_node.value):
+                    if fname in _PATCH_CALLS:
+                        self.found.append(("patch", f"{target}.{attr_node.value}"))
+                    elif fname in {"getattr", "hasattr"}:
+                        self.found.append(("read", f"{target}.{attr_node.value}"))
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _private(node.attr) and (target := _dotted(node.value, self._resolve)) is not None:
+            self.found.append(("read", f"{target}.{node.attr}"))
+        self.generic_visit(node)
+
+
+def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
+    """Every private access in ``source`` as ``(kind, symbol)``; kind is ``import``, ``read`` or ``patch``."""
+    visitor = _AccessVisitor(packages)
+    visitor.visit(ast.parse(source))
+    return visitor.found
 
 
 def counted(source: str, packages: set[str]) -> Counter[str]:
@@ -346,6 +536,56 @@ def test_the_flagged_fixture_is_caught_in_every_form() -> None:
 
 def test_the_clean_fixture_has_no_private_access() -> None:
     assert accesses((FIXTURES / "clean.py").read_text(encoding="utf-8"), first_party()) == []
+
+
+def test_scoped_aliases_and_shadowing_are_resolved_per_scope() -> None:
+    source = (
+        "def first():\n"
+        "    import auditor.alpha as m\n"
+        "    return m._one\n"
+        "\n"
+        "def second():\n"
+        "    import auditor.beta as m\n"
+        "    return m._two\n"
+        "\n"
+        "def shadowed_param(m):\n"
+        "    return m._nope\n"
+        "\n"
+        "def shadowed_assign():\n"
+        "    import auditor.gamma as m\n"
+        "    m = object()\n"
+        "    return m._nope\n"
+    )
+    assert accesses(source, {"auditor"}) == [
+        ("read", "auditor.alpha._one"),
+        ("read", "auditor.beta._two"),
+    ]
+
+    class_source = (
+        "import auditor.alpha as m\n"
+        "class Holder:\n"
+        "    m = object()\n"
+        "    def method(self):\n"
+        "        return m._hidden\n"
+    )
+    assert accesses(class_source, {"auditor"}) == [
+        ("read", "auditor.alpha._hidden"),
+    ]
+
+
+def test_a_walrus_target_in_a_comprehension_rebinds_the_enclosing_scope() -> None:
+    # PEP 572: a walrus inside a comprehension binds in the enclosing function or module scope, not the
+    # comprehension's, so the later line's name is that rebinding and not the module imported above.
+    source = (
+        "import auditor.alpha as m\n"
+        "def f(xs):\n"
+        "    [x for x in xs if (m := object())]\n"
+        "    return m._nope\n"
+        "def g(xs):\n"
+        "    [x for x in xs if (p := object())]\n"
+        "    return p._nope\n"
+    )
+    assert accesses(source, {"auditor"}) == []
 
 
 def lower() -> int:

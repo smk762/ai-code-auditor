@@ -162,6 +162,16 @@ def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, statu
 
 
 def fix_pack_id(source: str, rule: str) -> str:
+    """The rule's fix-pack id, ``pack-rule-fix-<source>-<rule>``.
+
+    Unambiguous: *source* is one of :data:`SCANNER_SOURCES` and no scanner name contains a hyphen or is a hyphen
+    prefix of another, so the join splits only one way — a hyphen inside *rule* ("urllib-scheme-allowlist") is read
+    as part of the rule, never as another source's. A source the loop doesn't read is refused instead of joined into
+    an id another pair could spell too (``night-scan`` + ``x`` vs ``night`` + ``scan-x``), and :func:`scanner_rule`
+    never returns one: this is the only place the id is built.
+    """
+    if source not in SCANNER_SOURCES:
+        raise ValueError(f"fix pack id: {source!r} is not a scanner source the loop reads")
     return f"pack-rule-fix-{source}-{rule}"
 
 
@@ -235,7 +245,10 @@ def ensure_fix_pack(output_dir: str | Path, source: str, rule: str, fp: dict[str
     base = os.getenv("AI_AUDIT_PUBLIC_BASE_URL", "").rstrip("/")
     with pack_lock(out):
         prev = load_pack(out, pid)
-        fps = list(((prev or {}).get("governance") or {}).get("rule_fix", {}).get("false_positives") or [])
+        gov = (prev or {}).get("governance") if isinstance(prev, dict) else None
+        rf = (gov if isinstance(gov, dict) else {}).get("rule_fix")
+        stored = (rf if isinstance(rf, dict) else {}).get("false_positives")
+        fps = list(stored) if isinstance(stored, list) else []
         known = {f.get("pack_id") for f in fps if isinstance(f, dict)}
         if prev is not None and fp["pack_id"] in known:
             return pid, "unchanged"

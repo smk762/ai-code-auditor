@@ -685,6 +685,13 @@ def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monk
     assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
 
 
+def test_lost_inputs_detects_a_missing_mirror_even_when_another_remains() -> None:
+    last = {"pack_commits": {"commits": 5, "commits_by_mirror": {"main": 3, "other": 2}}}
+    report = {"pack_commits": {"commits": 3, "commits_by_mirror": {"main": 3}}}
+    assert tm.lost_inputs(last, report) == [
+        "mirror other no longer showed a pack commit (the last report read 2)"]
+
+
 def test_refresh_refuses_a_build_that_lost_most_of_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
     """A findings DB that still returns some scans, but under half the last report, is not a measurement.
 

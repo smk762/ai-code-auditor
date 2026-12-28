@@ -197,7 +197,7 @@ def key_set(provider: str) -> bool:
 
 def free_tier(provider: str) -> bool:
     raw = os.getenv("AI_AUDIT_FREE_TIER_PROVIDERS", "")
-    return provider in {s.strip().lower() for s in raw.split(",") if s.strip()}
+    return str(provider or "").strip().lower() in {s.strip().lower() for s in raw.split(",") if s.strip()}
 
 
 def is_free_variant(model: str) -> bool:
@@ -252,12 +252,19 @@ OUTSIDE_TOOL = "fix-loop"  # the tool part of an outside session's agent id: aud
 
 def is_outside(model: str) -> bool:
     """Whether *model* is hosted outside Anthropic and this host: an outside provider's, or behind a ``<prefix>/``
-    this module doesn't know. Its pack-loop sessions run in :mod:`auditor.fix_loop`, not Claude Code, and need the
-    repo's opt-in. Hosting decides, not the maker: ``vertex_ai/claude-…`` is outside."""
+    this module doesn't know. Its pack-loop sessions run in :mod:`auditor.fix_loop` (:func:`runs_in_fix_loop`) and need
+    the repo's opt-in. Hosting decides, not the maker: ``vertex_ai/claude-…`` is outside."""
     pid = provider_of(model)
     if pid:
         return pid not in ("anthropic", LOCAL, MANUAL)
     return "/" in model
+
+
+def runs_in_fix_loop(model: str) -> bool:
+    """Whether a pack-loop session on *model* runs in :mod:`auditor.fix_loop` and not Claude Code: an outside model's
+    (:func:`is_outside`), or a local one's, which is not outside (it needs no opt-in, key or budget) but is no Claude
+    Code model either."""
+    return is_outside(model) or provider_of(model) == LOCAL
 
 
 def is_outside_maker(model: str) -> bool:

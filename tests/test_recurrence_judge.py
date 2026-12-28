@@ -107,6 +107,30 @@ def test_budget_exceeded_returns_partial_preds_and_cost(tmp_path: Path) -> None:
     assert res["cost_usd"] == 0.002
 
 
+class _TiredClient:
+    """Succeeds once, then times out without clearing ``last``: the client keeps the cost of the last request it
+    did make, so counting it again for the failures would charge the same 0.002 four times."""
+
+    def __init__(self):
+        self.prompts, self.last = [], {}
+
+    def complete(self, system, user, *, note="", max_tokens=0):
+        if self.prompts:
+            raise TimeoutError("read timed out")
+        self.prompts.append(user)
+        self.last = {"cost": 0.002}
+        return '{"label": "same_issue", "reason": "moved"}'
+
+
+def test_a_failed_call_does_not_count_the_last_successful_cost_again(tmp_path: Path) -> None:
+    _queue(tmp_path, [_item(f"{c}>{c}", d=0.1, repo="pub") for c in "abcd"])
+    labels = {f"{c}>{c}": {"label": "same_issue", "at": ""} for c in "abcd"}
+    res = rj.judge_outside(tmp_path, model="xai/grok-4.7", labels=labels, scope=_Scope(),
+                           client=_TiredClient())
+    assert res["failed"] == 3 and res["preds"] == {"a>a": "same_issue"}
+    assert res["cost_usd"] == 0.002
+
+
 
 def test_parse_answer_label() -> None:
     assert rj.parse_answer('{"label": "same_issue", "reason": "x"}')[0] == "same_issue"

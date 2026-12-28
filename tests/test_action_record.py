@@ -131,13 +131,37 @@ def test_every_write_route_has_an_action_type() -> None:
     assert all(t is None or t in action_record.ACTION_TYPES for t in action_record.ROUTE_TYPES.values())
 
 
+LANE_CONSTANT = re.compile(r'''\bLANE\s*=\s*["']([A-Za-z0-9_-]+)["']''')
+
+
+def _declared_lanes(root: Path) -> set[str]:
+    """Every lane the code names in a ``LANE = "..."`` constant. The character class is the lane names the ledger
+    takes as they are: digits, hyphens and single quotes included (``LANE = 'review-pass2'`` is a lane like any
+    other). ``[a-z_]+`` matched none of those, so such a lane was dropped from the scan in silence."""
+    return {name for src in root.rglob("*.py")
+            for name in LANE_CONSTANT.findall(src.read_text(encoding="utf-8"))}
+
+
 def test_every_ledger_lane_has_an_action_type() -> None:
     root = Path(action_record.__file__).resolve().parent
-    named = set(limits.LANE_DEFAULTS)
-    for src in root.rglob("*.py"):
-        named |= set(re.findall(r'\bLANE\s*=\s*"([a-z_]+)"', src.read_text(encoding="utf-8")))
+    declared = _declared_lanes(root)
+    assert declared, "the scan found no LANE constant: an empty scan cannot hold this guard"
+    named = set(limits.LANE_DEFAULTS) | declared
     named.add("ask")  # the wiki's ask lane (auditor/wiki), recorded by name
     assert named - set(action_record.LANE_TYPES) == set()
+
+
+def test_a_lane_named_with_digits_hyphens_or_single_quotes_is_found(tmp_path: Path) -> None:
+    """The ledger is charged under whatever lane string the caller passes, so the scan must read the constant as
+    written: a lane named ``lane2``, ``review-pass``, ``ingest`` (single-quoted) or ``Audit2`` is still a lane that
+    needs an action type, and skipping it let one go untyped without a word."""
+    for src, want in [('LANE = "lane2"', "lane2"), ('LANE = "review-pass"', "review-pass"),
+                      ("LANE = 'ingest'", "ingest"), ('LANE = "Audit2"', "Audit2"),
+                      ('LANE = "pack_loop"  # the lane every session is recorded in', "pack_loop")]:
+        root = tmp_path / want
+        root.mkdir()
+        (root / "mod.py").write_text(src + "\n", encoding="utf-8")
+        assert _declared_lanes(root) == {want}
 
 
 def test_the_tier_is_the_mapping_the_pack_loop_routes_by() -> None:
@@ -399,3 +423,26 @@ def test_the_real_loader_reads_the_ledger_read_only_for_this_profile(tmp_path, m
     rows = action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="")
     assert [r["lane"] for r in rows] == ["audit", "pack_loop"] and rows[1]["agent"] == OPUS
     assert action_record.load_ledger(now - timedelta(hours=1), now + timedelta(hours=1), db, profile="other") == []
+
+
+def test_a_ledger_missing_its_spend_columns_is_unreadable_not_zero_spend(tmp_path) -> None:
+    # A spend table from before cost_usd (or ts) existed: the loader must say "unreadable" (None), not return rows
+    # whose cost is NULL, which a sum over cost_usd would read as zero spend.
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE spend (ts REAL NOT NULL, lane TEXT NOT NULL, model TEXT NOT NULL, "
+                 "input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL)")
+    conn.execute("INSERT INTO spend VALUES (?, 'audit', 'm', 1, 1)", ((SINCE + timedelta(days=1)).timestamp(),))
+    conn.commit()
+    conn.close()
+    assert action_record.load_ledger(SINCE, UNTIL, db, profile="") is None
+
+
+
+def test_a_millisecond_epoch_session_start_does_not_crash_the_build() -> None:
+    # A pack-loop run line whose started_at is a JS Date.now() millisecond epoch: datetime.fromtimestamp raises on it,
+    # and one such line must not take down the whole records build.
+    fx = _fixture()
+    fx["loop_runs"][0]["started_at"] = 1.7e12
+    recs, _ = _build(fx)
+    assert recs and not any(r.session_id == SID for r in recs)  # the run is missing, the other records still build

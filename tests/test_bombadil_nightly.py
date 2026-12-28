@@ -220,6 +220,32 @@ def test_each_failure_is_its_own_repos_and_the_watchdog_says_so(memdb, tmp_path:
     assert str(tmp_path) not in " ".join(c.detail for c in seen)  # the report is served without login
 
 
+def test_an_unread_repos_notice_keeps_its_key_when_the_wording_changes(memdb, tmp_path: Path) -> None:
+    """A GitHub run that failed with no finding is one notice per repo. The reason's wording is not the key, so a
+    later night that says the same thing differently is not sent again."""
+    mirror = _named(tmp_path, "odd")
+
+    def runner(reason: str):
+        def run(repo: str, timeout_s: float):
+            return {"skipped": [{"repo": repo, "workflow": WF, "reason": reason}]}
+        return run
+
+    bombadil_nightly.run_quietly(tmp_path, mirrors=[mirror], runner=runner(f"{WF} failed with no trace"))
+    [seen] = [c for c in watchdog.check_bombadil(output_dir=tmp_path) if c.name == "bombadil:odd"]
+    assert seen.status == "warn" and seen.alert_key == "unread:odd"
+    assert f"{WF} failed with no trace" in seen.detail and seen.alert_key not in seen.detail
+    sent: list[dict] = []
+    assert watchdog.alert([seen], tmp_path, notify=sent.append, now=1.0)["notices"] == ["bombadil:odd"]
+
+    bombadil_nightly.run_quietly(tmp_path, mirrors=[mirror],
+                                 runner=runner(f"{WF} failed: exit 1, the log was rotated"))
+    [again] = [c for c in watchdog.check_bombadil(output_dir=tmp_path) if c.name == "bombadil:odd"]
+    assert again.alert_key == seen.alert_key == f"unread:{mirror.repo}"
+    assert "the log was rotated" in again.detail and again.detail != seen.detail
+    assert watchdog.alert([again], tmp_path, notify=sent.append, now=2.0)["notices"] == []
+    assert len(sent) == 1
+
+
 def test_the_step_stops_when_its_time_is_spent(memdb, tmp_path: Path) -> None:
     mirrors = [_named(tmp_path, n) for n in ("a", "b", "c")]
     now = [0.0]
@@ -323,6 +349,24 @@ def test_an_ingest_that_stopped_running_fails_the_watchdog(tmp_path: Path) -> No
     assert bad.status == "fail"
 
 
+@pytest.mark.parametrize("row", [
+    "not-a-row",
+    None,
+    {},
+    {"status": "failed"},
+    {"status": "failed", "repo": "argus"},
+    {"status": "unread", "repo": "argus"},
+    {"repo": "argus", "detail": "gone"},
+])
+def test_a_malformed_repo_row_is_an_unreadable_report_not_a_crashed_check(tmp_path: Path, row: object) -> None:
+    """A repos entry that isn't a mapping, or lacks a key the check reads, used to raise out of the watchdog."""
+    report = {"ran_at": datetime.now(UTC).isoformat(), "mirrors": 1, "repos": [row]}
+    (tmp_path / bombadil_nightly.REPORT_NAME).write_text(json.dumps(report))
+    [seen] = watchdog.check_bombadil(output_dir=tmp_path)
+    assert (seen.status, seen.alert_key) == ("fail", "unreadable")
+    assert bombadil_nightly.REPORT_NAME in seen.detail
+
+
 def test_a_stale_report_does_not_read_as_a_repos_failure_clearing(tmp_path: Path) -> None:
     def crash(repo: str, timeout_s: float):
         raise RuntimeError("no result")
@@ -372,6 +416,30 @@ def test_a_property_that_fails_every_night_is_one_pack_also_after_it_resolves(me
     [again] = night(5)["packs"]
     assert again != pack
     assert night(6)["packs"] == [again]
+
+
+@pytest.mark.parametrize("stamp", ["", "not-a-time", "None"])
+def test_a_resolved_pack_with_no_readable_resolution_time_still_holds(memdb, tmp_path: Path, stamp: str) -> None:
+    """An index entry written before ``status_updated_at`` was kept, or hand-edited, has no usable resolution time.
+    Reading that as outside the hold window makes a new pack, and a paid session, on every nightly run."""
+    _audit_run(memdb, "night-1", NOW)
+    mirror, out = _mirror(tmp_path), tmp_path / "reports"
+    gh = _GitHub(_zip('{"url":"http://127.0.0.1:4173/","violations":[{"name":"noResourceLeak","violation":{}}]}'))
+
+    def night(run_id: int) -> dict:
+        gh.run_id = run_id
+        return ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+
+    [pack] = night(1)["packs"]
+    update_pack_status(out, pack, "resolved", override_reason="the fix is validated and its PR is open")
+    index = out / "agent_packs" / "INDEX.json"
+    entry = list_packs(out, kind="bombadil")[0]
+    assert entry["status_updated_at"]  # the index does carry it, so replacing it is the whole edit
+    index.write_text(index.read_text().replace(entry["status_updated_at"], stamp))
+    for run_id in (2, 3, 4):
+        got = night(run_id)
+        assert got["packs"] == [] and [h["title"] for h in got["held"]] == ["noResourceLeak"]
+    assert [p["id"] for p in list_packs(out, kind="bombadil")] == [pack]
 
 
 def test_a_run_from_before_the_fix_could_merge_makes_no_pack_however_late_it_is_read(memdb, tmp_path: Path) -> None:

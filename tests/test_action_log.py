@@ -96,6 +96,10 @@ def test_an_origin_that_is_not_a_label_is_dropped_whole(api: TestClient, value: 
     assert "origin" not in row and "session" not in row
 
 
+def test_patch_sha_distinguishes_lone_surrogates_from_replacement_characters() -> None:
+    assert action_log.patch_sha("patch\udc80") != action_log.patch_sha("patch?")
+
+
 def test_validate_patch_says_what_it_was_asked_without_the_patch(api: TestClient) -> None:
     """Refused before any work (an unknown repo), the line still names the repo, the packs and the patch's hash."""
     patch = "diff --git a/x.py b/x.py\n+SECRET_PATCH_BODY = 1\n"
@@ -221,6 +225,18 @@ def test_summary_counts_refusals_per_route_per_day(tmp_path: Path) -> None:
                             {"day": "2026-12-02", "route": "POST /audit/packs/{pack_id}/status", "count": 1}]
 
 
+def test_summary_buckets_aware_rows_by_their_utc_day(tmp_path: Path) -> None:
+    log = action_log.log_path(tmp_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('{"at": "2026-12-04T01:00:00+10:00", "method": "POST", "route": "/x", '
+                   '"status": 401, "caller": "none"}\n', encoding="utf-8")
+
+    s = action_log.summary(tmp_path, now=datetime(2026, 12, 3, 16, tzinfo=UTC))
+
+    assert s["requests"] == 1
+    assert s["refused"] == [{"day": "2026-12-03", "route": "POST /x", "count": 1}]
+
+
 def test_summary_counts_a_row_without_a_utc_offset_and_takes_a_naive_now(tmp_path: Path) -> None:
     # pack-ai-code-auditor-b40d953c57: a naive `at` (legacy or hand-written row) used to raise TypeError
     # comparing against the aware window start, failing the whole /ui/trust summary.
@@ -266,9 +282,12 @@ def test_a_refusal_says_why_by_label_never_its_text(api: TestClient) -> None:
                     json={"status": "claimed"}).status_code == 200
     r = api.post("/audit/packs/pack-a/status", headers={"X-API-Token": tok}, json={"status": "claimed"})
     assert r.status_code == 409 and "packs_bundle lists only packs a claim can take" in r.json()["detail"]["error"]
+    refusal_text = r.json()["detail"]["error"]
     row = action_log.read()[-1]
     assert row["detail"]["refusal"] == "pack_held"
-    assert "already" not in action_log.log_path().read_text()
+    assert refusal_text not in action_log.log_path().read_text()
+    new_line = action_log.log_path().read_text().splitlines()[-1]
+    assert "packs_bundle" not in new_line and "pick another pack" not in new_line
 
 
 def test_a_rejected_body_names_its_fields_and_never_their_values(api: TestClient) -> None:
@@ -308,8 +327,11 @@ def test_mcp_gives_the_pick_another_pack_advice_once() -> None:
     held = httpx.Response(409, json={"detail": {"error": "pack p is already claimed; pick another pack: "
                                                          "packs_bundle lists only packs a claim can take"}})
     assert mcp_server._explain(held).lower().count("pick another pack") == 1
+    # pack-ai-code-auditor-1868e52950: a 409 whose own text never names packs_bundle must not send the agent to it
     other = httpx.Response(409, json={"detail": "conflict"})
-    assert mcp_server._explain(other).endswith("Pick another pack from packs_bundle.")
+    text = mcp_server._explain(other)
+    assert "packs_bundle" not in text
+    assert text.startswith("conflict") and "retry" in text.lower()
 
 
 def test_a_busy_validator_is_logged_as_busy(api: TestClient, monkeypatch) -> None:

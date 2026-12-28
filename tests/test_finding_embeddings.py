@@ -177,6 +177,34 @@ def test_a_refused_lease_or_a_down_node_fails_open(monkeypatch: pytest.MonkeyPat
             embed(["a"])
 
 
+def test_a_lease_transport_error_fails_open_and_leaves_no_half_entered_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    emb = fe.Embedder("ollama", "nomic-embed-text", fe.DIM, "http://cfg.invalid/api/embed")
+
+    def unreachable(*_a, **_kw):
+        raise fe.requests.ConnectionError("broker down")
+
+    monkeypatch.setattr(gpu_lease, "ollama_lease", unreachable)
+    with pytest.raises(fe.EmbedderUnavailable, match="broker down"):
+        with fe.embedding_session(emb, caller="t"):
+            pass
+
+    exited: list[tuple] = []
+
+    class _Lease:
+        def __enter__(self):
+            raise fe.requests.Timeout("grant timed out")
+
+        def __exit__(self, *exc_info):
+            exited.append(exc_info)
+            return False
+
+    monkeypatch.setattr(gpu_lease, "ollama_lease", lambda *_a, **_kw: _Lease())
+    with pytest.raises(fe.EmbedderUnavailable, match="grant timed out"):
+        with fe.embedding_session(emb, caller="t"):
+            pass
+    assert exited and exited[0][0] is fe.requests.Timeout  # the lease we could not enter was exited
+
+
 def test_the_refresh_after_a_scan_is_off_by_default_and_never_raises(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv(fe.ENABLE_ENV, raising=False)
     assert fe.refresh_after_emit(tmp_path) is None

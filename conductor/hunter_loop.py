@@ -215,7 +215,7 @@ def run_tool_loop(
             results: list[dict[str, Any]] = []
             out_of_turns = trace["turns_used"] >= budget.max_turns
             for b in uses:
-                name, args, uid = _get(b, "name"), _get(b, "input") or {}, _get(b, "id")
+                name, args, uid = _get(b, "name"), _get(b, "input", {}), _get(b, "id")
                 call = {"turn": trace["turns_used"], "tool": name, "args": args, "result_bytes": 0,
                         "truncated": False, "error": ""}
                 if trace["tool_bytes"] >= budget.max_tool_bytes:

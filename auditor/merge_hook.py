@@ -327,7 +327,11 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
     if not isinstance(last, dict):
         last = {}
     now = time.time()
-    if last.get("reason") != reason or now - float(last.get("at") or 0) >= LLM_ALERT_EVERY_S:
+    try:
+        last_at = float(last.get("at") or 0)
+    except (TypeError, ValueError):
+        last_at = 0
+    if last.get("reason") != reason or now - last_at >= LLM_ALERT_EVERY_S:
         summary = (f"Merge audits are failing: the audit model can't be called ({reason}). Every merge stays "
                    "'not audited' until it is fixed; the next refresh of each repo then audits from its first failure.")
         try:
@@ -776,7 +780,7 @@ def record_merge_audit(output_dir: str | Path, row: dict[str, Any]) -> None:
     """Append one audited merge refresh to ``<output_dir>/merge_audits.jsonl`` (#617): the denominator of
     "introduced findings per merge", which packs alone can't give (a clean merge writes none). A refresh
     may cover several merges the debounce coalesced. A failed write is logged, never raised."""
-    line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **row}, sort_keys=True)
+    line = json.dumps({**row, "at": datetime.now(timezone.utc).isoformat()}, sort_keys=True)
     try:
         with (Path(output_dir) / MERGE_AUDITS_LOG).open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")

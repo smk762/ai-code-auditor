@@ -120,14 +120,19 @@ def _states(output_dir: str | Path) -> dict[tuple[str, int], State]:
             st.queued += (row,)
         elif kind == "result":
             st.queued = ()
-        if kind == "dealt" and st.dealt is None:
+        # a dealt line with no arm or eligibility is not a deal: keeping it would raise in settled and
+        # stop resume of every other PR (a bad log must not stop the API)
+        if (kind == "dealt" and st.dealt is None and isinstance(row.get("arm"), str)
+                and isinstance(row.get("eligible"), bool)):
             st.dealt, st.queued = row, st.queued[-1:]
         elif kind == "result" and row.get("state") == "done" and st.done is None:
             st.done = row
         elif kind == "result" and row.get("state") == "failed":
             st.failures += (row,)
         elif kind == "answer" and st.answers is not None:
-            st.answers[str(row.get("id") or "")] = row
+            rid = row.get("id")
+            key = "" if rid is None else str(rid)
+            st.answers[key] = row
     return out
 
 
@@ -293,7 +298,10 @@ def run_one(output_dir: str | Path, repo: str, pr: int, *, agent: str, pack_back
     since = time.time()
     row: dict[str, Any] = {"kind": "result", "repo": repo, "pr": pr}
     try:
-        row |= {"state": "done", **(review or audit)(output_dir, repo, pr, parent_head=found.parent_head)}
+        res = (review or audit)(output_dir, repo, pr, parent_head=found.parent_head)
+        if isinstance(res, dict) and "state" in res:
+            raise ValueError("review or audit result cannot contain 'state'")
+        row |= {**(res or {}), "state": "done"}
     except Exception as exc:  # recorded as the PR's state; the trial never fails a registration
         logger.warning("pre-merge audit of %s#%s failed", repo, pr, exc_info=True)
         row |= {"state": "failed", "reason": f"{type(exc).__name__}: {exc}"[:400]}
@@ -406,9 +414,10 @@ def _prompt(base_url: str, repo: str, pr: int, status: str, st: State, findings:
         return f"The pre-merge audit of PR {name} is still running. Fetch this again in a few minutes."
     if status == "failed":
         # the reason can quote a path of the repo
+        last = st.failures[-1] if st.failures else {}
         return (f"The pre-merge audit of PR {name} failed. It holds nothing up. Registering the PR again retries it, "
                 f"up to {MAX_TRIES} times in all.\n\n{untrusted.NOTE}\n\n"
-                + untrusted.block(str(st.failures[-1].get("reason") or "no reason kept")))
+                + untrusted.block(str(last.get("reason") or "no reason kept")))
     if status == "unknown":
         return (f"No pre-merge audit of PR {name} is recorded or running. If you opened the PR, register it "
                 "(POST /audit/prs/opened); if you already did, registering it again starts the audit.")

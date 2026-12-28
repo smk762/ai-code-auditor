@@ -59,7 +59,7 @@ from urllib.parse import quote, urlsplit
 
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import http_open, yamlio
+from auditor import http_credential, http_open, yamlio
 from auditor.contracts import Finding
 from auditor.github_auth import github_token
 from auditor.merge_poll import parse_github_slug
@@ -125,10 +125,7 @@ class Workflow:
     @property
     def spec_for_replay(self) -> str:
         """The spec path the replay is run with, from the workflow's working directory."""
-        spec = posixpath.normpath(self.spec or "bombadil/spec.ts")
-        workdir = posixpath.normpath(self.workdir).rstrip("/") if self.workdir else ""
-        prefix = f"{workdir}/" if workdir and workdir != "." else ""
-        return spec[len(prefix):] if prefix and spec.startswith(prefix) else spec
+        return posixpath.relpath(self.spec or "bombadil/spec.ts", self.workdir or ".")
 
 
 @dataclass
@@ -346,21 +343,112 @@ def _mirror_text(mirror: Path, rel: str) -> str:
     return "" if len(raw) > MAX_SCRIPT_BYTES else raw.decode("utf-8", errors="replace")
 
 
-def _called_scripts(run: str) -> Iterator[str]:
-    """The script each line of a ``run`` step starts: ``./run.sh``, ``bash ci/walk.sh``, ``LIMIT=1m ./run.sh``."""
-    for line in run.splitlines():
+def _split_shell_commands(line: str) -> Iterator[tuple[str, list[str]]]:
+    """Tokenised commands and subshell markers (``"("``, ``")"``) in one logical shell line."""
+    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|><()")
+    lex.whitespace_split = True
+    lex.commenters = "#"
+    tokens = list(lex)
+    cur: list[str] = []
+    skip_redir_target = False
+    for tok in tokens:
+        if set(tok) <= set(";&|()"):
+            if cur:
+                yield "cmd", cur
+                cur = []
+            skip_redir_target = False
+            for ch in tok:
+                if ch in "()":
+                    yield ch, []
+            continue
+        if skip_redir_target:
+            skip_redir_target = False
+            continue
+        if any(c in tok for c in "><") and set(tok) <= set("0123456789><&"):
+            if tok.endswith((">", "<", ">&", "<&")):
+                skip_redir_target = True
+            continue
+        cur.append(tok)
+    if cur:
+        yield "cmd", cur
+
+
+def _shell_target(argv: list[str]) -> tuple[str, str]:
+    """``("cmd", command_string)`` for ``bash -c ...``, ``("file", script)`` for ``bash path.sh``, else ``("", "")``."""
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            return ("file", argv[i + 1]) if i + 1 < len(argv) else ("", "")
+        if not arg.startswith("-") or arg == "-":
+            return ("file", arg) if arg != "-" else ("", "")
+        if arg in ("-o", "+o", "--rcfile", "--init-file"):
+            i += 2
+            continue
+        if not arg.startswith("--"):
+            flags = arg[1:]
+            if "c" in flags:
+                offset = 2 if "o" in flags and flags.index("o") < flags.index("c") else 1
+                return ("cmd", argv[i + offset]) if i + offset < len(argv) else ("", "")
+            if "o" in flags:
+                i += 2
+                continue
+        i += 1
+    return "", ""
+
+
+def _called_scripts(run: str, *, _cwd: str | None = "", _depth: int = 0) -> Iterator[str]:
+    """Every repo script a ``run`` step executes, across ``&&``, ``||``, ``;``, ``|``, ``cd`` and ``bash -c``."""
+    if _depth > 4:
+        return
+    cwd = _cwd
+    cwd_stack: list[str | None] = []
+    raw_lines = [ln for ln in run.splitlines() if not ln.lstrip().startswith("#")]
+    folded = re.sub(r"\\\r?\n", " ", "\n".join(raw_lines))
+    for line in folded.splitlines():
         try:
-            argv = shlex.split(line, comments=True)
+            items = list(_split_shell_commands(line))
         except ValueError:
             continue
-        while argv and re.match(r"[A-Za-z_]\w*=", argv[0]):
-            argv.pop(0)
-        shell = bool(argv) and argv[0] in {"bash", "sh"}
-        if shell:
-            argv = [a for a in argv[1:] if not a.startswith("-")]
-        # Without a slash the shell looks a command up on PATH, not in the working directory.
-        if argv and (shell or "/" in argv[0]) and _PLAIN_PATH.match(argv[0]):
-            yield argv[0].removeprefix("./")
+        for kind, raw_argv in items:
+            if kind == "(":
+                cwd_stack.append(cwd)
+                continue
+            if kind == ")":
+                if cwd_stack:
+                    cwd = cwd_stack.pop()
+                continue
+            argv = list(raw_argv)
+            while argv and re.match(r"[A-Za-z_]\w*=", argv[0]):
+                argv.pop(0)
+            if not argv:
+                continue
+            if argv[0] == "cd":
+                target = argv[1].strip() if len(argv) > 1 else ""
+                if (cwd is None or not target or target.startswith(("/", "~")) or "$" in target):
+                    cwd = None
+                else:
+                    norm = posixpath.normpath(f"{cwd}/{target}" if cwd else target)
+                    cwd = None if (norm == ".." or norm.startswith("../")) else ("" if norm == "." else norm)
+                continue
+            if argv[0] in {"bash", "sh"}:
+                mode, target = _shell_target(argv)
+                if mode == "cmd" and target:
+                    yield from _called_scripts(target, _cwd=cwd, _depth=_depth + 1)
+                    continue
+                if mode != "file":
+                    continue
+                cand = target
+                shell = True
+            else:
+                cand = argv[0]
+                shell = False
+            # Without a slash the shell looks a command up on PATH, not in the working directory.
+            if cwd is not None and (shell or "/" in cand) and _PLAIN_PATH.match(cand):
+                rel = cand.removeprefix("./")
+                joined = posixpath.normpath(f"{cwd}/{rel}" if cwd else rel)
+                if joined != "." and not joined.startswith("../") and joined != ".." and _PLAIN_PATH.match(joined):
+                    yield joined
 
 
 def _bombadil_args(script: str) -> list[str] | None:
@@ -806,10 +894,8 @@ class GitHub:
             "User-Agent": "ai-code-auditor-bombadil",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        if self.token:
-            # Unredirected, as in open_zip: urllib copies ordinary headers onto a redirect's target.
-            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        # As in open_zip, the token never follows a redirect to another host (http_credential.request).
+        req = http_credential.request(url, bearer=self.token, headers=headers, method="GET")
         try:
             with http_open.urlopen(req, timeout=self.timeout_s) as resp:
                 return resp.read(MAX_ZIP_BYTES + 1)
@@ -1157,7 +1243,13 @@ def _held(past: list[dict[str, Any]], run_id: str, ran_at: str = "") -> str:
     resolved = [e for e in past if e.get("status") == "resolved"]
     since = min(_utc(ran_at) or datetime.now(UTC), datetime.now(UTC)) - timedelta(days=RESOLVED_HOLD_DAYS)
     for e in resolved:
-        if (at := _utc(str(e.get("status_updated_at") or ""))) and at > since:
+        at = _utc(str(e.get("status_updated_at") or ""))
+        if at is None:
+            # No usable resolution time (an older or hand-edited entry): hold rather than read it as outside the
+            # window, which would make a new pack, and a paid session, every night.
+            return (f"its pack was resolved, but less than {RESOLVED_HOLD_DAYS} days before this run, or at an "
+                    "unknown time: the run may not have had the fix")
+        if at > since:
             return (f"its pack was resolved less than {RESOLVED_HOLD_DAYS} days before this run, or after it: the run "
                     "may not have had the fix")
     return ""

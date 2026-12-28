@@ -46,6 +46,8 @@ PAGE_SURFACE: dict[str, tuple[str, ...]] = {
 _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "rb", "dockerfile"}
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
+# a Dockerfile's "#" is a comment only at the start of a line: after an instruction it is one of its arguments
+_DOCKER_COMMENT = re.compile(r"^\s*#.*$")
 # JSDoc lines (" * text") are inside the "/** ... */" block, so the open block blanks them; a line that only
 # starts with "*" outside one is code: "    * rate" continues a product, "*p = 1" is a dereference
 # languages whose indentation is structure: a statement moved into or out of a block changes what it does
@@ -110,6 +112,8 @@ def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, b
     """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it)."""
     if lang in _SLASH_LANGS:
         line, in_block = _slash_code(line, in_block)
+    elif lang == "dockerfile":
+        line = _DOCKER_COMMENT.sub("", line)
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block
@@ -357,10 +361,12 @@ def surface(repo, sha: str) -> dict[str, set[str]] | None:
     git can't read that commit."""
     sub = (getattr(repo, "subpath", "") or "").strip("/")
     spec = [sub or "."] + _EXCLUDE
-    files = _git(repo.path, "ls-tree", "-r", "--name-only", sha, "--", sub or ".")
+    # -z: without it ls-tree C-quotes paths holding non-ASCII or special characters ("caf\303\251/x.py"),
+    # which then match neither _ROUTE_FILE nor _lang nor the subpath prefix; git grep below reports them raw
+    files = _git(repo.path, "ls-tree", "-r", "-z", "--name-only", sha, "--", sub or ".")
     if files is None:
         return None
-    names = [f[len(sub) + 1:] if sub and f.startswith(sub + "/") else f for f in files.splitlines()]
+    names = [f[len(sub) + 1:] if sub and f.startswith(sub + "/") else f for f in files.split("\0") if f]
     out: dict[str, set[str]] = {k: set() for k in ("routes", "cli", "env", "deps", "modules")}
     for kind, patterns in _SURFACE_PATTERNS.items():
         args = ["grep", "-I", "-h", "-o", "-E"]

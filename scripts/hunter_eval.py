@@ -27,6 +27,7 @@ import os
 import random
 import sqlite3
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -98,8 +99,9 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
     """(single-shot mean tokens, earlier loop task costs, earlier judge call costs) from the ledger, read-only."""
     if not db.is_file():
         return None, [], []
-    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+    con = None
     try:
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
         n, i, o = con.execute("SELECT COUNT(*), AVG(input_tokens), AVG(output_tokens) FROM spend "
                               "WHERE lane = 'conductor' AND substr(note, 1, 8) = 'bughunt:'").fetchone()
         single = {"n": n, "input_tokens": i, "output_tokens": o} if n else None
@@ -113,7 +115,8 @@ def ledger_measures(db: Path) -> tuple[dict[str, float] | None, list[float], lis
         print(f"ledger unreadable ({exc}): pricing from assumptions", file=sys.stderr)
         return None, [], []
     finally:
-        con.close()
+        if con is not None:
+            con.close()
     return single, loop, judge
 
 
@@ -333,23 +336,43 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
         by_task.setdefault(r["task_id"], {})[r["arm"]] = list(r.get("findings") or [])
     task_of = {t.id: t for t in tasks}
     judgements: dict[str, dict[str, Any]] = {}
+    # A judge call has no known cost until it returns.  Reserve a conservative amount while it is in flight,
+    # so concurrent workers cannot all pass the ledger check against the same uncommitted spend.
+    judge_reservation = 2.0
+    budget_lock = threading.Lock()
+    reserved_usd = 0.0
 
     def judge(tid: str) -> None:
+        nonlocal reserved_usd
+        reserved = False
         try:  # the budget read too: a ledger error must not end the pass and lose the paid judgements
-            if run_spent(db, since, run_id) >= args.max_usd:
-                judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
-                return
-            judgements[tid] = judge_task(client, task_of[tid], by_task[tid], args.seed)
+            with budget_lock:
+                spent = run_spent(db, since, run_id)
+                if spent + reserved_usd + judge_reservation >= args.max_usd:
+                    judgements[tid] = {"labels": {}, "judgement": None, "error": "run reached --max-usd"}
+                    return
+                reserved_usd += judge_reservation
+                reserved = True
+            judgements[tid] = judge_task(client, task_of[tid], by_task.get(tid) or {}, args.seed)
         except Exception as exc:  # noqa: BLE001 - one task's failure must not discard every other judgement
             judgements[tid] = {"labels": {}, "judgement": None, "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            if reserved:
+                with budget_lock:
+                    reserved_usd -= judge_reservation
 
     with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
-        list(ex.map(judge, list(by_task)))
+        # every task, not only the ones with rows: a task that produced no row must still show up as
+        # skipped in judgements.jsonl instead of vanishing from the report
+        list(ex.map(judge, [t.id for t in tasks]))
     with (out / "judgements.jsonl").open("w") as fh:
-        for tid, j in judgements.items():
-            fh.write(json.dumps({"task_id": tid, **j}, default=str) + "\n")
+        for t in tasks:
+            j = judgements.get(t.id)
+            if j is not None:
+                fh.write(json.dumps({"task_id": t.id, **j}, default=str) + "\n")
     summary = stats.summarize(rows, judgements)
     summary["run"] = {"id": run_id, "model": args.model, "effort": args.effort, "tasks": len(tasks),
+                      "tasks_skipped": sum(1 for j in judgements.values() if j.get("skipped")),
                       "spent_usd": round(run_spent(db, 0, run_id), 4),
                       "judge_usd": round(sum(float(j.get("cost") or 0.0) for j in judgements.values()), 4),
                       "judge_errors": sum(1 for j in judgements.values()

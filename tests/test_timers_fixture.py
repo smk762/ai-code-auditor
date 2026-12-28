@@ -38,8 +38,9 @@ def test_merge_poll_median_s_is_within_its_own_run_durations(tmp_path: Path, mon
         samples = _durations(unit)
         if not samples or unit["median_s"] is None:
             continue
-        lo, hi = min(samples), max(samples)
-        assert lo <= unit["median_s"] <= hi, (unit["unit"], unit["median_s"], lo, hi)
+        expected = _success_durations(unit)
+        assert expected, (unit["unit"], "no successful samples")
+        assert unit["median_s"] == expected[len(expected) // 2], (unit["unit"], unit["median_s"], expected)
 
     unit = next(u for u in snap["units"] if u["unit"] == "ai-audit-merge-poll")
     samples = _success_durations(unit)

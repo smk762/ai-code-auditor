@@ -450,12 +450,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     hl = sub.add_parser(
         "harm-label",
-        help="Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person)",
+        help="Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match/deferred (a person)",
     )
     hl.add_argument("action", choices=["list", "add"], help="list: candidates waiting for a label; add: label one")
     hl.add_argument("id", nargs="?", default="", help="add: the candidate id (<PR url>@<sha>, from list)")
-    hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete or false_match")
+    hl.add_argument("label", nargs="?", default="", help="add: harmful, incomplete, false_match or deferred")
     hl.add_argument("--note", default="", help="add: why (optional)")
+    hl.add_argument("--fix", default="", help="add: the PR's commit the label is about, when it has several (optional)")
     hl.add_argument("--all", action="store_true", help="list: labelled candidates too")
     hl.add_argument("--diff", action="store_true", help="list: each commit's diff from the repo's mirror")
     hl.add_argument("--json", action="store_true", help="list: print JSON")
@@ -526,6 +527,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--dry-run", action="store_true", help="Say which bodies would change; change no PR")
     pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
                     "includes the body it would write)")
+
+    ps = sub.add_parser("pr-state", help="Refresh the labels and status card of each open PR whose state changed since "
+                        "the last pass (auditor/pr_state.py); a timer runs it every five minutes")
+    ps.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR and keep no state")
+    ps.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
@@ -788,10 +794,10 @@ def _build_parser() -> argparse.ArgumentParser:
                           "on GitHub")
     prsz.add_argument("--limit", type=int, default=None, help="PRs sized in this run (default: the nightly's)")
 
-    tst = sub.add_parser("model-taste", help="Work packs already fixed again on an outside model, chat only (no "
+    tst = sub.add_parser("model-taste", help="Work packs already fixed again on an outside or local model, chat only (no "
                          "claim, validation or PR), on public opted-in repos; results beside the real fix")
     tst.add_argument("--model", action="append", default=[], help="<provider>/<model>, repeatable "
-                     "(e.g. openrouter/z-ai/glm-5.3:free)")
+                     "(e.g. openrouter/z-ai/glm-5.3:free, ollama/qwen3.6:35b-a3b)")
     tst.add_argument("--packs", type=int, default=5, help="Cases per model (default 5)")
     tst.add_argument("--max-added", type=int, default=None, help="Largest fix, in added lines (default 80)")
     tst.add_argument("--dry-run", action="store_true", help="List the cases and each model's rate; send nothing")
@@ -988,6 +994,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
+    ma = sub.add_parser("memory-audit", help="Agent memory notes that events have overtaken: closed issues, passed "
+                        "dates, missing files and broken links (auditor/memory_audit.py; no LLM, changes nothing)")
+    ma.add_argument("--dir", type=Path, help="The memory folder (default: this host's ai-code-auditor sessions')")
+
     sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
                         "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
     sa.add_argument("action", choices=["list", "prompt", "record"])
@@ -1077,6 +1087,10 @@ def _build_parser() -> argparse.ArgumentParser:
     evc.add_argument("--settle", action="store_true",
                      help="Once the blind set is scored: queue its misses, mixed with as many it got right, to be "
                           "re-picked blind on /ui/class-gold?settle=1")
+
+    from auditor import governance_surfaces
+
+    governance_surfaces.register_cli_parsers(sub)
 
     prs_ = sub.add_parser("pr-summary", help="Commit trailers and the PR-body table for packs a change fixes (#73)")
     prs_.add_argument("--pack", action="append", default=[], help="Pack id (repeatable)")
@@ -1660,7 +1674,8 @@ def _assignment(value: str) -> tuple[str, str]:
 def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
     """``pack-loop --assign``'s packs, each with its model, or an exit that says what is wrong: a run that starts
     works every pair it was given, so nothing that could be told beforehand is left to be passed over in it."""
-    from auditor.providers import is_free_variant, provider_of
+    from auditor import local_models
+    from auditor.providers import LOCAL, is_free_variant, provider_of
 
     given = getattr(args, "assign", None) or []
     if not given:
@@ -1677,7 +1692,10 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
             raise SystemExit(f"pack-loop: {model} is a :free variant whose host may keep prompts "
                              "(only model-taste runs :free variants, on public repos)")
         provider = provider_of(model)
-        if provider != "anthropic" and not budgets.get(provider):
+        if provider == LOCAL:
+            if why := local_models.unavailable():
+                raise SystemExit(f"pack-loop: {model}: {why}")
+        elif provider != "anthropic" and not budgets.get(provider):
             raise SystemExit(f"pack-loop: {model}: no night budget for {provider or 'its provider'} "
                              "(spend.pack_loop_night_usd in config/limits.yaml)")
     return assign
@@ -1724,12 +1742,15 @@ def _run_pack_loop(args, out: str) -> None:
         raise SystemExit(f"pack-loop: {args.model} is a :free variant whose host may keep prompts "
                          "(only model-taste runs :free variants, on public repos)")
     from auditor import limits as _limits
+    from auditor import local_models, providers
 
+    if args.model and providers.provider_of(args.model) == providers.LOCAL and (why := local_models.unavailable()):
+        raise SystemExit(f"pack-loop: {args.model}: {why}")
     assign = _assigned(args, _limits.pack_loop_night_usd())
     if not args.nightly and args.limit is None:
         args.limit = len(assign) or 3
     args.budget_usd = args.budget_usd or 0.0
-    needs_usd = not args.nightly and (not assign or any(pack_loop.provider_of(m) == pack_loop.ANTHROPIC
+    needs_usd = not args.nightly and providers.provider_of(args.model or "") != providers.LOCAL and (not assign or any(pack_loop.provider_of(m) == pack_loop.ANTHROPIC
                                                         for m in assign.values()))
     if not args.dry_run and args.budget_usd <= 0 and needs_usd:  # nightly: 0 left tonight runs no Claude session
         raise SystemExit("pack-loop: --budget-usd is required (run --dry-run first to see the picks)")
@@ -1894,6 +1915,14 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_memory_audit(args) -> None:
+    from auditor import memory_audit, profile
+    try:
+        print(memory_audit.render(memory_audit.audit(args.dir or memory_audit.default_dir(), profile.REPO_ROOT)))
+    except ValueError as exc:
+        raise SystemExit(f"memory-audit: {exc}") from exc
 
 
 def _run_standing_agent(args, out: str) -> None:
@@ -2295,6 +2324,15 @@ def _run_pr_card(args: argparse.Namespace) -> None:
     print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
 
 
+def _run_pr_state(args: argparse.Namespace) -> None:
+    from auditor import pr_state
+
+    rep = pr_state.run(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", dry_run=args.dry_run)
+    print(json.dumps(rep, indent=2) if args.json else pr_state.render(rep))
+    if rep.get("skipped") or rep["errors"] and not rep["looked_at"]:  # GitHub couldn't be read at all
+        raise SystemExit(1)
+
+
 def _run_validate_circuit(args: argparse.Namespace) -> None:
     from auditor import validate_circuit
 
@@ -2412,15 +2450,17 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     labels: main() refuses ``add`` in an agent session (``PERSON_ONLY``), and with auth on it needs an admin JWT."""
     import getpass
 
-    from auditor import harm_labels, untrusted
+    from auditor import harm_context, harm_labels, untrusted
 
     if args.action == "add":
         if not args.id or not args.label:
             raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
         try:
             got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note,
+                                  fix=harm_context.full_fix(harm_labels.candidates(output_dir), args.id, args.fix,
+                                                            output_dir),
                                   output_dir=output_dir)
-        except harm_labels.LabelError as exc:
+        except ValueError as exc:  # LabelError, or a --fix that is not the PR's
             raise SystemExit(f"ai-audit harm-label add: {exc}") from exc
         print(f"{got['id']}: {got['label']} (by {got['by']}); the next ranks refresh reads it")
         return
@@ -2749,6 +2789,7 @@ PERSON_ONLY: tuple[tuple[str, str | None, frozenset[str] | None, str | None], ..
     ("approve-extraction", None, None, None),  # approve or dismiss: the Approve button's decision
     ("prompt-gate", None, None, "waive"),  # accepting a MEDIUM+ loss is a reviewer's
     ("wiki", "wiki_command", frozenset({"refresh"}), "ignore_pause"),  # spending through a pause
+    ("chancellor", "chancellor_command", frozenset({"reject", "reopen"}), None),  # an eval-bot routing proposal
 )
 
 
@@ -4459,6 +4500,10 @@ def main() -> None:
         _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
+    elif args.command in {"rankings", "eval-bot", "chancellor"}:
+        from auditor import governance_surfaces
+
+        governance_surfaces.run_cli(args, cfg.output_dir)
     elif args.command == "pr-summary":
         from auditor import trailers
 
@@ -4619,6 +4664,8 @@ def main() -> None:
         _run_pr_labels(args)
     elif args.command == "pr-card":
         _run_pr_card(args)
+    elif args.command == "pr-state":
+        _run_pr_state(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":
@@ -4737,6 +4784,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "memory-audit":
+        _run_memory_audit(args)
     elif args.command == "standing-agent":
         _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":

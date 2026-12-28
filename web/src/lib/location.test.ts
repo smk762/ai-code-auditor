@@ -55,7 +55,9 @@ describe("going back, then changing the address at once", () => {
   });
 
   it("goes back once for two closes, and stops holding changes when there was nothing to go back to", () => {
+    const goBack = vi.spyOn(win.history, "back");
     back(); back();
+    expect(goBack).toHaveBeenCalledTimes(1); // the second close does not go back again
     write({ sort: "cost" }, false);
     expect(win.now()).toBe("/ui/kit?sort=name"); // held
     vi.advanceTimersByTime(1000);

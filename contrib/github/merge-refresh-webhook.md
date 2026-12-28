@@ -67,8 +67,10 @@ The host poll and the API worker share the file through `reports/`, so every wri
 ## Optional webhook (tunnel / public URL only)
 
 Prefer the hourly poll on LAN. The webhook route fails closed: until `AI_AUDIT_MERGE_WEBHOOK_SECRET` is
-set it refuses every request (even with `AI_AUDIT_AUTH_OPEN=1`), and once set it checks the
-`X-Hub-Signature-256` HMAC before it reads the payload. Expose **only** `/audit/hooks/github` through the
+set it refuses every request (even with `AI_AUDIT_AUTH_OPEN=1`), and once set it reads the body under a
+size limit (`GITHUB_WEBHOOK_MAX_BYTES`, 25 MB; over it, 413), then checks the `X-Hub-Signature-256` HMAC over
+those raw bytes with a constant-time comparison, and only then parses the JSON or enqueues anything. A
+signature can't be checked without the body, so the HMAC is never checked before the body is read. Expose **only** `/audit/hooks/github` through the
 tunnel or reverse proxy, never the whole audit-api: the other routes are meant for the LAN.
 
 1. Generate a secret (`openssl rand -hex 32`) and set `AI_AUDIT_MERGE_WEBHOOK_SECRET` in the API's `.env`  

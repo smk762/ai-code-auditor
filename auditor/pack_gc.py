@@ -489,6 +489,12 @@ def note_names(note: str) -> set[str]:
     for m in _CODE_NAME_RE.finditer(text):
         tick, word, call = m.groups()
         if tick is not None:
+            # One dotted file name or host, backticked or not (`notes.txt`, `example.com`): a docs or host suffix
+            # names no code. Only a tick with no space in it, since the filter below needs "_" or camelCase
+            # otherwise, which no such suffix has.
+            dotted = tick.strip().split(".")
+            if " " not in tick.strip() and len(dotted) > 1 and dotted[-1].lower() in _NOT_CODE_SUFFIXES:
+                continue
             out.update(t for t in re.findall(r"[A-Za-z_]\w*", tick) if len(t) >= 3 and (" " not in tick.strip()
                        or re.search(r"_|[a-z][A-Z]", t)))
             continue

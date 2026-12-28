@@ -284,3 +284,14 @@ def test_a_refused_connection_is_tried_again(monkeypatch, tmp_path: Path) -> Non
         br.create_batch(FakeSDK(SimpleNamespace(batches=SimpleNamespace(create=create))),
                         ReviewCache(tmp_path / "c.db"), REQUESTS)
     assert got.value is exc and len(calls) == mo.SEND_TRIES
+
+
+@pytest.mark.parametrize(("status", "words"), [
+    (400, "You have reached your specified API usage limits. You will regain access on 2027-01-01"),
+    (400, "You have reached your specified workspace API usage limits. You will regain access on 2027-01-01"),
+    (429, "Your project has exceeded its monthly spending cap"),
+])
+def test_owner_usage_limit_maps_to_spending_cap_not_provider_down(status: int, words: str) -> None:
+    assert mo.session_end(status, words) == mo.SPENDING_CAP
+    assert mo.session_end(status, words) not in mo.AT_ONCE
+    assert mo.account_refused(status, words) is True

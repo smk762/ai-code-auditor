@@ -15,17 +15,20 @@ import tempfile
 import venv
 from pathlib import Path
 
+from packaging.utils import canonicalize_name
+
 
 def _needs(name: str, seen: dict[str, importlib.metadata.Distribution]) -> dict[str, importlib.metadata.Distribution]:
     """*name*'s installed distribution and, through its requirements, every one it needs."""
-    if name not in seen:
+    norm_name = canonicalize_name(name)
+    if norm_name not in seen:
         try:
-            seen[name] = importlib.metadata.distribution(name)
+            seen[norm_name] = importlib.metadata.distribution(name)
         except importlib.metadata.PackageNotFoundError:
             return seen  # for another platform or Python
-        for req in seen[name].requires or []:
+        for req in seen[norm_name].requires or []:
             if "extra ==" not in req:
-                _needs(re.split(r"[^\w.-]", req, maxsplit=1)[0].lower(), seen)
+                _needs(re.split(r"[^\w.-]", req, maxsplit=1)[0], seen)
     return seen
 
 

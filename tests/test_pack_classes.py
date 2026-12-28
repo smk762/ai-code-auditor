@@ -283,8 +283,22 @@ def test_a_short_reply_keeps_the_paid_prefix_and_is_not_asked_again(tmp_path: Pa
 
 
 def test_scoring_one_set_keeps_the_other_sets_answers(tmp_path: Path) -> None:
-    for m in llm.MODELS:
-        llm.save_gold_preds(tmp_path, [{"id": "a"}], m, ["ssrf"])
-        llm.save_gold_preds(tmp_path, [{"id": "b"}], m, ["injection"])
+    """Scoring a second set merges into the stored answers instead of replacing them, and consensus is
+    resolved per row from what each model said about *that* row (#53)."""
+    a = [{"id": "a1", "title": "Callback URL enables SSRF"}, {"id": "a2", "title": "A model misses this one"}]
+    b = [{"id": "b1", "title": "SSRF via the importer"}, {"id": "b2", "title": "A model misses this one too"}]
+    split = llm.MODELS[0]  # one model out of three disagrees on the second row of each set
+
+    def score(rows: list[dict[str, str]]) -> None:
+        # a1/b1 are a full consensus; a2/b2 are not, so only a per-row consensus tells them apart
+        for m in llm.MODELS:
+            llm.save_gold_preds(tmp_path, rows, m, ["ssrf", "injection" if m == split else "ssrf"])
+
+    score(a)  # set 'a' is scored first, and is readable on its own
     predict = llm.consensus_predictor(tmp_path)
-    assert (predict({"id": "a"}), predict({"id": "b"})) == ("ssrf", "injection")
+    assert (predict(a[0]), predict(a[1])) == ("ssrf", "")
+
+    score(b)  # scoring set 'b' must not touch set 'a'
+    predict = llm.consensus_predictor(tmp_path)
+    assert (predict(a[0]), predict(a[1])) == ("ssrf", "")
+    assert (predict(b[0]), predict(b[1])) == ("ssrf", "")

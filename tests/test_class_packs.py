@@ -578,6 +578,17 @@ def _no_space(*_a, **_k):
     raise OSError(28, "No space left on device")
 
 
+def test_suite_rule_hits_use_python_source_rows(monkeypatch) -> None:
+    """Suite rule line numbers must not treat a form feed as a source line break."""
+    import auditor.suite_rules as suite_rules
+
+    monkeypatch.setattr(suite_rules, "source_hits", lambda *_args: [("a-join", 2)])
+    source = "prefix\f\ntarget = BAD"
+    assert cp.rule_hits(source, "m.py", cp.parse_rule("suite:a-join")) == [
+        cp.RuleHit(2, "a-join", "target = BAD")
+    ]
+
+
 def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean(tmp_path: Path, monkeypatch) -> None:
     """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD.
 

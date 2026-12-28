@@ -14,6 +14,14 @@ def meter(tmp_path):
     return fp.Meter(SpendLedger(tmp_path / "s.db"), total_usd=1.0, run_usd=0.6)
 
 
+def _read_to_close(s) -> bytes:
+    # The proxy answers as HTTP/1.0 and closes, so read to EOF: one recv() may return only part of the response.
+    chunks = []
+    while chunk := s.recv(4096):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def test_open_reservations_count_against_both_caps(meter):
     meter.reserve("a", 0.5)
     with pytest.raises(fp.Refused, match="run budget"):
@@ -88,6 +96,30 @@ def test_a_bad_content_length_is_refused_before_the_body_is_read(meter, length, 
         srv.server_close()
 
 
+def test_the_status_line_is_read_whole_when_the_response_arrives_in_pieces():
+    # TCP may split the response across segments: a single recv() would return only the first piece.
+    import socket
+    import threading
+    import time
+
+    def _fragmented(listener):
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            for piece in (b"HTTP/1.0 502 Bad Gateway\r\n", b"Content-Length: 0\r\n", b"\r\n"):
+                conn.sendall(piece)
+                time.sleep(0.2)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        threading.Thread(target=_fragmented, args=(listener,), daemon=True).start()
+        with socket.create_connection(listener.getsockname(), timeout=5) as s:
+            s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
+            got = _read_to_close(s)
+    assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
+
+
 @pytest.mark.parametrize("never_sent", ["ConnectError", "ConnectTimeout", "PoolTimeout"])
 def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter, never_sent):
     import socket
@@ -108,12 +140,50 @@ def test_an_unreachable_upstream_is_answered_with_a_502_and_costs_nothing(meter,
             s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
                       f"Content-Length: {len(body)}\r\n\r\n"
                       f"{body}".encode())
-            got = s.recv(4096)
+            got = _read_to_close(s)
     finally:
         srv.shutdown()
         srv.server_close()
     assert got.split(b"\r\n", 1)[0].split()[1:2] == [b"502"], got
     meter.reserve("r1", 0.6)  # the refused request's reservation was released, not charged
+
+
+@pytest.mark.parametrize("failure", [OSError("transport failed before a connection is made"),
+                                    RuntimeError("transport layer failed")], ids=["oserror", "non-httpx"])
+def test_an_error_before_the_upstream_status_costs_nothing(meter, failure):
+    # pack-ai-code-auditor-ad10cf98bb: 'sent' started at True, so an exception raised before a response
+    # settled the reservation as if the request had reached the upstream.
+    import socket
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    attempted: list[str] = []
+
+    class _Broken:
+        def stream(self, *a, **kw):
+            attempted.append("stream")
+            raise failure
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Broken(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
+            deadline = time.monotonic() + 5
+            while meter._next == 0 and time.monotonic() < deadline:  # the reservation is made before the send
+                time.sleep(0.02)
+            while meter._open and time.monotonic() < deadline:  # settle pops the reservation
+                time.sleep(0.02)
+            time.sleep(0.5)  # settle records under its lock right after it pops: give the row time to land
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert attempted, "the request never reached the upstream client"
+    assert meter._open == {}, "the request's reservation was never settled"
+    assert list(meter.ledger.rows_since(0)) == [], "a request that never reached the upstream was billed"
 
 
 def _served_on(monkeypatch, tmp_path, **env) -> tuple:
@@ -154,9 +224,24 @@ def test_the_proxy_never_serves_without_an_access_key(monkeypatch, tmp_path, met
         _served_on(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="FIXER_PROXY_KEY"):
         _served_on(monkeypatch, tmp_path, FIXER_PROXY_KEY="  ")
-    for empty in ("", None):
-        with pytest.raises((ValueError, TypeError)):
-            fp.handler(meter, MODEL, "sk-real", None, empty)
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_the_handler_refuses_an_empty_access_key_before_it_can_forward(meter, empty):
+    # pack-ai-code-auditor-4e027cd385: the empty-key guard is the handler's own ValueError, nothing else,
+    # and no request may leave for upstream carrying the real key. A bare (ValueError, TypeError) here would
+    # still pass with the guard gone (a None access_key dies later on ``access_key.encode()``).
+    sent: list[tuple] = []
+
+    class _Upstream:
+        def stream(self, method, url, **kw):
+            sent.append((method, url, kw.get("headers")))
+            raise AssertionError("the real key must never be sent")
+
+    with pytest.raises(ValueError, match="FIXER_PROXY_KEY"):
+        fp.handler(meter, MODEL, "sk-real", _Upstream(), empty)
+    assert sent == [], "a request went upstream with the real key"
+    assert meter._open == {} and meter.ledger.rows_since(0) == []
 
 
 def test_a_request_without_the_access_key_is_refused_unread(meter):

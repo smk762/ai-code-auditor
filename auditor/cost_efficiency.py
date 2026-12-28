@@ -430,7 +430,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                                   *(p for p, _, _ in tried.get(rid, []))]):
             chains[(r.agent, pid)].append(r)
     for (agent, pid), rs in chains.items():
-        rs.sort(key=lambda x: x.at)
+        rs.sort(key=_at)
         unit: list[ActionRecord] = []
         for nxt in [*rs, None]:
             if unit and (nxt is None or _at(nxt) - _at(unit[-1]) > UNIT_GAP):
@@ -702,7 +702,7 @@ def _randomised(tier: str, cheap: str, dear: str) -> Any:
 
 def _dealt(c: Any, w: Work) -> bool:
     """*w* is a session of comparison *c* on a pack *c* dealt to *w*'s own model, and no outside model had failed the
-    pack before (only a Claude arm gets those: ``comparison_report.arm_report`` keeps them apart too). Nor, in a fixed
+    pack before (Claude's arms get most of those: ``comparison_report.arm_report`` keeps them apart too). Nor, in a fixed
     sample, one its provider refused outright: that is no attempt there."""
     from auditor import comparisons
 
@@ -776,6 +776,15 @@ def cheaper_model_cells(work: list[Work]) -> list[dict[str, Any]]:
                                 "verdict_success": v_success, "verdict_resolved": v_res, "verdict": verdict,
                                 "price_ratio": round(pc / pd, 4)})
     return out
+
+
+def lane_types_needing_measures(lane_types: dict[str, str] | None = None) -> set[str]:
+    """Every action type a ledger lane is typed as, but the pack loop's own (``action_record.SESSION_LANES``, whose
+    lanes carry a session's outcomes and are measured here): these are the lanes whose spend has no outcome measure,
+    so each must say in :data:`LANE_MEASURES` what could serve. The excluded type is read from ``LANE_TYPES`` so
+    retyping a session lane cannot leave its type out of ``LANE_MEASURES`` unnoticed."""
+    table = action_record.LANE_TYPES if lane_types is None else lane_types
+    return set(table.values()) - {table[lane] for lane in action_record.SESSION_LANES if lane in table}
 
 
 def lanes_without_outcome(recs: list[ActionRecord]) -> list[dict[str, Any]]:

@@ -185,7 +185,8 @@ def test_a_fix_forward_without_a_sha_names_no_candidate_and_no_id_repeats() -> N
 
 
 @pytest.mark.parametrize(("label", "rank", "harms"), [("harmful", "pr", 1), ("incomplete", "merge", 0),
-                                                      ("false_match", "merge", 0)])
+                                                      ("false_match", "merge", 0),
+                                                      ("deferred", "merge", 0)])
 def test_only_a_harmful_label_is_harm(label: str, rank: str, harms: int) -> None:
     prs = [_pr(i, days_ago=40 - i) for i in range(4)] + [_pr(4, days_ago=35, fixes=("f00d",))]
     got = au.compute(_units(prs), cfg(), NOW, prev={f"{CC}/LOW": {"earned": "merge", "rank": "merge"}},
@@ -244,12 +245,25 @@ def test_effectiveness_promotes_on_the_upper_bound_and_demotes_on_the_lower(
 def test_effectiveness_counts_each_pack_in_its_own_tier_over_the_last_window() -> None:
     c = cfg(effectiveness={"window": 2, "min_sample": 1, "tolerance": 0.5})
     back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
-    prs = [_pr(1, days_ago=60, tiers=("LOW", "MEDIUM"), came_back=({"pack": "p1.1", **back},)),
-           _pr(2, days_ago=50, tiers=("MEDIUM",)), _pr(3, days_ago=40, tiers=("MEDIUM",))]
+    # the came_back is on PR 3, inside both windows, so a tier that failed to count it would show 0
+    prs = [_pr(1, days_ago=60, tiers=("LOW", "MEDIUM")), _pr(2, days_ago=50, tiers=("MEDIUM",)),
+           _pr(3, days_ago=40, tiers=("LOW", "MEDIUM"),
+               came_back=({"pack": "p3", **back}, {"pack": "p3.1", **back}))]
     got = au.compute(_units(prs, tier="MEDIUM"), c, NOW)
-    assert got[f"{CC}/MEDIUM"]["effectiveness"]["packs"] == 2  # the window: the last 2 MEDIUM packs
-    assert got[f"{CC}/MEDIUM"]["effectiveness"]["came_back"] == 0
-    assert got[f"{CC}/LOW"]["effectiveness"]["packs"] == 1  # the LOW pack of a MEDIUM PR counts in LOW
+    med, low = got[f"{CC}/MEDIUM"]["effectiveness"], got[f"{CC}/LOW"]["effectiveness"]
+    assert med["packs"] == 2  # the window: the last 2 MEDIUM packs
+    assert med["came_back"] == 1  # PR 3's MEDIUM pack came back inside it
+    assert low["packs"] == 2  # the LOW packs of a MEDIUM PR count in LOW: PR 1's and PR 3's
+    assert low["came_back"] == 1  # PR 3's LOW pack came back inside its own window
+
+
+def test_a_came_back_outside_the_window_is_not_counted() -> None:
+    c = cfg(effectiveness={"window": 2, "min_sample": 1, "tolerance": 0.5})
+    back = {"source": "link", "kind": "regressed", "at": "2026-12-01T00:00:00+00:00"}
+    prs = [_pr(1, days_ago=60, tiers=("MEDIUM",), came_back=({"pack": "p1", **back},)),
+           _pr(2, days_ago=50, tiers=("MEDIUM",)), _pr(3, days_ago=40, tiers=("MEDIUM",))]
+    e = au.compute(_units(prs, tier="MEDIUM"), c, NOW)[f"{CC}/MEDIUM"]["effectiveness"]
+    assert (e["packs"], e["came_back"]) == (2, 0)  # PR 1's came_back is 60 days old: outside the 2-pack window
 
 
 # ── the prior: shown, never added in ─────────────────────────────────────────
@@ -607,14 +621,71 @@ def test_trust_metrics_names_agree_with_autonomys() -> None:
     assert tm.mature_days() == au.load_config().mature_days
 
 
-def test_nothing_in_autonomy_reads_spend() -> None:
-    """Cost never moves a rank: autonomy imports no spend, ledger, budget or limits module."""
+SPEND_WORDS = ("spend", "ledger", "budget", "cost", "limits", "usage")
+
+
+def _autonomy_files(target: Path) -> list[Path]:
+    """The files the ``autonomy`` module is: the file itself, or (a package) every ``.py`` under its directory.
+    ``au.__file__`` of a package is only ``__init__.py``, so reading that one file would leave its submodules unchecked."""
+    root = target.resolve()
+    return sorted(root.parent.rglob("*.py")) if root.name == "__init__.py" else [root]
+
+
+def _imported_names(path: Path) -> set[str]:
+    """Every module name a source imports: the static ``import x``/``from x import y`` names, plus the literal name
+    in an ``importlib.import_module("x")`` or ``__import__("x")`` call. A name built at runtime (a variable, an f-string
+    or a concatenation) is not visible to the AST and is not covered here."""
     import ast
 
-    tree = ast.parse(Path(au.__file__).read_text(encoding="utf-8"))
-    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert not [m for m in names if any(w in m for w in ("spend", "ledger", "budget", "cost", "limits", "usage"))]
+    out: set[str] = set()
+    for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(n, ast.Import):
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            out |= {f"{n.module}.{a.name}" for a in n.names}
+        elif (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+              and isinstance(n.args[0].value, str)):
+            fn = n.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
+            if name in ("import_module", "__import__"):
+                out.add(n.args[0].value)
+    return out
+
+
+def _spend_readers(target: Path) -> list[str]:
+    names = {m for f in _autonomy_files(target) for m in _imported_names(f)}
+    return sorted(m for m in names if any(w in m for w in SPEND_WORDS))
+
+
+def test_nothing_in_autonomy_reads_spend() -> None:
+    """Cost never moves a rank: no file of the autonomy module — a package's submodules included — imports a spend,
+    ledger, budget, cost, limits or usage module, statically or through a literal dynamic-import name."""
+    assert not _spend_readers(Path(au.__file__))
+
+
+@pytest.mark.parametrize("files", [
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "from auditor.spend_ledger import get_ledger\n"},
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "import auditor.provider_spend\n"},
+    {"autonomy/__init__.py": "", "autonomy/rank.py": "def f():\n    from . import budget\n"},
+    {"autonomy/__init__.py": "import importlib\n\nimportlib.import_module('auditor.spend_ledger')\n"},
+    {"autonomy/__init__.py": "__import__('auditor.limits')\n"},
+], ids=["submodule_static_import", "submodule_dotted_import", "submodule_local_import", "import_module", "dunder_import"])
+def test_the_spend_guard_walks_a_package_and_flags_dynamic_imports(tmp_path: Path, files: dict[str, str]) -> None:
+    """A package's submodules and a literal ``importlib.import_module``/``__import__`` name cannot hide a spend import."""
+    for rel, src in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    assert _spend_readers(tmp_path / "autonomy" / "__init__.py")
+
+
+def test_the_spend_guard_allows_a_clean_package(tmp_path: Path) -> None:
+    for rel, src in {"autonomy/__init__.py": "from auditor import risk\n",
+                     "autonomy/rank.py": "from auditor.risk import Tier\n"}.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    assert _spend_readers(tmp_path / "autonomy" / "__init__.py") == []
 
 
 # ── the per-repo, per-class breakdowns the metrics keep ──────────────────────

@@ -1,0 +1,10 @@
+[Unit]
+Description=Governance crew dependency-sweeper hourly (opt-in: install_overnight_timers.sh --governance-crew)
+
+[Timer]
+# hourly, offset from the cleanup crew (:05, :20, :35, :50) so passes do not collide
+OnCalendar=*-*-* *:10:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

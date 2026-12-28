@@ -55,6 +55,15 @@ def test_a_path_starting_with_at_is_a_file_not_a_commit_time(repo: Path) -> None
     assert br.churning_files(repo) == {(repo / "noisy.py").resolve(), (repo / "@scope" / "pkg.js").resolve()}
 
 
+def test_rename_keeps_the_old_path_changes_in_the_churn_count(repo: Path) -> None:
+    _commit(repo, {"legacy.py": "value = 1\n"}, 20)
+    _commit(repo, {"legacy.py": "value = 2\n"}, 2)
+    (repo / "legacy.py").rename(repo / "current.py")
+    _commit(repo, {}, 1)
+
+    assert (repo / "legacy.py").resolve() in br.churning_files(repo, min_changes=3)
+
+
 def test_a_churning_file_waits_then_is_reviewed_after_max_defer_days(
         repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")

@@ -85,7 +85,7 @@ def apply_reviews(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]
         final = rv.get("relabel") or rv.get("final")
         if final is None:
             if r["label"] != UNCLEAR:
-                out.append(r)
+                out.append({**r, "label_first": r["label"]})
         elif final != UNCLEAR:
             out.append({**r, "label": final, "label_first": r["label"]})
     return out
@@ -247,7 +247,7 @@ def run_blind(rows: list[dict[str, Any]], *, directory: Path | None = None, limi
     tax = taxonomy()
     choices = _choices(tax)
     queue = blind_queue(rows, load_reviews(directory))
-    if limit:
+    if limit is not None:
         queue = queue[:limit]
     out(f"{len(queue)} findings to label. Answer with a number or class id; u = unclear, "
         "m = show the classes again, s = skip, q = quit (progress is saved).")

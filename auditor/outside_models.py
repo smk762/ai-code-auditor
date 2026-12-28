@@ -199,9 +199,15 @@ class OutsideClient:
                 logger.exception("spend ledger record failed")
         choices = data.get("choices") or [{}]
         text = str((choices[0].get("message") or {}).get("content") or "")
+        finish = choices[0].get("finish_reason")
         self.sent += 1
         if not text.strip():
             return text  # no answer is not cached: the next run asks again
+        if finish is not None and finish != "stop":
+            # cut off (finish_reason "length" at max_tokens) or stopped by a filter: returned, never cached, so the
+            # next run asks again instead of being served a partial answer
+            logger.warning("outside model %s reply not cached: finish_reason=%r", self.model, finish)
+            return text
         try:
             self._save(k, text)
         except OSError:

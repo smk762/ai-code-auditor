@@ -324,6 +324,21 @@ def test_facts_are_read_per_repo_and_a_failed_repo_keeps_what_was_known(rec: Rec
     assert "/repos/me/demo/pulls/1" not in again.asked  # merged: it can't change
 
 
+def test_single_pr_refresh_caps_newest_numbers_first(rec: Records, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec.ran_loop(pr_url="https://github.com/me/demo/pull/99")
+    rec.ran_loop(pr_url="https://github.com/me/demo/pull/1000")
+    monkeypatch.setattr(pr_usage, "MAX_SINGLE", 1)
+    listed = [_pr(n, made_at="2026-01-01T00:00:00Z") for n in range(1, 99)]
+    hub = Hub({_list("me/demo"): (200, listed),
+               "/repos/me/demo/pulls/1000": (200, _pr(1000, state="open")),
+               "/repos/me/demo/pulls/99": (200, _pr(99, state="open"))})
+
+    pr_usage.refresh_facts(rec.out, hub=hub, now=NOW, store=rec.db)
+
+    assert "/repos/me/demo/pulls/1000" in hub.asked
+    assert "/repos/me/demo/pulls/99" not in hub.asked
+
+
 def test_facts_stop_when_github_refuses(rec: Records) -> None:
     rec.write(A, said("m1", o=1), *made(1))
     rec.collect()

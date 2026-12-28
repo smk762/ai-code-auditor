@@ -127,7 +127,7 @@ def load_labels(directory: Path | None = None) -> dict[str, dict[str, Any]]:
         except json.JSONDecodeError as exc:
             failed = exc
             logger.warning("%s:%d: skipping unparseable label line", p, n)
-        except KeyError as exc:
+        except (KeyError, TypeError) as exc:
             failed = exc
             logger.warning("%s:%d: skipping label line without an id", p, n)
     if not out and failed is not None:
@@ -354,6 +354,9 @@ def load_settle(directory: Path | None = None) -> dict[str, Any] | None:
     try:
         q = json.loads(((directory or eval_dir()) / SETTLE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+    # valid JSON that isn't an object (a list, string, number, null) is as unusable as a missing round: no q.get
+    if not isinstance(q, dict):
         return None
     return q if q.get("set") == current_set(directory) else None
 

@@ -185,11 +185,22 @@ def embedding_session(emb: Embedder, *, caller: str) -> Iterator[Callable[[Seque
 
     from auditor import gpu_lease
 
+    lease = None
     try:
         lease = gpu_lease.ollama_lease(emb.model, kind=gpu_lease.KIND_EMBED, caller=caller, endpoint=emb.endpoint)
         grant = lease.__enter__()
     except gpu_lease.GpuLeaseUnavailable as exc:
         raise EmbedderUnavailable(exc.detail) from exc
+    except Exception as exc:  # a transport error taking the lease still fails open, never the run
+        logger.warning("no %s lease for %s: %s", gpu_lease.KIND_EMBED, emb.identity, exc, exc_info=True)
+        try:
+            if lease is not None:
+                lease.__exit__(type(exc), exc, exc.__traceback__)  # never hold a half-entered lease
+        except Exception as leave_exc:  # the acquisition failure is the one worth reporting
+            logger.warning("releasing a half-entered %s lease raised: %s", gpu_lease.KIND_EMBED, leave_exc,
+                           exc_info=True)
+        raise EmbedderUnavailable(f"no {gpu_lease.KIND_EMBED} lease for {emb.identity}: "
+                                  f"{type(exc).__name__}: {exc}") from exc
 
     def embed(texts: Sequence[str]) -> list[list[float]]:
         try:

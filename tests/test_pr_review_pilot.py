@@ -103,6 +103,21 @@ def test_a_match_is_same_file_within_the_tolerance():
     assert not pilot.matches({"file": "auditor/a.py", "line": "n/a"}, o)
 
 
+def test_an_infinite_line_is_not_a_match():
+    # json.loads accepts Infinity, so a session's finding can carry float("inf"). int() raises
+    # OverflowError for it, which used to escape matches() and crash the matching pass.
+    findings = pilot.parse_findings('```json\n[{"file": "auditor/a.py", "line": Infinity}]\n```')
+    assert findings == [{"file": "auditor/a.py", "line": float("inf")}]
+    assert not pilot.matches(findings[0], {"file": "auditor/a.py", "line": 100})
+    assert pilot.assign_catches(findings, [{"file": "auditor/a.py", "line": 100}]) == [False]
+
+
+def test_a_missing_line_does_not_match_an_oracle_near_the_file_start():
+    oracle = {"file": "a.py", "line": 2}
+    assert not pilot.matches({"file": "a.py"}, oracle)
+    assert not pilot.matches({"file": "a.py", "line": None}, oracle)
+
+
 def test_a_dot_prefixed_path_matches_its_oracle_entry():
     # lstrip("./") strips every leading '.' and '/', so ".github/..." became "github/..." and never matched.
     o = {"file": ".github/workflows/ci.yml", "line": 10}

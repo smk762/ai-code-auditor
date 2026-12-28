@@ -158,6 +158,23 @@ def test_an_untracked_directory_is_counted_by_the_files_in_it(repo: Path, tmp_pa
     assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
 
 
+def test_a_directory_containing_only_a_linked_worktree_is_not_stranded(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other")
+    inner = repo / ".sessions" / "one"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/one", str(inner), "origin/dev")
+    trees = st.worktrees(repo)
+    calls = 0
+
+    def worktrees(path: Path):
+        nonlocal calls
+        calls += 1
+        return trees if calls == 1 else trees[:1]
+
+    monkeypatch.setattr(st, "worktrees", worktrees)
+    cursor = _stop(tmp_path, repo, {"command": "ls .sessions"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=no_pr) is None
+
+
 def test_a_linked_worktree_beside_a_leftover_does_not_make_it_new(repo: Path, tmp_path: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feat/other")
     inner = repo / ".worktrees" / "one"
@@ -530,6 +547,23 @@ def test_escaping_symlink_matching_tip_content_is_not_dropped_as_stale(repo: Pat
     wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
     items = st.check_worktree("proj", wt, base="dev", pr_lookup=no_pr)
     assert [i.kind for i in items] == ["uncommitted"]
+
+
+def test_attribution_answers_a_list_for_both_kinds_of_worktree(repo: Path, tmp_path: Path) -> None:
+    """One return type, never a bool on one branch: a linked worktree is marked by its whole path."""
+    wt = _wt(repo, "linked")
+    trees = st.worktrees(repo)
+    main_tree = next(t for t in trees if t.path.resolve() == repo.resolve())
+    linked_tree = next(t for t in trees if t.path.resolve() == wt.resolve())
+    others = [wt]
+    named = st.attributed(linked_tree, repo, others, [f"cd {wt} && ls"], base="dev")
+    assert named == [str(wt)]  # the whole worktree, by its path
+    assert st.attributed(linked_tree, repo, others, ["git status"], base="dev") == []  # not this session's
+    assert st.attributed(main_tree, repo, others, ["git status"], base="dev") == []  # nothing touched
+    (repo / "README.md").write_text("changed\n")
+    touched = st.attributed(main_tree, repo, others, [str(repo / "README.md")], base="dev")
+    assert touched == ["README.md"]
+    assert all(isinstance(r, list) for r in (named, touched))
 
 
 def test_commits_and_branches_without_a_pr_in_the_primary_checkout_block(repo: Path, tmp_path: Path) -> None:

@@ -38,6 +38,7 @@ import random
 import re
 import sys
 import time
+import tokenize
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -207,12 +208,18 @@ def call(cl: Any, model: str, effort: str, *, system: Any = None,
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
     text = "".join(b.text for b in msg.content if b.type == "text")
     u = msg.usage
-    return {
+    out: dict[str, Any] = {
         "text": text, "stop_reason": msg.stop_reason, "latency_s": round(time.time() - t0, 2),
         "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
         "cache_write": u.cache_creation_input_tokens or 0, "cache_read": u.cache_read_input_tokens or 0,
         "cost": usd,
     }
+    if schema and msg.stop_reason != "end_turn":
+        # a JSON answer that stopped early (max_tokens, refusal, ...) is cut off, not a JSON answer:
+        # callers parse only "text", so drop it and say why (as issues_audit.py does for its own call)
+        del out["text"]
+        out["error"] = f"truncated: stop_reason {msg.stop_reason}"
+    return out
 
 
 def repos_by_name() -> dict[str, Any]:
@@ -506,12 +513,16 @@ def check_citations(md: str, repo) -> dict:
         b = int(m.group(3) or a)
         if path not in text_cache:
             f = _cited_file(root, path)
+            text_cache[path], units_cache[path] = None, []
             if f is not None:
-                text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
-                units_cache[path] = [(u.start_line, u.end_line)
-                                     for u in extract_code_units(repo.name, f)]
-            else:
-                text_cache[path] = None
+                # One unreadable or unparsable cited file makes only its own citations invalid;
+                # it must not abort the check for the rest of the document.
+                try:
+                    text_cache[path] = f.read_text(encoding="utf-8", errors="replace").splitlines()
+                    units_cache[path] = [(u.start_line, u.end_line)
+                                         for u in extract_code_units(repo.name, f)]
+                except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError, tokenize.TokenError):
+                    text_cache[path], units_cache[path] = None, []
         lines = text_cache[path]
         if lines is None or not (1 <= a <= b <= len(lines)):
             bad.append(m.group(0))

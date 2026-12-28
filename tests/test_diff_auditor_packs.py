@@ -106,8 +106,11 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
     diff = (
         "diff --git a/ok.py b/ok.py\n--- a/ok.py\n+++ b/ok.py\n@@ -1,2 +1,2 @@\n def f():\n-    return 0\n+    return 1\n"
         "diff --git a/../secret.py b/../secret.py\n--- a/../secret.py\n+++ b/../secret.py\n@@ -1,2 +1,2 @@\n def leak():\n-    x\n+    return 'TOKEN'\n"
-        f"--- {secret}\n+++ {secret}\n@@ -1,2 +1,2 @@\n def leak():\n-    x\n+    return 'TOKEN'\n"
+        f"diff --git a/abs/secret.py b/abs/secret.py\n--- {secret}\n+++ {secret}\n@@ -1,2 +1,2 @@\n def leak():\n-    x\n+    return 'TOKEN'\n"
     )
+    parsed = da.parse_diff(diff)
+    assert any(fd.new_path == str(secret) for fd in parsed)
+
     seen_impact: list[list[str]] = []
     seen_static: list[list[str]] = []
     analyzed: list[str] = []

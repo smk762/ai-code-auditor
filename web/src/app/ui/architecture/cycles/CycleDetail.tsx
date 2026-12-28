@@ -185,7 +185,7 @@ function DecisionForm({ c, busy, decide, cancel }: { c: Cycle; busy: boolean; de
   return (
     <form className="card" onSubmit={submit} onKeyDown={leaveFieldFirst} aria-label="Decision">
       <label className="field">What to move
-        <textarea ref={note} name="note" rows={5} minLength={c.note_min} defaultValue={d?.note || (p?.offered ? p.note : "")}
+        <textarea ref={note} name="note" rows={5} minLength={c.note_min} defaultValue={d?.note || (p?.offered && !p.stale ? p.note : "")}
           placeholder="Needed to approve: which names belong in which module, and which import is the real dependency" />
       </label>
       <div className="row">
