@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 FIXTURE = Path(__file__).parents[1] / "web/fixtures/ops/night.json"
+CLEAR_FIXTURE = Path(__file__).parents[1] / "web/fixtures/ops/night-clear.json"
 
 
 def _headline(session: dict) -> str:
@@ -23,6 +24,13 @@ def test_night_headline_uses_draft_pr_and_autonomy_held_counts() -> None:
     for session in [body["session"], *body["history"]]:
         if session["run_id"] == "rest-20261120-0031":
             assert session["headline"] == _headline(session)
+
+
+def test_clear_fixture_stores_current_run_once() -> None:
+    body = json.loads(CLEAR_FIXTURE.read_text())
+    session_id = body["session"]["run_id"]
+
+    assert sum(run["run_id"] == session_id for run in body["history"]) == 0
 
 
 def test_night_fixture_counters_match_the_listed_findings() -> None:
