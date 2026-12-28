@@ -243,7 +243,6 @@ from auditor.trailers import (  # pack_loop.agent_for and session_agent are what
     harness_for,
     parse_agent,
     session_agent,
-    parse_agent,
 )
 from auditor.validate_client import request_timeout_s
 
