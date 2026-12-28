@@ -1937,7 +1937,7 @@ def run_dependency_sweeper(
     out_dir = Path(output_dir)
     at = now or datetime.now(UTC)
 
-    if not dry_run and record_run:
+    if not dry_run:
         check_standing_agent_runnable(
             DEPENDENCY_SWEEPER_AGENT_ID,
             out_dir,
