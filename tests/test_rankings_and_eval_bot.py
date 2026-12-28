@@ -824,6 +824,37 @@ def test_autonomy_rank_uses_slash_key_and_real_rank_order(tmp_path: Path) -> Non
     assert rep_task["groups"][0]["ranked_models"][0]["autonomy_rank"] == "pr"
 
 
+def test_autonomy_lookup_does_not_attribute_prefix_matching_identifiers(tmp_path: Path) -> None:
+    """Pooled autonomy lookup must not sweep in other identities that share a slash or pipe prefix."""
+    rows = [
+        _session_row("p-openai", agent="openai", model="gpt-3.5", severity="LOW", cost_usd=0.05),
+        _session_row("p-org", agent="org/agent", model="other", severity="LOW", cost_usd=0.05),
+        _session_row("p-gpt4", agent="other-agent", model="openai/gpt-4", severity="LOW", cost_usd=0.05),
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_autonomy(
+        tmp_path,
+        {
+            "openai/LOW": {"rank": "merge", "harm_events": 0},
+            "openai/MEDIUM": {"agent": "openai", "tier": "MEDIUM", "rank": "pr", "harm_events": 1},
+            "openai/gpt-4/S1": {"rank": "report", "harm_events": 5},
+            "openai/gpt-4/LOW": {"agent": "openai/gpt-4", "tier": "LOW", "rank": "report", "harm_events": 2},
+            "openai|gpt-4|S1": {"rank": "report", "harm_events": 4},
+            "openai/gpt-4": {"rank": "report", "harm_events": 3},
+            "openai/S1": {"agent": "openai/gpt-4", "tier": "S1", "rank": "report", "harm_events": 6},
+            "org/agent/HIGH": {"rank": "merge", "harm_events": 0},
+            "org/agent|S1": {"rank": "pr", "harm_events": 2},
+            "org/agent/sub/LOW": {"rank": "report", "harm_events": 9},
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task")
+    by_agent = {m["agent"]: (m["autonomy_rank"], m["harm_events"]) for m in rep["groups"][0]["ranked_models"]}
+    assert by_agent["openai"] == ("pr", 1)
+    assert by_agent["org/agent"] == ("pr", 2)
+    assert by_agent["other-agent"] == ("report", 16)
+
+
 def test_rankings_coerces_overflowing_integer_cost_to_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Extremely large JSON integer costs must not crash the public rankings entry point."""
     monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)

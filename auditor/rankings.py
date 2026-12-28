@@ -52,6 +52,7 @@ _AUTONOMY_RANK_ORDER: dict[str, int] = {
     "pr": 1,
     "merge": 2,
 }
+_AUTONOMY_TIER_RE = re.compile(r"^(?:LOW|MEDIUM|HIGH|CRITICAL|INFO|S\d+)$", re.IGNORECASE)
 
 _CYCLE_STRUCTURED = frozenset({"module_cycle", "private_import", "structure"})
 _DEDUPE_KINDS = frozenset({"extraction", "cortex_dedupe", "dedupe"})
@@ -595,6 +596,33 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
     return 0
 
 
+def _declared_autonomy_ids(unit: dict[str, Any]) -> set[str]:
+    return {
+        val
+        for val in (str(unit.get("agent") or "").strip(), str(unit.get("model") or "").strip())
+        if val
+    }
+
+
+def _autonomy_unit_matches(key: str, unit: dict[str, Any], candidates: set[str]) -> bool:
+    """Return True when *unit* belongs to one of *candidates* by declared agent/model or exact key identity."""
+    declared_ids = _declared_autonomy_ids(unit)
+    if declared_ids:
+        return bool(declared_ids & candidates)
+    if key in candidates:
+        return True
+    sep_idx = max(key.rfind("/"), key.rfind("|"))
+    if sep_idx <= 0 or sep_idx == len(key) - 1:
+        return False
+    ident, tier = key[:sep_idx], key[sep_idx + 1 :]
+    if ident not in candidates:
+        return False
+    declared_tier = str(unit.get("tier") or "").strip()
+    return (bool(declared_tier) and tier.upper() == declared_tier.upper()) or bool(
+        _AUTONOMY_TIER_RE.match(tier)
+    )
+
+
 def _lookup_autonomy(
     units: dict[str, dict[str, Any]],
     *,
@@ -606,30 +634,23 @@ def _lookup_autonomy(
     if not units:
         return "unknown", 0
 
-    candidates = [agent, model]
+    candidates = [c for c in (str(agent or "").strip(), str(model or "").strip()) if c]
+    if not candidates:
+        return "unknown", 0
+    candidate_set = set(candidates)
     if severity:
         severity = severity.upper()
         for ident in candidates:
-            if not ident:
-                continue
             for sep in ("/", "|"):
                 direct = units.get(f"{ident}{sep}{severity}")
                 if isinstance(direct, dict):
                     return str(direct.get("rank") or "unknown"), _extract_harm_count(direct)
         for unit in units.values():
-            if str(unit.get("agent") or "") in candidates and str(unit.get("tier") or "").upper() == severity:
+            if (_declared_autonomy_ids(unit) & candidate_set) and str(unit.get("tier") or "").upper() == severity:
                 return str(unit.get("rank") or "unknown"), _extract_harm_count(unit)
 
     # Aggregate across tiers when severity is pooled (by="task") or no tier-specific match exists.
-    matched = [
-        unit
-        for key, unit in units.items()
-        if str(unit.get("agent") or "") in candidates
-        or any(
-            ident and (key == ident or key.startswith(f"{ident}/") or key.startswith(f"{ident}|"))
-            for ident in candidates
-        )
-    ]
+    matched = [unit for key, unit in units.items() if _autonomy_unit_matches(key, unit, candidate_set)]
     if not matched:
         return "unknown", 0
     ranks = [str(u.get("rank") or "unknown") for u in matched]
