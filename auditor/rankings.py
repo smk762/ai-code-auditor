@@ -439,7 +439,7 @@ def _load_fallback_lifecycles(
     initial_rows.sort(key=_row_sort_key)
     for seq, row in enumerate(initial_rows):
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
+        if not _within_window(started_at, since=since, until=until):
             continue
         raw_pick = row.get("pick")
         pick: dict[str, Any] = raw_pick if isinstance(raw_pick, dict) else {}
@@ -527,7 +527,7 @@ def _load_fallback_lifecycles(
     ci_rows.sort(key=_row_sort_key)
     for row in ci_rows:
         started_at = str(row.get("started_at") or row.get("at") or "")
-        if started_at and not _within_window(started_at, since=since, until=until):
+        if not _within_window(started_at, since=since, until=until):
             continue
         pr_url = str(row.get("url") or row.get("pr_url") or "").strip()
         pack_id = str(row.get("pack_id") or "").strip()
