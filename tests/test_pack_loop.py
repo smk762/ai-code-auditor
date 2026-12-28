@@ -672,6 +672,75 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
                       view=lambda _u: (_ for _ in ()).throw(AssertionError("looked again")), fixer=fixer)
 
 
+@pytest.mark.parametrize(("line", "agent", "noted"), [
+    ("RESULT: pushed fixed the lint", "fix-loop:grok-4.7", True),
+    ("RESULT: reviewed 1 findings: 1 fixed, 0 LOW left", "fix-loop:grok-4.7", True),
+    ("RESULT: pushed fixed the lint", "claude-code:claude-opus-5.6", False),  # not the PR's author
+    ("RESULT: blocked_by_dev x", "fix-loop:grok-4.7", False),
+])
+def test_the_head_an_authors_session_pushed_is_noted_for_validation(
+        outside_keys, tmp_path, monkeypatch, line, agent, noted):
+    from auditor import followup_heads
+
+    monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda *_a, **_k: False)
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", agent, line
+        r.start_head, r.left_head = "h1", "h2"
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.due(out, "u/1", "h2", "fix-loop:grok-4.7")
+    assert got == ("h1" if noted else "")
+
+
+@pytest.mark.parametrize(("started", "left", "row"), [
+    ("h1", "h1", {}),  # a review that changed nothing, while a person pushed h2
+    ("h1", "s2", {"head": "s2", "since": "h1"}),  # it pushed s2, then a person pushed h2: h2 isn't its head
+    ("p1", "h2", {"head": "h2", "since": "p1"}),  # a person pushed p1 before its worktree was made
+    ("h1", "", {}),  # its clone couldn't be read afterwards: GitHub's head is not taken for it
+    ("", "", {}),  # nor before
+    ("", "h2", {}),
+])
+def test_a_push_beside_the_session_is_never_noted_as_the_sessions(outside_keys, tmp_path, started, left, row):
+    from auditor import followup_heads
+
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "xai/grok-4.7"}})
+    at = {"head": "h1"}
+
+    def fixer(r, p, v, **_kw):
+        at["head"], r.agent, r.result_line = "h2", "fix-loop:grok-4.7", "RESULT: reviewed 0 findings"
+        r.start_head, r.left_head = started, left
+        return r
+
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
+        "state": "OPEN", "headRefOid": at["head"], "statusCheckRollup": [_check("FAILURE")]})
+    got = followup_heads.load(out).get("u/1") or {}
+    assert {k: got[k] for k in row} == row and bool(got) == bool(row)
+
+
+def test_a_boxed_clones_head_is_read_as_a_file_and_only_a_commit_id_counts(tmp_path):
+    ref = tmp_path / ".git" / "refs" / "heads" / "fix" / "x"
+    ref.parent.mkdir(parents=True)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.write_text("a" * 40 + "\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == "a" * 40
+    ref.write_text("ref: refs/heads/other\n")
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.rename(real := tmp_path / "real")
+    real.write_text("b" * 40)
+    ref.symlink_to(real)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+    ref.unlink()
+    os.mkfifo(ref)
+    assert pack_loop.boxed_head(tmp_path, "fix/x") == ""
+
+
 def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
