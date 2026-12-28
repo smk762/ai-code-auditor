@@ -861,6 +861,21 @@ def test_a_zero_coverage_floor_on_the_command_line_is_no_threshold() -> None:
         assert _run_one("coverage_threshold", files, TEST_ENV_READY).status == want, flag
 
 
+def test_changing_inputs_cannot_recurse_through_own_workflows_forever() -> None:
+    files = {
+        ".github/workflows/ci.yml": ("jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                      "    with:\n      value: start\n"),
+        ".github/workflows/a.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/b.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}a\n"),
+        ".github/workflows/b.yml": ("on:\n  workflow_call:\n    inputs:\n      value:\n        type: string\n"
+                                    "jobs:\n  call:\n    uses: ./.github/workflows/a.yml\n"
+                                    "    with:\n      value: ${{ inputs.value }}b\n"),
+    }
+    ci = rr.read_ci(DictTree(files), ctx())
+    assert any("own workflow call depth exceeds" in message for message in ci.unread)
+
+
 def test_a_composite_actions_inputs_are_strings() -> None:
     """``lint: false`` reaches a composite action as the string 'false', which ``if: inputs.lint`` reads as true."""
     act = ("inputs:\n  lint:\n    default: 'true'\nruns:\n  using: composite\n  steps:\n    - if: inputs.lint\n"
