@@ -276,14 +276,21 @@ def _prs_by_pack(trust: dict[str, Any], agent: str, tier: str) -> dict[str, list
     if not isinstance(units, dict):
         return None
     out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen: dict[str, set[str]] = defaultdict(set)
     for key, u in units.items():
         if not isinstance(u, dict) or not str(key).startswith(unit_key(agent, tier).rsplit("/", 1)[0] + "/"):
             continue
         for pr in u.get("prs") or []:
             if not isinstance(pr, dict) or pr.get("attribution") != VERIFIED:
                 continue
+            identity = str(pr.get("url") or pr.get("number") or "")
             for pid in {*(pr.get("pack_tiers") or {}), *(pr.get("packs") or [])}:
-                out[str(pid)].append(pr)
+                pid = str(pid)
+                if identity and identity in seen[pid]:
+                    continue
+                if identity:
+                    seen[pid].add(identity)
+                out[pid].append(pr)
     return out
 
 
@@ -368,6 +375,7 @@ def arm_report(c: Comparison, arm: Arm, *, assigned: list[dict[str, Any]], held:
         elif o == "error":
             errors[_error_cause(rs[-1])] += 1
     n, k = len(by_pack), len(resolved)
+    assert sum(outcomes.values()) == n, "comparison outcome categories must partition attempted packs"
 
     # cost: API-billed sessions and the CI fixes of their PRs, on the arm's model; plan-billed apart
     api_rows = [r for r in rows if (r.get("billing") or "api") == "api"]

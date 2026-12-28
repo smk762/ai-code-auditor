@@ -187,31 +187,44 @@ def in_window(g: Mapping[str, Any], now: datetime) -> bool:
     return not (at > now + _AT_SKEW or at > exp or exp - now > timedelta(days=MAX_DAYS))
 
 
+def well_formed_grant(row: Mapping[str, Any]) -> bool:
+    """Whether *row* has a grant's readable dates and valid scope, without checking whether it is live now."""
+    if _when(row.get("expires")) is None or _when(row.get("at")) is None:
+        return False
+    repos = row.get("repos")
+    if not isinstance(repos, list) or not repos or ANY in repos:
+        return False
+    tier = row.get("tier_ceiling")
+    return tier is None or risk.is_tier(tier)
+
+
+def whole_grant(row: Mapping[str, Any], now: datetime) -> bool:
+    """Whether *row* reads as a whole grant at *now*: valid scope and dates inside the window. A malformed row grants
+    nothing, while a well-formed row that has expired is still a later definition of its id."""
+    return well_formed_grant(row) and in_window(row, now)
+
+
 def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Grants not revoked and not expired, oldest first. A line that doesn't read as a whole grant (no id, no
-    readable expiry, no repos) grants nothing."""
+    """Grants not revoked and not expired, oldest first. A malformed line grants nothing; a well-formed expired
+    re-grant is a later definition and cancels the earlier grant with its id."""
     now = now or datetime.now(UTC)
     grants: dict[str, dict[str, Any]] = {}
     for row in _read(output_dir):
         if row.get("action") == "grant" and row.get("id"):
-            grants[str(row["id"])] = row
+            grant_id = str(row["id"])
+            if whole_grant(row, now):
+                grants[grant_id] = row
+            elif well_formed_grant(row) and (_when(row.get("expires")) or datetime.max.replace(tzinfo=UTC)) <= now:
+                grants.pop(grant_id, None)
         elif row.get("action") == "revoke":
             grants.pop(str(row.get("grant")), None)
-    out = []
-    for g in grants.values():
-        repos = g.get("repos")
-        if not in_window(g, now):
-            continue
-        if not isinstance(repos, list) or not repos or ANY in repos:
-            continue
-        tier = g.get("tier_ceiling")
-        if tier is not None and not risk.is_tier(tier):
-            continue
-        out.append(g)
+    # whole_grant already dropped a grant that isn't in the window, has no repos or names an unknown tier, so what is
+    # left needs no second filter here.
+    out = list(grants.values())
     # Insertion order is the first time an id was seen, not its `at`: a re-recorded id keeps its old slot, and a
     # log written out of order was never checked. Oldest first is by the grant's own date.
     def _at(g: dict[str, Any]) -> datetime:
-        # in_window already dropped a grant with no readable at; the fallback keeps a stripped assert from crashing
+        # whole_grant already dropped a grant with no readable at; the fallback keeps a stripped assert from crashing
         return _when(g.get("at")) or datetime.min.replace(tzinfo=UTC)
 
     out.sort(key=_at)

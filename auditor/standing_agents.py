@@ -167,7 +167,7 @@ def load(path: str | Path | None = None) -> dict[str, Agent]:
     """Every job by id. ``ValueError`` names the job and what is wrong. A profile has only its own file's jobs."""
     cfg = Path(path) if path is not None else config_file()
     try:
-        raw = yamlio.safe_load(cfg.read_text(encoding="utf-8"))
+        raw = yamlio.safe_load_unique(cfg.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (yaml.YAMLError, UnicodeDecodeError) as exc:

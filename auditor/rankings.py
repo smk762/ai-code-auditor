@@ -587,7 +587,9 @@ def _extract_harm_count(unit: dict[str, Any]) -> int:
         val = unit.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             return max(0, val)
-        if isinstance(val, list):
+        # An empty list is an absent source, not a zero count. Returning
+        # len([]) here would hide harms/harm_count/harm_prs on the same unit.
+        if isinstance(val, list) and val:
             return len(val)
     harm_prs = unit.get("harm_prs")
     if isinstance(harm_prs, list):

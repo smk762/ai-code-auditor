@@ -530,7 +530,7 @@ def test_later_outcomes_use_the_ranks_definitions(tmp_path, set_comparisons):
            came_back=[{"pack": mine[1], "source": "link", "kind": "regressed"}]),
         pr("u2", mine[2], fix_commits=[{"sha": "0a1b2c"}]),
         {**pr("u3", mine[2]), "attribution": "unverified", "reverts": ["fff"]},  # never counted: not verified
-    ]}}}
+    ]}, f"{SONNET_AGENT}/LOW/duplicate": {"prs": [pr("u2", mine[2])]}}}
     from auditor.harm_labels import candidate_id
 
     labels = {candidate_id("u2", "0a1b2c"): "harmful"}
@@ -599,6 +599,14 @@ def test_an_estimate_of_its_own_sessions_is_never_over_the_session_cap(set_limit
     assert est["cap_usd"] == 3.0 and est["usd"] == 3.0
     under = [_session(f"pack-r-{i:04d}", pack_loop.SONNET, cost=0.8) for i in range(4)]
     assert comparison_report.session_estimate(pack_loop.SONNET, under)["usd"] == 0.8  # a mean under the cap is kept
+
+
+def test_checked_in_comparison_fixture_outcomes_partition_attempted_packs():
+    fixture = Path(__file__).parents[1] / "web" / "fixtures" / "trust" / "comparisons.json"
+    report = json.loads(fixture.read_text(encoding="utf-8"))
+    for comparison in report["comparisons"]:
+        for arm in comparison["arms"]:
+            assert sum(arm["outcomes"].values()) == arm["attempted"]
 
 
 def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,

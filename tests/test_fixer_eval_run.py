@@ -192,3 +192,30 @@ def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(fr.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError, match="No such image"):
         fr.image_id()
+
+
+def test_proxy_key_rejects_an_empty_key_file(tmp_path: Path) -> None:
+    path = tmp_path / "proxy.key"
+    path.write_text("\n")
+    with pytest.raises(ValueError, match="empty proxy key"):
+        fr.proxy_key(path)
+
+
+def test_proxy_key_creates_key_atomically_and_reuses_it(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "proxy.key"
+    first = fr.proxy_key(path)
+    assert first and fr.proxy_key(path) == first
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_proxy_key_loses_a_concurrent_create_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "proxy.key"
+    real_link = fr.os.link
+
+    def concurrent_link(source, destination):
+        path.write_text("winner")
+        raise FileExistsError(destination)
+
+    monkeypatch.setattr(fr.os, "link", concurrent_link)
+    assert fr.proxy_key(path) == "winner"
+    monkeypatch.setattr(fr.os, "link", real_link)

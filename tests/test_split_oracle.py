@@ -119,9 +119,12 @@ def test_the_replay_gives_the_verdict_real_pytest_runs_give(tmp_path: Path) -> N
 
 def test_the_grid_holds_both_verdicts_on_every_axis() -> None:
     by_axis: dict[tuple[str, str], set[str]] = defaultdict(set)
+    count = 0
     for case in oracle.grid():
+        count += 1
         for axis in ("leans", "state", "options", "event"):
             by_axis[axis, getattr(case, axis)].add(oracle.truth(case)[0])
+    assert count > 0, "oracle.grid() is empty"
     assert all({"good", "bad"} <= seen for seen in by_axis.values()), by_axis
 
 

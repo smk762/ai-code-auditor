@@ -159,6 +159,48 @@ def _refused(w: dict, code: str, **kw) -> dict:
     return body
 
 
+def test_authed_closes_an_http_error_before_retry_or_reraise() -> None:
+    class Response:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class Source:
+        refreshable = True
+
+        def __init__(self) -> None:
+            self.tokens = iter(("old", "new"))
+            self.invalidated: list[str] = []
+
+        def get(self) -> str:
+            return next(self.tokens)
+
+        def invalidate(self, stale: str) -> None:
+            self.invalidated.append(stale)
+
+    source = Source()
+    response = Response()
+    calls: list[str] = []
+
+    def request(token: str) -> str:
+        calls.append(token)
+        if token == "old":
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", None, response)
+        assert response.closed, "the failed response must be closed before retry"
+        return "ok"
+
+    assert server_merge.GitHubRest(source)._authed(request) == "ok"
+    assert response.closed and calls == ["old", "new"] and source.invalidated == ["old"]
+
+    final = Response()
+    static = server_merge.GitHubRest(server_merge.StaticToken("token"))
+    with pytest.raises(urllib.error.HTTPError):
+        static._authed(lambda _: (_ for _ in ()).throw(
+            urllib.error.HTTPError("u", 401, "Unauthorized", None, final)))
+    assert final.closed
+
+
 def _grant(w: dict, **kw) -> dict:
     now = datetime.now(UTC)
     args = {"agent": CC, "repos": ["demo"], "reason": "merge on green for epic 546, said the owner",
@@ -735,6 +777,33 @@ def test_a_grant_just_past_clock_skew_is_refused_on_that_clause_alone(tmp_path: 
         fh.write(json.dumps(within) + "\n")
         fh.write(json.dumps(past) + "\n")
     assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"], "mg-within-skew"]
+
+
+@pytest.mark.parametrize("broken", ["no_expiry", "no_repos", "star_repo", "bad_tier"])
+def test_a_malformed_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path: Path, broken: str) -> None:
+    """pack-ai-code-auditor-87691788d8: the fold stored every row with an id and dropped the bad ones afterwards, so a
+    later malformed row with a valid grant's id erased that grant. A row that isn't a whole grant grants nothing."""
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g,
+           "no_expiry": {**g, "expires": "not a date"},
+           "no_repos": {**g, "repos": []},
+           "star_repo": {**g, "repos": [merge_grants.ANY]},
+           "bad_tier": {**g, "tier_ceiling": "ULTRA"}}[broken]
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in merge_grants.live(tmp_path, now=now)] == [g["id"]]
+
+
+def test_an_expired_well_formed_regrant_cancels_the_earlier_grant(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    g = merge_grants.add(agent=CC, repos=["demo"], reason="merge on green for epic 546", by="owner",
+                         expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    expired = {**g, "expires": (now - timedelta(seconds=1)).isoformat()}
+    with (tmp_path / merge_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(expired) + "\n")
+    assert merge_grants.live(tmp_path, now=now) == []
 
 
 def test_the_grant_record_is_append_only(tmp_path: Path) -> None:

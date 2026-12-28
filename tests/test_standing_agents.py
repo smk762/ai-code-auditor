@@ -127,6 +127,17 @@ def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, p
         standing_agents.load(_cfg(tmp_path, job))
 
 
+def test_a_job_with_duplicate_id_is_refused(tmp_path: Path) -> None:
+    """Duplicate job ids under ``agents`` must raise ValueError naming the job instead of silently keeping the last."""
+    first = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "First."}}).rstrip()
+    second = yaml.safe_dump({"dup-job": {**JOB, "responsibility": "Second."}}).rstrip()
+    indented = "\n".join(f"  {line}" for line in f"{first}\n{second}".splitlines())
+    cfg = tmp_path / "standing_agents.yaml"
+    cfg.write_text(f"agents:\n{indented}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"dup-job.*twice"):
+        standing_agents.load(cfg)
+
+
 def test_a_quiet_run_counts_and_a_missed_one_shows(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     assert _state(cfg, tmp_path, datetime(2025, 12, 31, tzinfo=UTC)).status == "waiting"
@@ -275,8 +286,29 @@ def test_the_watchdog_notices_a_missed_stopped_or_unfinished_job_once(tmp_path: 
     assert len(sent) == 1 and "standing:job" in sent[0]["summary"]
 
 
-def test_a_profile_has_only_its_own_jobs() -> None:
-    assert "standing_agents.yaml" in profile.REPO_SET_FILES
+def test_a_profile_has_only_its_own_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile_dir = tmp_path / "acme"
+    profile_dir.mkdir()
+    (profile_dir / "profile.yaml").write_text("budget_usd: 1\n", encoding="utf-8")
+    (profile_dir / "ecosystem.yaml").write_text(
+        "repos:\n  - name: acme-app\n    path: ~/mirrors/acme-app\n    branch: dev\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "repo_mirrors.yaml").write_text(
+        "mirror_root: ~/mirrors\ndefault_branch: dev\nmirrors:\n"
+        "  - name: acme-app\n    url: https://github.com/example/acme-app.git\n    path: ~/mirrors/acme-app\n",
+        encoding="utf-8",
+    )
+    (profile_dir / "standing_agents.yaml").write_text(
+        yaml.safe_dump({"agents": {"acme-job": JOB}}), encoding="utf-8"
+    )
+    monkeypatch.setenv(profile.PROFILE_ENV, str(profile_dir))
+
+    assert profile.active() is not None
+    jobs = standing_agents.load()
+    assert set(jobs) == {"acme-job"}
+    assert all(job_id.startswith("acme-") for job_id in jobs)
+    assert "agent-box-trial" not in jobs
 
 
 def test_the_routes(tmp_path: Path, monkeypatch) -> None:

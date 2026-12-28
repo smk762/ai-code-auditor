@@ -357,6 +357,7 @@ def summary(output_dir: str | Path | None = None, *, days: int = 14, now: dateti
             continue
         if at.tzinfo is None:  # a legacy or hand-written row without an offset: rows are written in UTC
             at = at.replace(tzinfo=UTC)
+        at = at.astimezone(UTC)
         if at < since:
             continue
         n += 1

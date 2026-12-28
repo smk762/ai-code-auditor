@@ -868,16 +868,19 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
     missing = object()
     for p in proposals:
         row = dict(p)
-        # A decision or return on the row was put on by an earlier read and saved. Only the status written beside it
-        # is ours; ``base_status`` is what the proposal had before that. Work both out again here.
+        # A decision or return on the row was put on by an earlier read and saved. ``base_status``, when it was
+        # recorded, is what the proposal had before the status written beside that decision. Work both out again here.
         had_decision = row.pop("decision", None) is not None
         had_return = row.pop("returned_because", None) is not None
         had_prior = row.pop("prior_decision", None) is not None
         base_status = row.pop("base_status", missing)
         was_decided = had_decision or had_return or had_prior or base_status is not missing
-        if was_decided:
+        # A missing ``base_status`` was never recorded: the status on the row is the proposal's own, so keep it.
+        # A recorded None means it had no status. Those are not the same. Only strip the status written beside a
+        # saved decision when a recorded base_status is there to put back, and never replace a recorded one with None.
+        if was_decided and base_status is not missing:
             row.pop("status", None)
-            if base_status not in (missing, None):
+            if base_status is not None:
                 row["status"] = base_status
         proposal_id = row.get("proposal_id")
         d = last.get(str(proposal_id)) if proposal_id else None
@@ -885,7 +888,7 @@ def with_decisions(output_dir: str | Path, proposals: Iterable[Mapping[str, Any]
             then = d.get("basis")
             why = _new_evidence(then if isinstance(then, Mapping) else {}, _basis(row))
             if base_status is missing:
-                base_status = None if was_decided else row.get("status")
+                base_status = row.get("status")
             row["base_status"] = base_status
             decided = {k: d.get(k) for k in ("decision", "reason", "at", "recorded_by")}
             if why:

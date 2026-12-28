@@ -31,8 +31,9 @@ neither place? Ask the user; don't guess, and don't open settings or env files t
    — a pass resolves the pack only with evidence: for a bug or security pack, include a test that
    **fails on `dev` and passes with your fix** (validate_patch runs it on both trees). Otherwise
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
-   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
-   (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
+   can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). For bug or security packs,
+   a person must approve the waiver before it can resolve; record that approval with the waiver. Add
+   `"agent":"<tool>:<model>"` (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.
    Already fixed on `dev`? Validate the fixing commit: its diff as `patch`, its parent as `"base_ref"`.
    Never set `"resolved"` through the status route: it refuses, a pack resolves only with evidence.
 5. **Commit:** end each fix commit with trailers, one `Pack: <id>` per pack it fixes, plus

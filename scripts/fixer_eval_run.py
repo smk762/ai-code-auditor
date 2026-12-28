@@ -22,6 +22,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -39,7 +40,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
-from auditor.textio import LENIENT_TEXT
+from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
@@ -108,12 +109,25 @@ def proxy_key(path: Path | None = None) -> str:
     """The key a fixer must send the proxy (``FIXER_PROXY_KEY``): made once, kept 0600 outside the repo, so
     a later run without ``--up`` reaches the proxy that ``--up`` started. Never put on a command line."""
     path = path or PROXY_KEY
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_urlsafe(32))
-    return path.read_text(encoding="utf-8").strip()
+        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(secrets.token_urlsafe(32))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(temporary_path, path)
+            except FileExistsError:
+                pass
+        finally:
+            temporary_path.unlink(missing_ok=True)
+    key = read_text_lenient(path).strip()
+    if not key:
+        raise ValueError(f"empty proxy key in {path}")
+    return key
 
 
 _DOCKER_TIMEOUT_S = 120

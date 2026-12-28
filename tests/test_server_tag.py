@@ -445,6 +445,25 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert o.tagged and o.facts["harm"][kind] == 2
 
 
+def test_a_pr_row_with_no_url_or_number_keeps_its_own_harm_events(world) -> None:
+    """A trust report row naming neither a PR url nor a number has no identity to dedup on: two such rows must not
+    share the one key "None" (the second's reverts would be silently dropped), and the events must name the row
+    rather than report a `pr` of None."""
+    _grant(world, "nightly")
+    rev = "e" * 40
+    world["hub"].dates[rev] = "2026-12-08T09:00:00Z"
+    rows = [{"repo": "demo", "url": None, "number": None, "merged_at": "2026-12-01T10:00:00Z", "reverts": [rev]},
+            {"repo": "demo", "url": "", "number": None, "merged_at": "2026-12-02T10:00:00Z", "reverts": [rev]}]
+    _trust(world["out"], rows)
+    o = _refused(world, "nightly", "harm_open")
+    assert "2 confirmed harm event(s)" in o.reasons[-1], o.reasons
+    assert "None:" not in o.reasons[-1], o.reasons
+    events = server_tag.harm_events("demo", world["out"], world["cfg"], lambda sha: "2026-12-08T09:00:00Z")
+    assert [e["merged_at"] for e in events] == ["2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z"], events
+    assert all(e["pr"] and "none" not in str(e["pr"]).lower() for e in events), events
+    assert len({e["pr"] for e in events}) == 2, events
+
+
 def test_every_harm_where_path_is_a_current_web_page() -> None:
     """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
     web = Path(__file__).resolve().parents[1] / "web"
@@ -1075,6 +1094,23 @@ def test_a_grant_is_recorded_in_the_authenticated_persons_name_never_the_bodys(w
     assert c.post(f"/audit/autonomy/tag-grants/{r.json()['id']}/revoke", json=rv, headers=alice).status_code == 403
     r = c.post("/audit/autonomy/tag-grants", json={**tag, "by": "owner"}, headers={"X-API-Token": SHARED})
     assert (r.status_code, r.json()["recorded_by"]) == (200, "token"), "the shared token names nobody: its by stands"
+
+
+def test_a_malformed_tag_grant_reusing_an_id_does_not_cancel_the_valid_one(tmp_path) -> None:
+    """pack-ai-code-auditor-87691788d8: a later row with a valid grant's id but no level is not a grant, so it must
+    leave the earlier one standing instead of taking its id and then being dropped."""
+    import json
+
+    from auditor import merge_grants
+
+    now = datetime.now(UTC)
+    g = tag_grants.add(repo="demo", level="nightly", reason="tagging levels, said the owner", by="owner",
+                       expires=now + timedelta(days=7), output_dir=tmp_path, now=now)
+    bad = {**g, "level": "not-a-level"}
+    with (tmp_path / tag_grants.LOG_NAME).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(bad) + "\n")
+    assert [x["id"] for x in tag_grants.live(tmp_path, now=now)] == [g["id"]]
+    assert merge_grants.live(tmp_path, now=now) == []
 
 
 def test_merge_grants_are_untouched_by_tag_grants(world) -> None:

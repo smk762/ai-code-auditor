@@ -131,3 +131,37 @@ def test_judge_and_summarize_writes_judgements_in_task_order(tmp_path: Path, mon
     lines = (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines()
     task_ids = [json.loads(line)["task_id"] for line in lines]
     assert task_ids == ["t3", "t1", "t2"]
+
+
+def test_judge_budget_reservation_blocks_concurrent_overspend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import threading
+
+    import hunter_eval as he
+
+    from conductor.missions import WorkerTask
+
+    tasks = [WorkerTask(id=f"t{i}", mission="bughunt", title=f"t{i}", repo="r", repo_path="p", prompt="x")
+             for i in range(3)]
+    rows = [{"task_id": t.id, "arm": "single", "findings": []} for t in tasks]
+    calls = []
+    release = threading.Event()
+    monkeypatch.setattr(he, "run_spent", lambda *args: 0.0)
+
+    def fake_judge(*args):
+        calls.append(args[1].id)
+        release.wait(1)
+        return {"labels": {}, "judgement": "ok"}
+
+    monkeypatch.setattr(he, "judge_task", fake_judge)
+    threading.Timer(0.05, release.set).start()
+    monkeypatch.setattr(he, "stats", SimpleNamespace(summarize=lambda r, j: {}))
+    out = tmp_path / "out"
+    out.mkdir()
+
+    he.judge_and_summarize(SimpleNamespace(model="m", effort="e", seed=1, max_usd=2.5, concurrency=3),
+                           None, tasks, rows, out, tmp_path / "spend.db", "r1", 0.0)
+
+    assert len(calls) == 1
+    judged = [json.loads(line) for line in (out / "judgements.jsonl").read_text().splitlines()]
+    assert sum(j.get("error") == "run reached --max-usd" for j in judged) == 2

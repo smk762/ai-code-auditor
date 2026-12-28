@@ -395,7 +395,11 @@ _SLACK = 0.02
 
 
 def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """The headline trust metrics didn't get worse (beyond slack) across the last 4 weekly snapshots."""
+    """No headline trust metric got worse (beyond slack) at any point in the last 4 weekly snapshots.
+
+    Every snapshot is compared against the baseline (the earliest of the four), so a regression in
+    the middle of the window that recovers by the last snapshot still fails; ``to`` is the worst of
+    the window's values, not the last one."""
     weeks = weekly_last(trust_history)[-4:]
     if len(weeks) < 4:
         return {"met": False, "weeks": len(weeks), "worse": [], "note": f"{len(weeks)} of 4 weekly snapshots"}
@@ -404,8 +408,10 @@ def metrics_exit(trust_history: list[dict[str, Any]]) -> dict[str, Any]:
         vals = [w.get(k) for w in weeks if w.get(k) is not None]
         if len(vals) < 2:
             continue
-        if (k in _LOWER and vals[-1] > vals[0] + _SLACK) or (k in _HIGHER and vals[-1] < vals[0] - _SLACK):
-            worse.append({"metric": k, "from": vals[0], "to": vals[-1]})
+        base, lower = vals[0], k in _LOWER
+        worst = max(vals[1:]) if lower else min(vals[1:])
+        if (worst > base + _SLACK) if lower else (worst < base - _SLACK):
+            worse.append({"metric": k, "from": base, "to": worst})
     return {"met": not worse, "weeks": 4, "worse": worse}
 
 

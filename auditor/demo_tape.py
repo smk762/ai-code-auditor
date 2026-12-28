@@ -131,9 +131,13 @@ def build_tape(run: dict[str, Any], packs: list[dict[str, Any]], commits: dict[s
         if by_id[pid].get("repo", {}).get("name", repo) != repo:
             raise TapeError(f"{pid} belongs to another repo")
         commit = None
-        if sha:
-            # an unquoted sha can come out of YAML as a number (0123456 is octal 42798): never guess at it
+        if sha is not None and sha != "":
+            # an unquoted sha can come out of YAML as a number (0123456 is octal 42798): never guess at it.
+            # Report an unknown value as unknown, but retain the more specific quoting error when its textual form
+            # happens to be present in the recorded commits.
             if not isinstance(sha, str):
+                if str(sha) not in commits:
+                    raise TapeError(f"{pid}: fix sha {sha} isn't among the recorded commits")
                 raise TapeError(f"{pid}: fix sha {sha!r} isn't a string; quote it in run.yaml")
             if (commit := commits.get(sha)) is None:
                 raise TapeError(f"{pid}: fix sha {sha} isn't among the recorded commits")
