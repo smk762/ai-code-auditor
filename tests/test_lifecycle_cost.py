@@ -126,12 +126,15 @@ def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
 
 
 def test_pick_ci_target_returns_none_for_empty_candidates() -> None:
-    assert lc._pick_ci_target(
+    records = lc.join_lifecycle_records(
         [],
-        ci_pack_id="pack-missing",
-        ci_agent="fix-loop:gpt-5.6-luna",
-        ci_model="openrouter/openai/gpt-5.6-luna",
-    ) is None
+        [_ci_row(
+            pack_id="pack-missing",
+            agent="fix-loop:gpt-5.6-luna",
+            model="openrouter/openai/gpt-5.6-luna",
+        )],
+    )
+    assert records == []
 
 
 @pytest.mark.parametrize(
