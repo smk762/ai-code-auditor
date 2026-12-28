@@ -65,7 +65,7 @@ def draw(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | Non
     from auditor import autonomy, work
     from auditor.comparison_report import _config_hold, excluded
     from auditor.pack_loop import select
-    from auditor.providers import is_outside
+    from auditor.providers import LOCAL, provider_of, runs_in_fix_loop
 
     if per_arm < 1:
         raise ValueError("per_arm must be at least 1")
@@ -90,10 +90,11 @@ def draw(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | Non
         if p.stale_claim:
             dropped["claimed by an agent (stale)"] += 1
             continue
-        if p.outside_failed and any(is_outside(a.model) for a in c.arms):
+        if p.outside_failed and any(runs_in_fix_loop(a.model) for a in c.arms):
             dropped["a fix-loop session already failed it"] += 1
             continue
-        if holds := sorted({h for a in c.arms if (h := _config_hold(a, e))}):
+        # a local arm may take any repo's pack, and is held only until the sample being drawn names it
+        if holds := sorted({h for a in c.arms if provider_of(a.model) != LOCAL and (h := _config_hold(a, e))}):
             dropped["an arm can't take it: " + ("a repo without allow_outside_models"
                                                if "allow_outside_models" in holds[0] else holds[0])] += 1
             continue
@@ -171,8 +172,9 @@ def attempted(output_dir: str | Path, name: str) -> dict[str, str]:
 def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
          comps: list[Comparison] | None = None) -> dict[str, Any]:
     """Per arm: the sample, what sessions worked, what is left, and of that what runs now and why not the rest."""
-    from auditor import work
+    from auditor import local_models, work
     from auditor.pack_loop import CLAIMED, route, select, session_agent
+    from auditor.providers import LOCAL, provider_of
 
     c, comps = _cmp(name, comps)
     if not c.sample:
@@ -208,7 +210,8 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
             r = route(p)
             mine = next((part for part in r.why.split("; ") if part.startswith(f"{name}:")), "")
             if r.comparison == name and r.tier != "opus":
-                why = ""
+                # said here, not a hold: a held arm's packs go on to other models, and a sample's wait for theirs
+                why = local_models.unavailable() if provider_of(r.model) == LOCAL else ""
             elif mine and r.comparison != name:
                 why = "its arm is held: " + mine.split("held: ", 1)[-1]  # e.g. the provider's key isn't in this env
                 # its fix-loop sessions are used up (pack_loop.outside_spent): that arm can't have it; a stopped arm takes nothing new
@@ -404,7 +407,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     from auditor import limits
     from auditor import pack_loop as loop
     from auditor.pack_loop import MODEL, REPORT_DIR, Report
-    from auditor.providers import provider_of
+    from auditor.providers import LOCAL, provider_of
 
     out = Path(output_dir)
     now = now or datetime.now(UTC)
@@ -418,6 +421,8 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     anthropic_left = night.get("anthropic")
     budgets = {**night, "anthropic": min(budget_usd, anthropic_left) if anthropic_left is not None else 0.0}
     by_lane = {k: v for k, v in lanes(c, pl).items() if v["ids"]}
+    if LOCAL in by_lane:  # it spends nothing: a session's cap, so the loop lets its sessions start
+        budgets[LOCAL] = max(limits.number("spend.pack_loop_session_usd"), loop.OUTSIDE_MIN_SESSION_USD)
     at_once = limits.count("pack_loop.night_sessions")
     t0 = datetime.now(UTC)
     rep = Report(started_at=t0.isoformat(timespec="seconds"))
@@ -496,11 +501,14 @@ def render_lanes(by_lane: dict[str, dict[str, Any]], budgets: dict[str, float | 
     """``compare run --dry-run``: the lanes that would run side by side tonight, and what each works, in order."""
     lines = [f"lanes tonight (side by side, each one session at a time, at most {at_once} at once in all; "
              "never two sessions on one file at once" + (f"; no new session after {deadline}" if deadline else "") + "):"]
+    from auditor.providers import LOCAL
+
     of = Counter(v["provider"] for v in by_lane.values())
     for lane, v in by_lane.items():
         b = budgets.get(v["provider"])
         lines.append(f"  {lane}: {' + '.join(v['arms'])} · {len(v['ids'])} packs in this order · night budget "
-                     + ((f"${b:.2f}" + (f", one for all {of[v['provider']]} {v['provider']} lanes"
+                     + ("not needed (a local model is free)" if v["provider"] == LOCAL else
+                        (f"${b:.2f}" + (f", one for all {of[v['provider']]} {v['provider']} lanes"
                                         if of[v["provider"]] > 1 else "")) if b else "none (runs no session)"))
         lines += [f"      {pid}" for pid in v["ids"][:show]]
         if len(v["ids"]) > show:
