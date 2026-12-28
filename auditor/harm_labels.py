@@ -143,6 +143,7 @@ def candidates(output_dir: str | Path | None = None, *, report: dict[str, Any] |
                             "attribution": pr.get("attribution"), "counts": pr.get("attribution") == "verified",
                             "sha": fc.get("sha"), "at": fc.get("at"), "subject": fc.get("subject"),
                             "label": lab.get("label"), "note": lab.get("note"), "by": lab.get("by"),
+                            "fix": lab.get("fix"),
                             "labelled_at": lab.get("at")})
     return sorted(out, key=lambda c: str(c.get("at") or ""), reverse=True)
 
@@ -152,9 +153,11 @@ def pending(output_dir: str | Path | None = None, **kw: Any) -> list[dict[str, A
     return [c for c in candidates(output_dir, **kw) if not c["label"]]
 
 
-def add(candidate: str, label: str, *, by: str, note: str = "", output_dir: str | Path | None = None,
+def add(candidate: str, label: str, *, by: str, note: str = "", fix: str = "", output_dir: str | Path | None = None,
         now: datetime | None = None, report: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Append one label. *by* is the person (the API's caller or the CLI's user), never an agent."""
+    """Append one label. *by* is the person (the API's caller or the CLI's user), never an agent. *fix* is optionally
+    the one commit of the PR the label is about, already resolved to its full sha
+    (``harm_context.full_fix``, which this module can't import): recorded only, no rank or count reads it."""
     if label not in LABELS:
         raise LabelError(f"label must be one of {LABELS}, got {label!r}")
     by = str(by or "").strip()
@@ -165,8 +168,10 @@ def add(candidate: str, label: str, *, by: str, note: str = "", output_dir: str 
     known = {c["id"] for c in candidates(output_dir, report=report, labels={})}
     if candidate not in known:
         raise LabelError(f"no fix-forward candidate {candidate!r} in the trust report")
+    if fix and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fix):
+        raise LabelError(f"fix must be a full commit sha, got {fix!r}")
     entry = {"at": (now or datetime.now(UTC)).isoformat(), "id": candidate, "label": label,
-             "note": str(note or "")[:NOTE_LIMIT], "by": by}
+             "note": str(note or "")[:NOTE_LIMIT], "by": by, **({"fix": fix} if fix else {})}
     path = _out(output_dir) / LOG_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
