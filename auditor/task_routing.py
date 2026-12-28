@@ -1066,8 +1066,10 @@ def route_task(
     escalation = pre_escalation.get_pack_escalation(esc_dir, item_id) if esc_dir is not None else None
     effective_provider_usable = provider_usable
     if escalation is not None:
-        if requested_tier != "CRITICAL" and escalation.min_severity in ROUTING_TIERS:
-            requested_tier = escalation.min_severity
+        # min_severity is a floor: raise to it, never replace a higher requested tier.
+        esc_floor = escalation.min_severity
+        if esc_floor in ROUTING_TIERS and requested_tier in ROUTING_TIERS:
+            requested_tier = max((requested_tier, esc_floor), key=ROUTING_TIERS.index)
         esc_agent = escalation.escalated_from_agent
         esc_model = escalation.escalated_from_model
         base_usable = provider_usable
