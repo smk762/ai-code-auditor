@@ -429,8 +429,9 @@ def _require_mutating_auth(
                          method=request.method, route=_route_template(request), repo=_path_repo(request))
 
 
-# On the 403 an agent token gets from a person's route: the web app forgets that token and asks for a person's
-# (web/src/lib/api.ts). A 401 would read as a bad token, and this one is good, only not a person's.
+# On a refusal of an agent's token that a person's gets past (a person's route, a scope, a suspension): the web app
+# forgets that token and asks for a person's (web/src/lib/api.ts). A 401 would read as a bad token, and this one is
+# good, only not a person's.
 _PERSON_ONLY = {"X-Person-Only": "1"}
 
 
@@ -530,7 +531,8 @@ def _refuse_if_suspended(repo: str = "") -> None:
     if who and (sus := suspension.covering(repo, "", who, output_dir=_output_dir())):
         action_log.refuse("suspended")
         raise HTTPException(status_code=423, detail=f"autonomy is suspended for {who}"
-                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}")
+                                                    f"{' in ' + repo if repo else ''} ({sus['id']}): {sus['reason']}",
+                            headers=_PERSON_ONLY)
 
 
 def _check_mutating_auth(
@@ -590,7 +592,7 @@ def _check_mutating_auth(
         if not agent_tokens.allows(grant, method, route):
             action_log.refuse("scope_denied")
             raise HTTPException(status_code=403, detail=f"{grant.agent}'s token has scope {grant.scope!r}, "
-                                                        f"which doesn't allow {method} {route}")
+                                                        f"which doesn't allow {method} {route}", headers=_PERSON_ONLY)
         _refuse_if_suspended(repo)
         return
 
@@ -4953,7 +4955,7 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
     if action_log.scope() == "work" and (request.force or request.override_reason):
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
-                                                    "override_reason; ask a person (admin)")
+                                                    "override_reason; ask a person (admin)", headers=_PERSON_ONLY)
     if action_log.caller().startswith("job:") and (request.status != "open" or not request.expect_status):
         # The host's jobs only release a claim, compare-and-set (pack_loop.Api.release): never take, close or
         # resolve a pack (#310)

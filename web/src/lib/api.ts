@@ -78,7 +78,7 @@ const authHeaders = (): Record<string, string> => {
   return t && /^[\x20-\x7e\xa0-\xff]+$/.test(t) ? { "X-API-Token": t, "X-Auth-Code": t } : {};
 };
 
-/** The kept token can't do this: it is unknown (401), or an agent's on a route only a person may call (403). */
+/** The kept token can't do this: it is unknown (401), or an agent's, refused where a person's isn't (X-Person-Only). */
 const wrongToken = (e: unknown): e is ApiError => e instanceof ApiError && (e.status === 401 || e.personOnly);
 
 /** A request that needs a person's token. On a wrong one it asks once and tries again; cancelling throws. */
@@ -89,7 +89,7 @@ export async function authed<T>(url: string, init: RequestInit = {}): Promise<T>
   } catch (e) {
     if (!wrongToken(e)) throw e;
     const given = await askToken(e.personOnly
-      ? "That is an agent's token. Only a person can do this: give the shared API token or auth code."
+      ? "That is an agent's token, and it can't do this. Give the shared API token or auth code."
       : token() ? "That token was not accepted. Try again:" : "This action needs the API token or auth code.");
     if (!given) throw new Error("cancelled: no token given");
     keepToken(given);

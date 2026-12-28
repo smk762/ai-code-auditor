@@ -66,6 +66,25 @@ def test_an_admin_agent_token_is_refused_and_a_person_is_not(api: TestClient, me
     assert r.status_code not in (401, 403) and r.status_code < 500, (route, r.text)
 
 
+@pytest.mark.parametrize("scope", ["work", "read"])
+@pytest.mark.parametrize("method, route", sorted(audit_api.PERSON_ROUTES))
+def test_a_lesser_agent_token_is_told_to_ask_for_a_person_too(api: TestClient, method: str, route: str,
+                                                              scope: str) -> None:
+    token = agent_tokens.add("claude-code:claude-opus-5.5", scope)  # refused by scope, before the person gate
+    body = None if method == "DELETE" else BAD_BODY
+    r = api.request(method, _url(route), json=body, headers={"X-API-Token": token})
+    assert r.status_code == 403, (route, r.text)
+    assert r.headers.get("x-person-only") == "1", route
+
+
+def test_a_work_tokens_refused_override_asks_for_a_person(api: TestClient) -> None:
+    work = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    r = api.post("/audit/packs/p-none/status", json={"status": "resolved", "override_reason": "x" * 30},
+                 headers={"X-API-Token": work})
+    assert r.status_code == 403, r.text
+    assert r.headers.get("x-person-only") == "1"
+
+
 def test_an_admin_agent_token_can_still_read_the_token_list(api: TestClient) -> None:
     admin = agent_tokens.add("claude-code:claude-opus-5.5", "admin")
     assert api.get("/audit/agents/tokens.json", headers={"X-API-Token": admin}).status_code == 200

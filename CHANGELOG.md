@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Web app:** typing an agent's token no longer leaves the tab stuck. A person's route answers it with
-  `X-Person-Only`, and the page forgets the token and asks for a person's.
+- **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
+  past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
 ### Changed
 
