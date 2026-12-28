@@ -140,8 +140,8 @@ if [[ "$CREW" == 1 ]]; then
     loginctl enable-linger "$USER" >/dev/null 2>&1 || true
     systemctl --user list-timers --all | grep -E 'ai-audit-(conflict-resolution|red-ci|review|merge|issues-audit)-bot' || true
   else
-    echo "Installed the cleanup crew's timers, not enabled:"
-    echo "  systemctl --user enable --now ai-audit-conflict-resolution-bot.timer ai-audit-red-ci-bot.timer ai-audit-review-bot.timer ai-audit-merge-bot.timer ai-audit-issues-audit-bot.timer"
+    echo "Installed the governance crew's timers, not enabled:"
+    echo "  systemctl --user enable --now ai-audit-eval-bot.timer ai-audit-chancellor.timer ai-audit-dependency-sweeper.timer"
   fi
   exit 0
 fi
