@@ -2128,13 +2128,14 @@ class _HarmLabel(BaseModel):
           responses=answers(SavedHarmLabel))
 def post_harm_label(body: _HarmLabel) -> JSONResponse:
     """Append one harm label to ``harm_labels.jsonl``. The next ranks refresh reads it (``autonomy.refresh``)."""
-    from auditor import harm_labels
+    from auditor import harm_context, harm_labels
 
     by = action_log.caller() or "person"
     try:
-        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=body.fix,
-                                            output_dir=_output_dir()))
-    except harm_labels.LabelError as exc:
+        out = _output_dir()
+        fix = harm_context.full_fix(harm_labels.candidates(out), body.id, body.fix, out)
+        return JSONResponse(harm_labels.add(body.id, body.label, by=by, note=body.note, fix=fix, output_dir=out))
+    except ValueError as exc:  # LabelError, or a fix that isn't the PR's
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the harm labels: {exc}") from exc

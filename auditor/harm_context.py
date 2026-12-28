@@ -233,6 +233,20 @@ def pr_commits(candidate: dict[str, Any], output_dir: str | Path, *,
     return got
 
 
+def full_fix(candidates: list[dict[str, Any]], candidate_id: str, fix: str, output_dir: str | Path, *,
+             mirrors: dict[str, Path] | None = None) -> str:
+    """The full sha of the PR commit a label names, from that sha or a prefix of 7 or more. "" when none is named.
+    Raises ValueError for anything but one of the candidate's PR's pack commits."""
+    fix = str(fix or "").strip().lower()
+    if not fix:
+        return ""
+    match = [c["sha"] for row in candidates if row["id"] == candidate_id
+             for c in pr_commits(row, output_dir, mirrors=mirrors) if len(fix) >= 7 and c["sha"].startswith(fix)]
+    if len(match) != 1:
+        raise ValueError(f"fix must be one of the PR's pack commits, got {fix!r}")
+    return str(match[0])
+
+
 def context(candidate: dict[str, Any], output_dir: str | Path, *,
             mirrors: dict[str, Path] | None = None, unread_as_none: bool = False) -> dict[str, Any]:
     """Everything above for one candidate (a row of ``harm_labels.candidates``). What can't be read (no mirror, a

@@ -2450,15 +2450,17 @@ def _run_harm_label(args: argparse.Namespace, output_dir: str) -> None:
     labels: main() refuses ``add`` in an agent session (``PERSON_ONLY``), and with auth on it needs an admin JWT."""
     import getpass
 
-    from auditor import harm_labels, untrusted
+    from auditor import harm_context, harm_labels, untrusted
 
     if args.action == "add":
         if not args.id or not args.label:
             raise SystemExit("ai-audit harm-label add <id> <label>: both are needed (ids: ai-audit harm-label list)")
         try:
-            got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note, fix=args.fix,
+            got = harm_labels.add(args.id, args.label, by=f"cli:{getpass.getuser()}", note=args.note,
+                                  fix=harm_context.full_fix(harm_labels.candidates(output_dir), args.id, args.fix,
+                                                            output_dir),
                                   output_dir=output_dir)
-        except harm_labels.LabelError as exc:
+        except ValueError as exc:  # LabelError, or a --fix that is not the PR's
             raise SystemExit(f"ai-audit harm-label add: {exc}") from exc
         print(f"{got['id']}: {got['label']} (by {got['by']}); the next ranks refresh reads it")
         return

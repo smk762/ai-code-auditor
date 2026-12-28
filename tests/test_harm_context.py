@@ -203,11 +203,13 @@ def test_the_prs_pack_commits_are_listed_oldest_first_with_their_files(tmp_path:
     # a label may name one of those commits, by its sha or a prefix of 7+, and nothing else
     (out / "trust.json").write_text(json.dumps({"by_unit": {"u": {"prs": [
         {"url": url, "repo": "demo", "number": 7, "fix_commits": [{"sha": "f00dfeed"}]}]}}}))
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": repo})
-        saved = harm_labels.add(f"{url}@f00dfeed", "harmful", by="token", fix=second[:12], output_dir=out)
-        assert saved["fix"] == second
-        assert harm_labels.candidates(out)[0]["fix"] == second
-        for wrong in ("0" * 40, second[:4]):
-            with pytest.raises(harm_labels.LabelError):
-                harm_labels.add(f"{url}@f00dfeed", "harmful", by="token", fix=wrong, output_dir=out)
+    rows = harm_labels.candidates(out)
+    cid = f"{url}@f00dfeed"
+    full = harm_context.full_fix(rows, cid, second[:12], out, mirrors={"demo": repo})
+    assert full == second
+    assert harm_context.full_fix(rows, cid, "", out, mirrors={"demo": repo}) == ""
+    for wrong in ("0" * 40, second[:4]):
+        with pytest.raises(ValueError):
+            harm_context.full_fix(rows, cid, wrong, out, mirrors={"demo": repo})
+    assert harm_labels.add(cid, "harmful", by="token", fix=full, output_dir=out)["fix"] == second
+    assert harm_labels.candidates(out)[0]["fix"] == second
