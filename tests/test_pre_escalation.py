@@ -32,6 +32,13 @@ def _url(n: int) -> str:
     return f"https://github.com/{SLUG}/pull/{n}"
 
 
+def _pack_failed_attempts(out: Path, pack_id: str) -> int:
+    """The failed validate_patch attempts the pack on disk records, so select() is gated by the seeded attempts."""
+    data = agent_pack.load_pack(out, pack_id) or {}
+    gone = (data.get("verification") or {}).get("attempts") or []
+    return sum(1 for a in gone if isinstance(a, dict) and a.get("outcome") != "resolved")
+
+
 def _routing_cfg() -> dict[str, Any]:
     return {
         "version": 1,
@@ -778,7 +785,12 @@ def test_b1_test_failing_green_ci_draft_evidence_pr_selected_by_unblock_pack_loo
 # ── 7. B2: Escalation honored by default routing, select(), and prs.json ─────
 
 
-def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_attempts(tmp_path: Path) -> None:
+def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # comparisons routing, so the MAX_FAILED_ATTEMPTS cap (not one try per model) is what drops the pack below
+    monkeypatch.setenv(pack_loop.ROUTING_MODE_ENV, "comparisons")
+    monkeypatch.delenv(pack_loop.USE_TASK_ROUTING_ENV, raising=False)
     out = tmp_path / "out"
     repo_dir = tmp_path / "demo"
     repo_dir.mkdir(parents=True)
@@ -798,9 +810,8 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
             "narrative": {"title": "Off-by-one in pagination cursor"},
             "verification": {
                 "attempts": [
-                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T10:00:00Z"},
-                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T11:00:00Z"},
-                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": "2026-12-25T12:00:00Z"},
+                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": f"2026-12-25T1{i}:00:00Z"}
+                    for i in range(pre_escalation_failed_attempts)
                 ]
             },
         },
@@ -812,13 +823,12 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         encoding="utf-8",
     )
 
-    # The stub reports the three failures seeded above, so LOW is the only gate before escalation.
-    reported_failed_attempts = pre_escalation_failed_attempts
+    # The counter reads the failures seeded above, so LOW is the only gate before escalation.
     picks_before, skipped_before = pack_loop.select(
         out,
         severities=["LOW"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: reported_failed_attempts,
+        failed_attempts=_pack_failed_attempts,
     )
     assert picks_before == []
     assert any(s["id"] == PACK_LOW and "failed validate_patch" in s["why"] for s in skipped_before)
@@ -841,14 +851,15 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         out,
         severities=["HIGH"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: reported_failed_attempts,
+        failed_attempts=_pack_failed_attempts,
     )
     assert len(picks_after) == 1
     assert picks_after[0].id == PACK_LOW
     assert picks_after[0].severity == "HIGH"
     assert skipped_after == []
 
-    # Once post-escalation frontier attempts ALSO reach MAX_FAILED_ATTEMPTS, select() drops the pack again.
+    # Once post-escalation frontier attempts ALSO reach MAX_FAILED_ATTEMPTS, select() drops the pack again: the drop
+    # comes from attempts counted out of the pack after the escalation, not from a stub.
     pack_post = agent_pack.AgentCodingPack.from_dict(
         {
             "id": PACK_LOW,
@@ -859,6 +870,11 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
             "narrative": {"title": "Off-by-one in pagination cursor"},
             "verification": {
                 "attempts": [
+                    # the fix loop's own failures before the escalation: never counted as post-escalation ones
+                    {"outcome": "failed", "agent": "fix-loop:gpt-5.6-luna", "at": f"2026-12-25T0{i}:00:00Z"}
+                    for i in range(1, pack_loop.MAX_FAILED_ATTEMPTS + 1)
+                ]
+                + [
                     {"outcome": "failed", "agent": "claude-code:claude-opus-5.6", "at": f"2026-12-26T0{i}:00:00Z"}
                     for i in range(1, pack_loop.MAX_FAILED_ATTEMPTS + 1)
                 ]
@@ -867,15 +883,20 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         fallback_id=PACK_LOW,
     )
     agent_pack.write_pack(pack_post, out)
-    reported_failed_attempts = pack_loop.MAX_FAILED_ATTEMPTS
+    esc = pre_escalation.get_pack_escalation(out, PACK_LOW)
+    assert esc is not None
+    attempts = pack_post.to_dict()["verification"]["attempts"]
+    stopped = sum(1 for a in attempts if a["at"] > esc.escalated_at)  # only the ones after the escalation
+    assert stopped == pack_loop.MAX_FAILED_ATTEMPTS  # the cap the drop below is said to come from
+    assert len(attempts) == 2 * pack_loop.MAX_FAILED_ATTEMPTS  # the fix loop's pre-escalation ones don't count
     picks_exhausted, skipped_exhausted = pack_loop.select(
         out,
         severities=["HIGH"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: reported_failed_attempts,
+        failed_attempts=_pack_failed_attempts,
     )
     assert picks_exhausted == []
-    assert any(s["id"] == PACK_LOW for s in skipped_exhausted)
+    assert any(s["id"] == PACK_LOW and f"{len(attempts)} failed validate_patch" in s["why"] for s in skipped_exhausted)
 
 
 def test_b2_awaiting_evidence_option_a_marks_prs_json_closed_and_exclusive_first_threads_output_dir(
