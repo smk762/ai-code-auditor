@@ -333,7 +333,7 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
     rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=2))
     [(body, agent)] = server.validations
     assert agent == GROK and body == {"repo": "a", "patch": MERGED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h2",
-                                      "agent": GROK}
+                                      "agent": GROK, "replay": True}
     assert "validated" in rep.left[_url(1, "a")] and len(server.asked) == 1
     assert _url(1, "a") not in dev_moved.load(out)  # one try: a later push isn't validated as the author
     merge_bot.run(out, WHO, ask=Server({1: YES}), view=view, now=NOW + timedelta(hours=3))
@@ -668,3 +668,24 @@ def test_a_suspended_author_costs_no_try(out: Path, monkeypatch) -> None:
     server = NoCredit()
     merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW + timedelta(hours=4))
     assert len(server.validations) == 1
+
+
+@pytest.mark.parametrize("dev_merge", [False, True])
+def test_every_pack_the_opening_diff_was_validated_for_is_sent_again(out: Path, monkeypatch, dev_merge: bool) -> None:
+    """Its packs may have resolved in several runs, one with the shared token: decide counts them all, so a run on the
+    next diff without one of them would be judged at a lower tier."""
+    from auditor import dev_moved, followup_heads, merge_trust
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED if dev_merge else FIXED})
+    for pack, agent in (("p-high", GROK), ("p-shared", ""), ("p-low", GROK)):
+        assert merge_trust.record(out, repo="a", patch=REFUSED, agent=agent, base_sha="b0",
+                                  packs=[{"id": pack, "class": "c"}])
+    _follow(out, (1, "a"))
+    if dev_merge:
+        dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    else:
+        followup_heads.mark(out, _url(1, "a"), start="h1", head="h2", agent=GROK, now=NOW)
+    server = NoCredit()
+    merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW)
+    ((body, agent),) = server.validations
+    assert body["pack_ids"] == ["p-high", "p-shared", "p-low"] and body["replay"] is True and agent == GROK

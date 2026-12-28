@@ -3123,7 +3123,8 @@ def _record_validated_change(request: _ValidatePatchRequest, response: dict[str,
     """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the fingerprint of
     *applied* (``merge_trust.applied_diff``, not the patch as sent), the packs it resolved with their classes, and
     the token's agent (#270), never the request's own ``agent``. ``/audit/autonomy/decide`` matches a PR's diff
-    against it. Never raises."""
+    against it. A ``replay`` that didn't resolve every pack it names is not kept, and *response* says so: decide takes
+    the PR's tier from the packs recorded, so one left out would lower it. Never raises."""
     from auditor import merge_trust
 
     if request.revalidate or not response.get("passed"):
@@ -3137,6 +3138,11 @@ def _record_validated_change(request: _ValidatePatchRequest, response: dict[str,
             data = _load_pack_for_repo(str(pk["id"]), request.repo)[0] or {}
             cls = ((data.get("governance") or {}).get("finding_class") or {})
             packs.append({"id": str(pk["id"]), "class": str(cls.get("id") or "") if isinstance(cls, dict) else ""})
+        shown = {p["id"] for p in packs}
+        if request.replay and (short := [p for p in _request_pack_ids(request) if p not in shown]):
+            response["merge_trust_note"] = (f"not recorded for merge trust: this replay didn't resolve {', '.join(short)}. "
+                                            "Validate the diff with the evidence it was resolved on")
+            return
         merge_trust.record(_output_dir(), repo=request.repo, patch=applied, agent=action_log.agent(),
                            base_sha=str(response.get("base_sha") or ""), packs=packs,
                            request=action_log.request_id())
@@ -3244,7 +3250,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          the patched files, which is what clears its PR's evidence labels. It is
                          ``unknown`` while the patch re-lands a revert no person has reviewed.
         merge_trust_note: present only when the run isn't recorded for merge trust because the patch
-                         needed a whitespace repair (and how to send it), or git couldn't diff it.
+                         needed a whitespace repair (and how to send it), git couldn't diff it, or a
+                         ``replay`` didn't resolve every pack it names.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
         reused:          present only when this caller's own passing suite run of this same patch on this same
                          commit, env and validator was reused instead of run again

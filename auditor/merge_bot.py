@@ -234,7 +234,7 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
                          f"its head moved, but no passing run of {author} on the refused diff names its packs: the "
                          "author validates the new diff itself")
         return
-    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author,
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author, "replay": True,
             **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
     try:
         got = ask("POST", "/audit/validate_patch", body, author)
