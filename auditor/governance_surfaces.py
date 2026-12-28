@@ -590,7 +590,7 @@ def _classify_task_type(*, kind: str = "", pack_id: str = "", title: str = "") -
     blob = " ".join(part.strip().lower() for part in (kind, pack_id, title) if part)
 
     def contains_token(token: str) -> bool:
-        return re.search(rf"\b{re.escape(token)}\b", blob) is not None
+        return re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", blob) is not None
 
     if any(contains_token(tok) for tok in ("module_cycle", "private_import", "import_cycle", "circular_import", "cycle")):
         return "module_cycle"

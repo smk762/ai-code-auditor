@@ -1708,3 +1708,98 @@ def test_chancellor_injected_completion_preserves_other_bucket_spend_against_cap
     assert counsel_calls == []
     assert seeded_costs["prescreen_usd"] == pytest.approx(0.002, abs=1e-6)
     assert seeded_costs["total_usd"] == pytest.approx(0.006, abs=1e-6)
+
+
+def test_classify_task_type_snake_case_boundaries(
+    open_client: TestClient,
+    tmp_path: Path,
+    standalone_mode: None,
+) -> None:
+    loop_dir = tmp_path / "pack_loop"
+    loop_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {
+            "pack_id": "p-1",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "legacy_module_cycle",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:00:00Z",
+        },
+        {
+            "pack_id": "p-2",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "module_cycle_v2",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:01:00Z",
+        },
+        {
+            "pack_id": "p-3",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "old_duplicate_helper",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:02:00Z",
+        },
+        {
+            "pack_id": "p-4",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "dedupe_cleanup",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:03:00Z",
+        },
+        {
+            "pack_id": "p-5",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "suite_layer_violation",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:04:00Z",
+        },
+        {
+            "pack_id": "p-6",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "layer_violation_check",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:05:00Z",
+        },
+        {
+            "pack_id": "p-7",
+            "agent": "claude-code:claude-sonnet-5.6",
+            "model": "claude-sonnet-5-6",
+            "kind": "recycle",
+            "severity": "HIGH",
+            "outcome": "resolved",
+            "cost_usd": 0.10,
+            "started_at": "2026-12-20T10:06:00Z",
+        },
+    ]
+    (loop_dir / "2026-12-20.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    r = open_client.get("/audit/rankings")
+    assert r.status_code == 200, r.text
+    groups = {g["key"]: g for g in r.json()["groups"]}
+    assert set(groups) == {
+        "module_cycle|HIGH",
+        "cortex_dedupe|HIGH",
+        "architecture|HIGH",
+        "bug_security|HIGH",
+    }

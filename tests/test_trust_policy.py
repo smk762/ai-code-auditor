@@ -175,6 +175,11 @@ def test_every_gate_is_shown_with_its_threshold_and_minimum_sample(policy: dict)
         assert shown[g.id]["informational"] == (g.id in trust_eval.INFORMATIONAL)
 
 
+def _when_tokens(when: str) -> set[str]:
+    """Tokenize policy conditions without breaking compound severity/class names."""
+    return {word.casefold() for word in re.findall(r"[A-Za-z]+(?:[-_][A-Za-z]+)*", when)}
+
+
 def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     from auditor import comparisons
 
@@ -182,10 +187,23 @@ def test_every_model_tier_and_its_models_are_shown(policy: dict) -> None:
     models = {m for r in tiers["rules"] for m in r["models"]}
     assert {pack_loop.MODEL, pack_loop.SONNET, pack_loop.HAIKU} <= models
     assert set(comparisons.models()) <= models
-    shown = {word.lower() for rule in tiers["rules"] for word in re.findall(r"[A-Za-z_]+", rule["when"])}
-    expected = {sev.lower() for sev in (*pack_loop.OPUS_SEVERITIES, *pack_loop.SONNET_SEVERITIES,
-                                        *pack_loop.LOW_SEVERITIES, *pack_loop.SECURITY_CLASSES)}
-    assert expected <= shown
+    expected_by_model = {
+        pack_loop.MODEL: (*pack_loop.OPUS_SEVERITIES, *pack_loop.SECURITY_CLASSES),
+        pack_loop.SONNET: pack_loop.SONNET_SEVERITIES,
+        pack_loop.HAIKU: pack_loop.LOW_SEVERITIES,
+    }
+    for model, tokens in expected_by_model.items():
+        for token in tokens:
+            assert any(token.casefold() in _when_tokens(rule["when"])
+                       and model in rule["models"] for rule in tiers["rules"]), (token, model)
+
+
+def test_model_tier_check_rejects_a_severity_assigned_to_the_wrong_model(policy: dict) -> None:
+    rule = next(r for r in policy["unlocks"]["model_tiers"]["rules"]
+                if pack_loop.OPUS_SEVERITIES[0].casefold() in _when_tokens(r["when"]))
+    rule["models"] = [pack_loop.HAIKU]
+    with pytest.raises(AssertionError):
+        test_every_model_tier_and_its_models_are_shown(policy)
 
 
 def test_every_comparison_is_a_policy_source_on_the_page(policy: dict) -> None:
