@@ -739,9 +739,9 @@ def _match_circuit_trip(
         }
         if not (entry_ids & targets):
             continue
-        if entry["task_type"] and task_type and entry["task_type"] != task_type:
+        if entry["task_type"] and entry["task_type"] != task_type:
             continue
-        if entry["severity"] and severity and entry["severity"] != severity:
+        if entry["severity"] and entry["severity"] != severity:
             continue
         return True, entry["reason"]
     return False, ""

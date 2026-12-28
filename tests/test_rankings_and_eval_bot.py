@@ -309,6 +309,56 @@ def test_circuit_tripped_model_sorts_below_healthy_models(tmp_path: Path) -> Non
     assert rep["summary"]["tripped_models"] == ["cheap-tripped"]
 
 
+def test_scoped_circuit_trip_does_not_match_unscoped_query(tmp_path: Path) -> None:
+    rows = [
+        _session_row(
+            f"s-{i}",
+            agent="fix-loop:scoped-model",
+            model="scoped-model",
+            severity="LOW",
+            cost_usd=0.05,
+            resolved=True,
+        )
+        for i in range(5)
+    ]
+    _write_jsonl(tmp_path / "pack_loop" / "2026-12-25.jsonl", rows)
+    _write_circuit(
+        tmp_path,
+        {
+            "tripped": {
+                "scoped-model": {
+                    "tripped": True,
+                    "task_type": "patch",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+
+    rep_by_sev = rankings.compute_rankings(tmp_path, by="severity")
+    (sev_group,) = rep_by_sev["groups"]
+    assert sev_group["ranked_models"][0]["circuit_tripped"] is False
+
+    _write_circuit(
+        tmp_path,
+        {
+            "tripped": {
+                "scoped-model": {
+                    "tripped": True,
+                    "severity": "HIGH",
+                    "reason": "scoped trip",
+                    "consecutive_failures": 5,
+                }
+            }
+        },
+    )
+
+    rep_by_task = rankings.compute_rankings(tmp_path, by="task")
+    (task_group,) = rep_by_task["groups"]
+    assert task_group["ranked_models"][0]["circuit_tripped"] is False
+
+
 def test_small_n_noise_does_not_outrank_sufficient_sample_winner(tmp_path: Path) -> None:
     rows: list[dict[str, Any]] = []
     # 30 proven sessions at $0.12/resolved (90% resolve)
