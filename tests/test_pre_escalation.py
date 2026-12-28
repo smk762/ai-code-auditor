@@ -783,6 +783,7 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
     (repo_dir / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
 
     # Seed a LOW pack with 3 pre-escalation failed validate_patch attempts by the lower-tier agent.
+    pre_escalation_failed_attempts = 3
     packs_dir = out / "agent_packs"
     packs_dir.mkdir(parents=True, exist_ok=True)
     pack = agent_pack.AgentCodingPack.from_dict(
@@ -809,14 +810,16 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         encoding="utf-8",
     )
 
-    # Before escalation: dropped by severities=["HIGH"] AND dropped by MAX_FAILED_ATTEMPTS.
-    picks_before, _ = pack_loop.select(
+    # The stub reports the three failures seeded above, so LOW is the only gate before escalation.
+    reported_failed_attempts = pre_escalation_failed_attempts
+    picks_before, skipped_before = pack_loop.select(
         out,
-        severities=["HIGH"],
+        severities=["LOW"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+        failed_attempts=lambda _o, _p: reported_failed_attempts,
     )
     assert picks_before == []
+    assert any(s["id"] == PACK_LOW and "failed validate_patch" in s["why"] for s in skipped_before)
 
     # After Option A tier-up escalation recorded at 2026-12-26T00:00:00Z:
     pre_escalation.record_pack_escalation(
@@ -836,7 +839,7 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         out,
         severities=["HIGH"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+        failed_attempts=lambda _o, _p: reported_failed_attempts,
     )
     assert len(picks_after) == 1
     assert picks_after[0].id == PACK_LOW
@@ -862,11 +865,12 @@ def test_b2_select_honors_pack_escalation_severity_and_pre_escalation_failed_att
         fallback_id=PACK_LOW,
     )
     agent_pack.write_pack(pack_post, out)
+    reported_failed_attempts = pack_loop.MAX_FAILED_ATTEMPTS
     picks_exhausted, skipped_exhausted = pack_loop.select(
         out,
         severities=["HIGH"],
         checkout_map={"demo": repo_dir},
-        failed_attempts=lambda _o, _p: pack_loop.MAX_FAILED_ATTEMPTS,
+        failed_attempts=lambda _o, _p: reported_failed_attempts,
     )
     assert picks_exhausted == []
     assert any(s["id"] == PACK_LOW for s in skipped_exhausted)
