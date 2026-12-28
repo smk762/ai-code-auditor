@@ -122,6 +122,12 @@ def test_loop_fixture_uses_private_unique_checkout_paths() -> None:
 # ── Constants & classifiers ──────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("started_at", [float("nan"), float("inf"), float("-inf"), 10**100, True, False])
+def test_lifecycle_join_ignores_invalid_numeric_timestamps(started_at: Any) -> None:
+    row = _loop_row("pack-invalid-timestamp", started_at=started_at)
+    assert len(lc.join_lifecycle_records([row], [])) == 1
+
+
 def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
     pack_id = "pack-non-finite-cost"
     loop_runs = [_loop_row(pack_id, cost_usd="1e400", pr_url="https://example.test/pull/1")]
@@ -144,6 +150,26 @@ def test_canonical_constants() -> None:
     assert lc.TASK_TYPES == ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
     assert lc.SEVERITY_TIERS == ("LOW", "MEDIUM", "HIGH")
     assert lc.POOLS == ("trial", "standby", "regular_share", "pinned")
+
+
+def test_join_ignores_ci_run_without_matching_lifecycle_record() -> None:
+    records = lc.join_lifecycle_records(
+        [_loop_row("pack-existing")],
+        [_ci_row(pack_id="pack-missing", started_at="2026-12-25T02:00:00+00:00")],
+    )
+    assert [record.pack_id for record in records] == ["pack-existing"]
+
+
+def test_pick_ci_target_returns_none_for_empty_candidates() -> None:
+    records = lc.join_lifecycle_records(
+        [],
+        [_ci_row(
+            pack_id="pack-missing",
+            agent="fix-loop:gpt-5.6-luna",
+            model="openrouter/openai/gpt-5.6-luna",
+        )],
+    )
+    assert records == []
 
 
 @pytest.mark.parametrize(

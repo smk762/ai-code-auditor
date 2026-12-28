@@ -947,6 +947,71 @@ def test_rankings_falls_back_when_sample_comparisons_loader_raises_value_error(
     assert "using fallback" in caplog.text
 
 
+def test_empty_harm_list_does_not_hide_later_harm_sources(tmp_path: Path) -> None:
+    """An empty list on an earlier harm key is absent, not a zero that hides later sources.
+
+    ``compute_rankings`` reads ``autonomy.json`` and reports the matched unit's harm
+    count. A unit may carry an empty canonical list (``harm_events`` / ``harms`` /
+    ``harm_count``) next to a populated fallback; the empty list must not win.
+    A non-empty earlier list still outranks a later count.
+    """
+    _write_jsonl(
+        tmp_path / "pack_loop" / "2026-12-25.jsonl",
+        [
+            _session_row(
+                "empty-int",
+                agent="fix-loop:empty-int",
+                model="empty-int",
+                severity="LOW",
+            ),
+            _session_row(
+                "empty-prs",
+                agent="fix-loop:empty-prs",
+                model="empty-prs",
+                severity="LOW",
+            ),
+            _session_row(
+                "list-wins",
+                agent="fix-loop:list-wins",
+                model="list-wins",
+                severity="LOW",
+            ),
+        ],
+    )
+    _write_autonomy(
+        tmp_path,
+        {
+            "fix-loop:empty-int/LOW": {
+                "agent": "fix-loop:empty-int",
+                "tier": "LOW",
+                "rank": "pr",
+                "harm_events": [],
+                "harms": 3,
+            },
+            "fix-loop:empty-prs/LOW": {
+                "agent": "fix-loop:empty-prs",
+                "tier": "LOW",
+                "rank": "report",
+                "harm_events": [],
+                "harms": [],
+                "harm_count": [],
+                "harm_prs": ["https://example/pull/1", "https://example/pull/2"],
+            },
+            "fix-loop:list-wins/LOW": {
+                "agent": "fix-loop:list-wins",
+                "tier": "LOW",
+                "rank": "merge",
+                "harm_events": ["evt-1"],
+                "harms": 9,
+            },
+        },
+    )
+
+    rep = rankings.compute_rankings(tmp_path, by="task_severity")
+    by_model = {m["model"]: m for m in rep["groups"][0]["ranked_models"]}
+    assert by_model["empty-int"]["harm_events"] == 3
+    assert by_model["empty-prs"]["harm_events"] == 2
+    assert by_model["list-wins"]["harm_events"] == 1
 
 
 # ── The accuracy bar (auditor/accuracy_bar.py) ───────────────────────────────

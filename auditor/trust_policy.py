@@ -262,7 +262,7 @@ def _tokens() -> dict[str, Any]:
     from auditor import agent_tokens, limits
 
     return {
-        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS.get(s, ""),
+        "scopes": [{"scope": s, "permits": agent_tokens.SCOPE_PERMITS[s],
                     "source": "auditor/agent_tokens.py: SCOPES, SCOPE_PERMITS"} for s in agent_tokens.SCOPES],
         "work_routes": [{"method": m, "route": r, "source": "auditor/agent_tokens.py: WORK_ROUTES"}
                         for m, r in sorted(agent_tokens.WORK_ROUTES, key=lambda x: x[1])],

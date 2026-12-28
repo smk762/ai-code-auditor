@@ -356,6 +356,33 @@ def test_llm_refiner_valid_accept_and_invalid_fallback(env: Path) -> None:
     assert stored[cid]["remove"] == [{"from": "app/b.py", "to": "app/a.py"}]
 
 
+def test_llm_refiner_unwraps_fenced_json_with_surrounding_prose(env: Path) -> None:
+    _write_report(env, {"mono": structure.scan_sources(ASYMMETRIC_CYCLE)})
+    model_name = next(iter(model_registry.REGISTRY.prices))
+
+    def prefaced_llm(_prompt: str) -> str:
+        return (
+            "Here is the refined spec:\n"
+            "```json\n"
+            + json.dumps({
+                "verdict": "fix",
+                "confidence": "high",
+                "note": "Move LIMIT into app/constants.py so app/b.py no longer imports app/a.py.",
+                "why": "Single constant back-edge cleanly extracts to a leaf constants module.",
+                "remove": [{"from": "app/b.py", "to": "app/a.py"}],
+                "add": [
+                    {"from": "app/a.py", "to": "app/constants.py"},
+                    {"from": "app/b.py", "to": "app/constants.py"},
+                ],
+            })
+            + "\n```\nHope that helps."
+        )
+
+    ok = spin_workflow.generate_cycle_proposals(env, model=model_name, llm_complete=prefaced_llm)
+    assert ok["generated"] == 1 and ok["llm_refined"] == 1 and ok["llm_fallbacks"] == 0
+    assert ok["proposals"][0]["llm_refined"] is True
+
+
 class _ProviderOutage(Exception):
     """Stand-in for a provider SDK error that is not OSError or a refinement ValueError."""
 
