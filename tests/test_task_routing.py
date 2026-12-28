@@ -258,6 +258,11 @@ def test_parse_routing_config_validation_errors() -> None:
     with pytest.raises(RoutingConfigError, match="exceeding 100%"):
         parse_routing_config(bad_share)
 
+    oversized_number = _base_config()
+    oversized_number["defaults"]["circuit_breaker"]["min_resolve_rate"] = 10**400
+    with pytest.raises(RoutingConfigError, match="defaults.circuit_breaker.min_resolve_rate: number must be finite"):
+        parse_routing_config(oversized_number)
+
     bad_trial_tier = _base_config()
     bad_trial_tier["trials"][0]["tier"] = "CRITICAL"
     with pytest.raises(RoutingConfigError, match="expected LOW, MEDIUM, or HIGH"):
