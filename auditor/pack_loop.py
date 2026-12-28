@@ -3214,7 +3214,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 with progress(url, Path(str(p.get("checkout"))), state, v, view):
                                     r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
                                                           max_fixes=max_fixes, **kw)
-                                _note_followup(out, r, v, author, view)
+                                _note_followup(out, r, author)
                             except Exception as exc:  # one PR's crash must not end the pass for the others
                                 logger.exception("pack-loop: CI fix session for %s failed", url)
                                 r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
@@ -3277,22 +3277,18 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     return results
 
 
-def _note_followup(out: Path, r: CiResult, before: dict[str, Any], author: str,
-                   view: Callable[[str], dict[str, Any]]) -> None:
+def _note_followup(out: Path, r: CiResult, author: str) -> None:
     """Note the head session *r* left its PR at, for the merge bot to validate as *author*
     (:mod:`auditor.followup_heads`). Called while the session's lease is held, so no other agent's push is read as its
-    own. A person takes no lease, so where the session's own clone was read, the heads are the clone's: a push beside
-    the session is then no head it left. Only the author's own sessions, and only one that says it pushed or
-    reviewed. Never raises."""
+    own. A person takes no lease, so the heads are the ones the session's own clone was at, never GitHub's: a push beside
+    the session is no head it left, and a clone that couldn't be read notes nothing. Only the author's own sessions,
+    and only one that says it pushed or reviewed. Never raises."""
     try:
         if (r.error or not r.result_line.startswith(("RESULT: pushed", "RESULT: reviewed"))
                 or parse_agent(r.agent or session_agent(r.model)) != parse_agent(author)):
             return
-        start, head = r.start_head, r.left_head  # an end that couldn't be read marks nothing
-        if not start:
-            start, head = str(before.get("headRefOid") or ""), str(view(r.url).get("headRefOid") or "")
-        followup_heads.mark(out, r.url, start=start, head=head, agent=parse_agent(author))
-    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        followup_heads.mark(out, r.url, start=r.start_head, head=r.left_head, agent=parse_agent(author))
+    except (OSError, ValueError) as exc:
         logger.warning("pack-loop: couldn't note the head %s was left at: %s", r.url, exc)
 
 

@@ -630,3 +630,41 @@ def test_a_full_validator_costs_no_try_and_other_failures_end_after_a_few(out: P
     for n in range(5, 10):
         merge_bot.run(out, WHO, ask=down, view=_at("h3"), now=NOW + timedelta(hours=n))
     assert len(down.validations) == followup_heads.TRIES
+
+
+@pytest.mark.parametrize("answer", [None, {"passed": False, "failure_summary": ["FAILED t"]},
+                                    merge_bot.Unanswered("POST /audit/validate_patch: TimeoutError")])
+def test_a_dev_merge_by_the_authors_session_is_validated_once_not_once_a_way(out: Path, monkeypatch, answer) -> None:
+    from auditor import dev_moved, followup_heads
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    dev_moved.mark(out, url, "h1", "dev_moved_here", now=NOW)
+    followup_heads.mark(out, url, start="h1", head="h2", agent=GROK, now=NOW)  # the conflict session's own push
+    server = NoCredit(answer)
+    server.routes = {1: {"would_merge": False}}
+    for n in range(3):
+        merge_bot.run(out, WHO, ask=server, view=_at("h2"), now=NOW + timedelta(hours=n))
+    assert len(server.validations) == 1
+
+
+def test_a_suspended_author_costs_no_try(out: Path, monkeypatch) -> None:
+    from auditor import followup_heads, suspension
+
+    _github(monkeypatch, {"h1": OPENED, "h3": FIXED})
+    _validated(out, OPENED)
+    _follow(out, (1, "a"))
+    url = _url(1, "a")
+    followup_heads.mark(out, url, start="h1", head="h3", agent=GROK, now=NOW)
+    suspension.suspend(reason="too many reverts this week", agent=GROK, output_dir=out)
+    refused = NoCredit(merge_bot.Unanswered("POST /audit/validate_patch answered 423"))
+    refused.routes = {1: {"would_merge": False}}
+    for n in range(4):
+        rep = merge_bot.run(out, WHO, ask=refused, view=_at("h3"), now=NOW + timedelta(hours=n))
+    assert refused.validations == [] and "suspended" in rep.left[url]
+    monkeypatch.setattr(suspension, "covering", lambda *_a, **_k: None)  # resumed
+    server = NoCredit()
+    merge_bot.run(out, WHO, ask=server, view=_at("h3"), now=NOW + timedelta(hours=4))
+    assert len(server.validations) == 1

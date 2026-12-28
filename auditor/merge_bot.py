@@ -246,6 +246,7 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
     except Unanswered as exc:
         if "Timeout" in str(exc):  # the server has it and goes on with it
             dev_moved.clear(out, url)
+            followup_heads.tried(out, url, head)
             rep.left[url] = f"dev was merged in and validate_patch is running on the new diff ({exc}); asked later"
         else:
             again = dev_moved.failed(out, url, str(exc))
@@ -253,6 +254,7 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
                 "; tried again next pass" if again else "; left for its author to validate")
         return
     dev_moved.clear(out, url)
+    followup_heads.tried(out, url, head)  # the session that merged dev in noted this head too: once is enough
     rep.left[url] = ("dev was merged in and the new diff validated: the merge is asked for next pass"
                      if got.get("passed") else f"dev was merged in, and the new diff didn't pass validate_patch "
                      f"(left for its author): {'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
@@ -260,7 +262,8 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
 
 def _validate_followup(rep: pr_scanner.Pass, item: dict[str, Any], since: str, *, ask: Api, out: Path) -> None:
     """Send the PR's diff at its head, which its author's own sessions pushed, to validate_patch once as that author,
-    where the author's run validated the diff at *since*, the head they started on (:mod:`auditor.followup_heads`)."""
+    where the author's run validated the diff at *since*, the head they started on (:mod:`auditor.followup_heads`).
+    While the author is suspended nothing is sent and no try is counted."""
     from auditor import merge_trust
 
     url, head, repo = item["url"], str(item.get("head") or ""), item["repo"]
@@ -273,6 +276,10 @@ def _validate_followup(rep: pr_scanner.Pass, item: dict[str, Any], since: str, *
     if not slug:
         followup_heads.tried(out, url, head)
         rep.left[url] = "its author's session pushed to it, but it can't be validated here (no GitHub mirror)"
+        return
+    if halted := suspension.covering(repo, "", author, output_dir=out):  # the server would refuse it with a 423
+        rep.left[url] = (f"what its author's session pushed waits: autonomy is suspended for {author} "
+                         f"({halted['id']}): {halted['reason']}")[:500]
         return
     try:
         packs = merge_trust.author_packs(out, repo, gh_compare(slug, since)[1], author)

@@ -689,6 +689,7 @@ def test_the_head_an_authors_session_pushed_is_noted_for_validation(
 
     def fixer(r, p, v, **_kw):
         at["head"], r.agent, r.result_line = "h2", agent, line
+        r.start_head, r.left_head = "h1", "h2"
         return r
 
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer, view=lambda _u: {
@@ -702,6 +703,8 @@ def test_the_head_an_authors_session_pushed_is_noted_for_validation(
     ("h1", "s2", {"head": "s2", "since": "h1"}),  # it pushed s2, then a person pushed h2: h2 isn't its head
     ("p1", "h2", {"head": "h2", "since": "p1"}),  # a person pushed p1 before its worktree was made
     ("h1", "", {}),  # its clone couldn't be read afterwards: GitHub's head is not taken for it
+    ("", "", {}),  # nor before
+    ("", "h2", {}),
 ])
 def test_a_push_beside_the_session_is_never_noted_as_the_sessions(outside_keys, tmp_path, started, left, row):
     from auditor import followup_heads
