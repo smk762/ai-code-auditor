@@ -822,11 +822,21 @@ def test_a_box_opened_prs_ci_fix_runs_in_a_box_on_its_branch(tmp_path, monkeypat
     monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
     box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
     made, seen, gone = [], {}, []
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(box.work), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    box.work.mkdir(parents=True)
+    git("init", "-q", "-b", box.branch)
+    git("commit", "-q", "--allow-empty", "-m", "opened")
+    start = git("rev-parse", "HEAD")
     monkeypatch.setattr(pack_loop, "make_pr_box", lambda repo, co, pid, branch: made.append(branch) or box)
     monkeypatch.setattr(pack_loop, "failure_detail", lambda _v, cwd: seen.setdefault("logs_cwd", cwd) and "")
 
     def session(_bin, prompt, cwd, *, box=None, **_kw):
         seen.update(prompt=prompt, cwd=cwd, box=box)
+        git("commit", "-q", "--allow-empty", "-m", "fix")
         return {"total_cost_usd": 0.1, "num_turns": 1, "result": "RESULT: pushed", "session_id": "abcdef12"}
 
     monkeypatch.setattr(pack_loop, "run_session", session)
@@ -836,6 +846,7 @@ def test_a_box_opened_prs_ci_fix_runs_in_a_box_on_its_branch(tmp_path, monkeypat
     assert made == ["fix/pack-loop-r-x"] and seen["box"] is box and seen["cwd"] == box.work
     assert seen["logs_cwd"] == tmp_path / "co"  # CI logs are read on the host, never from the clone
     assert "agent box" in seen["prompt"] and (r.box, r.error) == ("n", "") and gone == [box]
+    assert (r.start_head, r.left_head) == (start, git("rev-parse", "HEAD")) and start != r.left_head
 
 
 @pytest.mark.parametrize("why, env, model, state", [

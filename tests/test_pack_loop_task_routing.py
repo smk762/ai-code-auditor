@@ -301,6 +301,18 @@ def test_route_env_flag_delegates_to_task_routing(tmp_path: Path, monkeypatch: p
     assert r.model.startswith("claude-")
 
 
+def test_string_tripped_flag_does_not_trip_persisted_circuit(tmp_path: Path) -> None:
+    (tmp_path / task_routing.CIRCUIT_STATE_NAME).write_text(
+        json.dumps({"bug_security:MEDIUM:fix-loop:grok-4.7": {"tripped": "false"}}), encoding="utf-8"
+    )
+
+    state = task_routing.get_circuit_state(
+        tmp_path, task_type="bug_security", tier="MEDIUM", agent="fix-loop:grok-4.7"
+    )
+    assert state.tripped is False
+    assert state.status == "closed"
+
+
 def test_route_with_task_policy_respects_tripped_circuit_breaker(tmp_path: Path) -> None:
     cfg = _routing_cfg()
     day = date(2026, 12, 20)

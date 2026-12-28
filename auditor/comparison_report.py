@@ -59,6 +59,7 @@ from typing import Any
 
 from auditor import comparisons
 from auditor.comparisons import Arm, Comparison
+from auditor.providers import LOCAL, provider_of
 
 MIN_PER_ARM = 10  # attempted packs on each arm before a pair's interval is read
 ALPHA, POWER = 0.05, 0.80
@@ -181,7 +182,8 @@ def dealt(index: list[dict[str, Any]], comps: list[Comparison], *, today: date |
     hold_cache: dict[tuple[str, str], str] = {}
 
     def hold(a: Arm, e: dict[str, Any]) -> str:
-        key = (a.model, str(e.get("repo") or ""))
+        # a local model's answer is the pack's own (whether a fixed sample names it), any other's its repo's
+        key = (a.model, str(e.get("id" if provider_of(a.model) == LOCAL else "repo") or ""))
         if key not in hold_cache:
             hold_cache[key] = _config_hold(a, e)
         return hold_cache[key]
@@ -677,6 +679,9 @@ def session_estimate(model: str, sessions: list[dict[str, Any]]) -> dict[str, An
     (``cost_efficiency.estimate``'s rule), else nothing; and the session cap, the most it can cost."""
     from auditor import cost_efficiency, limits
 
+    if provider_of(model) == LOCAL:
+        return {"usd": 0.0, "basis": "a local model: no charge", "cap_usd": 0.0}
+
     cap = float(limits.number("spend.pack_loop_session_usd"))
     costs: dict[str, list[float]] = defaultdict(list)
     for r in sessions:
@@ -707,7 +712,6 @@ def sample(output_dir: str | Path, name: str, per_arm: int, *, now: datetime | N
     (severity, then score, then id), priced from the run logs. Spends nothing and changes nothing: the loop runs
     it with ``ai-audit pack-loop --ids <ids>`` once a person has read the price."""
     from auditor import autonomy, limits, work
-    from auditor.pack_loop import provider_of
 
     out = Path(output_dir)
     now = now or datetime.now(UTC)

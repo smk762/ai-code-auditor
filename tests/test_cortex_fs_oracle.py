@@ -288,9 +288,12 @@ def test_a_kept_helper_is_kept_for_a_gap(table: dict) -> None:
 
 
 def _same_file(lo: Any, co: Any) -> bool:
-    """Do both results name one file? A ``str`` result is a path, not a literal: a relative, trailing-separator,
-    ``..`` or symlinked spelling of the same file is the same file, so every branch resolves both sides."""
-    return os.path.realpath(lo) == os.path.realpath(co)
+    """Do both results name one file? A ``str`` or path-like result is a path, not a literal: a relative,
+    trailing-separator, ``..`` or symlinked spelling of the same file is the same file, so those resolve.
+    Anything else (``None``, a non-path) compares by value, so a mismatch is False rather than a TypeError."""
+    if isinstance(lo, (str, os.PathLike)) and isinstance(co, (str, os.PathLike)):
+        return os.path.realpath(lo) == os.path.realpath(co)
+    return lo == co
 
 
 def test_what_both_accept_is_the_same_file(table: dict) -> None:
@@ -316,3 +319,15 @@ def test_string_results_are_the_same_file_in_any_spelling(tmp_path: Path) -> Non
         test_what_both_accept_is_the_same_file({"evidence._inside": {"plain": (canonical, spelled)}})
     with pytest.raises(AssertionError):
         test_what_both_accept_is_the_same_file({"evidence._inside": {"plain": (canonical, str(tmp_path / "d"))}})
+
+
+def test_non_path_results_compare_by_value_not_realpath() -> None:
+    """None and other non-paths are values: equal ones agree, a mismatch is a clean disagreement, not TypeError."""
+    assert _same_file(None, None)
+    assert _same_file(1, 1)
+    assert not _same_file(None, "/tmp/a")
+    assert not _same_file("/tmp/a", None)
+    # The oracle reports that mismatch as AssertionError, not a crash inside the helper.
+    test_what_both_accept_is_the_same_file({"evidence._inside": {"both none": (None, None)}})
+    with pytest.raises(AssertionError, match="none vs path"):
+        test_what_both_accept_is_the_same_file({"evidence._inside": {"none vs path": (None, "/tmp/a")}})

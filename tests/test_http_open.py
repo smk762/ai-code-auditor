@@ -85,6 +85,46 @@ def test_cli_merge_refresh_refuses_a_file_base(opened: list[str]) -> None:
     assert opened == ["http://127.0.0.1:8765/audit/merge"]
 
 
+def test_a_redirect_to_ftp_is_refused() -> None:
+    """The way in is ``http_open.urlopen``: an http response whose Location is ``ftp:`` (what urllib's own
+    redirect handler would fetch). The allowlist has to hold for that hop too, on a plain request and on one
+    that carries ``same_origin_headers``."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from auditor import http_open
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.close_connection = True
+            self.send_response(302)
+            self.send_header("Location", "ftp://127.0.0.1:1/secret")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/start"
+        with pytest.raises(ValueError, match="only http"):
+            http_open.urlopen(url, timeout=2)
+        req = urllib.request.Request(url)
+        setattr(req, "same_origin_headers", {"Authorization": "Bearer t0ken"})
+        with pytest.raises(ValueError, match="only http"):
+            http_open.urlopen(req, timeout=2)
+    finally:
+        server.shutdown()
+        server.server_close()
+    with pytest.raises(ValueError, match="only http"):
+        http_open.SameOriginRedirect().redirect_request(
+            urllib.request.Request("http://127.0.0.1/start"), None, 302, "Found", {},
+            "ftp://127.0.0.1:1/secret")
+
+
 def test_credentialed_urlopen_does_not_replace_the_process_opener() -> None:
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread

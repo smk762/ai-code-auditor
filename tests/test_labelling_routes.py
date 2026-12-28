@@ -43,7 +43,7 @@ def queues(client, tmp_path: Path, monkeypatch):
          "fix_commits": [{"sha": s, "at": at, "subject": "fix: it"} for s in ("f00d", "beef")]}]}}}))
     read: list[str] = []
     monkeypatch.setattr(harm_context, "context", lambda c, out, **kw: read.append(c["sha"]) or {
-        "diff": f"diff of {c['sha']}", "pr_title": "", "named": "", "message": "", "packs": [], "later_packs": [],
+        "diff": f"diff of {c['sha']}", "pr_title": "", "named": "", "message": "", "packs": [], "later_packs": [], "commits": [],
         "shared_files": [], "pr_files": 0, "later_files": 0, "pr_diff": ""})
     client.diffs = read
     outcome_causes.save_label("a", "validator", output_dir=tmp_path)

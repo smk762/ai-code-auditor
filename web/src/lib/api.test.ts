@@ -53,3 +53,24 @@ test("a token no header can carry is refused and forgotten, not sent", async () 
     forgetToken();
   }
 });
+
+test("an agent's token on a person's route is forgotten and a person's asked for", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    const given = new Headers(init.headers).get("X-API-Token");
+    if (given === "person") return new Response(null, { status: 204 });
+    if (given === "agent") return new Response("{}", { status: 403, headers: { "X-Person-Only": "1" } });
+    return new Response("{}", { status: 401 });
+  }));
+  let typed = "agent";
+  let asked = 0;
+  onAsk((ask) => { asked += 1; ask.done(typed); });
+  try {
+    await expect(withdraw()).rejects.toMatchObject({ status: 403 }); // asked once, given an agent's: refused
+    typed = "person";
+    await expect(withdraw()).resolves.toBeUndefined(); // asked again, not stuck on the agent's
+    expect(asked).toBe(2);
+  } finally {
+    onAsk(null);
+    forgetToken();
+  }
+});

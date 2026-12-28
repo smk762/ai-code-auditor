@@ -250,7 +250,7 @@ def _safe_usd(value: Any) -> float:
         amount = float(value or 0.0)
     except (TypeError, ValueError):
         return 0.0
-    return amount if amount > 0.0 else 0.0
+    return amount if math.isfinite(amount) and amount > 0.0 else 0.0
 
 
 def _safe_turns(value: Any) -> int:

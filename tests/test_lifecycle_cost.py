@@ -118,6 +118,24 @@ def test_lifecycle_join_ignores_invalid_numeric_timestamps(started_at: Any) -> N
     assert len(lc.join_lifecycle_records([row], [])) == 1
 
 
+def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
+    pack_id = "pack-non-finite-cost"
+    loop_runs = [_loop_row(pack_id, cost_usd="1e400", pr_url="https://example.test/pull/1")]
+    ci_runs = [
+        _ci_row(
+            url="https://example.test/pull/1",
+            pack_id=pack_id,
+            cost_usd="Infinity",
+        )
+    ]
+
+    (record,) = lc.join_lifecycle_records(loop_runs, ci_runs)
+
+    assert record.initial_cost_usd == 0.0
+    assert record.ci_fix_cost_usd == 0.0
+    assert record.total_cost_usd == 0.0
+
+
 def test_canonical_constants() -> None:
     assert lc.TASK_TYPES == ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
     assert lc.SEVERITY_TIERS == ("LOW", "MEDIUM", "HIGH")
