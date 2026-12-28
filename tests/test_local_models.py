@@ -44,8 +44,9 @@ class Ollama:
     def __init__(self, *turns: Any, prompt: int = 900):
         self.turns, self.prompt, self.sent = list(turns), prompt, []
 
-    def __call__(self, url, *, json, headers, timeout, allow_redirects):
+    def __call__(self, url, *, json, headers, timeout, allow_redirects, proxies):
         assert allow_redirects is False
+        assert proxies == local_models.NO_PROXY
         self.sent.append({"url": url, "body": json, "headers": headers, "timeout": timeout})
         turn = self.turns.pop(0) if self.turns else "nothing more"
         if isinstance(turn, Exception):
@@ -394,3 +395,18 @@ def test_the_suites_ollama_is_used_when_the_fix_loop_has_none_and_is_vetted_the_
         monkeypatch.setenv("ARGUS_OLLAMA_URL", bad)
         assert (why := local_models.unavailable()) and "10.0.0.7" not in why and "8.8.8.8" not in why
         assert _run(_chat(server)).outcome == "error"
+
+
+def test_a_turn_does_not_go_through_the_environments_proxy(monkeypatch):
+    for name in ("http_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+    used = []
+
+    def send(_self, request, **kw):
+        used.append(dict(kw["proxies"]))
+        raise requests.ConnectionError
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    with pytest.raises(requests.ConnectionError):
+        local_models.Server(URL).chat(MODEL, [], [], prompt_tokens=1, max_tokens=10)
+    assert len(used) == 1 and not any(used[0].values())

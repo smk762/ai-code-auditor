@@ -41,6 +41,7 @@ DEFAULT_CONTEXT = 32_768
 MIN_CONTEXT = 8_192
 MIN_REPLY_TOKENS = 1_500   # less room than this for a reply (its thinking included) and the turn isn't sent
 TIMEOUT_S = 600            # one turn: a slow card, and the model's load on the first
+NO_PROXY = {"http": None, "https": None, "all": None}  # the environment's proxy may be off the network
 LOCK_PATH = Path.home() / ".cache" / "ai-audit" / "local-model.lock"
 
 
@@ -125,7 +126,8 @@ class Server:
                 "options": {"num_ctx": self.context, "num_predict": min(max_tokens, room)}}
         headers = http_credential.with_bearer(url, self.token, {"Content-Type": "application/json"})
         try:
-            resp = (post or requests.post)(url, json=body, headers=headers, timeout=TIMEOUT_S, allow_redirects=False)
+            resp = (post or requests.post)(url, json=body, headers=headers, timeout=TIMEOUT_S, allow_redirects=False,
+                                          proxies=NO_PROXY)
         except requests.Timeout:
             raise requests.Timeout(f"the local model server gave no answer in {TIMEOUT_S} s") from None
         except requests.ConnectionError:
