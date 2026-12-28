@@ -129,7 +129,7 @@ OVERRIDE_PREFIX = "manual override: "  # agent_pack.OVERRIDE_PREFIX; not importe
 
 # Pack kinds that describe one finding. The others describe topology or proposals, not a bug.
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import", "readiness", "rule_fix"})
+    "module_cycle", "private_import", "readiness", "rule_fix", "cortex_dedupe"})
 REOPEN_STATUSES = frozenset({"open", "claimed", "in_progress"})
 _TOOL_RE = re.compile(r"\btool=([a-z_+]+)")
 _EVIDENCE_RE = re.compile(r"\bevidence=([a-z_]+)")

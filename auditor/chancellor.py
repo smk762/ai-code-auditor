@@ -44,6 +44,7 @@ from argus_cortex.timestamps import utc_now_iso
 from auditor import (
     autonomy,
     chancellor_deferrals,
+    eval_bot,
     decisions as decision_store,
     extraction,
     harm_labels,
@@ -355,6 +356,18 @@ class ChancellorSources(Protocol):
 LlmComplete = Callable[[str, str], str]
 
 
+def _parse_iso_utc(iso_ts: str) -> datetime | None:
+    if not iso_ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 class GhForgeClient:
     """Production :class:`ForgeClient` backed by the ``gh`` CLI."""
 
@@ -458,13 +471,29 @@ class GhForgeClient:
         return self._to_record(slug, raw)
 
     def list_merged_prs(self, repo: str | None = None, *, since_days: int = 30) -> list[PullRequestRecord]:
-        cutoff = (datetime.now(UTC) - timedelta(days=since_days)).isoformat()
+        cutoff_dt = datetime.now(UTC) - timedelta(days=since_days)
+        search_date = cutoff_dt.date().isoformat()
         fields = "number,title,url,state,labels,body,headRefOid,mergedAt,files,comments"
         repos = self._target_repos(repo)
 
         def _fetch(name: str) -> list[PullRequestRecord]:
             slug = f"{self.owner}/{name}" if "/" not in name else name
-            rows = self._run_gh_json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "50", "--json", fields])
+            rows = self._run_gh_json(
+                [
+                    "pr",
+                    "list",
+                    "-R",
+                    slug,
+                    "--state",
+                    "merged",
+                    "--search",
+                    f"merged:>={search_date}",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    fields,
+                ]
+            )
             if not isinstance(rows, list):
                 return []
             batch: list[PullRequestRecord] = []
@@ -472,7 +501,8 @@ class GhForgeClient:
                 if not isinstance(r, Mapping):
                     continue
                 rec = self._to_record(slug, r)
-                if not rec.merged_at or rec.merged_at >= cutoff:
+                merged_dt = _parse_iso_utc(rec.merged_at)
+                if merged_dt is not None and merged_dt >= cutoff_dt:
                     batch.append(rec)
             return batch
 
@@ -654,10 +684,9 @@ class DefaultChancellorSources:
             return []
         pending_states = {"", "pending", "open", "proposed"}
         return [
-            dict(item)
-            for item in rows
-            if isinstance(item, Mapping)
-            and str(item.get("status") or "pending").strip().lower() in pending_states
+            item
+            for item in eval_bot.with_decisions(self.output_dir, (r for r in rows if isinstance(r, Mapping)))
+            if str(item.get("status") or "pending").strip().lower() in pending_states
         ]
 
     def list_adr_files(self, repo: str | None = None) -> list[AdrFile]:
@@ -899,6 +928,41 @@ def _parse_harness_cmd_args(cmd: str) -> tuple[str, str]:
     return metric, change
 
 
+_ALLOWED_HARNESS_FLAGS = frozenset({
+    "--component", "--change", "--metric", "--direction", "--why",
+    "--rationale", "--repo", "--pr", "--window-days", "--baseline",
+})
+_SHELL_META_RE = re.compile(r"[;&|`$\n\r<>]")
+
+
+def _safe_harness_action(raw_cmd: str) -> str:
+    """Return a shell-safe allowlisted ``ai-audit harness-change add`` command, or ``""`` if untrusted."""
+    if not raw_cmd or _SHELL_META_RE.search(raw_cmd):
+        return ""
+    try:
+        parts = shlex.split(raw_cmd)
+    except ValueError:
+        return ""
+    if parts[:3] != ["ai-audit", "harness-change", "add"]:
+        return ""
+    out = ["ai-audit", "harness-change", "add"]
+    i = 3
+    while i < len(parts):
+        part = parts[i]
+        if "=" in part and part.startswith("--"):
+            flag, val = part.split("=", 1)
+            if flag not in _ALLOWED_HARNESS_FLAGS:
+                return ""
+            out.extend([flag, shlex.quote(val)])
+            i += 1
+        elif part in _ALLOWED_HARNESS_FLAGS and i + 1 < len(parts):
+            out.extend([part, shlex.quote(parts[i + 1])])
+            i += 2
+        else:
+            return ""
+    return " ".join(out)
+
+
 def _is_harness_pr_recorded(
     pr: PullRequestRecord,
     commands: Sequence[str],
@@ -934,12 +998,15 @@ def _is_harness_pr_recorded(
         if not norm_arg:
             continue
         for row in recorded_rows:
+            row_repo = str(row.get("repo") or "").strip().lower()
+            if row_repo and row_repo != repo_lower:
+                continue
             if str(row.get("metric") or "").strip() != metric:
                 continue
             norm_row = " ".join(str(row.get("change") or "").lower().split())
             if not norm_row:
                 continue
-            if norm_arg == norm_row or norm_arg in norm_row or norm_row in norm_arg:
+            if norm_arg == norm_row:
                 return True
     return False
 
@@ -1087,15 +1154,10 @@ def _collect_unapplied_harness_commands(
 
 
 def _age_days(iso_ts: str, now: datetime) -> int | None:
-    if not iso_ts:
+    dt = _parse_iso_utc(iso_ts)
+    if dt is None:
         return None
-    try:
-        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return max(0, int((now - dt.astimezone(UTC)).total_seconds() // 86400))
+    return max(0, int((now - dt).total_seconds() // 86400))
 
 
 def _matching_open_packs(
@@ -1557,6 +1619,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         )
     elif item.feed == "unapplied_harness_commands":
         primary_cmd = str(item.metadata.get("primary_command") or "")
+        safe_cmd = _safe_harness_action(primary_cmd)
         pr_num = item.metadata.get("pr_number")
         why = (
             f"Merged PR {item.repo}#{pr_num} changed harness/policy or specified a post-merge command "
@@ -1569,10 +1632,10 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
         options = (
             DecisionOption(
                 id="run_command",
-                label="Run extracted harness command now",
+                label="Run extracted harness command now" if safe_cmd else "Review extracted harness command (display-only)",
                 tradeoffs="Records baseline immediately while metrics are fresh; takes seconds.",
-                recommended=True,
-                action=primary_cmd,
+                recommended=bool(safe_cmd),
+                action=safe_cmd,
             ),
             DecisionOption(
                 id="skip_non_behavioral",
@@ -1659,6 +1722,7 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
             )
     elif item.feed == "eval_proposals":
         why = f"Strict-Weismann germline routing proposal `{item.item_id}` awaits human approval."
+        why += eval_bot.returned_note(item.metadata)
         counsel = (
             "Verify benchmark deltas and spend impact before promoting germline routing changes; "
             "agents never self-approve routing changes."
@@ -1669,14 +1733,14 @@ def _default_card(item: RawFeedItem) -> DecisionCard:
                 label="Approve & promote routing proposal",
                 tradeoffs="Applies measured routing gain; changes production model mix.",
                 recommended=True,
-                action=f"Approve eval proposal {item.item_id}",
+                action=f"Open a PR applying the proposal's snippet to {item.metadata.get('target_file') or 'its config'}",
             ),
             DecisionOption(
                 id="reject_proposal",
                 label="Reject routing proposal",
                 tradeoffs="Keeps current routing unchanged.",
                 recommended=False,
-                action=f"Reject eval proposal {item.item_id}",
+                action=f'ai-audit chancellor reject {item.item_id} --why "<reason>"',
             ),
             decide_later,
         )
@@ -1770,23 +1834,31 @@ def _merge_llm_counsel(
         if not isinstance(override, Mapping):
             merged.append(card)
             continue
-        why = str(override.get("why_needed") or card.why_needed)
+        why = str(override.get("why_needed") or "")
+        # The model isn't told of an earlier rejection, so its text can't be what says why a proposal is back.
+        why = why + eval_bot.returned_note(card.metadata) if why else card.why_needed
         counsel = str(override.get("counsel") or card.counsel)
         raw_opts = override.get("options")
+        allowed_actions = {o.id: o.action for o in card.options}
         opts: list[DecisionOption] = []
         if isinstance(raw_opts, list) and raw_opts:
             for idx, ro in enumerate(raw_opts):
                 if not isinstance(ro, Mapping) or not ro.get("label"):
                     continue
+                opt_id = str(ro.get("id") or f"opt_{idx + 1}")
                 opts.append(
                     DecisionOption(
-                        id=str(ro.get("id") or f"opt_{idx + 1}"),
+                        id=opt_id,
                         label=str(ro["label"]),
                         tradeoffs=str(ro.get("tradeoffs") or ""),
                         recommended=bool(ro.get("recommended", False)),
-                        action=str(ro.get("action") or ""),
+                        # Never accept model-supplied action strings: map known option ids to the card's deterministic actions.
+                        action=allowed_actions.get(opt_id, ""),
                     )
                 )
+        if opts and (own := next((o for o in card.options if o.id == "reject_proposal"), None)):
+            # The command that records a rejection, never the model's wording of it.
+            opts = [o for o in opts if o.id != own.id and not o.label.lower().startswith("reject")] + [own]
         if not opts:
             opts = list(card.options)
         elif not any(o.id == "decide_later" for o in opts):

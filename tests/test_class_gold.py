@@ -177,6 +177,22 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
 
 
+def test_a_settle_file_of_the_wrong_shape_is_not_a_round(client, monkeypatch, tmp_path: Path) -> None:
+    """Valid JSON that isn't an object (a list here) is a corrupt round, not a crash: load_settle says None."""
+    out, ed = _world(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    ids = [it["id"] for it in cg.build_queue(out, n=2)["items"]]
+    for pid in ids:
+        cg.save_label(pid, "ssrf")
+    for m in llm.MODELS:
+        llm.save_gold_preds(out, [{"id": p} for p in ids], m, ["injection", "ssrf"])
+    got = cg.build_settle(out)["ids"]
+    (ed / cg.SETTLE_NAME).write_text(json.dumps(["not", "a", "round"]), encoding="utf-8")
+    assert cg.load_settle(ed) is None
+    assert client.get("/audit/class-gold.json?settle=1").json()["items"] == []  # an unreadable round shows nothing
+    assert cg.build_settle(out)["ids"] == got  # built again from the scored set instead of raising
+
+
 def test_an_empty_blind_set_is_not_complete(tmp_path: Path, monkeypatch) -> None:
     """``{"items": []}`` is a queue, but not a finished set: promote must not rewrite gold, settle must not score it."""
     import cli

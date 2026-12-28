@@ -21,19 +21,26 @@ scan couldn't read whole changes nothing. Only ``validate_patch`` resolves one (
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
+from collections.abc import Collection
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.contracts import utc_now_iso
 from auditor.decisions import close_idle, load_decisions, locked, save_decisions
-from auditor.structure import load_report
+from auditor.structure import REPORT_NAME, load_report
 from auditor.structure_proposals import check, edges_key, proposals_path, view
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
 KIND = "module_cycle"
+PRIVATE_IMPORT_KIND = "private_import"
 NOTE_MIN = 20
 DECISION_STATUSES = ("approved", "dismissed")
 
@@ -360,3 +367,418 @@ def ui_data(output_dir: str | Path, path: str | Path | None = None) -> dict[str,
     unread = sorted(n for n, r in ((report or {}).get("repos") or {}).items() if r.get("error") or not r.get("complete"))
     return {"at": (report or {}).get("at"), "cycles": out, "unread": unread, "note_min": NOTE_MIN,
             "decisions_error": error}
+
+
+# ── private imports (#154, #2327) ────────────────────────────────────────────
+
+def private_import_decisions_path() -> str:
+    """Path to human decisions for ``private_import`` findings, outside git."""
+    return os.getenv("AI_AUDIT_PRIVATE_IMPORT_DECISIONS_PATH", "").strip() or "rules/private_import_decisions.json"
+
+
+def private_import_id(repo: str, path: str, defined_in: str, name: str) -> str:
+    """Stable short id for one private-import finding in *repo*."""
+    digest = hashlib.sha256("\n".join([repo, path, defined_in, name]).encode()).hexdigest()[:10]
+    return f"priv-{digest}"
+
+
+def _read_structure_report(output_dir: str | Path) -> dict[str, Any] | None:
+    """Read ``<output_dir>/structure.json`` safely through ``safe_join`` + ``read_text_lenient``."""
+    try:
+        report_file = safe_join(Path(output_dir), REPORT_NAME, label="structure report")
+        text = read_text_lenient(report_file)
+    except (OSError, PathRefused):
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        logger.warning("structure report unreadable at %s: %s", report_file, exc)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _resolved_private_imports(output_dir: str | Path, decisions: dict[str, dict[str, Any]]) -> set[str]:
+    """Approved private-import ids whose pack is resolved."""
+    from auditor.agent_pack import load_pack
+
+    return {iid for iid, d in decisions.items() if d.get("status") == "approved"
+            and (load_pack(output_dir, pack_id(iid)) or {}).get("status") == "resolved"}
+
+
+def private_import_rows(report: dict[str, Any] | None, decisions: dict[str, dict[str, Any]],
+                        resolved: set[str]) -> list[dict[str, Any]]:
+    """Reported ``private_import`` findings joined with decisions, mirroring :func:`rows` for cycles."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    repos = (report or {}).get("repos") or {}
+    for repo, r in sorted(repos.items()):
+        if not isinstance(r, dict):
+            continue
+        for entry in r.get("private_imports") or []:
+            if not isinstance(entry, dict):
+                continue
+            path = str(entry.get("path") or "").strip()
+            defined_in = str(entry.get("defined_in") or "").strip()
+            name = str(entry.get("name") or "").strip()
+            if not (path and defined_in and name):
+                continue
+            iid = private_import_id(repo, path, defined_in, name)
+            if iid in seen:
+                continue
+            seen.add(iid)
+            d = decisions.get(iid)
+            spent = d is not None and iid in resolved and bool(d.get("gone_at"))
+            lines = [int(n) for n in entry.get("lines") or () if isinstance(n, int)]
+            out.append({
+                "id": iid,
+                "repo": repo,
+                "key": str(entry.get("key") or f"private-import:{path}->{defined_in}::{name}"),
+                "path": path,
+                "defined_in": defined_in,
+                "name": name,
+                "lines": sorted(set(lines)),
+                "reported": True,
+                "decision": None if spent else d,
+                "was": iid if spent else None,
+            })
+    for iid, d in sorted(decisions.items()):
+        if iid in seen:
+            continue
+        repo = str(d.get("repo") or "")
+        r = repos.get(repo) if isinstance(repos, dict) else None
+        known = isinstance(r, dict) and not r.get("error") and bool(r.get("complete"))
+        out.append({
+            "id": iid,
+            "repo": repo,
+            "key": str(d.get("key") or ""),
+            "path": str(d.get("path") or ""),
+            "defined_in": str(d.get("defined_in") or ""),
+            "name": str(d.get("name") or ""),
+            "lines": [int(n) for n in d.get("lines") or () if isinstance(n, int)],
+            "reported": False if known else None,
+            "decision": d,
+            "was": None,
+        })
+    return out
+
+
+def build_private_import_pack(item_id: str, d: dict[str, Any], *, public_base_url: str = "", run_id: str = "") -> Any:
+    """Build an ``AgentCodingPack`` of ``kind="private_import"`` matching ``structure.judge`` and ``evidence.py``."""
+    from auditor.agent_pack import AgentCodingPack
+
+    repo = str(d["repo"])
+    path = str(d["path"])
+    defined_in = str(d["defined_in"])
+    name = str(d["name"])
+    lines = [int(n) for n in d.get("lines") or () if isinstance(n, int)]
+    first_line = lines[0] if lines else 0
+    pid = pack_id(item_id)
+    base = public_base_url.rstrip("/")
+    note = str(d.get("note") or "").strip()
+    default_rec = (f"Stop importing private symbol {name} from {defined_in} in {path}: "
+                   f"expose a narrow public API in {defined_in} or extract the shared helper into a public module.")
+    recommendation = note or default_rec
+    line_suffix = f" (lines {', '.join(str(n) for n in lines[:10])})" if lines else ""
+    evidence_line = f"{path} -> {defined_in}::{name}{line_suffix}"
+    desc_lines = [
+        f"Approved {str(d.get('decided_at', ''))[:10]}. Guidance: {recommendation}" if note else recommendation,
+        "",
+        f"- Importer: {path}",
+        f"- Defined in: {defined_in}",
+        f"- Private symbol: {name}",
+    ]
+    if lines:
+        desc_lines.append(f"- Reference lines: {', '.join(str(n) for n in lines[:10])}")
+    return AgentCodingPack(
+        work_item_id=pid,
+        kind=PRIVATE_IMPORT_KIND,
+        priority={"severity": "MEDIUM", "score": 0.45},
+        repo={"name": repo, "path": "", "base_branch": "dev"},
+        location={
+            "file_path": path,
+            "line": first_line,
+            "symbol": name,
+            "code_snippet": "",
+            "evidence": evidence_line[:4000],
+        },
+        narrative={
+            "title": f"Remove private import {name} from {Path(defined_in).stem} in {Path(path).stem}",
+            "description": "\n".join(desc_lines),
+            "recommendation": recommendation,
+            "acceptance_criteria": [
+                f"{path} no longer imports or accesses private symbol {name} from {defined_in}",
+                "No private import added or moved",
+                "No module cycle added",
+                "The project's tests pass",
+            ],
+            "missing_evidence": "",
+        },
+        impact={"impacted_repos": [repo], "call_path": [], "directly_changed": [path, defined_in]},
+        governance={
+            "architecture_rules_hit": [],
+            "related_findings": [],
+            "structure": {"path": path, "defined_in": defined_in, "name": name},
+            "private_import_decision": {
+                "id": item_id,
+                "note": note,
+                "decided_at": str(d.get("decided_at") or ""),
+            },
+        },
+        verification={
+            "suggested_test_commands": ["pytest -q --tb=short"],
+            "tool": "pytest",
+            "max_iterations": 3,
+            "validate_endpoint": "POST /audit/validate_patch",
+        },
+        repair={"pack_url": f"{base}/audit/packs/{pid}" if base else "", "slug": f"repair/{item_id}"},
+        provenance={
+            "source": str(d.get("source") or "structure_private_import"),
+            "run_id": run_id,
+            "detected_at": utc_now_iso(),
+            "handoff_path": str(d.get("handoff_path") or private_import_decisions_path()),
+        },
+    )
+
+
+def _write_private_import(output_dir: str | Path, item_id: str, d: dict[str, Any], reopen: tuple[str, ...], why: str,
+                          *, public_base_url: str = "", run_id: str = "") -> str:
+    """Write a ``private_import`` pack preserving status unless in *reopen*. Caller holds ``pack_lock``."""
+    from auditor.agent_pack import load_pack, write_pack
+
+    pid = pack_id(item_id)
+    prev = load_pack(output_dir, pid) or {}
+    pack = build_private_import_pack(item_id, d, public_base_url=public_base_url, run_id=run_id)
+    write_pack(pack, output_dir)
+    if str(prev.get("status") or "open") in reopen:
+        pack.apply_status("open", why)
+        write_pack(pack, output_dir, preserve_status=False)
+    return str(pack.status or "open")
+
+
+def emit_private_import_pack(output_dir: str | Path, repo: str, entry: dict[str, Any], *, note: str = "",
+                             public_base_url: str = "", run_id: str = "", reopen: tuple[str, ...] = (),
+                             reopen_reason: str = "private import reported on dev") -> dict[str, Any]:
+    """Emit (or refresh) one ``kind="private_import"`` pack, preserving lifecycle status across re-emits."""
+    from auditor.agent_pack import pack_lock, reindex_pack
+
+    path = str(entry.get("path") or "").strip()
+    defined_in = str(entry.get("defined_in") or "").strip()
+    name = str(entry.get("name") or "").strip()
+    if not (repo and path and defined_in and name):
+        raise ValueError("repo, path, defined_in, and name are required to emit a private_import pack")
+    item_id = private_import_id(repo, path, defined_in, name)
+    pid = pack_id(item_id)
+    payload = {
+        "repo": repo,
+        "path": path,
+        "defined_in": defined_in,
+        "name": name,
+        "lines": [int(n) for n in entry.get("lines") or () if isinstance(n, int)],
+        "note": (note or "").strip()[:2000],
+        "decided_at": str(entry.get("decided_at") or ""),
+        "source": str(entry.get("source") or "structure_private_import"),
+    }
+    with pack_lock(output_dir):
+        status = _write_private_import(
+            output_dir, item_id, payload, reopen, reopen_reason,
+            public_base_url=public_base_url, run_id=run_id,
+        )
+        reindex_pack(output_dir, pid, public_base_url=public_base_url)
+    return {"id": item_id, "pack_id": pid, "kind": PRIVATE_IMPORT_KIND, "status": status}
+
+
+def decide_private_import(output_dir: str | Path, item_id: str, status: str, *, note: str = "",
+                          public_base_url: str = "", path: str | Path | None = None,
+                          report: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Approve or dismiss a ``private_import`` finding. None when unknown; ValueError on bad input;
+    ``DecisionConflict`` when an agent holds its pack."""
+    from auditor.agent_pack import load_pack, pack_lock, reindex_pack
+
+    note = (note or "").strip()[:2000]
+    if status not in DECISION_STATUSES:
+        raise ValueError(f"status must be one of {DECISION_STATUSES}")
+    if status == "approved" and len(note) < NOTE_MIN:
+        raise ValueError(f"say how to replace the private import ({NOTE_MIN} characters or more)")
+    p = Path(path or private_import_decisions_path())
+    with locked(p), pack_lock(output_dir):
+        decisions = load_decisions(p)
+        scan = report if report is not None else _read_structure_report(output_dir)
+        row = next((r for r in private_import_rows(scan, decisions, _resolved_private_imports(output_dir, decisions))
+                    if r["id"] == item_id), None)
+        if row is None:
+            return None
+        if status == "approved" and not row["reported"]:
+            raise ValueError("the latest scan doesn't report this private import, so there is nothing to approve")
+        d = {
+            "status": status,
+            "repo": row["repo"],
+            "key": row["key"],
+            "path": row["path"],
+            "defined_in": row["defined_in"],
+            "name": row["name"],
+            "lines": list(row["lines"]),
+            "note": note,
+            "decided_at": utc_now_iso(),
+            "source": "structure_private_import_decision",
+        }
+        pid = pack_id(item_id)
+        if status == "approved":
+            held = str((load_pack(output_dir, pid) or {}).get("status") or "open")
+            if held in ("claimed", "in_progress", "unverified"):
+                close_idle(output_dir, pid, "obsolete", "")
+            pack_status = _write_private_import(
+                output_dir, item_id, d, ("obsolete", "wontfix", "resolved"),
+                "private import approved", public_base_url=public_base_url,
+            )
+            out: dict[str, Any] = {"pack_id": pid, "status": pack_status}
+        else:
+            had = close_idle(output_dir, pid, "wontfix", f"private import dismissed{': ' + note if note else ''}")
+            out = {"pack_id": pid if had else None, "status": "wontfix" if had else None}
+        decisions[item_id] = d
+        save_decisions(p, decisions)
+        reindex_pack(output_dir, pid, public_base_url=public_base_url)
+    return {"id": item_id, "decision": status, **out}
+
+
+def sync_private_import_packs(output_dir: str | Path, *, public_base_url: str = "", run_id: str = "",
+                              path: str | Path | None = None, report: dict[str, Any] | None = None,
+                              auto_emit_unapproved: bool = False, repos: Collection[str] | None = None,
+                              dry_run: bool = False) -> dict[str, Any]:
+    """Reconcile ``kind="private_import"`` packs with decisions and the latest ``structure.json`` scan.
+
+    When *auto_emit_unapproved* is False (default), only approved private imports have packs and stray
+    unapproved open packs are closed as ``obsolete``. When *auto_emit_unapproved* is True, every reported
+    private import that has not been dismissed gets an emitted pack while preserving lifecycle status across
+    re-emits. With *dry_run*, computes counts without modifying packs or decisions on disk.
+    """
+    from auditor.agent_pack import index_path, list_packs, load_pack, pack_lock, rebuild_index
+
+    p = Path(path or private_import_decisions_path())
+    repo_filter = set(repos) if repos is not None else None
+    out: dict[str, Any] = {
+        "written": 0,
+        "reopened": 0,
+        "preserved": 0,
+        "gone": 0,
+        "unapproved": 0,
+        "unknown": 0,
+        "returned": 0,
+        "dry_run": dry_run,
+    }
+    changed = False
+    decisions_guard = nullcontext() if dry_run else locked(p)
+    packs_guard = nullcontext() if dry_run else pack_lock(output_dir)
+    with decisions_guard, packs_guard:
+        decisions = load_decisions(p)
+        scan = report if report is not None else _read_structure_report(output_dir)
+        all_rows = private_import_rows(scan, decisions, _resolved_private_imports(output_dir, decisions))
+        by_id = {r["id"]: r for r in all_rows}
+        approved = {iid: d for iid, d in decisions.items()
+                    if d.get("status") == "approved" and (repo_filter is None or d.get("repo") in repo_filter)}
+        wanted: set[str] = set()
+        for iid, d in sorted(approved.items()):
+            row = by_id[iid]
+            reported = row["reported"]
+            pid = pack_id(iid)
+            status = (load_pack(output_dir, pid) or {}).get("status")
+            wanted.add(pid)
+            if reported is None:
+                out["unknown"] += 1
+            elif row["decision"] is None:
+                out["returned"] += 1
+            elif not reported and status == "resolved" and not d.get("gone_at"):
+                if not dry_run:
+                    d["gone_at"] = utc_now_iso()
+                    changed = True
+            elif reported and status in (None, "obsolete"):
+                if not dry_run:
+                    _write_private_import(
+                        output_dir, iid, d, ("obsolete",), "the private import is on dev again",
+                        public_base_url=public_base_url, run_id=run_id,
+                    )
+                out["written" if status is None else "reopened"] += 1
+            elif reported:
+                if not dry_run:
+                    _write_private_import(
+                        output_dir, iid, d, (), "",
+                        public_base_url=public_base_url, run_id=run_id,
+                    )
+                out["preserved"] += 1
+            elif not reported and status == "open":
+                if not dry_run:
+                    close_idle(output_dir, pid, "obsolete",
+                               "the structure scan no longer finds this private import on dev")
+                out["gone"] += 1
+        if auto_emit_unapproved:
+            for row in all_rows:
+                if repo_filter is not None and row["repo"] not in repo_filter:
+                    continue
+                if not row["reported"]:
+                    continue
+                iid = row["id"]
+                if iid in approved:
+                    continue
+                dec = row["decision"]
+                if isinstance(dec, dict) and dec.get("status") == "dismissed":
+                    continue
+                pid = pack_id(iid)
+                wanted.add(pid)
+                status = (load_pack(output_dir, pid) or {}).get("status")
+                payload = {
+                    "repo": row["repo"],
+                    "path": row["path"],
+                    "defined_in": row["defined_in"],
+                    "name": row["name"],
+                    "lines": list(row["lines"]),
+                    "note": "",
+                    "source": "spin_private_import",
+                }
+                if status in (None, "obsolete"):
+                    if not dry_run:
+                        _write_private_import(
+                            output_dir, iid, payload, ("obsolete",), "private import reported on dev",
+                            public_base_url=public_base_url, run_id=run_id,
+                        )
+                    out["written" if status is None else "reopened"] += 1
+                else:
+                    if not dry_run:
+                        _write_private_import(
+                            output_dir, iid, payload, (), "",
+                            public_base_url=public_base_url, run_id=run_id,
+                        )
+                    out["preserved"] += 1
+        if changed and not dry_run:
+            save_decisions(p, decisions)
+        repos_map = (scan or {}).get("repos") or {}
+        open_entries = (
+            list_packs(output_dir, kind=PRIVATE_IMPORT_KIND, status="open", limit=1_000_000)
+            if (not dry_run or index_path(output_dir).is_file())
+            else []
+        )
+        for entry in open_entries:
+            pid = str(entry.get("id") or "")
+            entry_repo = str(entry.get("repo") or "")
+            if repo_filter is not None and entry_repo not in repo_filter:
+                continue
+            if pid in wanted:
+                continue
+            if (load_pack(output_dir, pid) or {}).get("status", "open") != "open":
+                continue
+            if auto_emit_unapproved:
+                r = repos_map.get(entry_repo) if isinstance(repos_map, dict) else None
+                known = isinstance(r, dict) and not r.get("error") and bool(r.get("complete"))
+                if not known:
+                    out["unknown"] += 1
+                    continue
+                if not dry_run:
+                    close_idle(output_dir, pid, "obsolete",
+                               "the structure scan no longer finds this private import on dev")
+                out["gone"] += 1
+            else:
+                if not dry_run:
+                    close_idle(output_dir, pid, "obsolete",
+                               "not approved: private_import packs require approval or auto_emit_unapproved")
+                out["unapproved"] += 1
+        if not dry_run:
+            rebuild_index(output_dir, public_base_url=public_base_url)
+    return out

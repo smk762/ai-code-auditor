@@ -162,6 +162,16 @@ def judged_wrong(output_dir: str | Path, pack_id: str, *, started_at: str, statu
 
 
 def fix_pack_id(source: str, rule: str) -> str:
+    """The rule's fix-pack id, ``pack-rule-fix-<source>-<rule>``.
+
+    Unambiguous: *source* is one of :data:`SCANNER_SOURCES` and no scanner name contains a hyphen or is a hyphen
+    prefix of another, so the join splits only one way — a hyphen inside *rule* ("urllib-scheme-allowlist") is read
+    as part of the rule, never as another source's. A source the loop doesn't read is refused instead of joined into
+    an id another pair could spell too (``night-scan`` + ``x`` vs ``night`` + ``scan-x``), and :func:`scanner_rule`
+    never returns one: this is the only place the id is built.
+    """
+    if source not in SCANNER_SOURCES:
+        raise ValueError(f"fix pack id: {source!r} is not a scanner source the loop reads")
     return f"pack-rule-fix-{source}-{rule}"
 
 

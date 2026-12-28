@@ -128,6 +128,31 @@ def test_references_skip_definition_comments_imports_and_vendored(repo: Path) ->
     assert refs["tests"] == ["tests/test_lib.py"]
 
 
+def test_star_unpacking_in_python_counts_as_a_use_but_jsdoc_continuation_does_not(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-fde7255151: every line starting with '*' was dropped as a JSDoc continuation, so a
+    Python star-unpacking use (a wrapped list literal) vanished from ``callers``; '*' is a comment only in the
+    languages with C-style block comments."""
+    root = _git_repo(tmp_path, {
+        "lib.py": "def push_all(items):\n    return list(items)\n",
+        "use.py": ("from lib import push_all\n\n\n"
+                   "def gather(items):\n"
+                   "    return [\n"
+                   "        *push_all(items),\n"
+                   "    ]\n"),
+        "web/price.ts": "export function formatPrice(c: number): string {\n  return String(c);\n}\n",
+        "web/doc.ts": ("/**\n"
+                       " * formatPrice is documented here\n"
+                       " */\n"
+                       "export const label = (c: number) => formatPrice(c);\n"),
+    })
+    refs = callers.find_references(root, "push_all")
+    assert refs["callers"] == ["use.py:6: *push_all(items),"], refs
+    assert refs["callers_total"] == 1
+    ts = callers.find_references(root, "formatPrice")
+    assert [c.split(":")[0] for c in ts["callers"]] == ["web/doc.ts"], ts
+    assert ts["callers_total"] == 1
+
+
 def test_a_subclass_counts_as_a_use(repo: Path) -> None:
     assert [c.split(":")[0] for c in callers.find_references(repo, "Store")["callers"]] == ["app.py"]
 

@@ -2,6 +2,7 @@
 open up a directory the confinement keeps out (the real HOME, the auditor's checkout)."""
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -94,10 +95,17 @@ def test_the_fs_probe_never_reads_a_plain_permission_error_as_confinement(monkey
 def test_setup_failed_logs_the_redacted_reason_not_the_host_path(caplog) -> None:
     why = netns.setup_failed(
         netns.EXIT_SETUP_FAILED,
-        f"{netns.SENTINEL} cannot enter /home/auditor/secret-project\n",
+        "ai-audit-netns: cannot enter /home/auditor/secret-project\n",
     )
     assert "/home/auditor" not in why
     assert "secret-project" in why
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "/home/auditor" not in logged
     assert "secret-project" in logged
+
+
+def test_main_rejects_separator_as_ro_value() -> None:
+    netns_script = sys.modules["auditor.netns"].__file__
+    res = subprocess.run([sys.executable, "-I", netns_script, "--ro", "--", "--", "echo", "hello"], capture_output=True)
+    assert res.returncode != 0
+    assert b"usage" in res.stderr

@@ -160,6 +160,29 @@ def test_docker_commands_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPat
     assert seen and all(t is not None and t > 0 for _, t in seen), seen
 
 
+def test_remove_tree_kills_timed_out_cleanup_container(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "venvs"
+    path.mkdir()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr.shutil, "rmtree", lambda *args, **kwargs: None)
+    fr.remove_tree(path)
+
+    assert calls[0][:3] == ["docker", "run", "--rm"]
+    assert "--name" in calls[0]
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[1] == ["docker", "rm", "-f", name]
+    assert f"warning: could not remove {path}" in capsys.readouterr().err
+
+
 def test_image_id_raises_when_docker_inspect_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """pack-ai-code-auditor-7c1f5cc855: a failed docker image inspect must not return an empty id."""
     def fake_run(cmd, **kw):

@@ -85,6 +85,48 @@ def test_snapshot_exports_the_sha_it_records(tmp_path: Path, monkeypatch) -> Non
     assert (snap["path"] / "file.txt").read_text() == "first"
 
 
+def test_a_symlink_that_leads_out_of_the_tree_is_not_collected(tmp_path: Path, monkeypatch) -> None:
+    mod = _load(monkeypatch)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("CANARY")
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / "main.py").write_text("x = 1\n")
+    (root / "docs" / "guide.md").write_text("guide\n")
+    (root / "alias.py").symlink_to("main.py")
+    (root / "README.md").symlink_to("docs/guide.md")
+    (root / "leak.py").symlink_to(outside)
+    (root / "docs" / "leak.md").symlink_to("../../outside.txt")
+
+    src, docs, oversize = mod.walk(root)
+
+    assert [p.relative_to(root).as_posix() for p in src] == ["alias.py", "main.py"]
+    assert [p.relative_to(root).as_posix() for p in docs] == ["README.md", "docs/guide.md"]
+    assert oversize == []
+
+
+def test_a_committed_dangling_link_does_not_abort_the_repos_audit(tmp_path: Path, monkeypatch) -> None:
+    for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@x", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}.items():
+        monkeypatch.setenv(k, v)
+    mod = _load(monkeypatch)
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "dev")
+    (upstream / "main.py").write_text("x = 1\n")
+    (upstream / "dangling.py").symlink_to("gone.py")
+    (upstream / "README.md").symlink_to("docs/gone.md")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-q", "-m", "links")
+    src = tmp_path / "src"
+    _git(tmp_path, "clone", "-q", str(upstream), str(src))
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda repo: src)
+
+    snap = mod.snapshot(SimpleNamespace(name="r", branch="dev"), tmp_path / "snaps")
+
+    assert mod.prechecks(snap["path"])["source_files"] == 1
+
+
 def test_typed_and_augmented_all_count_as_defined(tmp_path: Path, monkeypatch) -> None:
     mod = _load(monkeypatch)
     for pkg, body in {

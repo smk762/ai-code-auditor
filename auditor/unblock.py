@@ -213,14 +213,19 @@ def state_of(view: Mapping[str, Any]) -> str:
         and pr_labels.NEEDS_HUMAN not in names
         and pr_labels.HUMAN_ONLY not in names
     )
+    test_failing = (
+        pr_labels.TEST_FAILING in names
+        and pr_labels.NEEDS_HUMAN not in names
+        and pr_labels.HUMAN_ONLY not in names
+    )
     if view.get("isDraft") and not pr_progress.marked(view):  # a marked draft is one a session drafted
         reasons = pr_labels.draft_reasons(str(view.get("body") or ""))
-        if not (wants_test and (not reasons or reasons == {pr_labels.DRAFT_EVIDENCE})):
+        if not ((wants_test or test_failing) and (not reasons or reasons == {pr_labels.DRAFT_EVIDENCE})):
             return "draft"
     if st == "conflict":
         return "conflict"
     is_review_only = st == "red" and pack_loop.review_only(dict(view))
-    if st == "red" and not is_review_only:
+    if (st == "red" and not is_review_only) or test_failing:
         return "red"
     if wants_test:
         return "test_missing"
