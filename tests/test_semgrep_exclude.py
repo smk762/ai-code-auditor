@@ -276,7 +276,12 @@ def test_unreadable_exclude_config_has_a_distinct_reason(monkeypatch: pytest.Mon
     monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
     config = tmp_path / "exclude.yaml"
     config.write_text("rules: [a.b.c,", encoding="utf-8")
-    monkeypatch.setattr(static_tools, "semgrep_excludes", lambda path: (["a.b.c"], []))
+    # semgrep_exclude_reasons calls semgrep_excludes first. Feed that call a readable
+    # config, then let the function under test parse the malformed file itself.
+    reads = iter(("rules:\n  - a.b.c\n", "rules: [a.b.c,"))
+    original_read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, **kwargs: next(reads) if path == config
+                        else original_read_text(path, **kwargs))
     assert static_tools.semgrep_exclude_reasons(config) == {
         "a.b.c": "excluded by semgrep exclude config (config unreadable)"
     }
