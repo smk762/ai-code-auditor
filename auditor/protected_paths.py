@@ -71,6 +71,7 @@ AGENT_TEXT: tuple[str, ...] = (
     "auditor/llm_client.py", "config/prompts.yaml", "*standing_agents.yaml", "*agents.yaml", "*routing.yaml",
     "config/agent_box.yaml",
     "auditor/pack_awareness.py", "auditor/pr_labels.py", "auditor/pr_labeller.py", "auditor/pr_card.py",
+    "auditor/pr_state.py",  # applies them to every open PR whose state changed
     "claude.md", "*/claude.md", "agents.md", "*/agents.md",
     ".claude/*", ".cursor/rules/*", "suite.md", "*/suite.md",
 )
