@@ -64,6 +64,13 @@ def test_real_stale_copies_are_flagged() -> None:
     assert len(flagged) == len(repos) * len(pa.AWARENESS_FILES)
 
 
+def test_cull_requires_human_approval_for_bug_or_security_waivers() -> None:
+    cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "For bug or security packs" in cull
+    assert "a person must approve the waiver before it can resolve" in cull
+    assert "record that approval with the waiver" in cull
+
+
 def test_the_fixtures_are_the_copies_observed_on_dev() -> None:
     """The bytes are the generations named in the task, not a synthetic stand-in."""
     cull = (FIX / "argus-cull" / "AGENTS.md").read_text(encoding="utf-8")
