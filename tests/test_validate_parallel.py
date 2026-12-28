@@ -304,7 +304,7 @@ def test_a_base_suite_too_slow_for_one_process_still_sets_its_failures_aside(tmp
     assert not res.passed and f"new failures from this patch: {B}::test_x\n" in res.raw_output
 
 
-def test_a_base_suite_that_keeps_running_out_of_time_is_not_started_again(tmp_path: Path, monkeypatch, set_limits) -> None:
+def test_a_base_suite_that_keeps_running_out_of_time_is_not_started_again(tmp_path: Path, monkeypatch) -> None:
     """The verdict is the same without it. More time, a day's wait, or one timeout only: it is started."""
     from auditor import validate_base_cache
 
@@ -336,6 +336,26 @@ def test_a_base_suite_that_keeps_running_out_of_time_is_not_started_again(tmp_pa
     for change in ({"limit_s": 1}, {"at": int(time.time()) - validate_base_cache.TIMEOUT_AGE_S - 1}):
         note.write_text(json.dumps({**data, "runs": [{**r, **change} for r in data["runs"]]}), encoding="utf-8")
         assert good() == (1, False)
+
+
+def test_a_base_suite_that_finished_is_not_noted_as_timed_out(tmp_path: Path, monkeypatch) -> None:
+    """A test of its own says "timed out", and its output can't be read whole."""
+    from auditor import validate_base_cache
+
+    monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: "env")
+    kept = validate_base_cache.BaseRuns(tmp_path / "kept", "demo", "a" * 40)
+    real = validator._run_project_tests
+
+    def cut_off(root, python, timeout_s, only=None, *, serial=False):
+        if serial:
+            tail = "E  TimeoutError: request timed out"
+            return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[tail], raw_output=tail)
+        return real(root, python, timeout_s, only)
+    monkeypatch.setattr(validator, "_run_project_tests", cut_off)
+    base = {"test_a.py": "def test_x(): assert 0\n"}
+    for _ in range(3):
+        assert _judge(tmp_path / "r", monkeypatch, ["-n", "2"], base, base, kept=kept)[0].passed
+    assert kept.skipped == 0 and not list((tmp_path / "kept").glob("*.timeouts.json"))
 
 
 @pytest.mark.parametrize("unloadable", ["import a_module_the_env_lacks\n", "raise RuntimeError\n"])

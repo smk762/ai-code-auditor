@@ -27,8 +27,8 @@ run is kept: one that finished, printed pytest's summary and listed every failur
 
 A whole run in one process that ran out of time is noted beside them (:meth:`BaseRuns.timed_out`), with the limit it
 had. It says nothing about any test, only that the run isn't worth starting: after :data:`TIMEOUTS_TO_SKIP` of them the
-validator goes straight to what it does when that run doesn't finish (#2553). A longer limit tries it again, and so
-does a day without one, since a busy host can time out a run that would finish.
+validator goes straight to what it does when that run doesn't finish (#2553). A busy host can time out a run that would
+finish, so runs that overlapped count as one, each counts for a day, and a longer limit tries it again.
 
 Nothing here touches the patch's own run, the evidence bar or merge trust: each request still runs its patched
 suite and its repro, and is recorded for its own caller.
@@ -54,6 +54,7 @@ DIR_NAME = "_validate_base_runs"
 MAX_AGE_S = 14 * 86400  # a dev commit older than this has rarely a patch left to validate on it
 TIMEOUTS_TO_SKIP = 2  # one may be the host's load
 TIMEOUT_AGE_S = 86400
+_TIMEOUTS_KEPT = 20
 _SHA_LENGTHS = (40, 64)  # a full SHA-1 or SHA-256 commit id: never a ref or an abbreviation
 
 
@@ -161,31 +162,38 @@ class BaseRuns:
         prune(self.directory)
 
     def _timeouts(self, key: str) -> list[dict[str, int]]:
-        """The runs of *key* that ran out of time in the last day, ``{limit_s, at}``. An unreadable note is none."""
+        """The runs of *key* that ran out of time in the last day, ``{limit_s, started, at}``. An unreadable note is none."""
         try:
             data = json.loads(self._path(f"{key}.timeouts").read_text(encoding="utf-8"))
-            runs = [{"limit_s": int(r["limit_s"]), "at": int(r["at"])} for r in data["runs"]] if data["key"] == key else []
+            runs = [{k: int(r[k]) for k in ("limit_s", "started", "at")} for r in data["runs"]] if data["key"] == key else []
         except (OSError, ValueError, KeyError, TypeError):
             return []
         now = time.time()
         return [r for r in runs if now - TIMEOUT_AGE_S < r["at"] <= now + 60]
 
-    def timed_out(self, key: str, limit_s: int) -> None:
-        """Note that the run of *key* didn't finish in *limit_s*. Never raises. Two noted at the same moment may count
-        as one, and the run is then only started once more."""
+    def timed_out(self, key: str, limit_s: int, *, took_s: float) -> None:
+        """Note that the run of *key* that just ended didn't finish in *limit_s*; it took *took_s*. Never
+        raises. Of two noted at the same moment one may be lost, and the run is then only started once more."""
         if not key:
             return
-        runs = [*self._timeouts(key), {"limit_s": int(limit_s), "at": int(time.time())}][-TIMEOUTS_TO_SKIP:]
+        now = time.time()
+        runs = [*self._timeouts(key), {"limit_s": int(limit_s), "started": int(now - took_s), "at": int(now)}]
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self._path(f"{key}.timeouts"),
-                              json.dumps({"key": key, "repo": self.repo, "sha": self.sha, "runs": runs}, sort_keys=True))
+                              json.dumps({"key": key, "repo": self.repo, "sha": self.sha,
+                                          "runs": runs[-_TIMEOUTS_KEPT:]}, sort_keys=True))
         except OSError as exc:
             logger.warning("could not note the timed-out base run of %s at %s: %s", self.repo, self.sha[:12], exc)
 
     def will_time_out(self, key: str, limit_s: int) -> bool:
-        """Whether the run of *key* ran out of time often enough lately, with at least *limit_s* each time."""
-        if not key or sum(r["limit_s"] >= limit_s for r in self._timeouts(key)) < TIMEOUTS_TO_SKIP:
+        """Whether the run of *key* ran out of time often enough lately, with at least *limit_s* each time. One that
+        began before the last counted one ended shared its load, so it isn't counted."""
+        count, ended = 0, 0
+        for r in sorted(self._timeouts(key) if key else [], key=lambda r: r["at"]):
+            if r["limit_s"] >= limit_s and r["started"] >= ended:
+                count, ended = count + 1, r["at"]
+        if count < TIMEOUTS_TO_SKIP:
             return False
         self.skipped += 1
         return True

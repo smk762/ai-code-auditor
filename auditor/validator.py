@@ -2478,7 +2478,7 @@ def _against_base(
         whole_key = kept.key(project=str(rel), only=None, python=python, plan=netns.plan_for(base_root),
                              split=_IN_ONE_PROCESS) if kept else ""
         whole = kept.get(whole_key) if kept and whole_key else None
-        limit = time_left()
+        limit, began = time_left(), time.monotonic()
         skip = whole is None and kept is not None and kept.will_time_out(whole_key, limit)
         if whole is None and not skip:
             outcome, base_whole = run(base_root, serial=True)
@@ -2486,8 +2486,9 @@ def _against_base(
             if outcome not in settled:
                 return res
             whole = keep(whole_key, base_whole) if _complete_run(base_whole) else None
-            if kept is not None and timed_out(base_whole) and not tripwire.tripped():
-                kept.timed_out(whole_key, limit)
+            # a run that finished has output, and a test's own "timed out" in it is no timeout of the run
+            if kept is not None and timed_out(base_whole) and not base_whole.raw_output and not tripwire.tripped():
+                kept.timed_out(whole_key, limit, took_s=time.monotonic() - began)
         if whole is not None:
             already &= {*whole["failed"], *whole["errored"]}
         else:
