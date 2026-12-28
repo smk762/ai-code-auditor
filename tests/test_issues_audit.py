@@ -672,6 +672,16 @@ def _schema_issue(
     return _issue(n, body=body, labels=labels, title=title or f"Issue {n}", **more)
 
 
+@pytest.mark.parametrize("title", ["Epicurious conference", "Epicenter migration", "Epiphany release", "Epicycle cleanup"])
+def test_title_prefix_that_is_not_an_epic_is_not_classified_as_one(title: str) -> None:
+    assert not ia.is_epic_issue(_issue(1, title=title))
+
+
+@pytest.mark.parametrize("title", ["Epic: Fleet automation", "[Epic] Fleet automation"])
+def test_delimited_epic_title_is_classified_as_an_epic(title: str) -> None:
+    assert ia.is_epic_issue(_issue(1, title=title))
+
+
 def test_structured_epic_detected_via_schema_and_child_refs_ignore_code_fences() -> None:
     epic = _schema_issue(
         2259,

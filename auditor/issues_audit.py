@@ -506,7 +506,7 @@ def is_epic_issue(issue: dict[str, Any], parsed: github_schema.ParsedIssue | Non
     """Whether *issue* is an epic by label, title prefix, or structured ``<!-- issue-schema:v1 -->`` Type."""
     if "epic" in {lb.lower() for lb in _labels(issue)}:
         return True
-    if str(issue.get("title") or "").strip().lower().startswith("epic"):
+    if re.match(r"^\[?epic\]?(?=$|[^\w])", str(issue.get("title") or "").strip().lower()):
         return True
     parsed = parsed or github_schema.parse_issue_body(str(issue.get("body") or ""))
     if parsed.fields.get("Type", "").strip().strip("`").lower() == "epic":
