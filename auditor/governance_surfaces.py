@@ -455,6 +455,86 @@ def build_chancellor_llm_callbacks(
     return _prescreen, _counsel, costs
 
 
+def _completion_token_count(text: str) -> int:
+    """Approximate tokens the same way Chancellor prices a prompt (~4 chars/token)."""
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _estimate_completion_usd(model: str, prompt: str, text: str) -> float:
+    """Price one completion from visible prompt and response text. Never $0 for non-empty text on a priced model."""
+    from auditor.spend_ledger import cost_usd
+
+    return round(
+        max(
+            0.0,
+            cost_usd(
+                model or "",
+                _completion_token_count(prompt),
+                _completion_token_count(text),
+            ),
+        ),
+        6,
+    )
+
+
+def _completion_text(result: Any) -> str:
+    if isinstance(result, tuple):
+        if not result or result[0] is None:
+            return ""
+        return str(result[0])
+    if result is None:
+        return ""
+    return str(result)
+
+
+def _reported_completion_usd(result: Any) -> float | None:
+    """Honor an explicit ``(text, usd)`` report, but never a non-numeric or negative second element."""
+    if not isinstance(result, tuple) or len(result) < 2 or isinstance(result[1], bool):
+        return None
+    try:
+        usd = float(result[1])
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(usd) or usd < 0.0:
+        return None
+    return round(usd, 6)
+
+
+def _meter_injected_completion(
+    callback: Callable[..., Any],
+    *,
+    stage: str,
+    bucket: str,
+    costs: dict[str, float],
+    max_run_usd: float | None,
+) -> Callable[[str, str], str]:
+    """Wrap a caller-supplied completion so its spend lands in *costs* and the run cap still applies.
+
+    The default callbacks from :func:`build_chancellor_llm_callbacks` already meter themselves.
+    A public override replaces that callback entirely; without this wrapper ``costs`` stays 0 and
+    the standing-agent cap is not reduced.
+    """
+
+    def wrapped(model: str, prompt: str) -> str:
+        if max_run_usd is not None and costs["total_usd"] >= max_run_usd:
+            raise StandingAgentRefusedError(
+                f"chancellor {stage} refused: run spend ${costs['total_usd']:.4f} "
+                f"reached remaining cap ${max_run_usd:.4f}"
+            )
+        result = callback(model, prompt)
+        text = _completion_text(result)
+        # A caller can under-report (or return only text). Charge at least the visible-text price,
+        # and the reported amount when that is higher (thinking tokens, tool use, their own ledger).
+        usd = max(_reported_completion_usd(result) or 0.0, _estimate_completion_usd(model, prompt, text))
+        costs[bucket] = round(costs[bucket] + usd, 6)
+        costs["total_usd"] = round(costs["prescreen_usd"] + costs["counsel_usd"], 6)
+        return text
+
+    return wrapped
+
+
 def _build_eval_narrative_prompt(proposals: Sequence[Mapping[str, Any]]) -> str:
     serialized = json.dumps(list(proposals), indent=2, default=str)
     return "\n".join(
@@ -1707,10 +1787,30 @@ def get_chancellor_digest(
                 )
                 kwargs["prescreen_model"] = prescreen_pin.model
                 kwargs["counsel_model"] = counsel_pin.model
+                # Every callback passed to build_digest must update ``costs``. Defaults already do;
+                # a caller override would otherwise replace them and leave the cap unreduced.
                 kwargs["prescreen_complete"] = (
-                    prescreen_complete if prescreen_complete is not None else default_pre
+                    _meter_injected_completion(
+                        prescreen_complete,
+                        stage="prescreen",
+                        bucket="prescreen_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if prescreen_complete is not None
+                    else default_pre
                 )
-                kwargs["llm_complete"] = llm_complete if llm_complete is not None else default_counsel
+                kwargs["llm_complete"] = (
+                    _meter_injected_completion(
+                        llm_complete,
+                        stage="counsel",
+                        bucket="counsel_usd",
+                        costs=costs,
+                        max_run_usd=remaining_cap,
+                    )
+                    if llm_complete is not None
+                    else default_counsel
+                )
                 logger.info(
                     "governance_surfaces: chancellor --llm active (prescreen=%s, counsel=%s, lane=%s)",
                     prescreen_pin.model,
