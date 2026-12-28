@@ -161,10 +161,10 @@ def gh_pr_files(url: str) -> set[str] | None:
         fname = row.get("filename")
         if not isinstance(fname, str) or not fname.strip():
             return None
-        paths.add(fname.strip())
+        paths.add(fname)
         prev = row.get("previous_filename")
         if isinstance(prev, str) and prev.strip():
-            paths.add(prev.strip())
+            paths.add(prev)
     return paths or None
 
 

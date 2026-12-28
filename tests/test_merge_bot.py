@@ -557,6 +557,37 @@ def test_gh_pr_files_parses_renames_and_fails_safe_on_errors_or_truncation(monke
     assert merge_bot.gh_pr_files(_url(7, "a")) is None
 
 
+def test_gh_pr_files_preserves_whitespace_in_paths_and_rejects_blank(out: Path, monkeypatch) -> None:
+    import subprocess
+
+    responses = {
+        "repos/acme/a/pulls/1/files?per_page=100": [
+            {"filename": " foo.py", "previous_filename": " old.py "},
+            {"filename": "bar.py ", "previous_filename": "   "},
+        ],
+        "repos/acme/a/pulls/2/files?per_page=100": [
+            {"filename": "foo.py"},
+        ],
+        "repos/acme/a/pulls/7/files?per_page=100": [
+            {"filename": "   "},
+        ],
+    }
+
+    def fake(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(responses[cmd[2]]), "")
+
+    monkeypatch.setattr(merge_bot.subprocess, "run", fake)
+
+    assert merge_bot.gh_pr_files(_url(1, "a")) == {" foo.py", " old.py ", "bar.py "}
+    assert merge_bot.gh_pr_files(_url(7, "a")) is None
+
+    _follow(out, (1, "a"), (2, "a"))
+    server = Server({1: YES, 2: YES})
+    rep = _run(out, server, files_fn=None)
+    assert rep.merged == [_url(1, "a"), _url(2, "a")]
+    assert rep.later == {}
+
+
 # ── a PR its author's own later session pushed to (auditor/followup_heads.py) ───────────────────────────────────
 
 OPENED, FIXED = _diff("a = 0", "x = 1"), _diff("a = 0", "x = 1", "y = 2")  # a CI fix changed the PR's own lines
