@@ -18,7 +18,8 @@ fix-forward a person labelled ``harmful`` (``auditor/harm_labels.py``; the match
 needs ``earn[tier]`` consecutive mature (``mature_days`` after merge) verified PRs in the tier with no harm. A PR
 counts in its highest pack's tier, and only when every pack in it has validate_patch evidence. One harm event, whenever
 it shows, restarts the run after that PR and drops the unit one rank. A fix-forward no one has labelled yet is
-pending: it blocks promotion and never demotes; ``incomplete`` and ``false_match`` labels count for nothing.
+pending: it blocks promotion and never demotes; ``incomplete``, ``false_match`` and ``deferred`` labels count for
+nothing.
 
 **Effectiveness is a rate.** The fix not holding: a pack coming back under ``effectiveness_signal`` (by default
 linked by ``recurrence_of`` and undisputed), per pack, over the agent's last ``effectiveness_window`` packs in the
@@ -598,7 +599,7 @@ def _fix_candidates(pr: Mapping[str, Any]) -> list[str]:
 
 def harm_event(pr: Mapping[str, Any], labels: Mapping[str, str]) -> tuple[dict[str, Any] | None, list[str]]:
     """``(the harm, or None, its unlabelled fix-forward candidates)``: harm is a revert at any date, or a
-    fix-forward a person labelled ``harmful``. A candidate labelled ``incomplete`` or ``false_match`` is nothing. The
+    fix-forward a person labelled ``harmful``. A candidate labelled anything else is nothing. The
     harm says ``why`` in words and its ``kind``: ``revert`` (with the ``reverts`` shas) or ``harm_label`` (with the
     labelled ``candidate``)."""
     pending = []

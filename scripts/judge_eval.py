@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: R
 from auditor import judge_eval, prompt_retention
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.ecosystem_briefing import build_repo_briefing
-from auditor.llm_client import LLMClient
+from auditor.llm_client import LLMClient, anthropic_sdk_client
 from auditor.repo_resolver import resolve_repo_path
 
 ROOT = Path(sys.path[0])
@@ -223,8 +223,6 @@ def _main() -> int:
         if not args.dry_run:
             print("not run: pass --yes to spend", file=sys.stderr)
         return 0
-
-    from auditor.llm_client import anthropic_sdk_client
 
     client = anthropic_sdk_client()
     me.RUN_NOTE = f"judge_eval {out.name}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent install of night-conductor, Docker ecosystem, merge-poll, batch-review (and the pack loop it starts), weekly wiki-refresh and weekly
-# history-replay, weekly Opus bughunt, daily stranded-work sweep, nightly tags (#608), hourly watchdog, provider-usage (#1019) and daily session-usage (#1611) user timers.
+# history-replay, weekly Opus bughunt, daily stranded-work sweep, nightly tags (#608), hourly watchdog, provider-usage (#1019), pr-state (#2552) and daily session-usage (#1611) user timers.
 #
 #   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
 #   bash scripts/install_overnight_timers.sh --profile NAME [--at HH:MM] [--no-enable]
@@ -193,6 +193,8 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-watchdog.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-watchdog.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-provider-usage.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-provider-usage.timer" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-state.service" "$UNIT_DIR/"
+cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-state.timer" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.service" "$UNIT_DIR/"
 cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.timer" "$UNIT_DIR/"
 
@@ -201,7 +203,7 @@ cp -f "$ROOT/contrib/systemd/user/ai-audit-session-usage.timer" "$UNIT_DIR/"
 rewrite_home ai-audit-rest.service ai-audit-docker-ecosystem.service ai-audit-merge-poll.service \
   ai-audit-batch-review.service ai-audit-pack-loop.service ai-audit-wiki-refresh.service ai-audit-replay.service \
   ai-audit-hunt-weekly.service ai-audit-stranded.service ai-audit-tag-nightly.service ai-audit-watchdog.service \
-  ai-audit-provider-usage.service ai-audit-session-usage.service
+  ai-audit-provider-usage.service ai-audit-pr-state.service ai-audit-session-usage.service
 
 systemctl --user daemon-reload
 systemctl --user enable --now \
@@ -216,6 +218,7 @@ systemctl --user enable --now \
   ai-audit-tag-nightly.timer \
   ai-audit-watchdog.timer \
   ai-audit-provider-usage.timer \
+  ai-audit-pr-state.timer \
   ai-audit-session-usage.timer
 loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 
@@ -233,4 +236,5 @@ systemctl --user is-enabled \
   ai-audit-tag-nightly.timer \
   ai-audit-watchdog.timer \
   ai-audit-provider-usage.timer \
+  ai-audit-pr-state.timer \
   ai-audit-session-usage.timer

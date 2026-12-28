@@ -500,7 +500,7 @@ def harm_runs(data: dict[str, Any], agent: str, *, fix_forward: bool) -> dict[st
     out = {}
     for tier in risk.TIERS:
         run = 0
-        for r in sorted(data["prs"], key=lambda r: r["merged_at"]):
+        for r in sorted(data["prs"], key=lambda r: datetime.fromisoformat(r["merged_at"])):
             if r["agent"] != agent or not r["packs"] or risk.highest(p["tier"] for p in r["packs"]) != tier:
                 continue
             if r["reverted"] or (fix_forward and r.get("fix_lags")):

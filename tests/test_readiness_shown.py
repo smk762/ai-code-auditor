@@ -127,4 +127,5 @@ def test_a_check_that_takes_too_long_is_unknown(patched, monkeypatch) -> None:
 def test_only_the_labels_and_the_sweeper_read_it() -> None:
     readers = {f.name for f in (ROOT / "auditor").rglob("*.py")
                if "readiness_shown" in f.read_text(encoding="utf-8")} - {"readiness_shown.py"}
-    assert readers == {"audit_api.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py"}
+    # pr_state only sees that a record changed, and has pr_labeller work the labels out again
+    assert readers == {"audit_api.py", "pr_labeller.py", "pr_labels.py", "awaiting_evidence.py", "pr_state.py"}

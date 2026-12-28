@@ -17,10 +17,12 @@ import json
 import os
 import random
 import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -38,7 +40,7 @@ from auditor.fixer_eval import (
     sample,
 )
 from auditor.spend_ledger import model_rates
-from auditor.textio import LENIENT_TEXT
+from auditor.textio import LENIENT_TEXT, read_text_lenient
 
 SRC = Path(sys.path[0])
 IMAGE, NET, PROXY = "fixer-eval:pinned", "fixer-eval", "fixer-proxy"
@@ -107,12 +109,25 @@ def proxy_key(path: Path | None = None) -> str:
     """The key a fixer must send the proxy (``FIXER_PROXY_KEY``): made once, kept 0600 outside the repo, so
     a later run without ``--up`` reaches the proxy that ``--up`` started. Never put on a command line."""
     path = path or PROXY_KEY
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_urlsafe(32))
-    return path.read_text(encoding="utf-8").strip()
+        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(secrets.token_urlsafe(32))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(temporary_path, path)
+            except FileExistsError:
+                pass
+        finally:
+            temporary_path.unlink(missing_ok=True)
+    key = read_text_lenient(path).strip()
+    if not key:
+        raise ValueError(f"empty proxy key in {path}")
+    return key
 
 
 _DOCKER_TIMEOUT_S = 120
@@ -201,6 +216,24 @@ def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
     return dest
 
 
+def remove_tree(path: Path) -> None:
+    """Delete *path* after a container wrote into it. A file the container made under another uid can't be
+    unlinked by the host user, and rmtree(ignore_errors=True) would skip it with no sign. Such leftovers are
+    removed by a throwaway root container that mounts only their parent, and a warning says if any remain."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not path.exists():
+        return
+    name = f"fixer-eval-rm-{secrets.token_hex(8)}"
+    try:
+        subprocess.run(["docker", "run", "--rm", "--name", name, "--user", "0:0", "--network", "none",
+                        "--entrypoint", "sh", "-v", f"{path.parent}:/rm", IMAGE, "-c",
+                        f"rm -rf /rm/{shlex.quote(path.name)}"], capture_output=True, check=False, timeout=600)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=60)
+    if path.exists():
+        print(f"warning: could not remove {path}; its files are left behind", file=sys.stderr, flush=True)
+
+
 class ClaudeCodeFixer:
     """Claude Code in a container on the proxy's internal network: no real key (only the proxy's access key),
     no host env, only the base tree."""
@@ -243,7 +276,7 @@ class ClaudeCodeFixer:
             subprocess.run(["docker", "kill", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
             exit_reason = "timeout"
         secs = time.monotonic() - t0
-        shutil.rmtree(work / "venvs", ignore_errors=True)
+        remove_tree(work / "venvs")
         usage = {"usd": final.get("total_cost_usd"), "turns": final.get("num_turns"), "is_error": final.get("is_error"),
                  "tokens": final.get("usage"), "said": str(final.get("result"))[-600:]}
         return FixerResult(diff_trees(base, tree), secs, usage, exit_reason)
@@ -274,7 +307,7 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
         return {"correct": None, "judge_error": "judge timed out after 2400s"}
     finally:
-        shutil.rmtree(venvs, ignore_errors=True)
+        remove_tree(venvs)
     lines = [x for x in r.stdout.splitlines() if x.startswith(tag)]
     try:
         return json.loads(lines[-1][len(tag):])

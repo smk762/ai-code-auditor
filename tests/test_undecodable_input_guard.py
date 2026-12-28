@@ -202,11 +202,11 @@ def _whole_file_jsonl(scope: ast.AST) -> list[ast.Call]:
         if (bound := _binding(n)) is not None:
             name, value = bound
             via = [c for x in ast.walk(value) if isinstance(x, ast.Name) for c in named.get(x.id, [])]
-            named.setdefault(name, []).extend(_strict_in(value) + via)  # text = read_text(); lines = text.splitlines()
+            named[name] = _strict_in(value) + via  # text = read_text(); lines = text.splitlines(); the last binding wins
         elif isinstance(n, (ast.With, ast.AsyncWith)):
             for item in n.items:
                 if isinstance(item.optional_vars, ast.Name):
-                    named.setdefault(item.optional_vars.id, []).extend(_strict_in(item.context_expr))
+                    named[item.optional_vars.id] = _strict_in(item.context_expr)
     out: list[ast.Call] = []
     for n in nodes:
         if isinstance(n, (ast.For, ast.AsyncFor)) and _parses_lines_in_a_try(n):
@@ -392,6 +392,26 @@ def test_a_line_loop_is_udi002_only_when_json_loads_is_swallowed(tmp_path: Path)
         encoding="utf-8",
     )
     assert [(line, code) for line, code, _ in hits(src)] == _expected(src)
+
+
+def test_a_rebound_name_drops_the_strict_decode_it_no_longer_holds(tmp_path: Path) -> None:
+    """The last binding decides what a name holds. A name first bound to a strict whole-file decode and then
+    rebound to a value that isn't one must not keep that taint, or the loop over it is a false UDI002."""
+    src = tmp_path / "rebound.py"
+    src.write_text(
+        "import json\n"
+        "\n"
+        "def rebound(path):\n"
+        "    text = path.read_text(encoding='utf-8')\n"
+        "    text = safe_source()\n"
+        "    for line in text.splitlines():\n"
+        "        try:\n"
+        "            json.loads(line)\n"
+        "        except ValueError:\n"
+        "            continue\n",
+        encoding="utf-8",
+    )
+    assert [(line, code) for line, code, _ in hits(src)] == []
 
 
 def test_only_the_first_rule_runs_on_test_code() -> None:
