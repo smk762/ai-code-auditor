@@ -232,7 +232,11 @@ class GitHubRest:
                                 what="GitHub API response").decode("utf-8", errors="replace")
         if accept != "application/vnd.github+json":
             return raw
-        return json.loads(raw) if raw.strip() else {}
+        try:
+            return json.loads(raw) if raw.strip() else {}
+        # ValueError covers JSONDecodeError and UnicodeDecodeError; a deeply nested body raises RecursionError.
+        except (ValueError, RecursionError):
+            return {}
 
     def _repository(self, query: str, slug: str, **variables: Any) -> dict[str, Any]:
         """What GraphQL *query* answers under ``repository`` for *slug* ({} for nothing)."""
@@ -851,7 +855,9 @@ def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     for line in lines:
         try:
             row = json.loads(line)
-        except ValueError:
+        # a pathologically nested row raises RecursionError, which is not a ValueError: one such line must not
+        # abort every other row's load.
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict):
             out.append(row)
