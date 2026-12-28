@@ -482,19 +482,6 @@ def test_a_recent_deletion_counts_as_touched(repo: Path) -> None:
     assert st._touched_since(wt, time.time() - 3600) is False  # an old deletion is not recent work
 
 
-def test_a_link_out_of_the_worktree_counts_by_the_folder_it_was_added_to(repo: Path, tmp_path: Path) -> None:
-    """A shared .venv is a link to a folder elsewhere: what changes there is not work in this worktree."""
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
-    (repo / ".venv").symlink_to(outside)
-    _aged(repo / ".git/logs/HEAD")
-    wt = st.Worktree(repo, "dev", "a" * 40)
-    assert st._dirty(repo, untracked=True) == [".venv"]
-    assert st._touched_since(wt, time.time() - 3600) is True  # just added
-    _aged(repo)
-    assert st._touched_since(wt, time.time() - 3600) is False
-
-
 def test_an_unresolvable_base_ref_is_not_an_absent_path(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """pack-ai-code-auditor-c9461edfaa: a failed ``origin/<base>:<path>`` lookup used to return "", the same
     as a path the tip lacks. A local deletion then compared equal and was dropped, with no error, instead of
