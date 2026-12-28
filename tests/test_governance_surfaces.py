@@ -1519,6 +1519,26 @@ def test_dependency_sweeper_clears_dev_red_on_released_prs_and_keeps_wait_prs(
     assert updated[waiting_url]["dev_red"] == ["ruff"]
 
 
+def test_chancellor_defer_route_parses_string_rethink_suggested(
+    open_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        governance_surfaces,
+        "get_chancellor_digest",
+        lambda *args, **kwargs: {
+            "cards": [{"item_id": "harness:hc-1", "rethink_suggested": "false"}]
+        },
+    )
+
+    response = open_client.post(
+        "/audit/chancellor/defer",
+        json={"item_id": "harness:hc-1", "duration": "7d"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["record"]["fingerprint"]["rethink_suggested"] is False
+
+
 def _defer_hash(tmp_path: Path, fingerprint: dict[str, Any]) -> str:
     result = governance_surfaces.apply_chancellor_deferral(
         tmp_path,
