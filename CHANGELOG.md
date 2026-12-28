@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.
+  Counts for nothing, so filing a review's nits as an issue doesn't demote an agent.
+
 ### Fixed
 
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
