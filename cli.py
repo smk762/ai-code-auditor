@@ -527,6 +527,11 @@ def _build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--json", action="store_true", help="Print the full report as JSON (a dry run of one PR "
                     "includes the body it would write)")
 
+    ps = sub.add_parser("pr-state", help="Refresh the labels and status card of each open PR whose state changed since "
+                        "the last pass (auditor/pr_state.py); a timer runs it every five minutes")
+    ps.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR and keep no state")
+    ps.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
     vc.add_argument("--clear", default="", metavar="REPO", help="Close this repo's circuits (every base commit)")
@@ -2309,6 +2314,15 @@ def _run_pr_card(args: argparse.Namespace) -> None:
         elif r.get("changed"):
             print(f"  {verb}  {r['url']}")
     print(f"{sum(1 for r in rep['prs'] if r.get('changed'))} of {len(rep['prs'])} PR bodies {verb}")
+
+
+def _run_pr_state(args: argparse.Namespace) -> None:
+    from auditor import pr_state
+
+    rep = pr_state.run(os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", dry_run=args.dry_run)
+    print(json.dumps(rep, indent=2) if args.json else pr_state.render(rep))
+    if rep.get("skipped") or rep["errors"] and not rep["looked_at"]:  # GitHub couldn't be read at all
+        raise SystemExit(1)
 
 
 def _run_validate_circuit(args: argparse.Namespace) -> None:
@@ -4640,6 +4654,8 @@ def main() -> None:
         _run_pr_labels(args)
     elif args.command == "pr-card":
         _run_pr_card(args)
+    elif args.command == "pr-state":
+        _run_pr_state(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":

@@ -3052,10 +3052,22 @@ def _attempt_outcome(response: dict[str, Any], pack_result: dict[str, Any]) -> s
     return "passed"  # tests passed, the pack didn't move (a refuted "trust me" change, a status race)
 
 
+def _change_fingerprint(applied: str) -> str:
+    """``merge_trust.attempt_fingerprint`` of the change a run tested, or "" when it can't be read."""
+    from auditor import merge_trust
+
+    try:
+        return merge_trust.attempt_fingerprint(applied) if applied else ""
+    except merge_trust.DiffError as exc:
+        logger.info("validate_patch: the applied change has no fingerprint: %s", exc)
+        return ""
+
+
 def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
-                     results: list[dict[str, Any]]) -> None:
+                     results: list[dict[str, Any]], *, applied: str = "") -> None:
     """Keep this run on each pack it names, whatever the outcome (#225), so an agent retrying the pack
-    sees what was tried. History only, never evidence; a revalidation is not an attempt. Never raises."""
+    sees what was tried. History only, never evidence; a revalidation is not an attempt. *applied* is the change it
+    tested, kept as its fingerprint, so a PR's labels can tell a failure on its diff from one before it. Never raises."""
     from datetime import datetime, timezone
 
     from auditor.agent_pack import record_validation_attempt
@@ -3067,6 +3079,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
 
     by_id = {str(r.get("pack", {}).get("id") or ""): r for r in results}
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    change = _change_fingerprint(applied)
     for pid in _request_pack_ids(request):
         res = by_id.get(pid) or {}
         pack_result = res.get("pack") or {}
@@ -3085,6 +3098,7 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                           else action_log.agent() or request.agent or UNKNOWN_AGENT),
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
+                "change": change,
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
                 "waiver": bool(request.evidence_waiver) or None,
                 # a failure's first error line says more than "did not pass"; with none, the runner's errors (#382)
@@ -3600,7 +3614,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response.update(passed=False, skipped=False, skipped_reason="", tool=tripwire.TOOL, errors=[reason],
                             failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
             response.pop("semantic", None)
-        _record_attempts(request, response, results)
+        _record_attempts(request, response, results, applied=applied)
         if repaired:  # the tree tested isn't the patch as sent, so no PR can be matched to this run
             response["merge_trust_note"] = merge_trust.REPAIRED_NOTE
         elif not applied:
