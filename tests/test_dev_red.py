@@ -39,6 +39,7 @@ class Forge:
         self.heads = {n: f"h{n}" for n in red}
         self.dev_down = self.label_down = False
         self.labelled_at = ""
+        self.behind = 3  # commits of dev each PR lacks
         self.pr_at = "2026-12-24T18:00:00Z"  # when the PRs' red checks last ran
         self.label_events: dict[int, str] = {}  # when this fixed forge put a label on, per PR
 
@@ -47,7 +48,7 @@ class Forge:
         if "/commits/dev/" in path and self.dev_down:
             raise subprocess.CalledProcessError(1, "gh")
         if "/compare/" in path:
-            return [{"behind_by": 3}]
+            return [{"behind_by": self.behind}]
         if "/events" in path:
             # a label this forge put on is an event on it: the pass parks a PR now, so the wait runs from now
             n = int(path.split("/issues/", 1)[1].split("/", 1)[0])
@@ -206,6 +207,31 @@ def test_a_parked_pr_comes_back_with_no_attempt_used_once_dev_passes(loop, monke
     assert entry["fixes"] == 0 and not entry["needs_human"] and not entry["dev_red"]
     loop(forge)
     assert loop.results[0].state == "conflict"  # dev, which has the fix, is merged in next
+
+
+def test_a_let_go_pr_red_on_its_own_account_gets_its_session_on_the_next_pass(loop, monkeypatch) -> None:
+    forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
+    loop(forge)
+    forge.behind = 0
+    assert loop(forge) == [] and forge.labels[1] == ["blocked-by-dev"]  # dev still fails: not let go to be parked again
+    forge.dev = [_run("adr", "success", "2026-12-24T19:00:00Z")]
+    assert loop(forge) == [] and loop.results[0].error.startswith("blocked-by-dev: clear") and forge.labels[1] == []
+    assert loop(forge, scan=True) == [1] and forge.labels[1] == []
+
+
+def test_a_pr_whose_blocker_is_gone_but_red_on_dev_too_is_parked_for_dev_once(loop, monkeypatch) -> None:
+    forge = Forge({1: ["adr"]}, [_run("adr", "failure")])
+    forge.labels[1] = ["waiting-for-pr"]
+    api = forge.api
+    monkeypatch.setattr(forge, "api", lambda path, jq: [{"body": "", "draft": False}] if path.endswith("/pulls/1")
+                        else api(path, jq))
+    monkeypatch.setitem(dev_blocked.release.__kwdefaults__, "unlabel", lambda _u: forge.labels[1].clear())
+    seen = []
+    for _ in range(4):
+        assert loop(forge) == []
+        seen.append(list(forge.labels[1]))
+    assert seen == [[], ["blocked-by-dev"], ["blocked-by-dev"], ["blocked-by-dev"]]
 
 
 def test_the_pr_that_fixes_dev_is_worked_when_red_for_anything_else_or_its_label_is_taken_off(loop) -> None:

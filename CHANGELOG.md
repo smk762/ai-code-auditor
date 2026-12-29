@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A parked PR whose blocker is gone no longer waits forever when its own checks are red:** `blocked-by-dev` and
+  `waiting-for-pr` come off and the PR gets its CI fix session. `blocked-by-dev` also comes off when a person is asked.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
