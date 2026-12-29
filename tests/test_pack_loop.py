@@ -806,6 +806,41 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
 
 
+@pytest.mark.parametrize("word", ["cant_fix", "blocked_by_dev"])
+def test_a_fixed_sentence_is_posted_for_a_review_session_that_cant_fix_a_finding(tmp_path, monkeypatch, word):
+    """The PR says where the session's record is; the run log keeps the line it ended with."""
+    out, url, said = tmp_path / "out", "https://github.com/o/r/pull/7", "MEDIUM the words of the session"
+    _follow(out, {url: {"checkout": str(tmp_path / "co"), "branch": "fix/p"}})
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
+    monkeypatch.setattr(pack_loop, "transcript_path", lambda _sid: tmp_path / "none.jsonl")
+    monkeypatch.setattr(pack_loop, "pr_state", lambda *_a: "review")
+    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: {
+        "result": f"RESULT: {word} {said}", "session_id": "s1", "num_turns": 4, "total_cost_usd": 0.5})
+    posted = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda _u, _cwd, why, **_k: posted.append(why))
+    monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda _u, _cwd, why, **_k: posted.append(why) or True)
+    [r] = pack_loop.ci_pass(out, binary="c", per_pack_usd=3, budget_left=lambda *_a: 10, sync=lambda _r: "",
+                            view=lambda _u: {"state": "OPEN", "headRefName": "fix/p"},
+                            progress=lambda *_a: contextlib.nullcontext())
+    pack_loop._append_ci(out, [r])
+    [log] = (out / "pack_loop").glob("ci-*.jsonl")
+    assert len(posted) == 1 and said not in posted[0] and f"pack_loop/{log.name}" in posted[0]
+    assert json.loads(log.read_text())["result_line"] == f"RESULT: {word} {said}"
+
+
+def test_the_loops_own_reason_for_starting_no_review_is_still_posted(tmp_path, monkeypatch):
+    out, url = tmp_path / "out", "https://github.com/o/r/pull/7"
+    _follow(out, {url: {"checkout": str(tmp_path / "co"), "branch": "fix/p", "box": "b"}})
+    monkeypatch.setattr(pack_loop, "pr_state", lambda *_a: "review")
+    monkeypatch.setattr(pack_loop.agent_box, "wanted", lambda: False)
+    posted = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda _u, _cwd, why, **_k: posted.append(why))
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=3, budget_left=lambda *_a: 10, sync=lambda _r: "",
+                      view=lambda _u: {"state": "OPEN", "headRefName": "fix/p"},
+                      progress=lambda *_a: contextlib.nullcontext())
+    assert len(posted) == 1 and "the agent box is off" in posted[0]
+
+
 def test_a_claude_reviews_findings_are_kept_against_the_commit_it_started_on(tmp_path, monkeypatch):
     """#1451: the session's FINDINGS line, recorded by the loop beside the worktree's commit as it was before the
     session. A session that didn't end as reviewed, or a worktree with no commit to name, records nothing."""

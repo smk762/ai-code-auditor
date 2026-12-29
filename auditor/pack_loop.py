@@ -3451,7 +3451,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     if r.result_line.startswith("RESULT: cant_fix"):
                         dev_broken.clear()  # dev may have moved while the session ran
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
-                        outside = r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]
+                        outside = (_review_stopped(r) if state == "review" else
+                                   r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500])
                     elif (r.result_line.startswith("RESULT: cant_fix") and state == "red"
                           and (on_dev := dev_blocked.red_on_dev(url, str(v.get("headRefOid") or ""), known=dev_broken))):
                         said = r.result_line.removeprefix("RESULT: cant_fix").strip(" ,:") if r.turns else ""
@@ -3472,8 +3473,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     }:
                         (swap_test_failing or _swap_test_failing_to_stale)(url, Path(str(p.get("checkout"))))
                     if r.result_line.startswith("RESULT: cant_fix") and not parked_it:
-                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500],
-                                    reason=pr_labels.AGENT_CANT_FIX)
+                        # no agent: no session started, and the loop wrote the line itself (fix_pr)
+                        why = (f"cant_fix {_review_stopped(r)}" if state == "review" and r.agent else
+                               r.result_line.removeprefix("RESULT: ")[:500])
+                        needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_CANT_FIX)
                         p["needs_human"] = True
                         r.action = "needs_human"
             if now and now.why:
@@ -3486,6 +3489,14 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     if n := past_deadline(results):
         logger.warning("pack-loop: %s", past_deadline_line(n))
     return results
+
+
+def _review_stopped(r: CiResult) -> str:
+    """What a PR is told of review session *r* that stopped. The PR may be public and the bug is still there, so the
+    session's own words stay in the run log, as the fix loop's do in its trace (:func:`fix_loop.run_review`)."""
+    day = (r.started_at or datetime.now(UTC).isoformat())[:10]  # as _append_ci files it
+    return ("the pre-merge review found something it can't fix safely here; what it is is in the session's record on the "
+            f"audit host (this PR's review line in {REPORT_DIR}/ci-{day}.jsonl, which names its transcript)")
 
 
 def _note_followup(out: Path, r: CiResult, author: str) -> None:
