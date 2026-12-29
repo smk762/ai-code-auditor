@@ -177,8 +177,12 @@ def test_ci_resolves_the_images_semgrep_pins() -> None:
     script = "\n".join(step.get("run", "") for step in job["steps"])
     [resolve] = [line for line in script.splitlines() if "docker/semgrep-requirements.txt" in line]
     assert "uv pip install --dry-run --require-hashes " in resolve and "--no-deps" not in resolve, resolve
-    installer = (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8")
-    assert re.search(r"uv==[\d.]+", script)[0] == re.search(r"uv==[\d.]+", installer)[0]
+    # The image's own uv and Python: either one apart from the build's could resolve what the build refuses.
+    pins = _uv_pins(script)
+    assert pins and set(pins) == set(_uv_pins((ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8")))
+    [python] = [s["with"]["python-version"] for s in job["steps"] if "actions/setup-python@" in s.get("uses", "")]
+    image = re.search(r"^ARG PYTHON_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
+    assert image and python == image[1], (python, image)
 
 
 @pytest.mark.parametrize(("flag", "installs_project"), [("--deps-only", False), ("--editable", True)])
