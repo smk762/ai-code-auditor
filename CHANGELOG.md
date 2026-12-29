@@ -32,6 +32,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The merge route no longer merges onto a red `dev`:** it refuses (`dev_red`) while a check the PR passed fails in
   its newest finished run on `dev`. The fix still merges, once `origin/dev` is merged into it. The merge bot reruns the
   failed run once, and the watchdog says so when a hold lasts an hour.
+- **Comparisons and trust policy with task routing on** show what the pack loop does: only fixed samples count as running,
+  the other comparisons read "not in use since task routing", the policy page's model rules come from
+  `config/routing.yaml`, and "where does a pack fall" answers with the loop's own route.
+- **Weekly hunt:** a finding an open pack already covers is counted as known, also when the pack carries the mirror's
+  absolute path. Until now all were counted new, so `new_per_usd` read too high.
+- **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer
+  hides it.
+- **Findings over time:** "left to do" takes off the resolved and obsolete packs of every repo it counts, also after a
+  run that scanned only some of them.
+- **Night summary:** "every mission completed" shows only when every mission did. Partial missions and ones with no
+  result are counted, and scanners and decisions are mentioned only when the night left a record.
 - **A test that failed on a busy CI runner** (`test_solve_dense_k20_scc…`, a 0.5 s limit) now bounds the work, not the
   time.
 - **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
