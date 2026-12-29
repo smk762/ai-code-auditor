@@ -481,23 +481,35 @@ def only_transcript(box: Box) -> Path | None:
 PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
 
 
-def pr_for(slug: str, branch: str, *, since: datetime | None = None) -> str:
+def branch_prs(branch: str, *, slug: str = "", cwd: Path | None = None, of: str = "head",
+               state: str = "all") -> list[dict[str, Any]] | None:
+    """The PRs whose *of* (``head`` or ``base``) is *branch*, newest first, from the repo itself: never one from a
+    fork's branch of that name. The repo is *slug*, else *cwd*'s. None when GitHub couldn't say."""
+    try:
+        got = subprocess.run(["gh", "pr", "list", *(["--repo", slug] if slug else []), f"--{of}", branch,
+                              "--state", state, "--json", "url,number,state,headRefOid,createdAt,isCrossRepository",
+                              "--limit", "20"],
+                             cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+        if got.returncode:
+            return None
+        return [r for r in json.loads(got.stdout or "[]") if of == "base" or r.get("isCrossRepository") is False]
+    except (subprocess.SubprocessError, OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def pr_for(slug: str, branch: str, *, since: datetime | None = None, cwd: Path | None = None) -> str:
     """The PR this session opened from *branch*, asked of GitHub (never of the box's clone). Every attempt at a pack
     uses the same branch name, so only a PR from *slug* itself (not a fork's branch of that name) created at or
     after *since*, the session's start, counts: an earlier attempt's closed PR isn't this session's, and taking it
-    for one would discard the clone and keep the claim. Not proven means "": the box is kept."""
+    for one would discard the clone and keep the claim. Not proven means "": the box is kept. A session on the host
+    asks the same with its worktree as *cwd* (``pack_loop.pr_for``)."""
     try:
-        out = subprocess.run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
-                              "url,createdAt,isCrossRepository", "--limit", "20"],
-                             capture_output=True, text=True, timeout=60, check=False).stdout
-        for row in json.loads(out or "[]"):
-            if row.get("isCrossRepository") is not False:
-                continue
+        for row in branch_prs(branch, slug=slug, cwd=cwd) or []:
             created = datetime.fromisoformat(str(row["createdAt"]))
             if since is None or created >= since - PR_CLOCK_SKEW:
                 return str(row["url"])
         return ""
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return ""
 
 

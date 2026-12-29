@@ -150,6 +150,10 @@ def test_evaluate_reports_precision_coverage_and_mistakes(tmp_path: Path, monkey
     out.mkdir()
     g = {x.id: x for x in trust_eval.build_gates(None, None, trust_eval.classes_eval(out))}
     assert g["classes.precision"].status == "insufficient" and g["classes.precision"].n == 3  # needs 30
+    # the gate counts a same-family answer as right (#651), and never falls back to the exact share
+    assert g["classes.precision"].value == 1.0
+    exact_only = {x.id: x for x in trust_eval.build_gates(None, None, {"sets": {"test": {"precision": 1.0, "classified": 68}}})}
+    assert exact_only["classes.precision"].value is None and exact_only["classes.precision"].status == "insufficient"
     assert (out / fc.EVAL_NAME).exists()
 
 

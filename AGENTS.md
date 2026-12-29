@@ -55,7 +55,8 @@ connect a client.
 4. **Close** — `POST /audit/validate_patch {"repo","patch","pack_id":"<id>"}`. A pass resolves the pack only with
    evidence (see "Done means" in the brief): for bug and security packs, a test in the patch that **fails on `dev` and
    passes with the fix**; for structural packs (`module_cycle`, `private_import`), the violation gone with none added
-   or moved, and the tests run (a waiver can replace the tests, never the structure). Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
+   or moved, and the tests run (a waiver can replace the tests, never the structure); for shared-helper copies
+   (`cortex_dedupe`), the same, with the copy not renamed or exempted either. Otherwise the pack becomes `unverified` and `pack.reason` says what's missing;
    `"evidence_waiver": "<why no test can exercise it>"` resolves it anyway, recorded on the pack.
    The "fails on `dev`" run uses your patched test files whole (anything under `tests/` too), so a helper defined
    inside a test file runs its fixed version on `dev` as well and can't show the failure. A patch that changes only
@@ -101,7 +102,8 @@ curl -X POST "$B/audit/validate_patch" -H 'Content-Type: application/json' \
 see it: `POST /audit/packs/<id>/feedback` (token) with `"category"` (`false_positive`, `cant_reproduce`,
 `blocked_by_env`, `blocked_on_repo`, `too_big`, `unclear`, `already_fixed`, `harness_problem` (our tools or
 instructions failed you), `other`; `blocked_on_repo` when the fix lives in another
-repo, which you name, and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
+repo, which you name, with `"blocked_on"` the URL of the PR or issue there that unblocks the pack when there is one,
+and later hand-offs leave the pack out), a `"message"` of what you saw and tried (10–2000 chars) and
 `"agent": "<tool>:<model>"`. It is shown at the end of the pack's brief and on its page, and listed in
 `GET /audit/feedback.json`. It never changes the pack's status or any gate, so release your claim (`"status":"open"`)
 separately. When the flagged code copies a pattern from elsewhere in the repo, fixed or not, send `root_example`

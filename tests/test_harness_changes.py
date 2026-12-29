@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import harness_changes as hc
+from auditor import trust_eval
 from auditor.trust_eval import REPORT_NAME
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
@@ -345,7 +346,7 @@ def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate,
 def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want, expected_margin_min, expected_margin_max, expected_share_margin) -> None:
     """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
     _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
-    t0 = hc.REDEFINED["gc.reopen_rate"]
+    t0 = hc.REDEFINED["gc.reopen_rate"][-1][0]
     c = _add(tmp_path, metric="gc.reopen_rate", expect="hold", now=t0)
     path = tmp_path / REPORT_NAME
     path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
@@ -361,7 +362,7 @@ def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: P
 @pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
 def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path: Path, metric) -> None:
     """trust.regressed fell from 6.0% to 3.7% because it began to count less, and would have read as a gain."""
-    when = hc.REDEFINED[metric]
+    when = hc.REDEFINED[metric][-1][0]
     _gates(tmp_path, **{metric.replace(".", "__"): (0.06, 5000, 20, "<=")})
     old = _add(tmp_path, metric=metric, now=when - timedelta(hours=1))
     new = _add(tmp_path, metric=metric, now=when)
@@ -375,6 +376,52 @@ def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path:
     rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
     assert "redefined" in rows[old["id"]]["unjudgeable"] and rows[old["id"]]["latest"] is None
     assert rows[new["id"]]["state"] == "as_expected" and not rows[new["id"]]["unjudgeable"]
+
+
+def _precision(out: Path, value: float, at: datetime) -> None:
+    _gates(out, classes__precision=(value, 68, 30, ">="))
+    path = out / REPORT_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "at": at.isoformat()}))
+
+
+def test_a_gate_switched_and_switched_back_is_judged_only_on_readings_of_its_baselines_quantity(tmp_path: Path) -> None:
+    """hc-20261223-91b901: a by-family baseline (97.1%) was read against an exact one (88.2%) and called contrary."""
+    family, exact = datetime(2026, 12, 23, 12, tzinfo=UTC), datetime(2026, 12, 26, 20, tzinfo=UTC)
+    _precision(tmp_path, 0.9706, family - timedelta(hours=1))
+    before = _add(tmp_path, metric="classes.precision", expect="hold", now=family)["id"]
+    _precision(tmp_path, 0.8824, exact)
+    during = _add(tmp_path, metric="classes.precision", expect="hold", now=exact + timedelta(hours=1))["id"]
+    now = exact + timedelta(hours=2)
+    assert hc.observe_due(tmp_path, now=now)["accruing"] == 1  # it waits for a reading by family
+    assert hc.observe(tmp_path, before, now=now)["verdict"] == "insufficient"  # by hand too
+    back = hc.REDEFINED["classes.precision"][-1][0] + timedelta(days=1)
+    _precision(tmp_path, 0.9706, back)
+    counts = hc.observe_due(tmp_path, now=back + timedelta(days=3))
+    assert (counts["observed"], counts["redefined"]) == (1, 1)
+    rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
+    assert rows[before]["state"] == "as_expected" and "redefined" in rows[during]["unjudgeable"]
+
+
+def test_a_gate_reads_the_quantity_its_last_definition_names() -> None:
+    """Pointing one of these gates at another field of its report changes what it measures: that needs a new
+    ``REDEFINED`` entry (a time and the field), and a gate not in ``REDEFINED`` yet needs its first."""
+    fields = {"classes.precision": ("precision", "precision_family", "coverage"),
+              "trust.reverted": ("rate", "mature_rate", "fix_forward_rate"),
+              "gc.reopen_rate": ("rate",), "scan.persistence": ("rate",)}
+    values = {gate: {f: round(0.11 + 0.1 * i, 2) for i, f in enumerate(names)} for gate, names in fields.items()}
+    trust = {"agent_prs": {**values["trust.reverted"], "mature": 100}, "gc": {**values["gc.reopen_rate"], "closed": 100},
+             "scan_persistence": {**values["scan.persistence"], "findings": 1000}}
+    classes = {"sets": {"test": {**values["classes.precision"], "classified": 68, "n": 100}}}
+    gates = {g.id: g.value for g in trust_eval.build_gates(trust, None, classes)}
+    for gate in fields:
+        named = hc.REDEFINED[gate][-1][1] if gate in hc.REDEFINED else "rate"
+        assert gates[gate] == values[gate][named], f"{gate} no longer reads {named}: add a REDEFINED entry for the switch"
+
+
+@pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
+def test_a_gates_definitions_are_in_order_and_each_differs_from_the_one_before(metric) -> None:
+    whens, names = zip(*hc.REDEFINED[metric], strict=True)
+    assert list(whens) == sorted(set(whens)) and all(a != b for a, b in zip(("", *names), names, strict=False))
 
 
 def _share_gate(out: Path, metric: str, value: float, n, *, status: str = "pass") -> None:
