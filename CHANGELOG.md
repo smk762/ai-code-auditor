@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Status events expire:** each one sent to mithrandir or an `AI_AUDIT_STATUS_WEBHOOKS` target carries an
+  `expires_at` (48 hours; 7 days for a new error signature), so old watchdog notices no longer pile up in an inbox.
+  An event that needs an acknowledgement and an autonomy suspension still stay open.
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
 
