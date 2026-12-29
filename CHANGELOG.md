@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Web app:** typing an agent's token no longer leaves the tab stuck. A refusal that a person's token would get
   past carries `X-Person-Only`, and the page forgets the token and asks for a person's.
+- **Chancellor:** the API reads GitHub itself instead of through `gh`, which its image doesn't have, so PRs that need
+  the owner show there. A feed that couldn't be read is named in `unread_feeds` with the reason and its count is null,
+  not 0. "Defer until it changes" now holds until the item changes, and is refused when its state couldn't be read;
+  one stored earlier without a state comes back. A merged PR listed only for the harness paths it touched ranks below
+  the PRs that wait for a person.
 
 ### Changed
 
