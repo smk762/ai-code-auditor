@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `classes.precision` gate counts a same-family answer as right again** (#651, #724; the bar stays 95%). #2008 had
+  switched it to exact matches on 2026-12-25. A harness change is judged on it only where its baseline and the later
+  reading count the same way.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
