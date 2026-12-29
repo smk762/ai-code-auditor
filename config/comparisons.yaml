@@ -94,14 +94,17 @@ comparisons:
   #               20 points worse about 1 in 6.
   #   otherwise   it gets no share. A pass gives it none either: a share is a new PR, for private repos and outages
   #               first, since Haiku's packs cost about $0.03 each.
+  # Stopped 2026-12-29 (owner's call): the local model gets no share. It resolved 22 of its 39 packs (56%, 42-70%; Haiku
+  # 68 of 92 on earlier samples); 9 sessions ended silent on the reply cap (#2639), and 9 of its PRs needed repair or evidence
+  # by hand, about $0.11 a resolved pack. Haiku ran none: other sessions took most of its packs (#2640), so no verdict.
   - name: low-local-1
     tier: LOW
     start: 2026-12-28
     sample: samples/low-local-1.json
     note: "fixed sample, 40 per arm, worked by hand; passes at no more than 3 packs behind Haiku; stop at 3 or fewer of the first 10"
     arms:
-      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
-      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b"}  # on our own GPU: no charge
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5, stop: 2026-12-29}
+      - {agent: "fix-loop:qwen3.6-35b-a3b", model: "ollama/qwen3.6:35b-a3b", stop: 2026-12-29}  # on our own GPU: no charge
   # Claude Opus 5.6 on 20% of LOW (owner's call, 2026-12-22: 20% of each split tier, to baseline it on real packs;
   # its MEDIUM and HIGH arms are in outside-medium and outside-high). outside-low has no 20% band left, so this is a
   # comparison of its own, dealt before it: it takes a fifth of every later arm's packs alike, and no band moves. The

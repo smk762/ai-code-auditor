@@ -82,7 +82,7 @@ test("a row's status is saved from the list; resolving goes to the form that ask
   const move = page.getByLabel("Move pack-forge-0000", { exact: true });
   await move.selectOption("wontfix");
   await expect(page.getByText("Moved pack-forge-0000 to wontfix")).toBeVisible();
-  expect(api.sent).toEqual([{ status: "wontfix", note: "set from the work list", force: false, override_reason: "" }]);
+  expect(api.sent).toEqual([{ status: "wontfix", note: "set from the work list", force: false, take_reserved: false, override_reason: "" }]);
   await move.selectOption("resolved");
   await expect(panelOf(page)).toBeVisible();
   await expect(page.getByText("give a reason in the pack's status form")).toBeVisible();
