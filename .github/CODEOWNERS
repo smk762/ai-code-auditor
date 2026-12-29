@@ -57,6 +57,10 @@ guard_seeds.yaml @smk762
 /compose.yml @smk762
 /compose.override.yaml @smk762
 /compose.override.yml @smk762
+/docker/seccomp-userns.json @smk762
+/docker/semgrep.sh @smk762
+/docker/semgrep-requirements.txt @smk762
+/scripts/install_locked.sh @smk762
 /auditor/merge_poll.py @smk762
 /conductor/mirrors.py @smk762
 /config/repo_mirrors.yaml @smk762
