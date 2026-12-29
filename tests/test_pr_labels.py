@@ -797,20 +797,26 @@ def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
     """Without *held* only the PR's own labels hold it: the nightly run and the CLI pass the diff check."""
     import ast
 
+    def callee(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return f"{callee(node.value)}.{node.attr}"
+        return ""
+
+    # how each file calls the re-validation: the nightly's alias of run_quietly, the CLI's module attribute
+    targets = {"awaiting_evidence", "awaiting_evidence.run", "awaiting_evidence.run_quietly"}
     for f in ("pipelines/nightly_repo_audit.py", "cli.py"):
-        code = (ROOT / f).read_text(encoding="utf-8")
-        tree = ast.parse(code, filename=f)
-        found = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for keyword in node.keywords:
-                    if keyword.arg == "held":
-                        val = keyword.value
-                        if isinstance(val, ast.Name) and val.id == "held_for":
-                            found = True
-                        elif isinstance(val, ast.Attribute) and isinstance(val.value, ast.Name) and val.value.id == "pr_labeller" and val.attr == "held_for":
-                            found = True
-        assert found, f"Call to re-validation function in {f} does not have held=held_for or held=pr_labeller.held_for"
+        tree = ast.parse((ROOT / f).read_text(encoding="utf-8"), filename=f)
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and callee(n.func) in targets]
+        assert calls, f"{f} has no call to the re-validation"
+        for call in calls:
+            held = [k.value for k in call.keywords if k.arg == "held"]
+            ok = bool(held) and (
+                (isinstance(held[0], ast.Name) and held[0].id == "held_for")
+                or (isinstance(held[0], ast.Attribute) and isinstance(held[0].value, ast.Name)
+                    and held[0].value.id == "pr_labeller" and held[0].attr == "held_for"))
+            assert ok, f"{f}:{call.lineno} calls the re-validation without held=held_for or held=pr_labeller.held_for"
 
     held = awaiting_evidence.labels_hold({"labels": [pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE]})
     assert held("") == {pr_labels.TOUCHES_AUTH: "labelled touches-auth"}
