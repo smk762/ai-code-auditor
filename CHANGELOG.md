@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **validate_patch:** a failing test's message was read as a run timeout when it said "timed out". A run is now timed
+  out only when it was killed at its limit. The timeout circuit and the fix loop still go by the text.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
