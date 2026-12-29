@@ -1263,6 +1263,15 @@ def _collect_pending_approvals(
         aid = str(row.get("id") or "").strip()
         if not aid:
             continue
+        raw_count = row.get("count")
+        if raw_count is None:
+            count = 1
+        else:
+            try:
+                count = int(raw_count)
+            except (TypeError, ValueError):
+                logger.warning("chancellor: invalid pending approval count in row: %r", row)
+                count = 1
         items.append(
             RawFeedItem(
                 item_id=f"approval:{kind}:{aid}",
@@ -1274,7 +1283,7 @@ def _collect_pending_approvals(
                 fingerprint={
                     "kind": kind,
                     "status": "pending",
-                    "count": int(row.get("count") or 1),
+                    "count": count,
                 },
                 metadata=dict(row),
             )
