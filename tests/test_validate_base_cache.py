@@ -27,9 +27,9 @@ def _env(monkeypatch) -> None:
     monkeypatch.setattr(validate_base_cache, "env_identity", lambda python: f"env:{python}")
 
 
-def _result(out: str, *, passed: bool = False, errors: list[str] | None = None) -> ValidationResult:
+def _result(out: str, *, passed: bool = False, errors: list[str] | None = None, timed_out: bool = False) -> ValidationResult:
     return ValidationResult(passed=passed, tool="pytest", duration_ms=5, errors=errors if errors is not None else
-                            ([] if passed else ["x"]), raw_output=out)
+                            ([] if passed else ["x"]), raw_output=out, timed_out=timed_out)
 
 
 def _runs(tmp_path: Path, sha: str = SHA) -> BaseRuns:
@@ -171,19 +171,30 @@ def test_a_confirmation_that_cannot_run_leaves_the_failure_standing(tmp_path, mo
     assert not res.passed
 
 
-@pytest.mark.parametrize("out,errors", [
-    ("", ["tests timed out after 600s"]),                                   # a timeout
-    (ENV_FAIL + "3 failed, 40 passed in 9.0s\n", ["x"]),                    # a tail missing two failures
-    (ENV_FAIL, ["x"]),                                                      # no summary line: a crash
-    (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", ["tests timed out after 600s"]),
+@pytest.mark.parametrize("out,timed_out", [
+    ("", True),                                                             # a timeout
+    (ENV_FAIL + "3 failed, 40 passed in 9.0s\n", False),                    # a tail missing two failures
+    (ENV_FAIL, False),                                                      # no summary line: a crash
+    (ENV_FAIL + "1 failed, 40 passed in 9.0s\n", True),
 ])
-def test_an_incomplete_base_run_is_never_kept(tmp_path, monkeypatch, out, errors) -> None:
+def test_an_incomplete_base_run_is_never_kept(tmp_path, monkeypatch, out, timed_out) -> None:
     base = _trees(tmp_path)
-    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: ("ran", _result(out, errors=errors)))
+    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: ("ran", _result(out, timed_out=timed_out)))
     kept = _runs(tmp_path)
     validator._against_base(tmp_path / "patched", tmp_path / "patched", lambda: base, Path("py"), 30,
                             _result(ENV_FAIL + "1 failed in 1.0s\n"), ".", [], kept=kept)
     assert kept.stored == 0 and not list((tmp_path / "kept").glob("*.json"))
+
+
+def test_a_base_run_whose_failure_says_timed_out_is_not_kept(tmp_path, monkeypatch) -> None:
+    """It finished, but one kept could excuse a failure in a later request that its own run would not."""
+    base = _trees(tmp_path)
+    out = ENV_FAIL + "1 failed, 40 passed in 9.0s\n"
+    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: ("ran", _result(out, errors=["E  timed out"])))
+    kept = _runs(tmp_path)
+    res = validator._against_base(tmp_path / "patched", tmp_path / "patched", lambda: base, Path("py"), 30,
+                                  _result(out), ".", [], kept=kept)
+    assert res.passed and kept.stored == 0
 
 
 def test_a_tripped_wire_keeps_nothing(tmp_path, monkeypatch) -> None:

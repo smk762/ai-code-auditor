@@ -151,7 +151,7 @@ def _digest(value: Any) -> str:
 
 def keepable(result: ValidationResult, envs: list[Path]) -> bool:
     """Whether *result*, a patched suite run that used *envs*, is clean enough to stand for the next resend."""
-    if not result.passed or result.skipped_reason or result.tool != "pytest" or result.errors:
+    if not result.passed or result.skipped_reason or result.tool != "pytest" or result.errors or result.timed_out:
         return False
     tests = result.tests or {}
     if not isinstance(tests.get("passed"), int) or tests["passed"] < 1 or tests.get("partial"):
@@ -208,7 +208,9 @@ class KeptResults:
         if not isinstance(r, dict):
             return None
         try:
-            result = ValidationResult(**{k: r[k] for k in ("passed", "tool", "duration_ms", "errors", "raw_output")},
+            # an entry kept before a field here existed is a miss
+            result = ValidationResult(**{k: r[k] for k in ("passed", "tool", "duration_ms", "errors", "raw_output",
+                                                           "timed_out")},
                                       skipped_reason=str(r.get("skipped_reason") or ""), tests=dict(r.get("tests") or {}),
                                       base_failures=dict(r.get("base_failures") or {}))
         except (KeyError, TypeError, ValueError):

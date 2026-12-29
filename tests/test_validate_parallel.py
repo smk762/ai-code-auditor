@@ -275,7 +275,7 @@ def test_base_failures_too_slow_to_run_again_in_one_process_are_not_charged(tmp_
     def slow(root, python, timeout_s, only=None, *, serial=False):
         if serial or only and Path(root).name == "base":
             return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
-                                           raw_output="")
+                                           raw_output="", timed_out=True)
         return real(root, python, timeout_s, only)
     monkeypatch.setattr(validator, "_run_project_tests", slow)
     x = "def test_x(): assert {}\n"
@@ -293,7 +293,7 @@ def test_a_base_suite_too_slow_for_one_process_still_sets_its_failures_aside(tmp
     def slow(root, python, timeout_s, only=None, *, serial=False):
         if serial:
             return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
-                                           raw_output="")
+                                           raw_output="", timed_out=True)
         return real(root, python, timeout_s, only)
     monkeypatch.setattr(validator, "_run_project_tests", slow)
     x = "def test_x(): assert {}\n"
@@ -317,7 +317,7 @@ def test_a_base_suite_that_keeps_running_out_of_time_is_not_started_again(tmp_pa
         if serial:
             whole.append(Path(root).name)
             return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=["tests timed out after 1s"],
-                                           raw_output="")
+                                           raw_output="", timed_out=True)
         return real(root, python, timeout_s, only)
     monkeypatch.setattr(validator, "_run_project_tests", slow)
     x = "def test_x(): assert {}\n"
@@ -356,6 +356,17 @@ def test_a_base_suite_that_finished_is_not_noted_as_timed_out(tmp_path: Path, mo
     for _ in range(3):
         assert _judge(tmp_path / "r", monkeypatch, ["-n", "2"], base, base, kept=kept)[0].passed
     assert kept.skipped == 0 and not list((tmp_path / "kept").glob("*.timeouts.json"))
+
+
+@pytest.mark.parametrize("limit_s,body", [(3, "import time; time.sleep(60)"),
+                                          (60, "raise TimeoutError('timed out after 3s')")], ids=["killed", "says-so"])
+def test_only_a_run_killed_at_its_limit_is_marked_timed_out(tmp_path: Path, limit_s: int, body: str) -> None:
+    (tmp_path / "test_a.py").write_text(f"def test_x():\n    {body}\n", encoding="utf-8")
+    killed = limit_s == 3
+    _, res = validator._run_project_tests(tmp_path, Path(sys.executable), limit_s)
+    ran = validator._exec([sys.executable, "-c", body], cwd=tmp_path, tool="go_test", timeout_s=limit_s)
+    for got in (res, ran):
+        assert not got.passed and "timed out after 3s" in got.errors[0] and got.timed_out is killed
 
 
 @pytest.mark.parametrize("unloadable", ["import a_module_the_env_lacks\n", "raise RuntimeError\n"])

@@ -144,6 +144,9 @@ class ValidationResult:
     lint_only_why: list[str] = field(default_factory=list)
     # refused on validate.first_tests alone: the whole suite never ran, so this says nothing about how long it takes
     stopped_first: bool = False
+    # a run was killed at its time limit: set only where the timeout is caught. ``errors`` can't tell, since a failing
+    # test's own message may say "timed out"
+    timed_out: bool = False
 
 
 @dataclass(slots=True)
