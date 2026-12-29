@@ -229,6 +229,17 @@ def test_the_dockerfile_is_protected() -> None:
     assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive(["Dockerfile"], "tidy up")
 
 
+def test_the_image_and_compose_helper_files_are_protected() -> None:
+    """What the Dockerfile installs with and compose confines the container by, so they count as much as those two."""
+    used = (ROOT / "Dockerfile").read_text(encoding="utf-8") + (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for path in ("docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt",
+                 "scripts/install_locked.sh"):
+        assert (ROOT / path).is_file(), path
+        assert path in used, f"{path} is no longer used by the image or compose: take it off the list"
+        assert autonomy.policy_reason([path]), path
+        assert pr_labels.TOUCHES_HARNESS in pr_labeller.sensitive([path], "tidy up"), path
+
+
 def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None:
     """The mirror config (no import shows it) names the GitHub repo a grant's repo is; ``profile`` picks the policy file
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""

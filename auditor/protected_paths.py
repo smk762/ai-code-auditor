@@ -63,6 +63,8 @@ MERGE_POLICY: tuple[str, ...] = (
     "dockerfile",
     "docker-compose.yml", "docker-compose.yaml", "docker-compose.override.yml", "docker-compose.override.yaml",
     "compose.yaml", "compose.yml", "compose.override.yaml", "compose.override.yml",
+    # the files those two take the container's syscall rules, its dependency install and its semgrep from
+    "docker/seccomp-userns.json", "docker/semgrep.sh", "docker/semgrep-requirements.txt", "scripts/install_locked.sh",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
     # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests

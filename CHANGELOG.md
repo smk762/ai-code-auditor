@@ -101,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory and commit a repo is read at, whose token the evidence sweep sends, which model an
   agent is, what counts as code or as a finding that came back). A test now fails when a gate imports a module
   that is neither protected nor reviewed. A repo's `Dockerfile` and compose files wait too: this repo's say what the API
-  runs with.
+  runs with. So do the seccomp profile, install script and semgrep files those two use.
 - **The work hand-off says how to group several packs:** one commit per root cause, a PR of its own for gated work,
   one validation per PR.
 
