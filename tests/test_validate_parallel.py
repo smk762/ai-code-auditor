@@ -179,8 +179,10 @@ def test_judging_a_split_runs_failures_takes_no_longer_than_two_runs(tmp_path: P
 
     monkeypatch.setattr(validator, "_run_project_tests", run)
     monkeypatch.setattr(validator, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    res, _ = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_b.py": FAILS_SPLIT}, {"test_b.py": LUCKY}, timeout_s=100)
+    timeout_s = 100
+    res, _ = _judge(tmp_path, monkeypatch, ["-n", "2"], {"test_b.py": FAILS_SPLIT}, {"test_b.py": LUCKY}, timeout_s=timeout_s)
     assert not res.passed and given == [100, 100, 100, 60, 1, 1, 1]
+    assert now[0] <= 3 * timeout_s
 
 
 def test_a_test_leaning_on_its_own_file_is_cleared_without_a_whole_run(tmp_path: Path, monkeypatch) -> None:
