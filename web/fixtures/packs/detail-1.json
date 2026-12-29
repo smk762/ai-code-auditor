@@ -47,7 +47,8 @@
    "message": "The queue never drains in a unit test.",
    "agent": "example:model",
    "at": "2026-01-09T01:00:00+00:00",
-   "copied_from": "src/jobs/worker.py:40"
+   "copied_from": "src/jobs/worker.py:40",
+   "blocked_on": ""
   }
  ],
  "class_unverified": true,
@@ -63,5 +64,6 @@
    "title": "Architecture",
    "cites": true
   }
- ]
+ ],
+ "blocked": null
 }

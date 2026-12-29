@@ -1021,6 +1021,9 @@ def test_awaiting_evidence_run_surfaces_open_prs_errors_while_processing_healthy
         def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
             return "b" * 40, "diff --git a/app/x.py b/app/x.py\n"
 
+        def pr_state(self, slug: str, number: int) -> str:
+            return "open"
+
         def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
             self.label_ops.append((list(add), list(remove)))
 

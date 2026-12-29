@@ -50,7 +50,6 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +76,9 @@ def enabled() -> bool:
     return os.getenv("AI_AUDIT_VALIDATE_REUSE_RESULTS", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-@lru_cache(maxsize=1)
-def validator_version() -> str:
-    here = Path(__file__).parent
+def hash_validator_sources() -> str:
+    """Hash the validator sources beside this file, as they are on disk now."""
+    here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in _CODE:
         try:
@@ -87,6 +86,16 @@ def validator_version() -> str:
         except OSError:
             h.update(name.encode() + b"\0missing")
     return h.hexdigest()[:16]
+
+
+# Hashed once, at import, so it describes the code this process loaded. Read on the first call instead, an edit or
+# pull after start would label this process's runs with code that never ran them, and the label would stick.
+_VALIDATOR_VERSION = hash_validator_sources()
+
+
+def validator_version() -> str:
+    """A hash of the code that runs and judges a patched suite run: any change to it starts afresh."""
+    return _VALIDATOR_VERSION
 
 
 def network_allowances() -> str:
@@ -151,7 +160,7 @@ def _digest(value: Any) -> str:
 
 def keepable(result: ValidationResult, envs: list[Path]) -> bool:
     """Whether *result*, a patched suite run that used *envs*, is clean enough to stand for the next resend."""
-    if not result.passed or result.skipped_reason or result.tool != "pytest" or result.errors:
+    if not result.passed or result.skipped_reason or result.tool != "pytest" or result.errors or result.timed_out:
         return False
     tests = result.tests or {}
     if not isinstance(tests.get("passed"), int) or tests["passed"] < 1 or tests.get("partial"):
@@ -208,7 +217,9 @@ class KeptResults:
         if not isinstance(r, dict):
             return None
         try:
-            result = ValidationResult(**{k: r[k] for k in ("passed", "tool", "duration_ms", "errors", "raw_output")},
+            # an entry kept before a field here existed is a miss
+            result = ValidationResult(**{k: r[k] for k in ("passed", "tool", "duration_ms", "errors", "raw_output",
+                                                           "timed_out")},
                                       skipped_reason=str(r.get("skipped_reason") or ""), tests=dict(r.get("tests") or {}),
                                       base_failures=dict(r.get("base_failures") or {}))
         except (KeyError, TypeError, ValueError):

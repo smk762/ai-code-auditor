@@ -2206,6 +2206,50 @@
         "title": "BilledService",
         "type": "object"
       },
+      "Blocked": {
+        "additionalProperties": false,
+        "description": "Why a pack is left out of hand-offs: an agent reported that its fix lives in another repo.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "mentioned": {
+            "items": {
+              "$ref": "#/components/schemas/ForgeRef"
+            },
+            "title": "Mentioned",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "unblocked_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForgeRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "agent",
+          "at",
+          "message",
+          "unblocked_by",
+          "mentioned"
+        ],
+        "title": "Blocked",
+        "type": "object"
+      },
       "BlockedStretches": {
         "additionalProperties": false,
         "properties": {
@@ -3891,6 +3935,11 @@
             "title": "Eligible In Tier",
             "type": "integer"
           },
+          "in_use": {
+            "default": true,
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4039,6 +4088,11 @@
           "rule": {
             "title": "Rule",
             "type": "string"
+          },
+          "task_routing": {
+            "default": false,
+            "title": "Task Routing",
+            "type": "boolean"
           },
           "tier_model": {
             "additionalProperties": {
@@ -6772,6 +6826,10 @@
             "title": "At",
             "type": "string"
           },
+          "blocked_on": {
+            "title": "Blocked On",
+            "type": "string"
+          },
           "category": {
             "title": "Category",
             "type": "string"
@@ -6790,7 +6848,8 @@
           "message",
           "agent",
           "at",
-          "copied_from"
+          "copied_from",
+          "blocked_on"
         ],
         "title": "Feedback",
         "type": "object"
@@ -8802,6 +8861,36 @@
           "runs"
         ],
         "title": "ForecastStage",
+        "type": "object"
+      },
+      "ForgeRef": {
+        "additionalProperties": false,
+        "description": "A pull request or an issue on GitHub. ``kind`` is \"\" when the reference didn't say which.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "PR",
+              "issue",
+              ""
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "label",
+          "kind"
+        ],
+        "title": "ForgeRef",
         "type": "object"
       },
       "GateRow": {
@@ -12366,8 +12455,15 @@
         "additionalProperties": false,
         "properties": {
           "agent": {
-            "title": "Agent",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
           },
           "comparison": {
             "anyOf": [
@@ -12381,8 +12477,15 @@
             "title": "Comparison"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "tier": {
             "title": "Tier",
@@ -13377,10 +13480,15 @@
           "security_title_pattern": {
             "title": "Security Title Pattern",
             "type": "string"
+          },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
           }
         },
         "required": [
           "rules",
+          "task_routing",
           "comparisons",
           "comparisons_source",
           "comparisons_page",
@@ -15187,6 +15295,10 @@
             "title": "Steps",
             "type": "array"
           },
+          "task_routing": {
+            "title": "Task Routing",
+            "type": "boolean"
+          },
           "tier": {
             "title": "Tier",
             "type": "string"
@@ -15203,6 +15315,7 @@
           "agent",
           "model",
           "steps",
+          "task_routing",
           "deterministic",
           "loop_route"
         ],
@@ -15246,6 +15359,16 @@
       "PackDetail": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Blocked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "brief_html": {
             "title": "Brief Html",
             "type": "string"
@@ -15406,6 +15529,7 @@
           "history",
           "evidence",
           "feedback",
+          "blocked",
           "finding_class",
           "class_unverified",
           "class_parent",
@@ -24070,6 +24194,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"
@@ -24142,6 +24267,7 @@
               "waiting",
               "ok",
               "overdue",
+              "failing",
               "expired",
               "stopped",
               "ended"
@@ -29138,6 +29264,10 @@
       "WorkQueue": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
           "classes": {
             "items": {
               "type": "string"
@@ -29234,6 +29364,7 @@
           "kinds",
           "classes",
           "open",
+          "blocked",
           "next_up",
           "next_up_repos",
           "handoff_max"
@@ -29268,6 +29399,16 @@
       "WorkRow": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Blocked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class_exception": {
             "title": "Class Exception",
             "type": "boolean"
@@ -29384,7 +29525,8 @@
           "class_parent",
           "class_exception",
           "repo",
-          "detected_at"
+          "detected_at",
+          "blocked"
         ],
         "title": "WorkRow",
         "type": "object"
@@ -29788,6 +29930,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "take_reserved": {
+            "default": false,
+            "title": "Take Reserved",
+            "type": "boolean"
           }
         },
         "required": [
@@ -30454,6 +30601,10 @@
             "title": "Deal",
             "type": "string"
           },
+          "in_use": {
+            "title": "In Use",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -30527,6 +30678,7 @@
           "note",
           "sample",
           "sample_per_arm",
+          "in_use",
           "arms"
         ],
         "title": "Split",

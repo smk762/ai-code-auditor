@@ -97,7 +97,7 @@ def test_a_ci_fix_runs_at_its_packs_effort_and_a_review_at_the_default(monkeypat
         monkeypatch.setattr(fix_loop, name, ran(name))
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, p: (tmp_path / p, "fix/x"))
     monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
     pick = pack_loop.Pick(id=pid, repo="r", severity="MEDIUM", score=1.0, status="open", checkout=str(tmp_path),
                           title="Off by one")
@@ -168,6 +168,12 @@ def test_the_report_counts_only_the_trials_own_sessions_and_credited_resolves(mo
     ended = effort_report.report(tmp_path)
     assert (ended["salt"], ended["running"], ended["rows"]) == ("s", False, rep["rows"])
     assert rep["rate_gap"] == 0.5 and "+50 points" in effort_report.render(rep) and json.dumps(rep)
+
+
+def test_a_session_no_turn_of_which_was_answered_is_on_no_side(monkeypatch, trial, tmp_path: Path):
+    monkeypatch.setattr(comparison_report, "load_credits", lambda _o: {})
+    monkeypatch.setattr(comparison_report, "load_runs", lambda _o: ([_row("a", "low"), _row("b", "low", unanswered=True)], [], []))
+    assert sum(r["packs"] for r in effort_report.report(tmp_path)["rows"] if r["model"] == "all") == 1
 
 
 def test_the_trials_first_lines_and_prs_which_name_no_salt_are_still_the_first_trials(monkeypatch, tmp_path: Path):

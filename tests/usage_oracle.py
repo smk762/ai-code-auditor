@@ -175,9 +175,10 @@ def usage_by_rows(range_key: str, now: datetime) -> dict[str, Any]:
         h["top_lane"] = max(h["lanes"].items(), key=lambda kv: kv[1])[0]
         h["lanes"] = dict(h["lanes"])
 
-    # Cumulative spend across the budget month, for the burn-vs-cap chart.
+    # Cumulative spend across the budget month, for the burn-vs-cap chart. The last
+    # point is the reset itself, so its projection uses the same day count as days_left.
     cum, running = [], 0.0
-    month_days = [(m_start + timedelta(days=i)) for i in range((m_reset - m_start).days)]
+    month_days = [(m_start + timedelta(days=i)) for i in range((m_reset - m_start).days + 1)]
     per_day_month: dict[date, float] = defaultdict(float)
     for r in rows:
         dd = datetime.fromtimestamp(r[0]).date()
@@ -211,9 +212,9 @@ def usage_by_rows(range_key: str, now: datetime) -> dict[str, Any]:
             "cap": caps.get("total"),
             "burn_per_day": round(burn, 4),
             "one_off": round(one_off, 4),
-            # Same definition as the chart's last point: today is already in month_spent, so
-            # only the full days after it are projected.
-            "projected": round(month_spent + burn * max(days_left - 1, 0), 4),
+            # Same date basis as days_left and the chart's last point (the reset):
+            # today through resets, one burn-day per day left.
+            "projected": round(month_spent + burn * days_left, 4),
         },
         "range_totals": {"cost": round(sum(by_lane.values()), 4), "calls": calls,
                          "input_tokens": tokens_in, "output_tokens": tokens_out},

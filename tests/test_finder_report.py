@@ -326,6 +326,36 @@ def test_models_with_uneven_nights_are_compared_night_by_night(nights: Nights) -
     assert p["adjusted_for"] == ["night"] and p["measures"]["confirmed_units"]["gap"] == 0
 
 
+def test_a_comparison_across_nights_sums_each_nights_endpoints(nights: Nights) -> None:
+    """The interval a pair publishes, adjusted across nights, sums each night's exact endpoints.
+
+    Both nights confirm 10% then 90%. One model's units are mostly the first night, the other's the second, so the
+    comparison is within nights. A root-sum-square of the night deviations would publish a narrower interval.
+    """
+    from auditor import binomial, cost_efficiency
+
+    nights.model(OPUS, 10, confirmed=1, wrong=0, risky=False)
+    nights.model(OPUS, 40, confirmed=36, wrong=0, risky=False, at=NIGHT + DAY)
+    nights.model(OPUS6, 40, confirmed=4, wrong=0, risky=False)
+    nights.model(OPUS6, 10, confirmed=9, wrong=0, risky=False, at=NIGHT + DAY)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert p["adjusted_for"] == ["night"]
+    conf = finder_report.CONF
+
+    def summed(strata: list[tuple[int, int]]) -> tuple[float, float, float]:
+        # each night has 50 units across the two models, so the nights weigh the same
+        estimate = low = high = 0.0
+        for k, n in strata:
+            share, (a, b) = k / n, binomial.interval(k, n, conf)
+            estimate += 0.5 * share
+            low += 0.5 * a
+            high += 0.5 * b
+        return estimate, low, high
+
+    lo, hi = cost_efficiency.diff_bounds(summed([(1, 10), (36, 40)]), summed([(4, 40), (9, 10)]))
+    assert p["measures"]["confirmed_units"]["interval"] == [round(lo, 4), round(hi, 4)]
+
+
 def test_who_judged_is_shown_and_a_models_own_verdicts_apart(nights: Nights) -> None:
     keys = nights.deal(OPUS, 100)
     nights.packs(keys[:4], "wrong", agent="claude-code:claude-opus-5.5")
@@ -646,6 +676,43 @@ def test_standardised_weights_validation() -> None:
         finder_report.standardised(items, {("g1",): 0.0}, 0.95)
     with pytest.raises(ValueError, match="weights must sum to greater than zero"):
         finder_report.standardised(items, {}, 0.95)
+
+
+def test_standardised_bounds_are_the_sum_of_stratum_endpoints() -> None:
+    """Several groups: bounds are the weighted sums of each group's exact endpoints.
+
+    Squaring the deviations and taking a root makes a narrower interval whenever more than one group has a
+    positive half-width. That is not a confidence interval at *conf*: the endpoints are not symmetric about
+    the share, and the groups' errors are not deviations that cancel. One group stays the exact interval.
+    """
+    import math
+
+    from auditor import binomial
+
+    conf = finder_report.CONF
+    items = [(("a",), True)] * 8 + [(("a",), False)] * 2 + [(("b",), True)] + [(("b",), False)] * 8
+    weights = {("a",): 3.0, ("b",): 1.0}
+    got = finder_report.standardised(items, weights, conf)
+
+    ends = {"a": (8 / 10, binomial.interval(8, 10, conf)), "b": (1 / 9, binomial.interval(1, 9, conf))}
+    total = sum(weights.values())
+    p = lo = hi = 0.0
+    dev_lo = dev_hi = 0.0
+    for g, w in (("a", 3.0), ("b", 1.0)):
+        share, (a, b) = ends[g]
+        w /= total
+        p += w * share
+        lo += w * a
+        hi += w * b
+        dev_lo += (w * (share - a)) ** 2
+        dev_hi += (w * (b - share)) ** 2
+    assert got == pytest.approx((p, lo, hi))
+    # the quadrature bound sits strictly inside the summed endpoints
+    assert got[1] < p - math.sqrt(dev_lo)
+    assert got[2] > p + math.sqrt(dev_hi)
+
+    exact = binomial.interval(8, 10, conf)
+    assert finder_report.standardised(items[:10], {("a",): 5.0}, conf) == pytest.approx((0.8, *exact))
 
 
 def _bare_unit(key: str, *, again: tuple[str, ...] = (), risky: bool = False) -> finder_report.Unit:

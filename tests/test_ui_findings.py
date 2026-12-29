@@ -154,6 +154,21 @@ def test_the_wontfix_table_lists_every_repo_the_trend_counts(client: TestClient,
     assert [(r["repo"], r["title"]) for r in d["findings"]] == [("forge", "Two workers claim one job")]
 
 
+def test_the_trends_pack_work_covers_every_repo_its_last_point_counts(client: TestClient, runs: Path, memdb) -> None:
+    """After a run of one repo the others count with their latest audit, so their resolved packs still come off."""
+    _pack(runs, "pack-claim", "Two workers claim one job", status="resolved")
+    rebuild_index(runs)
+    with memdb() as s:
+        _run(s, "run-4", 0, ("harbour",))
+        _finding(s, 90, "run-4", "Only harbour was scanned", repo="harbour")
+        s.commit()
+    d = _get(client, "/audit/findings/trends.json")
+    last = d["history"][-1]["by_repo"]
+    assert {r: c["by_status"] for r, c in d["pack_matrix"].items()} == {"forge": {"resolved": 1}, "harbour": {"none": 1}}
+    assert {r: sum(c["by_status"].values()) for r, c in d["pack_matrix"].items()} == {r: sum(c.values()) for r, c in last.items()}
+    assert d["pack_matrix"]["forge"]["resolved_by_severity"] == {"CRITICAL": 1}
+
+
 @pytest.mark.parametrize("note", ["see feedback", "False positive on dev; evidence in the feedback.",
                                   "see the pack's feedback"])
 def test_a_note_that_points_at_the_feedback_comes_with_it(client: TestClient, runs: Path, note: str) -> None:

@@ -295,3 +295,9 @@ def test_owner_usage_limit_maps_to_spending_cap_not_provider_down(status: int, w
     assert mo.session_end(status, words) == mo.SPENDING_CAP
     assert mo.session_end(status, words) not in mo.AT_ONCE
     assert mo.account_refused(status, words) is True
+
+
+def test_an_oversized_cost_is_no_crash_and_still_a_session_that_cost_something() -> None:
+    """JSON holds integers no float does: reading one as a cost stopped the rankings, and $0 would call it no attempt."""
+    assert mo.worked_usd({"cost_usd": int("9" * 400)})
+    assert mo.worked_usd({"cost_usd": int("9" * 400), "unanswered": True}) == 0
