@@ -147,6 +147,16 @@ def test_lifecycle_join_discards_non_finite_cost_amounts() -> None:
     assert record.total_cost_usd == 0.0
 
 
+def test_lifecycle_join_ignores_non_finite_turn_counts() -> None:
+    pack_id = "pack-non-finite-turns"
+    loop_runs = [
+        # json.loads accepts `Infinity`, so a recorded turns count can be a float infinity.
+        {**_loop_row(pack_id, cost_usd=0.0, turns=float("inf")), "preflight": "already fixed on dev", "started": False},
+    ]
+
+    assert lc.join_lifecycle_records(loop_runs, []) == []
+
+
 def test_canonical_constants() -> None:
     assert lc.TASK_TYPES == ("bug_security", "architecture", "module_cycle", "cortex_dedupe")
     assert lc.SEVERITY_TIERS == ("LOW", "MEDIUM", "HIGH")

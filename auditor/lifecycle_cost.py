@@ -258,7 +258,7 @@ def _safe_usd(value: Any) -> float:
 def _safe_turns(value: Any) -> int:
     try:
         turns = int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return turns if turns > 0 else 0
 
