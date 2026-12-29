@@ -22,7 +22,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import requests
@@ -113,6 +113,13 @@ def never_sent(exc: BaseException) -> bool:
         cause: Any = exc.args[0] if exc.args else None
         return isinstance(getattr(cause, "reason", cause), NewConnectionError)
     return not_connected(exc)
+
+
+def worked_usd(row: Mapping[str, Any]) -> float:
+    """What a run-log *row*'s session cost, as a sign that the model did something: $0 when no turn of it was ever
+    answered (``unanswered``, from ``fix_loop.Chat``), though the tries were charged in case the provider bills them.
+    Money (a cap, a night's spend, a report) is ``cost_usd`` itself."""
+    return 0.0 if row.get("unanswered") else float(row.get("cost_usd") or 0)
 
 
 def told_not_to_retry(exc: BaseException) -> bool:

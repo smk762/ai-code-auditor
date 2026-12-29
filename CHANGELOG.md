@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fix loop:** a request to an outside model that gets no answer (a read timeout, a connection lost after it was made)
   is charged its worst case, in the session and the ledger, and is sent again only if both caps still have room. Until
   now it was sent up to twice more with nothing charged. A connection that was never made is still retried free.
+  A session no turn of which was answered counts as money spent, but not as an attempt on its pack.
 - **Pack loop:** a review session that can't fix a finding now gets a fixed sentence on its PR, which says where the
   session's record is on the audit host, as the fix loop's reviews already did. The session's own line stays in the
   run log. CI-fix and conflict sessions still give their reason on the PR.
