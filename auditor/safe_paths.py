@@ -25,7 +25,6 @@ import errno
 import logging
 import os
 import shutil
-import stat
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -108,8 +107,8 @@ def _move(src: Path, dst: Path) -> None:
 
 def _remove_escaping_links(dest: Path) -> list[str]:
     """Remove every symlink under *dest* that resolves outside it; their paths, relative to *dest*. A directory it
-    can't list, or an entry it can't check, raises ``ExtractError`` rather than being passed over (the data filter gives directories default
-    modes, so an archive can't make one; a change there would fail closed here)."""
+    can't list, or an entry it can't check, raises ``ExtractError`` rather than being passed over (the data filter gives
+    directories default modes, so an archive can't make one; a change there would fail closed here)."""
     if not dest.is_dir():  # extraction failed before making it: nothing to check, and its error stands
         return []
     root = Path(os.path.realpath(dest))
@@ -122,14 +121,15 @@ def _remove_escaping_links(dest: Path) -> list[str]:
         for name in dirnames + filenames:
             p = Path(dirpath) / name
             try:
-                # A link to a directory is listed here, never descended. lstat, not is_symlink(): that answers False
-                # where it can't look (3.14). realpath, not resolve(): it returns a looping link instead of raising (3.12)
-                if stat.S_ISLNK(p.lstat().st_mode) and not Path(os.path.realpath(p)).is_relative_to(root):
+                is_link = p.is_symlink()
+            except OSError as exc:
+                raise tarfile.ExtractError(f"can't check {p} for a link out of the tree: {exc.strerror}") from exc
+            if is_link:  # a link to a directory is listed here, never descended
+                # realpath, not resolve(): it returns a looping link instead of raising (3.12)
+                if not Path(os.path.realpath(p)).is_relative_to(root):
                     p.unlink()
                     out.append(str(p.relative_to(dest)))
                     logger.info("extract_tar: link %s leads out of the tree; removed", out[-1])
-            except OSError as exc:
-                raise tarfile.ExtractError(f"can't check {p} for a link out of the tree: {exc.strerror}") from exc
     return out
 
 
