@@ -19,6 +19,7 @@ session can do is set by its permissions. The spend is what the agent recorded, 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ import yaml
 from auditor import profile, yamlio
 from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH: Path | None = None  # tests point it elsewhere
 RUNS_DIR = "standing_agents"
@@ -252,6 +255,17 @@ def record(aid: str, output_dir: str | Path, *, outcome: str, note: str = "", co
     log.parent.mkdir(parents=True, exist_ok=True)
     append_line(log, json.dumps({"at": now.isoformat(), "outcome": outcome, "note": note, "cost_usd": cost}))
     return state(agent, output_dir, now=now)
+
+
+def record_quietly(aid: str, output_dir: str | Path, *, failed: str = "", note: str = "") -> None:
+    """:func:`record` for a job whose work must not stop for its recording: never raises. *failed* is why the run
+    failed, else it is ``quiet``."""
+    try:
+        record(aid, output_dir, outcome="failed" if failed else "quiet", note=failed or note)
+    except (KeyError, ValueError) as exc:  # not this profile's job, not started yet, or stopped
+        logger.info("%s: run not recorded: %s", aid, exc)
+    except Exception:
+        logger.exception("%s: run not recorded", aid)
 
 
 # ── the hand-off ─────────────────────────────────────────────────────────────

@@ -346,3 +346,118 @@ def test_the_cli_records_a_run(tmp_path: Path, monkeypatch, capsys) -> None:
         with pytest.raises(SystemExit) as exc:
             run(*bad)
         assert exc.value.code not in (0, None)
+
+
+# ── the two roles the nightly run records ────────────────────────────────────
+
+NIGHT = datetime(2027, 1, 2, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """The checked-in jobs, looked at after they start (2027-01-01), and a night budget for the loop."""
+    set_limits({"spend.pack_loop_night_usd.anthropic": 10})
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NIGHT.astimezone(tz) if tz else NIGHT.replace(tzinfo=None)
+
+    monkeypatch.setattr(standing_agents, "datetime", Clock)
+
+
+def _runs(aid: str, out: Path) -> list[tuple[str, str, float]]:
+    return [(r["outcome"], r["note"], r["cost_usd"]) for r in standing_agents.runs(standing_agents.get(aid), out)]
+
+
+def _nightly(monkeypatch: pytest.MonkeyPatch, out: Path, *argv: str, preflight=lambda binary: "2.0") -> None:
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    monkeypatch.setattr("auditor.pack_loop.preflight", preflight)
+    monkeypatch.setattr("auditor.agent_tokens.job_token", lambda: "t")
+    cli._run_pack_loop(cli._build_parser().parse_args(["pack-loop", *(argv or ("--nightly",))]), str(out))
+
+
+def test_the_nightly_pack_loop_records_its_run_and_nothing_else_does(tmp_path: Path, monkeypatch, started) -> None:
+    from auditor import pack_loop
+
+    rep = pack_loop.Report(started_at="", stopped="no packs left to try", ci=[pack_loop.CiResult("u", "p", "r", "red", cost_usd=1.25)])
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: rep)
+    monkeypatch.setattr("auditor.usage_store.refresh_quietly", lambda out: "")
+    monkeypatch.setattr("auditor.comparison_report.refresh_quietly", lambda out: "")
+    _nightly(monkeypatch, tmp_path, "--budget-usd", "1")
+    _nightly(monkeypatch, tmp_path, "--nightly", "--dry-run")
+    assert _runs("pack-loop", tmp_path) == []
+    _nightly(monkeypatch, tmp_path)
+    [(outcome, note, cost)] = _runs("pack-loop", tmp_path)
+    assert (outcome, cost) == ("quiet", 0) and "$1.25" in note and "no packs left to try" in note
+    ok = {c.name for c in watchdog.check_standing(output_dir=tmp_path, now=NIGHT + timedelta(hours=1))}
+    assert "standing:pack-loop" not in ok
+
+
+def test_a_night_that_raises_is_recorded_as_failed_and_still_raises(tmp_path: Path, monkeypatch, started) -> None:
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("auditor.pack_loop.run", boom)
+    with pytest.raises(OSError, match="disk full"):
+        _nightly(monkeypatch, tmp_path)
+    [(outcome, note, _)] = _runs("pack-loop", tmp_path)
+    assert outcome == "failed" and "disk full" in note
+
+
+@pytest.mark.parametrize("broken", [RuntimeError("bug"), OSError("read-only"), ValueError("bad yaml")])
+def test_a_recording_that_fails_never_reaches_the_pack_loop(tmp_path: Path, monkeypatch, started, broken) -> None:
+    from auditor import pack_loop
+
+    def record(*a, **k):
+        raise broken
+
+    monkeypatch.setattr(standing_agents, "record", record)
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: pack_loop.Report(started_at="", stopped="done"))
+    _nightly(monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize("result,outcome,said", [
+    ({"counts": {"proven": 2, "weak": 1}}, "quiet", "2 proven, 1 weak"),
+    ({"counts": {}}, "quiet", "no PR"),
+    ({"counts": {"error": 1}}, "failed", "1 error"),
+    ({"skipped": "no mirrors"}, "failed", "no mirrors"),
+    (RuntimeError("no token"), "failed", "no token"),
+])
+def test_the_evidence_sweeper_records_each_pass(tmp_path: Path, monkeypatch, started, result, outcome, said) -> None:
+    from auditor import awaiting_evidence
+
+    def run(*a, **k):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(awaiting_evidence, "run", run)
+    awaiting_evidence.run_quietly(tmp_path)
+    [(got, note, _)] = _runs("evidence-sweeper", tmp_path)
+    assert got == outcome and said in note
+
+
+def test_a_night_refused_at_its_checks_is_failed_and_one_with_no_budget_is_quiet(
+        tmp_path: Path, monkeypatch, started, set_limits) -> None:
+    monkeypatch.setattr("auditor.pack_loop.run", lambda *a, **k: pytest.fail("a session with nothing to run it"))
+    set_limits({"spend.pack_loop_night_usd.anthropic": None})
+    _nightly(monkeypatch, tmp_path)
+    set_limits({"spend.pack_loop_night_usd.anthropic": 10})
+
+    def missing(binary):
+        raise RuntimeError("claude not found")
+
+    with pytest.raises(SystemExit, match="claude not found"):
+        _nightly(monkeypatch, tmp_path, preflight=missing)
+    assert [(o, n.split(":")[0]) for o, n, _ in _runs("pack-loop", tmp_path)] == [
+        ("quiet", "skipped"), ("failed", "SystemExit")]
+
+
+def test_the_pack_loops_grace_covers_a_short_night_before_a_long_one() -> None:
+    """A run is recorded when it ends: about 02:30 with nothing to do, and until 10:00 when the last session starts at
+    08:00 (``--until``) and its CI pass follows."""
+    job = standing_agents.get("pack-loop")
+    assert job.every_hours + job.grace_hours >= 24 + 7.5

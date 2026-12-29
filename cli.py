@@ -1702,6 +1702,27 @@ def _assigned(args, budgets: dict[str, float | None]) -> dict[str, str]:
 
 
 def _run_pack_loop(args, out: str) -> None:
+    """The run and, for the nightly one, its record as a run of the ``pack-loop`` standing agent (config/agents.yaml),
+    which the watchdog misses when a night leaves none. Its spend is in the note, not counted against the job's cap:
+    the loop isn't held to that job's cap, term or failure stop."""
+    if getattr(args, "claim_night", False):
+        _claim_night(out)
+        return
+    if not args.nightly or args.dry_run:
+        _work_packs(args, out)
+        return
+    from auditor import standing_agents
+
+    try:
+        note = _work_packs(args, out)
+    except BaseException as exc:  # a SystemExit too: a night refused at its checks worked no pack
+        standing_agents.record_quietly("pack-loop", out, failed=f"{type(exc).__name__}: {exc}")
+        raise
+    standing_agents.record_quietly("pack-loop", out, note=note)
+
+
+def _work_packs(args, out: str) -> str:
+    """One run of the pack loop; what it did, in one line."""
     from dataclasses import asdict
     from datetime import datetime, timedelta
     from datetime import time as dtime
@@ -1711,17 +1732,15 @@ def _run_pack_loop(args, out: str) -> None:
 
     if getattr(args, "box", None) is not None:
         os.environ["AI_AUDIT_AGENT_BOX"] = "1" if args.box else "0"
-    if getattr(args, "claim_night", False):
-        _claim_night(out)
-        return
     if args.nightly:
         from auditor import comparison_sample, limits
 
         # `ai-audit compare run` (a comparison's fixed sample) shares tonight's budgets: take off what it spent
         night = comparison_sample.night_budgets(out, anthropic=args.budget_usd)
         if night.get("anthropic") is None:
-            print("pack-loop: skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml")
-            return
+            why = "skipped: spend.pack_loop_night_usd.anthropic is null in config/limits.yaml"
+            print(f"pack-loop: {why}")
+            return why
         if (ran := comparison_sample.spent_tonight(out)):
             print(f"pack-loop: tonight's compare runs spent {ran}: night budgets left {night}", file=sys.stderr)
         args.budget_usd = night["anthropic"]
@@ -1803,6 +1822,8 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor.comparison_report import refresh_quietly as refresh_comparisons
 
         print(f"comparisons: {refresh_comparisons(out)}", file=sys.stderr)
+    return f"{len(rep.outcomes)} pack session(s), ${rep.spent:.2f} with the CI passes: {rep.stopped}"
+
 
 def _positive_int(value: str) -> int:
     n = int(value)

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Standing agents:** the nightly pack loop and the evidence sweeper record their runs, so the watchdog doesn't report
+  both as missing from January. Their `term`, spend cap and failure stop in `config/agents.yaml` still stop nothing.
 - **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
   instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
   nothing is retried.

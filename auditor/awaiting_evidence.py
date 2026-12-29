@@ -62,11 +62,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from auditor import http_open, limits, pr_labels, pre_escalation
+from auditor import http_open, limits, pr_labels, pre_escalation, standing_agents
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
+AGENT_ID = "evidence-sweeper"  # its job in config/agents.yaml
 LABEL = pr_labels.NEEDS_EVIDENCE
 LEGACY = pr_labels.LEGACY_EVIDENCE  # the old name, still selected until the label sweep has swapped it
 NEEDS_HUMAN = pr_labels.NEEDS_HUMAN
@@ -626,16 +627,24 @@ def enabled() -> bool:
 
 def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None) -> dict[str, Any]:
     """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each validation can
-    take up to three test runs of ``validate.test_timeout_s``). Never raises."""
+    take up to three test runs of ``validate.test_timeout_s``). Never raises. Recorded as a run of the
+    ``evidence-sweeper`` standing agent, failed when it validated nothing it set out to."""
+    out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     if not enabled():
-        return {"skipped": "AI_AUDIT_AWAITING_EVIDENCE=0"}
+        off = "AI_AUDIT_AWAITING_EVIDENCE=0"
+        standing_agents.record_quietly(AGENT_ID, out, note=f"switched off: {off}")
+        return {"skipped": off}
     try:
-        r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
-                limit=limits.count("nightly.awaiting_evidence_prs"), held=held)
-        return {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
+        r = run(out, limit=limits.count("nightly.awaiting_evidence_prs"), held=held)
+        got = {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
+        said = ", ".join(f"{n} {what}" for what, n in sorted(got.items())) or "no PR to re-validate"
+        failed = str(r.get("skipped") or "") or (said if set(got) == {"error"} else "")
     except Exception as exc:  # pipeline tail: never raises, the error is in the result
         logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
-        return {"error": str(exc)[:300]}
+        got = {"error": str(exc)[:300]}
+        said, failed = "", f"{type(exc).__name__}: {exc}"
+    standing_agents.record_quietly(AGENT_ID, out, failed=failed, note=said)
+    return got
 
 
 # ── GitHub ───────────────────────────────────────────────────────────────────

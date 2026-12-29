@@ -354,7 +354,8 @@ agents:
     cadence:
       every_hours: 24
       when: daily at 00:30 Australia/Perth
-      grace_hours: 6
+      # a run is recorded when it ends: about 02:30 with nothing to do, as late as 10:00 after a full night
+      grace_hours: 12
     key_result:
       done_when: Eligible packs receive bounded fix attempts with credited validate_patch evidence and zero budget or
         isolation violations.
