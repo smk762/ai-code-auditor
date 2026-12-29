@@ -15,6 +15,9 @@ git fetch origin && git worktree add ../<repo>-<topic> -b <type>/<topic> origin/
 Cut it only after a fetch that worked: if `git fetch` fails, `origin/dev` is as old as your last fetch, so stop
 and say so rather than branch from it.
 
+A `git push` refused by a `pre-push` hook found what CI would fail on: fix it and push again, never with
+`--no-verify`.
+
 Never work in a shared checkout (other sessions switch its branch and carry your changes into their
 commits), and never branch from `main`.
 
