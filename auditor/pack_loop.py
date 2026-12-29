@@ -4649,6 +4649,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def admit(pick: Pick, r: Route | None) -> _Flight | _Wait | _No | str:
             """Whether the model of *r* may have *pick* now: every check a session passes before it starts."""
             nonlocal main_out
+            if halted:
+                suspended.add(str(halted["id"]))
+                return _No("suspended", f"autonomy suspended ({halted['id']}): {halted['reason']}")
             on = forced(pick) or (r.model if r else MODEL)
             slot = (provider_of(on), pick.severity)
             provider = slot[0]
