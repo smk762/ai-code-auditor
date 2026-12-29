@@ -15,6 +15,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from auditor import yamlio
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -167,6 +169,16 @@ def test_the_images_semgrep_is_installed_with_its_bytecode() -> None:
     [install] = [c for i in stage if i.startswith("RUN ") for c in i.split(" && ")
                  if "uv pip install" in c and "semgrep-requirements" in c]
     assert "uv pip install " in install and "--compile-bytecode" in install.split(), install
+
+
+def test_ci_resolves_the_images_semgrep_pins() -> None:
+    """Nothing else in CI reads the set: two bumps semgrep's metadata forbids merged green and broke the image build."""
+    job = yamlio.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))["jobs"]["semgrep-pins"]
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    [resolve] = [line for line in script.splitlines() if "docker/semgrep-requirements.txt" in line]
+    assert "uv pip install --dry-run --require-hashes " in resolve and "--no-deps" not in resolve, resolve
+    installer = (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8")
+    assert re.search(r"uv==[\d.]+", script)[0] == re.search(r"uv==[\d.]+", installer)[0]
 
 
 @pytest.mark.parametrize(("flag", "installs_project"), [("--deps-only", False), ("--editable", True)])
