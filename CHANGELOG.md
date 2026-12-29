@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A pre-push hook** (`python scripts/pre_push.py --install`, once per clone): the lint workflow's ruff checks and the
+  quick static tests run before a push, in about ten seconds. CI still runs everything.
 - **A harm label can name one commit of the PR** (`/ui/harm-labels`, `harm-label add --fix`). Recorded only: ranks
   still count harm per PR.
 - **A fourth harm label, `deferred`:** what the follow-up fixes was known before the merge and left on purpose.
