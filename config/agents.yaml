@@ -93,7 +93,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 20
 
@@ -131,7 +131,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 70
 
@@ -169,7 +169,7 @@ agents:
     engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
       watchdog tells the user when it stops or goes missing.
     term:
-      until: 2026-12-31
+      until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 50
 

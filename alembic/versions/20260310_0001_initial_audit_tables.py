@@ -1,5 +1,9 @@
 """initial audit tables
 
+On SQLite the tables come from the models (``create_all``), not from the DDL below, whose JSON defaults are Postgres's:
+``auditor.db`` makes them that way on import, so they are there before this runs. A table that exists is left as it is,
+columns included: a later revision that adds a column to one must do nothing where the models already made it.
+
 Revision ID: 20260310_0001
 Revises: None
 Create Date: 2026-03-10 00:00:00
@@ -16,6 +20,12 @@ depends_on = None
 
 
 def upgrade() -> None:
+    context = op.get_context()
+    if context.dialect.name == "sqlite" and not context.as_sql:
+        from auditor.db import Base
+
+        Base.metadata.create_all(op.get_bind())
+        return
     op.create_table(
         "audit_runs",
         sa.Column("id", sa.Integer(), primary_key=True),
