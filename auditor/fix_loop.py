@@ -94,6 +94,10 @@ MAX_SESSION_S = 5400        # wall clock, as a Claude session's (pack_loop.run_s
 EXTRA_TURNS = 10           # once, for a session that has edited a file by MAX_TURNS (see _edited)
 LOW_TURNS = 5              # from here on the model is told to wrap up
 MAX_NUDGES = 2             # replies without a tool call before the session ends
+# A local model's replies cut off while it was still thinking, after which it stops thinking for the session. Each one
+# is sent again at once without thinking. On 8 packs that had ended silent, all 23 such turns then called a tool, while
+# a 20,000-token cap mostly gave the loop longer to run (qwen3.6:35b-a3b, 2026-12-28).
+MAX_RUNAWAYS = 2
 MAX_SUMMARY_CHARS = 1500
 CHARS_PER_TOKEN = 3.0      # low on purpose: the worst case of a turn must not be under-priced
 BUSY_WAIT_S = 1800         # how long a validation waits on 429s in all
@@ -529,7 +533,8 @@ class AgentApi:
         return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")
 
     def claim(self, pack_id: str) -> None:
-        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status", {"status": "claimed"})
+        self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/status",
+                   {"status": "claimed", "take_reserved": True})  # the loop, or a person, dealt it this pack
 
     def feedback(self, pack_id: str, category: str, message: str, agent: str) -> None:
         self._open("POST", f"/audit/packs/{urllib.parse.quote(pack_id)}/feedback",
@@ -635,6 +640,7 @@ class Chat:
     refused: bool = False   # the provider turned the last call away (_turned_away)
     outage: str = ""        # what the error that ended it says of the provider (model_outage.session_error)
     server: local_models.Server | None = None  # a local model's, for the session (converse)
+    runaways: int = 0       # a local model's replies cut off while it was still thinking (_runaway)
     archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
@@ -667,10 +673,21 @@ class Chat:
         messages = secret_screen.screen_request(self.messages, where=self.note)
         self.turns += 1
         try:
-            return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
-                                                    max_tokens=MAX_OUTPUT_TOKENS, post=self.post),
-                                retries=3, base_delay_s=10.0, what=f"{self.model} turn {self.turns}",
-                                retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.Timeout))
+            def ask(think: bool) -> dict[str, Any]:
+                return with_retries(lambda: server.chat(self.model, messages, tools, prompt_tokens=prompt,
+                                                        max_tokens=MAX_OUTPUT_TOKENS, think=think, post=self.post),
+                                    retries=3, base_delay_s=10.0, what=f"{self.model} turn {self.turns}",
+                                    retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.Timeout))
+
+            think = self.runaways < MAX_RUNAWAYS
+            data = ask(think)
+            if think and _runaway(data):
+                self.runaways += 1
+                _, tin, cached, tout, usd = self._book(data.get("usage") or {}, ":runaway")
+                self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
+                                   "calls": 0, "runaway": self.runaways})
+                data = ask(False)
+            return data
         except requests.ConnectionError:
             self.refused = not self.trace  # the server is off: nothing was tried, so a PR keeps its attempt
             raise
@@ -771,6 +788,14 @@ class Chat:
         self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
                            "calls": len(calls), **({} if calls else {"shape": _reply_shape(data)})})
         return kept
+
+
+def _runaway(data: dict[str, Any]) -> bool:
+    """Whether a local model's reply hit the output cap while it was still thinking: no text, no tool call."""
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    return bool(data.get("thought") and choice.get("finish_reason") == "length" and not msg.get("tool_calls")
+                and not str(msg.get("content") or "").strip())
 
 
 def _reply_shape(data: dict[str, Any]) -> str:
