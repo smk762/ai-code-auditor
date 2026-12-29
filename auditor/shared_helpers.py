@@ -400,7 +400,10 @@ def _body(node: _Def) -> str:
     if isinstance(node, ast.Assign | ast.AnnAssign):
         return "value " + (ast.dump(node.value) if node.value else "")
     body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
-    head = [ast.dump(b) for b in node.bases] if isinstance(node, ast.ClassDef) else [ast.dump(node.args)]
+    if isinstance(node, ast.ClassDef):  # keywords such as metaclass=... or total=False change what a class is
+        head = [ast.dump(b) for b in node.bases] + [ast.dump(k) for k in node.keywords]
+    else:
+        head = [ast.dump(node.args)]
     return " ".join([*head, *map(ast.dump, body)])
 
 
