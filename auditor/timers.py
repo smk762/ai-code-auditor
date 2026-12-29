@@ -290,8 +290,12 @@ def _stats(unit: str, out: Path) -> dict[str, str]:
     try:
         stats = fn(out)
         link = stats.get("link")
-        if link is not None and (not link.startswith("/") or link.startswith("//")):
-            stats.pop("link")
+        if link is not None:
+            norm = "".join(ch for ch in str(link) if ord(ch) > 0x20 and ord(ch) != 0x7F).replace("\\", "/")
+            if not isinstance(link, str) or not norm.startswith("/") or norm.startswith("//") or "\\" in link or any(
+                ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in link
+            ):
+                stats.pop("link")
         return stats
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.info("timers: no stats for %s: %s", unit, exc)
