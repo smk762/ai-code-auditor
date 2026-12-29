@@ -678,6 +678,21 @@ def test_eval_bot_blocks_promotion_on_harm_or_accuracy_loss_and_never_mutates_au
     assert autonomy_path.read_text(encoding="utf-8") == autonomy_raw
 
 
+def test_a_refused_session_charged_for_no_answer_is_not_ranked(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "auditor.lifecycle_cost", None)  # the standalone reader
+    log = tmp_path / "pack_loop" / "2026-12-24.jsonl"
+    worked = _session_row("p1", agent="fix-loop:grok-4.7", model="xai/grok-4.7")
+    lost = {**_session_row("p2", agent="fix-loop:grok-4.7", model="xai/grok-4.7", resolved=False), "refused": True}
+
+    def ranked(*rows: dict[str, Any]) -> Any:
+        _write_jsonl(log, list(rows))
+        got = rankings.compute_rankings(tmp_path)
+        assert got["source"] == "pack_loop_fallback"
+        return got["summary"]["total_records"], got["summary"]["total_lifecycle_usd"], got["groups"]
+
+    assert ranked(worked, {**lost, "unanswered": True}) == ranked(worked) != ranked(worked, lost)
+
+
 def test_fallback_ignores_non_session_jsonl_files(tmp_path: Path) -> None:
     """Only dated YYYY-MM-DD.jsonl and ci-YYYY-MM-DD.jsonl logs are ingested; auxiliary jsonl files are ignored."""
     _write_jsonl(

@@ -419,7 +419,7 @@ def test_a_session_no_turn_of_which_was_answered_is_no_attempt_though_it_is_char
 
 
 def test_a_charge_for_no_answer_is_no_sign_of_work_to_any_reader(tmp_path: Path) -> None:
-    from auditor import model_outage, pr_fixes, rankings, watchdog
+    from auditor import model_outage, pr_fixes, watchdog
 
     now = datetime.now(UTC)
     at = (now - timedelta(hours=2)).isoformat(timespec="seconds")
@@ -428,9 +428,7 @@ def test_a_charge_for_no_answer_is_no_sign_of_work_to_any_reader(tmp_path: Path)
     refused = {**lost, "refused": True, "outage": "no_credit", "error": "session ended on error: HTTPError: 402 x"}
     paid = {**refused, "unanswered": False}
     assert (model_outage.worked_usd(lost), model_outage.worked_usd(paid)) == (0, 0.05)
-    assert [pack_loop._no_attempt(r) for r in (lost, refused, paid)] == [True, True, False]
     assert [pack_loop.refused_outright(r) for r in (lost, refused, paid)] == [False, True, False]
-    assert [rankings._is_untried(r) for r in (lost, refused, paid)] == [False, True, False]
     assert [pr_fixes.judge(r, [], next_start=None, pr={}, now=now)[0] for r in (refused, paid)] == ["unknown", "failed"]
     for row, free in ((refused, True), (paid, False)):
         ci = pack_loop.CiResult(url="u", pack_id="p", repo="r", state="red", refused=True, cost_usd=0.05,

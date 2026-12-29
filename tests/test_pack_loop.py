@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -819,10 +820,11 @@ def test_a_fixed_sentence_is_posted_for_a_review_session_that_cant_fix_a_finding
     posted = []
     monkeypatch.setattr(pack_loop, "needs_human", lambda _u, _cwd, why, **_k: posted.append(why))
     monkeypatch.setattr(pack_loop.dev_blocked, "park", lambda _u, _cwd, why, **_k: posted.append(why) or True)
-    [r] = pack_loop.ci_pass(out, binary="c", per_pack_usd=3, budget_left=lambda *_a: 10, sync=lambda _r: "",
-                            view=lambda _u: {"state": "OPEN", "headRefName": "fix/p"},
-                            progress=lambda *_a: contextlib.nullcontext())
-    pack_loop._append_ci(out, [r])
+    _index(out, [_e("p-7", status="in_review")])  # its PR is open: nothing to pick
+    ci = partial(pack_loop.ci_pass, view=lambda _u: {"state": "OPEN", "headRefName": "fix/p"},
+                 progress=lambda *_a: contextlib.nullcontext())
+    pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=1, budget_usd=9, per_pack_usd=3, ci=ci,
+                  holds=lambda *_a: "", sync=lambda _r: "", recover_map={})
     [log] = (out / "pack_loop").glob("ci-*.jsonl")
     assert len(posted) == 1 and said not in posted[0] and f"pack_loop/{log.name}" in posted[0]
     assert json.loads(log.read_text())["result_line"] == f"RESULT: {word} {said}"
