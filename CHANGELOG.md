@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Watchdog:** an alert, notice or "cleared" line that no status webhook took is sent again by the next hourly run
+  instead of counting as sent for a day. One that some target took isn't repeated to it, and with no target configured
+  nothing is retried.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.

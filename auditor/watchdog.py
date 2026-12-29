@@ -1320,7 +1320,8 @@ def _reason(c: Check) -> str:
 
 def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict[str, Any]], Any] | None = None,
           now: float | None = None) -> dict[str, list[str]]:
-    """Send each failure once per reason and again after a day, and each recovery once. Returns what was sent."""
+    """Send each failure once per reason and again after a day, and each recovery once. Returns what was sent. What no
+    status webhook took is sent again by the next run; with none configured there is nothing to send again."""
     now = time.time() if now is None else now
     path = Path(output_dir) / ALERT_STATE_NAME
     try:
@@ -1348,15 +1349,20 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
         summary = f"Watchdog: {len(new)} failing, {len(recovered)} cleared" + (f", {len(notes)} notice(s)"
                                                                                if notes else "")
         try:
-            if notify is None:
-                from conductor.webhook import notify_extra_targets
+            from conductor.webhook import nothing_to_retry, notify_extra_targets
 
+            if notify is None:
                 def notify(status: dict[str, Any]) -> Any:
                     return notify_extra_targets(status=status)
-            notify({"type": "watchdog", "source": "ai-code-auditor", "summary": "\n".join([summary, *lines]),
-                    "summary_one_liner": summary})
-        except Exception:  # the report is still written; the next run sends it again
+            results = notify({"type": "watchdog", "source": "ai-code-auditor",
+                              "summary": "\n".join([summary, *lines]), "summary_one_liner": summary})
+            delivered = nothing_to_retry(results)
+            if not delivered:
+                logger.error("watchdog alert reached no target: %s", results)
+        except Exception:
             logger.exception("watchdog alert failed")
+            delivered = False
+        if not delivered:  # the report is still written; the next run sends it again
             return {"sent": [], "recovered": [], "notices": []}
     for c in new:
         seen[c.name] = {"reason": _reason(c), "at": now}

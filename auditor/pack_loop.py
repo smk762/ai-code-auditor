@@ -1746,9 +1746,9 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
             pass  # no notice sent yet, or a state file this can't read: send
     one = mirror_sync_line(rep.mirror_sync)
     try:
-        if notify is None:
-            from conductor.webhook import notify_extra_targets
+        from conductor.webhook import notify_extra_targets, reached
 
+        if notify is None:
             def notify(status: dict[str, Any]) -> Any:
                 return notify_extra_targets(status=status)
         res = notify({"type": "pack_loop_mirror_sync", "source": "ai-code-auditor", "severity": "notice",
@@ -1758,9 +1758,7 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
     except Exception:  # the report is written either way; the night page still lists it
         logger.exception("pack-loop: the mirror-sync notice failed")
         return False
-    # notify_extra_targets never raises: it answers one result per target, and none when no target is configured
-    sent = any(isinstance(r, dict) and r.get("sent") for r in res) if isinstance(res, list) else res is not False
-    if not sent:
+    if not reached(res):
         logger.warning("pack-loop: the mirror-sync notice reached no status webhook")
         return False
     if state_path is not None:
