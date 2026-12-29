@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Routing proposals** no longer drop a cell's other models: the snippet is the cell's current shares with points moved
+  between the two models it compares. One made before this, or whose cell has changed since, is marked `superseded` and
+  leaves the digest until the next run makes it again.
 - **Model rankings** no longer count a session the provider turned away before any work (no credit, a rate limit, an
   outage) as the model failing the pack.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
