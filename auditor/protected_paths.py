@@ -49,13 +49,18 @@ MERGE_POLICY: tuple[str, ...] = (
     # the CI rollup and a person's holds
     "auditor/http_credential.py", "auditor/http_open.py", "auditor/pr_intel.py",
     # what a patch's tests can read while they run: never the merge App's key file (merge_app.exposed_reason), nor a
-    # token in the host's env (proc.child_env); and the decoys that fail a run that goes looking
-    "auditor/netns.py", "auditor/proc.py", "auditor/tripwire.py",
+    # token in the host's env (proc.child_env); the decoys that fail a run that goes looking; and which link netns lets a
+    # run read through (is_cache_modules)
+    "auditor/netns.py", "auditor/proc.py", "auditor/tripwire.py", "auditor/validate_cache.py",
     # who is a person on the routes that record a grant: the JWT check and the secret it accepts, and whether an auth
-    # code counts and which env var holds it (auth_mode, auth_code_env)
-    "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml",
+    # code counts and which env var holds it (auth_mode, auth_code_env); and which file's value of a variable wins
+    "auditor/auth.py", "auditor/settings.py", "auditor/config.py", "config/ecosystem.yaml", "auditor/env_loader.py",
     # which GitHub repo a merge or a tag acts on, from the name its grant covers (merge_trust.github_slug)
     "auditor/merge_poll.py", "conductor/mirrors.py", "config/repo_mirrors.yaml",
+    # which directory reverts and readiness are read from, and which commit in it says that CI runs the tests
+    "auditor/repo_paths.py", "auditor/repo_tree.py",
+    # whose token the evidence sweep validates other agents' PRs with, and so who is credited
+    "auditor/validate_client.py",
     # which file the policy, the agents and the auth settings are read from, and that nothing tags inside a profile
     "auditor/profile.py",
     # says itself whether dev was fetched just now, which trust_recompute takes its word for

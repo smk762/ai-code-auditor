@@ -79,13 +79,10 @@ NOT_A_DECIDER = {
     "auditor/linchpin.py": "the PR report's cross-repo blockers",
     "auditor/pr_model.py": "the PR report's records",
     "auditor/merge_state.py": "what the merge poll has queued for a refresh",
-    "auditor/repo_paths.py": "where a repo's mirror is, and paths relative to it",
     "auditor/repo_resolver.py": "hands git the read token for a fetch, and masks it in git's output",
-    "auditor/repo_tree.py": "reads files out of a mirror's commit",
     "auditor/run_views.py": "the statuses of a finished scan",
     # general helpers and config loaders
     "auditor/cli_usd.py": "parses the USD flags of the CLI",
-    "auditor/env_loader.py": "loads .env",
     "auditor/merge_hook.py": "the name of the dev branch",
     "auditor/persistence.py": "writes the log line of an auth check",
     "auditor/diff_auditor.py": "refuses a git ref that reads as an option",
@@ -96,10 +93,8 @@ NOT_A_DECIDER = {
     "auditor/yamlio.py": "parses YAML",
     # runs a patch's tests; evidence.py judges the outcomes
     "auditor/install_cause.py": "words why an install failed",
-    "auditor/validate_cache.py": "keeps the test environments",
-    "auditor/validate_client.py": "calls validate_patch for the evidence sweep",
     # reports and readiness checks beside the ones a gate reads
-    "auditor/comparison_report.py": "a report people read; no rank or tag does",
+    "auditor/comparison_report.py": "a report; the model rankings read its credits, no merge or tag does",
     "auditor/cost_efficiency.py": "a report people read; no rank or tag does",
     "auditor/doc_refs.py": "a readiness check outside MERGE_SIGNAL_CHECKS",
     "auditor/fix_records.py": "a report people read; no rank or tag does",
@@ -117,6 +112,7 @@ NOT_A_DECIDER = {
     "auditor/pr_labels.py": "label names and texts; in AGENT_TEXT, so a PR on it is labelled needs-human",
     "auditor/pre_escalation.py": "the evidence sweep's diagnosis before it asks a person",
     "auditor/routes/__init__.py": "the tag the UI routes carry",
+    "conductor/publish.py": "where the audit API is, for the sweep's calls; the merge route reads its own record",
     "conductor/webhook.py": "posts a suspension to the status webhooks",
     # not held although part of each is read by a gate: agents change them most weeks, so holding one is the owner's call
     "auditor/agent_pack.py": "loads a pack's YAML; also links a finding that came back to the pack it repeats",
@@ -220,4 +216,12 @@ def test_what_picks_the_repo_the_policy_file_and_devs_tip_is_protected() -> None
     autonomy opens; ``validate_base`` says whether dev was fetched, and ``trust_recompute`` can't tell otherwise."""
     for path in ("config/repo_mirrors.yaml", "conductor/mirrors.py", "auditor/merge_poll.py", "auditor/profile.py",
                  "auditor/validate_base.py"):
+        assert autonomy.policy_reason([path]), path
+
+
+def test_what_picks_the_tree_the_environment_and_the_sweeps_identity_is_protected() -> None:
+    """Each makes a choice a gate takes as given: which directory is a repo, which commit readiness reads, which value of
+    a credential's variable counts, which link a patch's tests may read through, whose token the evidence sweep sends."""
+    for path in ("auditor/repo_paths.py", "auditor/repo_tree.py", "auditor/env_loader.py", "auditor/validate_cache.py",
+                 "auditor/validate_client.py"):
         assert autonomy.policy_reason([path]), path
