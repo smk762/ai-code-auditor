@@ -1907,3 +1907,24 @@ def test_classify_task_type_snake_case_boundaries(
         "architecture|HIGH",
         "bug_security|HIGH",
     }
+
+
+@pytest.mark.parametrize("require_llm_budget", [False, True])
+def test_check_standing_agent_runnable_refuses_registered_agent_with_unresolved_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    require_llm_budget: bool,
+) -> None:
+    from auditor import standing_agents
+
+    cfg_path = _write_standing_agents_cfg(tmp_path / "agents.yaml", chancellor_cap=5.0)
+    monkeypatch.setattr(standing_agents, "state", lambda *a, **kw: None)
+
+    with pytest.raises(governance_surfaces.StandingAgentRefusedError, match="state could not be resolved") as exc_info:
+        governance_surfaces.check_standing_agent_runnable(
+            "chancellor",
+            tmp_path,
+            require_llm_budget=require_llm_budget,
+            config_path=cfg_path,
+        )
+    assert "not registered" not in str(exc_info.value)
