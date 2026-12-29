@@ -280,6 +280,17 @@ def test_a_fix_whose_pr_was_closed_unmerged_reopens_the_pack(tmp_path: Path, mir
     assert "closed unmerged" in _reopened(tmp_path, mirror, pid)["status_note"]
 
 
+@pytest.mark.parametrize("elsewhere", [{"repo": "other", "base": "dev"}, {"repo": "mono", "base": "fix/the-copy"}],
+                         ids=["another_repo", "onto_the_fix_branch"])
+def test_a_merge_that_never_reaches_dev_does_not_hide_the_closed_pr(elsewhere, tmp_path: Path, mirror) -> None:
+    """A PR in another repo that names the pack, or a review fix merged onto the PR's own branch."""
+    pid = _closed(tmp_path, "resolved")
+    _prs(tmp_path, pid, loop=("closed", LATER))
+    _write(tmp_path, {"trust_prs.json": json.dumps({"prs": [
+        {**elsewhere, "url": f"{URL}0", "merge_sha": "a" * 40, "merged_at": LATER, "pack_ids": [pid]}]})})
+    assert "closed unmerged" in _reopened(tmp_path, mirror, pid)["status_note"]
+
+
 @pytest.mark.parametrize("state", ["", "red", "green", "conflict", "review"])
 def test_a_pack_whose_pr_is_open_stays_resolved_while_dev_moves(state: str, tmp_path: Path, mirror, caplog) -> None:
     pid = _closed(tmp_path, "resolved")

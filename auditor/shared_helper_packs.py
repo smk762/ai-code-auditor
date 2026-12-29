@@ -408,7 +408,11 @@ def _reopens(prev: Mapping[str, Any], prs: _KnownPrs, *, dev_sha: str, mirror: s
     try's own PR may be open."""
     pid, since = str(prev.get("work_item_id") or ""), prev.get("status_updated_at")
     landed = prs.merged.get(pid, [])
-    merged = [p for p in landed if _after(p.get("merged_at"), since)]
+    # Only a merge into this repo's dev can have shipped the fix: not one in another repo that names the pack, nor a
+    # review fix merged onto the PR's own branch.
+    repo = str(_as_mapping(prev.get("repo")).get("name") or "")
+    merged = [p for p in landed if _after(p.get("merged_at"), since)
+              and p.get("repo") == repo and (p.get("base") or "dev") == "dev"]
     # The loop never reads a PR again once a person has it, so its record can say "red" long after the merge: an
     # earlier try's merged PR isn't open either.
     landed_urls = {p.get("url") for p in landed}
