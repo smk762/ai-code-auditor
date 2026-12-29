@@ -1255,12 +1255,18 @@ def get_work_handoff(
     the loop's CI pass follows CI (#417)."""
     from conductor.publish import agent_api_base
 
+    from auditor import clear_packs
     from auditor.work import handoff, handoff_many
 
     # The instruction is a curl an agent runs from its own shell, so a relative URL won't do.
-    base = agent_api_base()
-    res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base, loop=loop) if repo.strip()
-           else handoff_many(_output_dir(), ids.split(","), base_url=base))
+    base, out = agent_api_base(), _output_dir()
+
+    def reserved(pack_ids: list[str]) -> dict[str, str]:
+        return clear_packs.reserved_reasons(out, pack_ids)
+
+    res = (handoff(out, repo.strip(), ids.split(","), base_url=base, loop=loop,
+                   reserved=reserved) if repo.strip()
+           else handoff_many(out, ids.split(","), base_url=base, reserved=reserved))
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
@@ -2867,7 +2873,8 @@ def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
     pack_id: str | None = None, repro_cache: dict[str, Any] | None = None, multi: bool = False,
-    structure_scans: Any = None, tests: dict[str, Any] | None = None, lint_only_why: list[str] | None = None,
+    structure_scans: Any = None, judge_trees: Callable[[], tuple[Path | None, Path | None]] | None = None,
+    tests: dict[str, Any] | None = None, lint_only_why: list[str] | None = None,
     reland_scan: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     already_on_dev: Callable[[str, frozenset[str]], dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
@@ -2901,10 +2908,10 @@ def _judge_evidence(
     # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
     # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
     # for nothing.
-    # Not for packs whose decision never reads one: structural ones, ones citing a test, and the kinds that stay
+    # Not for packs whose decision never reads one: those a scan judges, ones citing a test, and the kinds that stay
     # in progress whatever the evidence (below).
     wants_repro = evidence.needs_repro(pack) or (
-        pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
+        pack.get("kind") not in evidence.SCAN_JUDGED_KINDS | {"extraction", "readiness"}
         and not evidence.is_test_file(evidence.cited_rel(pack, changed, sources), sources)
         and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
@@ -2926,6 +2933,12 @@ def _judge_evidence(
         if "structure" not in cache:
             cache["structure"] = structure_scans()
         verdict = judge(pack, *cache["structure"])
+    elif pack.get("kind") == "cortex_dedupe" and judge_trees is not None:
+        from auditor import shared_helpers
+
+        dev_tree, patched_tree = judge_trees()
+        verdict = (shared_helpers.judge(pack, dev_tree, patched_tree) if dev_tree and patched_tree else
+                   {"gone": False, "reason": "couldn't check for the copy: no dev or patched tree to scan"})
     relands: list[dict[str, Any]] = []
     relands_check = ""
     if reland_scan is not None:
@@ -3487,13 +3500,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         _fresh_base = _lazy_clean_tree(Path(repo_path), tmp_root / "repro_base", base, what="repro",
                                        repo=request.repo)
 
-        def _structure_scans() -> tuple[dict[str, Any], dict[str, Any]]:
-            """The structure scan of dev and of dev plus the patch (#58), on exports no test has run in:
-            a patch's tests could rewrite the tree they run in."""
-            from auditor.structure import scan_tree_isolated
+        judged: list[Path | None] = []
 
-            scans: list[dict[str, Any]] = []
-            for name in ("structure_base", "structure_patched"):
+        def _judge_trees() -> tuple[Path | None, Path | None]:
+            """Dev and dev plus the patch (None: it couldn't be built), on exports no test has run in: a patch's
+            tests could rewrite the tree they run in. Built once per request."""
+            for name in () if judged else ("structure_base", "structure_patched"):
                 tree = tmp_root / name
                 try:
                     _export_clean_tree(Path(repo_path), tree, base)
@@ -3502,10 +3514,22 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                                        capture_output=True, check=True, timeout=timeout_s, **LENIENT_TEXT)
                 except Exception as exc:  # no tree, no verdict: the pack stays unverified
                     logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc, exc_info=True)
-                    scans.append({"error": f"could not build the {name} tree", "complete": False})
+                    judged.append(None)
                     continue
-                scans.append(scan_tree_isolated(tree, timeout_s=timeout_s))
-            return scans[0], scans[1]
+                judged.append(tree)
+            return judged[0], judged[1]
+
+        def _structure_scans() -> tuple[dict[str, Any], dict[str, Any]]:
+            """The structure scan of dev and of dev plus the patch (#58)."""
+            from auditor.structure import scan_tree_isolated
+
+            def scan(name: str, tree: Path | None) -> dict[str, Any]:
+                if tree is None:
+                    return {"error": f"could not build the {name} tree", "complete": False}
+                return scan_tree_isolated(tree, timeout_s=timeout_s)
+
+            base_tree, patched_tree = _judge_trees()
+            return scan("structure_base", base_tree), scan("structure_patched", patched_tree)
 
         summary = extract_failure_summary(val_result.raw_output, val_result.tool, val_result.errors)
         skipped = bool(val_result.skipped_reason)
@@ -3595,7 +3619,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     request, tool=val_result.tool, changed=changed, tree=repo_copy, fresh_base=_fresh_base,
                     base_sha=str(base_info.get("base_sha") or ""), venv_cache=venv_cache, node_cache=node_cache,
                     timeout_s=timeout_s, pack_id=pid, repro_cache=repro_cache, multi=len(pack_ids) > 1,
-                    structure_scans=_structure_scans, tests=val_result.tests,
+                    structure_scans=_structure_scans, judge_trees=_judge_trees, tests=val_result.tests,
                     lint_only_why=val_result.lint_only_why,
                     reland_scan=lambda: _reland_scan(readings, base),
                     already_on_dev=lambda when, sources: already_on_dev(dev_tip, request.patch, when, sources),
@@ -4873,6 +4897,7 @@ def get_agent_pack_bundle(
     ),
 ) -> JSONResponse:
     """One-call mission bundle: world model + ranked specialist packs + capped briefs."""
+    from auditor import clear_packs
     from auditor.agent_pack import build_pack_bundle, index_path, rebuild_index
     from conductor.publish import public_base_url
 
@@ -4888,6 +4913,7 @@ def get_agent_pack_bundle(
             limit_specialists=limit_specialists,
             status=status,
             public_base_url=public_base_url(),
+            reserved=lambda ids: clear_packs.reserved_reasons(out, ids),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4909,6 +4935,9 @@ class _PackStatusRequest(BaseModel):
     expect_status: list[str] | None = None
     # A claim fails with 409 when the pack is already claimed or in progress; force takes it over.
     force: bool = False
+    # An agent takes a pack a comparison's fixed sample waits for, which is refused (409) without this: the loop dealt it
+    # the pack, or a person named it. Recorded in the action log.
+    take_reserved: bool = False
     # "resolved" only: a person's reason for resolving without validate_patch (>= 20 chars), recorded and counted.
     override_reason: str = Field(default="", max_length=1000)
 
@@ -4943,12 +4972,14 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
+    from auditor import clear_packs
     from auditor.agent_pack import (
         CLAIMABLE_STATUSES,
         BulkWontfixRefused,
         DirectResolveRefused,
         DuplicateKeeperRefused,
         PackStatusConflict,
+        load_pack,
         refresh_pack_rag,
         update_pack_status,
     )
@@ -4973,6 +5004,19 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
 
         action_log.refuse("shared_token_claim")
         raise HTTPException(status_code=403, detail=f"{SHARED_TOKEN_CLAIM_REFUSED} {ISSUE_OWN}")
+    if request.status in HOLDING_STATUSES and (agent := action_log.agent()):
+        # in_progress on a pack somebody holds already is its holder's next step, not a taking
+        free = request.status == "claimed" or str((load_pack(_output_dir(), pack_id) or {}).get("status")
+                                                  or "open") in CLAIMABLE_STATUSES
+        held_for = clear_packs.reserved(_output_dir(), [pack_id]).get(pack_id) if free else None
+        if held_for and held_for[1] != agent:
+            action_log.note(reserved=held_for[0])
+            if not request.take_reserved:
+                action_log.refuse("pack_reserved")
+                raise HTTPException(status_code=409, detail={
+                    "error": f"pack {pack_id} is {clear_packs.reserved_why(*held_for)}; pick another pack. Only if a "
+                             "person named this pack to you, send \"take_reserved\": true",
+                    "reserved_for": held_for[1], "comparison": held_for[0]})
     expect = request.expect_status
     if request.status == "claimed" and not request.force:
         # A caller's expect_status may narrow the claimable set, never widen it: otherwise naming the

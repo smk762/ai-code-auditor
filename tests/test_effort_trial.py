@@ -97,7 +97,7 @@ def test_a_ci_fix_runs_at_its_packs_effort_and_a_review_at_the_default(monkeypat
         monkeypatch.setattr(fix_loop, name, ran(name))
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, p: (tmp_path / p, "fix/x"))
     monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
-    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
+    monkeypatch.setattr(pack_loop, "pr_for", lambda *_a, **_k: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a: True)
     pick = pack_loop.Pick(id=pid, repo="r", severity="MEDIUM", score=1.0, status="open", checkout=str(tmp_path),
                           title="Off by one")
