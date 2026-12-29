@@ -9,7 +9,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-CHANGELOG = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+from tests import test_secret_exposure_guard as secret_exposure
+
+ROOT = Path(__file__).resolve().parents[1]
+CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 OLD, NEW = "awaiting-evidence", "needs-evidence"
 
 
@@ -48,3 +51,15 @@ def test_the_plain_http_rule_is_a_breaking_entry_with_what_it_stops_and_both_way
     for named in ("https", "AI_AUDIT_PUBLIC_BASE_URL", "merge-poll", "webhook", "RAG_CHAT_API_KEY", "LLM",
                   "revalidate"):
         assert named in entry, f"the plain-http entry doesn't name {named}"
+
+
+def test_the_plain_http_rule_is_not_promised_for_the_senders_that_lack_it() -> None:
+    """While call sites wait for the shared check (#1148), every text that states the rule says it doesn't cover all."""
+    if not any(why == secret_exposure._NOT_MOVED for _hits, why in secret_exposure.ALLOWED.values()):
+        return
+    entry = next(e for e in _unreleased()["Changed"].split("\n- ") if "BREAKING" in e and "PLAIN_HTTP_KEY_HOSTS" in e)
+    assert "no credential is sent" not in entry
+    env = (ROOT / ".env.example").read_text(encoding="utf-8").split("AI_AUDIT_PUBLIC_BASE_URL=https", 1)[1]
+    deployment = (ROOT / "docs/deployment.md").read_text(encoding="utf-8").split("holds for `AI_AUDIT_PUBLIC_BASE_URL`", 1)[1]
+    for name, text in (("CHANGELOG.md", entry), (".env.example", env[:900]), ("deployment.md", deployment[:900])):
+        assert "#1148" in text, f"{name} doesn't say that some commands don't check the address yet"

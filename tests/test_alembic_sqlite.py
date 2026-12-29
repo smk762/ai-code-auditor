@@ -7,12 +7,14 @@ the first migration runs. ``DATABASE_URL`` always names a file in ``tmp_path``.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -140,6 +142,19 @@ def test_a_file_from_before_the_unique_keys_gets_them(tmp_path: Path) -> None:
     _alembic(db, "upgrade", "head")
     assert _at_head(db) and not _takes_a_second_state_row(db)
     assert _rows(db) == {**before, "repo_runs": before["repo_runs"][1:]}
+
+
+@pytest.mark.parametrize("doc", ["docs/deployment.md", "CHANGELOG.md"])
+def test_the_documented_docker_file_is_one_the_host_opens_too(doc: str) -> None:
+    """The host's timers and the containers read one ``.env``: the path has to lead both to the same writable file."""
+    urls = re.findall(r"DATABASE_URL=sqlite:///([^`\s]+)", (ROOT / doc).read_text(encoding="utf-8"))
+    assert urls
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["x-auditor-base"]
+    assert "WORKDIR /app\n" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    for url in urls:
+        assert not url.startswith("/"), f"{url} exists only in the container"
+        folder = Path(url).parent
+        assert (ROOT / folder).is_dir() and f"./{folder}:/app/{folder}" in base["volumes"]
 
 
 def test_with_database_url_unset_alembic_uses_the_apps_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

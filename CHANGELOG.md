@@ -18,9 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`alembic upgrade head` works on SQLite:** on a new file, on one an earlier version made (its rows stay; a file
   from before v0.2.0 also gets the unique run-state keys, which keep the newest of duplicate rows) and when run again.
-  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite (there,
-  set `DATABASE_URL=sqlite:////app/index/audit.db`). With `DATABASE_URL` unset it now uses the app's own SQLite file, not the Postgres placeholder in `alembic.ini`. Nothing
-  changes on Postgres.
+  It failed with "table audit_runs already exists", so `docker compose` never started the API on SQLite. There,
+  set `DATABASE_URL=sqlite:///./index/audit.db`, which the containers and the host both open, and move an existing
+  `audit.db` into `index/` first. With `DATABASE_URL` unset, alembic now uses the app's own SQLite file, not the
+  Postgres placeholder in `alembic.ini`. Nothing changes on Postgres.
 - **Tier-up:** a pack raised to HIGH after its PR was closed can be worked again: the closed attempt's worktree and
   branches are removed first, unless they hold work no closed PR has. A tier-up no longer reopens the pack of a PR
   that has merged, or closes a PR an interactive agent opened.
@@ -68,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING: no credential is sent over plain `http://` to another host** unless `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it.
+- **BREAKING: the calls below no longer send a credential over plain `http://` to another host** unless
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. The other commands don't check the address yet (#1148), so prefer `https://`.
   v0.3.0's `.env.example` set `AI_AUDIT_PUBLIC_BASE_URL=http://<AGENT_HOST>:8765`, so an install that kept that line is
   affected. At an unlisted plain-http address these stop: the merge refreshes `ai-audit merge-poll` and `merge-refresh`
   schedule and the calls of `ai-audit revalidate` (a token set), a status webhook with a token (skipped), search and
