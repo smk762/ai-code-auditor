@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Google usage:** a failed Cloud Monitoring read always shows "Not up to date"; a stale Antigravity quota no longer
+  hides it.
 - **Findings over time:** "left to do" takes off the resolved and obsolete packs of every repo it counts, also after a
   run that scanned only some of them.
 - **Night summary:** "every mission completed" shows only when every mission did. Partial missions and ones with no
